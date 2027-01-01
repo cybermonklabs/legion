@@ -96,7 +96,7 @@ export function pickLabel(pick: IssueFieldPick): string {
         ? `${pick.issueKey} with no due date`
         : `${pick.issueKey} due ${pick.value}`;
     case "priority":
-      return `${pick.issueKey} set to ${pick.value === null ? "no priority" : `P${pick.value}`}`;
+      return `${pick.issueKey} set to ${pick.value === null ? "no priority level" : `P${pick.value}`}`;
     case "repo":
       return `${pick.issueKey} on ${pick.value ?? "its project's repository"}`;
   }

@@ -37,7 +37,7 @@ export interface AskHandOnWrite {
 
 export const HAND_ON_STOPPED_WORDS = {
   made: "made",
-  what: "the hand-on of this question",
+  what: "the hand-on of this ask",
 } as const;
 
 export function handOnSubject(askId: string): string {

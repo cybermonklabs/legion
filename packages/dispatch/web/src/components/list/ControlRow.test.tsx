@@ -161,7 +161,7 @@ function Bar({
           onChange: () => undefined,
           parts: [
             { label: "All", value: "all" },
-            { count: 2, label: "Blocked on you", value: "needs-you" },
+            { count: 2, label: "Asks waiting on you", value: "needs-you" },
           ],
           value: "all",
         }}
@@ -490,7 +490,7 @@ test("below 640 px Filter, the display menu, More and the main action show their
       within(segments)
         .getAllByRole("button")
         .map((part) => part.textContent)
-    ).toEqual(["All", "Blocked on you 2"]);
+    ).toEqual(["All", "Asks waiting on you 2"]);
   } finally {
     view.unmount();
     restore();
@@ -501,7 +501,7 @@ test("below 640 px a part of the switch given a short label draws it, and keeps 
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
   const restore = layOutBar(bar);
-  const title = "Blocked on you: 2 items, oldest 2 days";
+  const title = "Asks waiting on you: 2 items, oldest 2 days";
   const view = render(
     <Bar
       switch={{
@@ -509,7 +509,7 @@ test("below 640 px a part of the switch given a short label draws it, and keeps 
         onChange: () => undefined,
         parts: [
           { label: "All", short: "All", value: "all" },
-          { count: 2, label: "Blocked on you", short: "You", title, value: "needs-you" },
+          { count: 2, label: "Asks waiting on you", short: "You", title, value: "needs-you" },
         ],
         value: "all",
       }}
@@ -522,7 +522,7 @@ test("below 640 px a part of the switch given a short label draws it, and keeps 
   try {
     expect(parts()).toEqual([
       ["All", "All"],
-      ["Blocked on you 2", title],
+      ["Asks waiting on you 2", title],
     ]);
     bar.width = 639;
     sizes.resize();
@@ -1212,7 +1212,7 @@ test("the slots are drawn in the bar's own order, whatever order the page names 
     expect(controlNames()).toEqual([
       "Search asks",
       "All",
-      "Blocked on you 2",
+      "Asks waiting on you 2",
       "Filter · 1",
       "Clear filters",
       "Remove Type: Question filter",
@@ -2167,7 +2167,7 @@ function PhoneRow({
         onChange: () => undefined,
         parts: [
           { label: "All", value: "all" },
-          { label: "Blocked on you", short: "You", value: "needs-you" },
+          { label: "Asks waiting on you", short: "You", value: "needs-you" },
         ],
         value: "all",
       }}
@@ -2222,7 +2222,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     expectSameElements(Array.from(row().children), [bar]);
     expect(queryChip("Alpha")).toBeNull();
     expect(bar.contains(screen.getByRole("searchbox", { name: "Search" }))).toBe(true);
-    for (const name of ["All", "Blocked on you", "Filter · 1", "Mark all read", "View"]) {
+    for (const name of ["All", "Asks waiting on you", "Filter · 1", "Mark all read", "View"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     expect(options).toHaveAttribute("aria-expanded", "false");
@@ -2252,7 +2252,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
       within(line as HTMLElement)
         .getAllByRole("button")
         .map((each) => each.textContent)
-    ).toEqual(["All", "Blocked on you", "Filter · 1", "Mark all read", "View"]);
+    ).toEqual(["All", "Asks waiting on you", "Filter · 1", "Mark all read", "View"]);
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(panel.contains(document.activeElement)).toBe(true);

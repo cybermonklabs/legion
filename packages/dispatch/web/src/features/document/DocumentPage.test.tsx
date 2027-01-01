@@ -239,7 +239,7 @@ test("shows Document not found with a way back for an unknown slug", async () =>
 
   try {
     await screen.findByRole("heading", { name: "Document not found" });
-    expect(screen.getByRole("link", { name: "Back to CORE documents" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Back to CORE artifacts" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents"
     );
@@ -1099,7 +1099,13 @@ test("the Version menu lists the named versions, and the rest on a press of All 
     await user.keyboard("{Backspace}");
     expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
     const search = screen.getByRole("combobox", { name: "Search versions" });
-    await user.keyboard("{ArrowUp}{Enter>2/}");
+    const all = within(list).getByRole("option", { name: "All versions (4)" });
+    expect(all.firstElementChild, "no room for a check mark before the words").toHaveTextContent(
+      "All versions (4)"
+    );
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveAttribute("aria-activedescendant", all.id);
+    await user.keyboard("{Enter>2/}");
     expect(search).toHaveFocus();
     expect(numbers(list)).toEqual(["Current", "Version 2", "Version 4", "Version 3", "Version 1"]);
     await user.click(within(list).getByRole("option", { name: /^Version 1,/u }));
@@ -1128,7 +1134,7 @@ test("on a phone the header's menu holds the acts, and Correct title gives the f
     runtime.sync();
     await user.click(more());
     const acts = screen.getAllByRole("menuitem").map((item) => item.textContent);
-    expect(acts).toEqual(["Download", "Compare", "Correct title", "Name version"]);
+    expect(acts).toEqual(["Download version 4", "Compare", "Correct title", "Name version"]);
 
     await user.click(screen.getByRole("menuitem", { name: "Correct title" }));
     const title = screen.getByRole("textbox", { name: "Title" });

@@ -162,8 +162,8 @@ test("an issue thread's expanded Inbox header can change its issue priority @pho
       await expect(copy).toHaveCount(1);
       await expect(copy).toBeVisible();
     }
-    const picker = listTrigger(head, `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P${previous}`);
+    const picker = listTrigger(head, `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P${previous}`);
     await pickFromList(picker, `P${next}`);
     await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(next);
     await expect(pane.getByText("Try the mirror.")).toBeVisible();
@@ -188,8 +188,8 @@ test("an issue thread's Inbox drawer card can change its issue priority @phone",
   await expect(card.getByText("Read the checkpoint.")).toBeVisible();
   const head = card.locator("[data-ask-card-head]");
   await expect(head.getByRole("img", { name: /^In progress$/i })).toBeVisible();
-  const picker = listTrigger(card, `Priority of ${issue.key}`);
-  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+  const picker = listTrigger(card, `Priority level of ${issue.key}`);
+  await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P0`);
   let refused = false;
   await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
     if (route.request().method() !== "PATCH" || refused) return route.fallback();
@@ -216,7 +216,7 @@ test("an issue thread's Inbox drawer card can change its issue priority @phone",
   await retry.click();
   await expect(retry).toHaveCount(0);
   await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
-  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P2`);
+  await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P2`);
   await pickFromList(picker, "P1");
   await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
   await expect(card.getByText("Read the checkpoint.")).toBeVisible();
@@ -316,7 +316,7 @@ for (const { host, lines, width } of [
       still.push({ box: await drawnBox(part, `${at} ${what}`), part, what });
     }
 
-    await pickFromList(listTrigger(card, `Priority of ${issue.key}`), "P1");
+    await pickFromList(listTrigger(card, `Priority level of ${issue.key}`), "P1");
     const retry = card
       .locator("[data-ask-head-refusal]")
       .getByRole("button", { exact: true, name: "Retry" });
@@ -564,7 +564,7 @@ for (const host of ["split pane", "drawer"] as const) {
     const owner = card.getByRole("link", { exact: true, name: `${issue.key} Mirror plan` });
     await expect(owner).toBeVisible();
     const head = owner.locator("xpath=ancestor::*[@data-ask-card-head][1]");
-    const priority = head.getByRole("button", { name: `Priority of ${issue.key} P1` });
+    const priority = head.getByRole("button", { name: `Priority level of ${issue.key} P1` });
     const status = head.getByRole("img", { exact: true, name: "Triage" });
     const kind = head.locator("[data-ask-kind]");
     await expect(priority).toBeVisible();

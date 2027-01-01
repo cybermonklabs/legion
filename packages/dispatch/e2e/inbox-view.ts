@@ -258,7 +258,7 @@ const TYPE_BANDS: Record<string, string> = {
 
 export function valueLabel(field: string, value: string): string {
   if (value === "none") {
-    if (field === "priority") return "No priority";
+    if (field === "priority") return "No priority level";
     if (field === "urgency") return "No urgency";
     return "No project";
   }

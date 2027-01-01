@@ -1260,7 +1260,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await releaseFocus(page);
   await dragOver(page, reply, "Both hold", ".");
   await read.release();
-  await expect(row, "the agent read on this page leaves Needs you").toHaveAttribute(
+  await expect(row, "the agent read on this page leaves Waiting on you").toHaveAttribute(
     "data-agent-section",
     "active"
   );

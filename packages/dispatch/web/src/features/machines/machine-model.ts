@@ -54,7 +54,7 @@ export interface MachineGrouping {
 }
 
 export function sessionCountSentence(summary: MachineSummary): string {
-  const sessions = summary.sessions === 1 ? "1 session" : `${summary.sessions} sessions`;
+  const sessions = summary.sessions === 1 ? "1 agent" : `${summary.sessions} agents`;
   return `${sessions} · ${summary.inTmux} in a pane`;
 }
 

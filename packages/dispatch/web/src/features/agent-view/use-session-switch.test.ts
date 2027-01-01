@@ -15,7 +15,7 @@ const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const MODEL_B: SwitchRequest = { kind: "model", value: "anthropic/model-b" };
 const HIGH: SwitchRequest = { kind: "thinking", value: "high" };
 const NO_ANSWER =
-  "No answer came from the session within 30 seconds. The header shows the model and thinking level the session last reported.";
+  "No answer came from the agent within 30 seconds. The header shows the model and thinking level the agent last reported.";
 
 afterEach(() => {
   jest.useRealTimers();
@@ -96,7 +96,7 @@ function answered(id: string, body: string): SwitchStatus {
       questionDocument: undefined,
       tree: undefined,
     },
-    words: "The session answered: ",
+    words: "The agent answered: ",
   };
 }
 
@@ -147,13 +147,13 @@ test("a send Dispatch answers with a failed attempt ends at once, saying no answ
   ]);
   await pick(hook, MODEL_B, failed);
   expect(hook.result.current.status).toEqual(
-    words(`No answer came from the session: ${NO_LIVE_SESSION}`)
+    words(`No answer came from the agent: ${NO_LIVE_SESSION}`)
   );
   expect(hook.result.current.pending).toBe(false);
 
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
-    words(`No answer came from the session: ${NO_LIVE_SESSION}`)
+    words(`No answer came from the agent: ${NO_LIVE_SESSION}`)
   );
 });
 
@@ -172,7 +172,7 @@ test("a delivery the session's own error reply fails is the session's answer", a
   ]);
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
-    words("The session answered: the session refused the attempt")
+    words("The agent answered: the session refused the attempt")
   );
   expect(hook.result.current.pending).toBe(false);
 });
@@ -321,7 +321,7 @@ test("a delivery Dispatch later fails itself ends the switch, saying no answer c
   ]);
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
-    words("No answer came from the session: no receipt from the session")
+    words("No answer came from the agent: no receipt from the session")
   );
   expect(hook.result.current.pending).toBe(false);
 });

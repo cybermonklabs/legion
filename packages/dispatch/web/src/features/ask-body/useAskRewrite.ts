@@ -137,7 +137,7 @@ export function useAskRewrite({
               rewriting.error,
               "the rewrite",
               "made",
-              "The question is read again from Dispatch."
+              "The ask is read again from Dispatch."
             ) ?? rewriting.error.message,
           state: "failed",
         }

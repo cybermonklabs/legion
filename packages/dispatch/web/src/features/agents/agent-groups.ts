@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { Agent, UserAgentStates } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { NeedsYouBySession } from "./ask-tally";
@@ -14,7 +15,7 @@ export const AGENT_GROUPS: readonly AgentGroup[] = ["needs-you", "active", "idle
 export const AGENT_GROUP_LABELS: Record<AgentGroup, string> = {
   active: "Active",
   idle: "Idle",
-  "needs-you": "Needs you",
+  "needs-you": DISPATCH_NAMES.waiting_on_you,
   quiet: "Quiet",
 };
 

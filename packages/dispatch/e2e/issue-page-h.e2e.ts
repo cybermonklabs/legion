@@ -241,7 +241,7 @@ test("Details opens on the properties and holds no conversation @phone", async (
       expect(urls.filter(githubRead), "closed Details read ONE's links on GitHub").toEqual([]);
       await openDetails(page);
       await expect
-        .poll(() => urls.some(blocksRead), { message: "Details read no Blocks" })
+        .poll(() => urls.some(blocksRead), { message: "Details read no Needed by" })
         .toBe(true);
       await expect
         .poll(() => urls.some(titlesRead), { message: "Details read no blocker's title" })
@@ -325,7 +325,7 @@ test("Details opens on the properties and holds no conversation @phone", async (
     await openDetails(page);
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     await blockedBy.getByRole("button", { name: blockedByControlName(one, 1) }).click();
-    const blockersBox = blockedBy.getByLabel(`Issues ${one} waits on`, { exact: true });
+    const blockersBox = blockedBy.getByLabel(`Issues ${one} needs`, { exact: true });
     await expect(blockersBox).toBeFocused();
     await blockersBox.press("Escape");
     await nextFrames(page);
@@ -413,7 +413,7 @@ test("every property with a value is visible in Details at every width @phone", 
         );
       expect(
         glyphs.map(({ row }) => row),
-        `Details measures no Blocked by glyph at ${width} px`
+        `Details measures no Needs glyph at ${width} px`
       ).toContain(PROPERTY_LABELS.blocked_by);
       expect
         .soft(
@@ -631,17 +631,17 @@ test("every property with a value is visible in Details at every width @phone", 
           .filter((link) => Number(getComputedStyle(link).fontWeight) < 600)
           .map((link) => link.textContent)
       ),
-      "a key of Blocks is not bold"
+      "a key of Needed by is not bold"
     ).toEqual([]);
     for (const [index, key] of seeded.keys.blocks.entries()) {
       const link = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link", {
         exact: true,
         name: key,
       });
-      await expect(link, `Blocks draws no ${key}`).toHaveCount(1);
+      await expect(link, `Needed by draws no ${key}`).toHaveCount(1);
       await expect(
         link.locator("xpath=following-sibling::span[1]"),
-        `Blocks draws ${key} without its title`
+        `Needed by draws ${key} without its title`
       ).toHaveText(seeded.titles.blocks[index] ?? "");
     }
     const showMoreFiles = marginSection(page, "references").getByRole("button", {
@@ -649,7 +649,7 @@ test("every property with a value is visible in Details at every width @phone", 
     });
     await expect
       .poll(() => showMoreFiles.evaluate((button) => (button as HTMLElement).innerText), {
-        message: "Files and documents' Show more is drawn without the space before its count",
+        message: "Artifacts' Show more is drawn without the space before its count",
       })
       .toBe(oneLeft);
     const documents = filesList(page).getByRole("link");
@@ -1354,7 +1354,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
 
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     await blockedBy.getByRole("button", { name: blockedByControlName(two, 0) }).click();
-    const keys = blockedBy.getByLabel(`Issues ${two} waits on`, { exact: true });
+    const keys = blockedBy.getByLabel(`Issues ${two} needs`, { exact: true });
     await keys.fill(`${PROJECT}-9999`);
     await blockedBy.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }).click();
     await expect(blockedBy.getByRole("alert")).toHaveText(`There is no issue ${PROJECT}-9999.`);
@@ -1705,7 +1705,7 @@ test.describe("the shared controls of Details keep the focus while their write l
   });
 
   // If this test fails because it is brittle, delete it.
-  test("Details' Blocked by Save keeps the focus in its row while the save is out and lands, and sends one write", async ({
+  test("Details' Needs Save keeps the focus in its row while the save is out and lands, and sends one write", async ({
     browser,
   }) => {
     test.setTimeout(120_000);
@@ -1717,7 +1717,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       const open = row.getByRole("button", { name: blockedByControlName(two, 0) });
       await open.focus();
       await page.keyboard.press("Enter");
-      await expect(row.getByLabel(`Issues ${two} waits on`, { exact: true })).toBeFocused();
+      await expect(row.getByLabel(`Issues ${two} needs`, { exact: true })).toBeFocused();
       await page.keyboard.type(three);
       const issue = await holdIssue(page, two, true);
       const save = row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by });
@@ -1746,7 +1746,7 @@ test.describe("the shared controls of Details keep the focus while their write l
 
   // SLOW(>=2s): it seeds 25 issues, 20 documents and an imported component model, signs in with
   // If this test fails because it is brittle, delete it.
-  test("Details' Blocked by Cancel keeps the focus in its row while the save is out, and the save sends one write", async ({
+  test("Details' Needs Cancel keeps the focus in its row while the save is out, and the save sends one write", async ({
     browser,
   }) => {
     test.setTimeout(120_000);
@@ -1759,7 +1759,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       const open = row.getByRole("button", { name: blockedByControlName(two, 0) });
       await open.focus();
       await page.keyboard.press("Enter");
-      await expect(row.getByLabel(`Issues ${two} waits on`, { exact: true })).toBeFocused();
+      await expect(row.getByLabel(`Issues ${two} needs`, { exact: true })).toBeFocused();
       await page.keyboard.type(three);
       await page.keyboard.press("Enter");
       await issue.writeOut;
@@ -1800,7 +1800,7 @@ test("a blocked-by save that lands after a live update took away the control the
     const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
     await row.getByRole("button", { name: blockedByControlName(one, 1) }).focus();
     await page.keyboard.press("Enter");
-    const box = row.getByLabel(`Issues ${one} waits on`, { exact: true });
+    const box = row.getByLabel(`Issues ${one} needs`, { exact: true });
     await expect(box).toBeFocused();
     await expect(box).toHaveValue(three);
     await page.keyboard.press("End");
@@ -1845,7 +1845,7 @@ test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Sa
       await gotoIssue(page, `/issues/${two}/conversation`);
       await openDetails(page);
       const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
-      const box = row.getByLabel(`Issues ${two} waits on`, { exact: true });
+      const box = row.getByLabel(`Issues ${two} needs`, { exact: true });
       const control = row.getByRole("button", { name: blockedByControlName(two, waitsOn) });
 
       await safariPress(control);

@@ -84,6 +84,7 @@ export function VersionMenu({
       ]}
       searchLabel="Search versions"
       triggerClassName={`min-h-11 min-w-0 rounded-md border px-2 py-2 text-left text-sm font-normal md:min-h-7 md:py-0.5 any-pointer-coarse:min-h-11 ${inputClasses(true)} ${triggerClassName}`}
+      unmarkedOption={ALL_VERSIONS}
       value={value === undefined ? "" : String(value)}
       wide
     />

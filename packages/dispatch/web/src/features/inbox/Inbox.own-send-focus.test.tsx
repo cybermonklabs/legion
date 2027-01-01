@@ -735,7 +735,7 @@ test("a thread's own Send from the reading column keeps the thread and the focus
     expect(send).toHaveFocus();
 
     await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    const pane = screen.getByRole("region", { name: "Question body" });
+    const pane = screen.getByRole("region", { name: "Ask body" });
     await waitFor(() => expect(pane).toHaveTextContent(THREAD_NOT_REFRESHED));
     await afterFrameAndTasks();
     expect(pane).not.toHaveTextContent("Could not load this thread.");

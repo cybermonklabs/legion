@@ -54,7 +54,7 @@ test("a refilling agent list never lapses a session's claim on the chip or in th
     );
     await expect(chip).toHaveAttribute(
       "title",
-      /Couldn't check whether that session is still running: The agent list is refilling\. Try again in a moment\.$/
+      /Couldn't check whether that agent is still running: The agent list is refilling\. Try again in a moment\.$/
     );
     await expect(chip).not.toHaveAttribute("title", /no longer running/);
 

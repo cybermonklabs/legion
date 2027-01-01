@@ -3294,8 +3294,8 @@ test("the column's card hands on through the list's hand-on writes, so the list 
 
   try {
     await user.click(await screen.findByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
-    const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this ask to…" }));
+    const picker = await screen.findByRole("dialog", { name: "Hand this ask to" });
     await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     await waitFor(() => expect(handOnsOut.at(-1)).toEqual(["ask-a"]));
@@ -3331,7 +3331,7 @@ test("a project document's head names the project and the document, and Open pag
       return link;
     });
     expect(owner).toHaveTextContent(/^CORE Design notes\b/);
-    expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Priority level of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();

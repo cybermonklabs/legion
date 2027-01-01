@@ -1272,7 +1272,7 @@ test("the box stays at the foot, grows as it is typed and writes both kinds @pho
       });
       for (const [next, name] of [
         [composerKind(page, "comment"), "Comment"],
-        [composerKind(page, "ask"), "Question"],
+        [composerKind(page, "ask"), "Ask"],
         [send, "Send"],
       ] as const satisfies readonly (readonly [Locator, string])[]) {
         await page.keyboard.press("Tab");

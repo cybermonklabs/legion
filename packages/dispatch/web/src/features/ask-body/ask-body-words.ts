@@ -12,7 +12,7 @@ export const ASK_CARD_WORDS = Object.freeze({
   unsent_after_answer:
     "Your answer was recorded with the words you sent. The words you changed after that were not sent. Your text is here to copy.",
   unsent_answer:
-    "This question closed before you sent your answer, so it was not sent. Your text is here to copy.",
+    "This ask closed before you sent your answer, so it was not sent. Your text is here to copy.",
   urgency: "Urgency:",
 } as const);
 
@@ -72,7 +72,7 @@ export const ASK_FORM_WORDS = Object.freeze({
   ask_back_instead: "Ask back instead",
   cancel: "Cancel",
   changed:
-    "This question changed while you were answering. Review the latest wording and confirm your answer again; your draft text is still here.",
+    "This ask changed while you were answering. Review the latest wording and confirm your answer again; your draft text is still here.",
   clarification_failed: "Could not send your clarification.",
   options: "Answer options",
   other: "Other",
@@ -101,7 +101,7 @@ export const ASK_FORM_WORDS = Object.freeze({
     answer: "your answer",
     answer_done: "saved",
     answer_late: stillSendingText("answer", "saved"),
-    closed: "The question has closed, and the record above shows how.",
+    closed: "The ask has closed, and the record above shows how.",
     clarification: "your clarification",
     clarification_done: "sent",
   } as const),
@@ -112,8 +112,8 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   asked_of: "Asked of",
   asked_of_nobody: "Asked of nobody",
   assignee: "(the issue's assignee)",
-  failed: "Could not hand this question on.",
-  hand_to: "Hand this question to",
+  failed: "Could not hand this ask on.",
+  hand_to: "Hand this ask to",
   handed_on_by: "handed on by",
   handing_on: "Handing on…",
   nobody: "Nobody",
@@ -126,8 +126,8 @@ export const ASK_MENU_WORDS = Object.freeze({
   decline: "Decline to answer",
   define: "Define selected words",
   define_refused: "Select words in the question first",
-  hand_on: "Hand this question to…",
-  hand_on_refused: "The question is being handed on",
+  hand_on: "Hand this ask to…",
+  hand_on_refused: "The ask is being handed on",
   rewrite: "Rewrite",
   rewrite_refused: "A rewrite is running",
   rewrite_with_instructions: "Rewrite with instructions…",
@@ -156,8 +156,8 @@ export const ASK_DECLINE_WORDS = Object.freeze({
   characters: "characters",
   decline: "Decline to answer",
   declining: "Declining…",
-  explained: "The question closes with no answer, and the agent that asked decides without one",
-  failed: "Could not decline this question. Try again.",
+  explained: "The ask closes with no answer, and the agent that asked decides without one",
+  failed: "Could not decline this ask. Try again.",
   left: "left",
   note: "Note (optional)",
   stopped: Object.freeze({

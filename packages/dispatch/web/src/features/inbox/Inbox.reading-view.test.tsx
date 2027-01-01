@@ -416,7 +416,7 @@ test("below the split width an answer given in the reading view reads the next r
 
     await waitFor(() => expect(address()).toBe("/"));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting on you")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
@@ -461,7 +461,7 @@ test("below the split width Answer to the last ask, pressed from the keyboard, k
     await user.keyboard("{Enter}");
 
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting on you")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
   } finally {
@@ -510,7 +510,7 @@ test("below the split width Decline to answer of the last ask keeps the focus of
 
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting on you")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
   } finally {
     stopFocusFixup();
@@ -3590,7 +3590,7 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
           await screen.findByText("Credential requests");
           let target: Element | null;
           if (content === "an empty state") {
-            target = await screen.findByText("Nothing needs you");
+            target = await screen.findByText("Nothing is waiting on you");
           } else if (content === "an open reading pane") {
             const view = await screen.findByTestId("inbox-reading-view");
             target = await waitFor(() => {

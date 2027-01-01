@@ -187,10 +187,10 @@ test("a card's look follows its status: bright, struck through, or dim", async (
 test("each card names the cards it waits on and the cards that wait on it", async () => {
   await drawMap(seed());
 
-  within(cardOf("B2")).getByText("After B1");
-  within(cardOf("B2")).getByText("Unblocks C1");
-  within(cardOf("C1")).getByText("After B2");
-  expect(within(cardOf("A")).queryByText(/^After /)).toBeNull();
+  within(cardOf("B2")).getByText("Needs B1");
+  within(cardOf("B2")).getByText("Needed by C1");
+  within(cardOf("C1")).getByText("Needs B2");
+  expect(within(cardOf("A")).queryByText(/^Needs /)).toBeNull();
 });
 
 test("a card that waits on an issue outside the tree names it with its title and status", async () => {
@@ -200,7 +200,7 @@ test("a card that waits on an issue outside the tree names it with its title and
     '[data-list-part="status"][data-list-form="word"]'
   );
   const waits = [...statusWords].find(
-    (word) => word.parentElement?.textContent === "Waits on X The outside issue · Todo"
+    (word) => word.parentElement?.textContent === "Needs X The outside issue · Todo"
   );
   expect(waits?.textContent).toBe("Todo");
 });
@@ -625,7 +625,7 @@ test("a refused map reports a failed event reread and Retry recovers a valid map
     expect(document.querySelector("[data-map-card]")).toBeNull();
     await user.click(within(warning).getByRole("button", { name: "Retry" }));
     await screen.findByText("The B2 issue");
-    within(cardOf("B2")).getByText("After B1");
+    within(cardOf("B2")).getByText("Needs B1");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(refusal.isConnected).toBe(false);
     expect(getIssueMap.mock.calls).toEqual([["R"], ["R"], ["R"]]);
@@ -663,7 +663,7 @@ test.each([false, true])(
       );
       if (cached) {
         expect(cardOf("B2").textContent).toContain("The B2 issue");
-        within(cardOf("B2")).getByText("After B1");
+        within(cardOf("B2")).getByText("Needs B1");
         expect(
           warning.compareDocumentPosition(cardOf("B2")) & Node.DOCUMENT_POSITION_FOLLOWING
         ).not.toBe(0);
@@ -729,8 +729,8 @@ test.each(["arrows", "measurement"] as const)(
       expect(document.querySelector("[data-map-arrow]")).toBeNull();
       expect(cardOf("A")).not.toBeNull();
       expect(await screen.findAllByText("The map's arrows could not be drawn.")).toHaveLength(1);
-      within(cardOf("A")).getByText("Unblocks B");
-      within(cardOf("B")).getByText("After A");
+      within(cardOf("A")).getByText("Needed by B");
+      within(cardOf("B")).getByText("Needs A");
       broken = false;
       if (repair === "arrows") {
         act(() =>

@@ -19,14 +19,14 @@ export const ACT_AS_YOU: DispatchScopeChoice<"person"> = {
 
 export const APPROVE: DispatchScopeChoice<"approve"> = {
   allows:
-    "Reviews documents, answers approvals and keeps decisions for you, and approves the credentials agents ask you for.",
+    "Reviews documents, answers approvals and agrees with decisions for you, and approves the credentials agents ask you for.",
   id: "approve",
   label: "Approve and control credentials",
 };
 
 export const BOX_SIGN_IN_APPROVE: DispatchScopeChoice<"approve"> = {
   allows:
-    "Reviews documents, answers approval asks, settles decision blocks and keeps blocks for you. Revokes your credential grants, machine logins, sign-ins and personal tokens. Creates and approves no credential.",
+    "Reviews documents, answers approval asks, accepts decisions and agrees with them for you. Revokes your credential grants, machine logins, sign-ins and personal tokens. Creates and approves no credential.",
   id: "approve",
   label: "Approve as you",
 };

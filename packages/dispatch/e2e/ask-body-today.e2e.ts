@@ -1133,7 +1133,7 @@ async function expectDecision(
   await expect(card.locator("time").first()).toHaveAttribute("datetime", /.+/);
   await expect(card.getByText("Unsure", { exact: true })).toHaveCount(unsure ? 1 : 0);
   await expect(card.getByText("Waiting for review", { exact: true })).toHaveCount(waiting ? 1 : 0);
-  await expect(card.getByText(/^Kept by /)).toHaveCount(entry.case === "kept" ? 1 : 0);
+  await expect(card.getByText(/^Agreed by /)).toHaveCount(entry.case === "kept" ? 1 : 0);
   await expect(card.getByText("Replaced", { exact: true })).toHaveCount(
     entry.case === "replaced" ? 1 : 0
   );
@@ -1228,7 +1228,7 @@ test("Keep and Change in the margin write as DecisionActions writes", async ({ p
   await keep.click();
   await expect.poll(() => readKept(data)).toBe(true);
   await expect(button(first, "Keep")).toHaveCount(0);
-  await expect(first.getByText(/^Kept by /)).toHaveCount(2);
+  await expect(first.getByText(/^Agreed by /)).toHaveCount(2);
 
   const second = margin(page).getByRole("article", {
     name: `Decision: ${data.decisions.second.heading}`,
@@ -1808,15 +1808,14 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
 
 const OLD_DECLINE =
   "The question closes with no answer. Dispatch tells the agent that asked to decide without one.";
-const NEW_DECLINE =
-  "The question closes with no answer, and the agent that asked decides without one";
+const NEW_DECLINE = "The ask closes with no answer, and the agent that asked decides without one";
 
 const R7_DROPPED: Readonly<Record<string, true>> = {
   "Approval requested": true,
   "Ask back": true,
   "Asked of": true,
   "Decline to answer": true,
-  "Hand this question to": true,
+  "Hand this ask to": true,
   Recipients: true,
   "Waiting on": true,
   you: true,

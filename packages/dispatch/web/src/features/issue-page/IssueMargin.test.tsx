@@ -209,7 +209,7 @@ function keysFrom2(count: number): string[] {
 
 function filesRow(): HTMLElement {
   const row = screen.getByTestId("issue-files").closest(".grid");
-  if (!(row instanceof HTMLElement)) throw new Error("Details draws no Files and documents row");
+  if (!(row instanceof HTMLElement)) throw new Error("Details draws no Artifacts row");
   return row;
 }
 
@@ -455,7 +455,7 @@ test("the blocked-by editor stays open on a refusal and says what Dispatch refus
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
+    const keys = (await screen.findByLabelText("Issues CORE-1 needs")) as HTMLInputElement;
     await user.click(keys);
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
@@ -472,7 +472,7 @@ test("the blocked-by editor stays open on a refusal and says what Dispatch refus
     expect(alert).not.toHaveTextContent("blocked_by");
     expect(within(alert).getByText("CORE-9")).toHaveAttribute("data-author-text");
     expect(
-      (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
+      (screen.getByLabelText("Issues CORE-1 needs") as HTMLInputElement).value,
       "the refused list is no longer in the box for the reader to mend"
     ).toBe("CORE-9");
     expect(screen.queryByText("Could not update this issue.")).not.toBeInTheDocument();
@@ -496,7 +496,7 @@ test.each(lateEndings)(
       await user.click(
         await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
       );
-      await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+      await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
       await user.paste("CORE-9");
       jest.useFakeTimers();
       const held = userOnFakeClock();
@@ -516,7 +516,7 @@ test.each(lateEndings)(
         "data-author-text"
       );
       expect(
-        (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
+        (screen.getByLabelText("Issues CORE-1 needs") as HTMLInputElement).value,
         "the stopped list is no longer in the box"
       ).toBe("CORE-9");
 
@@ -539,7 +539,7 @@ test.each(lateEndings)(
         saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"], needs: ["CORE-9"] }))
       );
       await waitFor(() =>
-        expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+        expect(screen.queryByLabelText("Issues CORE-1 needs")).not.toBeInTheDocument()
       );
     } finally {
       realClock();
@@ -559,11 +559,11 @@ test("a blocked-by save that fails without Dispatch's answer says the page's lin
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     const failedLine = await screen.findByRole("alert");
-    expect(failedLine.textContent).toBe("Could not save what CORE-1 waits on.");
+    expect(failedLine.textContent).toBe("Could not save what CORE-1 needs.");
     expect(failedLine, "the page's line is not marked as the page's words").toHaveAttribute(
       "data-page-chrome"
     );
@@ -600,7 +600,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
     );
-    const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
+    const keys = (await screen.findByLabelText("Issues CORE-1 needs")) as HTMLInputElement;
     expect(keys.value).toBe("CORE-2");
 
     await user.clear(keys);
@@ -614,14 +614,14 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
       )
     );
     await waitFor(() =>
-      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+      expect(screen.queryByLabelText("Issues CORE-1 needs")).not.toBeInTheDocument()
     );
     expect(await screen.findByRole("link", { name: "CORE-3" })).toBeInTheDocument();
 
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
     );
-    await user.clear(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.clear(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { blocked_by: [] }, keyedAttempt)
@@ -644,7 +644,7 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
+    const keys = (await screen.findByLabelText("Issues CORE-1 needs")) as HTMLInputElement;
     await user.click(keys);
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
@@ -657,19 +657,19 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
     ).toHaveAttribute("aria-disabled", "true");
     await user.click(cancel);
     expect(
-      screen.getByLabelText("Issues CORE-1 waits on"),
+      screen.getByLabelText("Issues CORE-1 needs"),
       "Cancel closed the editor over a save whose refusal it would have drawn"
     ).toBeInTheDocument();
     await user.click(keys);
     await user.keyboard("{Escape}");
     expect(
-      screen.getByLabelText("Issues CORE-1 waits on"),
+      screen.getByLabelText("Issues CORE-1 needs"),
       "Escape closed the editor over a save whose refusal it would have drawn"
     ).toBeInTheDocument();
     act(() => cancel.focus());
     await user.keyboard("{Escape}");
     expect(
-      screen.getByLabelText("Issues CORE-1 waits on"),
+      screen.getByLabelText("Issues CORE-1 needs"),
       "Escape on Cancel closed the editor over a save whose refusal it would have drawn"
     ).toBeInTheDocument();
     expect(
@@ -679,7 +679,7 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
 
     saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"], needs: ["CORE-9"] }));
     await waitFor(() =>
-      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+      expect(screen.queryByLabelText("Issues CORE-1 needs")).not.toBeInTheDocument()
     );
   } finally {
     escapes.stop();
@@ -702,7 +702,7 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     expect(await screen.findByRole("alert")).toHaveTextContent("There is no issue CORE-9.");
@@ -714,10 +714,10 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
 
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
     await waitFor(() =>
-      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+      expect(screen.queryByLabelText("Issues CORE-1 needs")).not.toBeInTheDocument()
     );
     await user.click(screen.getByRole("button", { name: blockedByControlName("CORE-1", 0) }));
-    expect(await screen.findByLabelText("Issues CORE-1 waits on")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Issues CORE-1 needs")).toBeInTheDocument();
     expect(
       screen.queryByRole("alert"),
       "the editor draws the refusal of a save this reader never made"
@@ -739,7 +739,7 @@ test("closing Development keeps the blocked-by editor, its typed list and a refu
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.paste("CORE-2 CORE-9");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     await waitFor(() =>
@@ -753,7 +753,7 @@ test("closing Development keeps the blocked-by editor, its typed list and a refu
     const development = screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development });
     await user.click(development);
     expect(
-      screen.queryByRole("textbox", { name: "Issues CORE-1 waits on" }),
+      screen.queryByRole("textbox", { name: "Issues CORE-1 needs" }),
       "a closed Development still shows the blocked-by editor"
     ).toBeNull();
     saving.reject(
@@ -763,11 +763,11 @@ test("closing Development keeps the blocked-by editor, its typed list and a refu
 
     await user.click(development);
     expect(
-      screen.queryAllByLabelText("Issues CORE-1 waits on"),
+      screen.queryAllByLabelText("Issues CORE-1 needs"),
       "closing Development threw away the open blocked-by editor"
     ).toHaveLength(1);
     expect(
-      screen.getByLabelText<HTMLInputElement>("Issues CORE-1 waits on").value,
+      screen.getByLabelText<HTMLInputElement>("Issues CORE-1 needs").value,
       "closing Development threw away the list typed into the editor"
     ).toBe("CORE-2 CORE-9");
     expect(
@@ -805,7 +805,7 @@ test("closing Development hides its rows and keeps the repository box's refused 
     expect(box(), "a closed Development still shows the repository's box").toBeNull();
     expect(
       screen.queryByRole("button", { name: blockedByControlName("CORE-1", 0) }),
-      "a closed Development still shows the Blocked by row's control"
+      "a closed Development still shows the Needs row's control"
     ).toBeNull();
 
     await user.click(development);
@@ -825,7 +825,7 @@ test("closing Development hides its rows and keeps the repository box's refused 
   }
 });
 
-test("Details open with Development closed reads no GitHub link, title or Blocks, and opening Development reads each", async () => {
+test("Details open with Development closed reads no GitHub link, title or Needed by, and opening Development reads each", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
@@ -867,7 +867,7 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
     ).not.toHaveBeenCalled();
     expect(
       titleReads(titles, blocker),
-      "Details read the titles of the issues a closed Development's Blocked by waits on"
+      "Details read the titles of the issues a closed Development's Needs waits on"
     ).toBe(0);
     expect(
       blocksReads(getReferences, reference),
@@ -884,7 +884,7 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
     await waitFor(() => {
       expect(
         titleReads(titles, blocker),
-        "opening Development did not read the titles of the issues it waits on"
+        "opening Development did not read the titles of the issues it needs"
       ).toBeGreaterThan(0);
       expect(
         blocksReads(getReferences, reference),
@@ -911,11 +911,11 @@ test("Escape in the blocked-by box closes its editor and goes no further", async
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    const keys = await screen.findByLabelText("Issues CORE-1 waits on");
+    const keys = await screen.findByLabelText("Issues CORE-1 needs");
     await waitFor(() => expect(keys).toHaveFocus());
     await user.keyboard("{Escape}");
     expect(
-      screen.queryByLabelText("Issues CORE-1 waits on"),
+      screen.queryByLabelText("Issues CORE-1 needs"),
       "Escape left the blocked-by editor open"
     ).not.toBeInTheDocument();
     expect(
@@ -939,13 +939,13 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    const keys = await screen.findByLabelText<HTMLInputElement>("Issues CORE-1 waits on");
+    const keys = await screen.findByLabelText<HTMLInputElement>("Issues CORE-1 needs");
     await user.click(keys);
     await user.paste("CORE-2");
     pressAsInputMethod(keys, "Escape", {
       beforePlain: () => {
         expect(
-          screen.queryByLabelText("Issues CORE-1 waits on"),
+          screen.queryByLabelText("Issues CORE-1 needs"),
           "an Escape that ended an IME composition closed the blocked-by editor"
         ).toBe(keys);
         expect(
@@ -956,7 +956,7 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
     });
     await waitFor(() =>
       expect(
-        screen.queryByLabelText("Issues CORE-1 waits on"),
+        screen.queryByLabelText("Issues CORE-1 needs"),
         "Escape left the blocked-by editor open"
       ).not.toBeInTheDocument()
     );
@@ -1043,7 +1043,7 @@ test("Escape on the blocked-by Save or Cancel closes its editor alone, with the 
 
   try {
     await expectEscapeLeavesEditor(user, {
-      box: "Issues CORE-1 waits on",
+      box: "Issues CORE-1 needs",
       control: blockedByControlName("CORE-1", 0),
       save: CONTROL_LABELS.save_blocked_by,
     });
@@ -1089,7 +1089,7 @@ test("leaving the blocked-by editor gives the focus back to its Add or Edit", as
     ).toBe(screen.getByRole("button", { name: blockedByControlName("CORE-1", 0) }));
 
     await user.click(screen.getByRole("button", { name: blockedByControlName("CORE-1", 0) }));
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.paste("CORE-2");
     await user.keyboard("{Enter}");
     await waitFor(() =>
@@ -1113,7 +1113,7 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    await screen.findByLabelText("Issues CORE-1 waits on");
+    await screen.findByLabelText("Issues CORE-1 needs");
     drawIssue(getIssue, queryClient, closedIssue);
     await user.keyboard("{Escape}");
     expect(
@@ -1125,7 +1125,7 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
     );
-    await screen.findByLabelText("Issues CORE-1 waits on");
+    await screen.findByLabelText("Issues CORE-1 needs");
     drawIssue(getIssue, queryClient, { ...closedIssue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
     await user.keyboard("{Escape}");
     expect(
@@ -1150,12 +1150,12 @@ test("a blocked-by save that lands after a live update took away the control the
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.paste("CORE-3");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(
-      screen.getByLabelText("Issues CORE-1 waits on"),
+      screen.getByLabelText("Issues CORE-1 needs"),
       "the save left the editor's box without the focus"
     ).toHaveFocus();
 
@@ -1174,7 +1174,7 @@ test("a blocked-by save that lands after a live update took away the control the
       await saving.promise;
     });
     await waitFor(() =>
-      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+      expect(screen.queryByLabelText("Issues CORE-1 needs")).not.toBeInTheDocument()
     );
     await settleFocus();
     expect(
@@ -1197,7 +1197,7 @@ test("each refusal of a blocked-by list is the page's sentence about the key it 
     ])
   ).toEqual({ key: "CORE-9", words: "not_found" });
   expect(
-    blockedByRefusal(refused("BLOCKED_BY_INPUT", "CORE-1 cannot be blocked by itself"), "CORE-1", [
+    blockedByRefusal(refused("BLOCKED_BY_INPUT", "CORE-1 cannot need itself"), "CORE-1", [
       "CORE-1",
     ])
   ).toEqual({ key: "CORE-1", words: "itself" });
@@ -1219,7 +1219,7 @@ test("a blocked-by list that would make a loop is the page's sentence about the 
   const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
   expect(
     blockedByRefusal(
-      refused("CORE-1 would wait on itself through blocked_by and parent links"),
+      refused("CORE-1 would need itself through needs and parent links"),
       "CORE-1",
       ["CORE-7"]
     )
@@ -1232,18 +1232,18 @@ test("a blocked-by list that would make a loop is the page's sentence about the 
     ({ after, before }) => `${before}KEY${after}`
   );
   expect(sentences).toEqual([
-    "KEY would then wait on itself, through the issues it waits on, its parent or its children.",
-    "KEY is this issue, and an issue cannot wait on itself.",
+    "KEY would then need itself, through the issues it needs, its parent or its children.",
+    "KEY is this issue, and an issue cannot need itself.",
     "There is no issue KEY.",
-    "These issues wait on one another through more links than Dispatch follows, so it cannot check them for a loop.KEY",
-    `An issue can wait on at most ${MAX_ISSUE_BLOCKERS} issues.KEY`,
+    "These issues need one another through more links than Dispatch follows, so it cannot check them for a loop.KEY",
+    `An issue can need at most ${MAX_ISSUE_BLOCKERS} issues.KEY`,
   ]);
   for (const sentence of sentences) {
     expect(sentence).not.toMatch(/blocked_by|_/u);
   }
 });
 
-test("Details' Blocks is read again when another issue starts waiting on this one", async () => {
+test("Details' Needed by is read again when another issue starts waiting on this one", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const node = graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference });
@@ -1272,13 +1272,13 @@ test("Details' Blocks is read again when another issue starts waiting on this on
     await waitFor(() =>
       expect(
         blocksReads(getReferences, reference),
-        "Blocks was not read again on CORE-5's event"
+        "Needed by was not read again on CORE-5's event"
       ).toBe(2)
     );
     const row = detailsRow(PROPERTY_LABELS.blocks);
     expect(
       await within(row).findByRole("link", { name: "CORE-5" }),
-      "Blocks does not draw the issue that started waiting on CORE-1"
+      "Needed by does not draw the issue that started waiting on CORE-1"
     ).toHaveAttribute("href", "/issues/CORE-5");
     await waitFor(() => expect(row).toHaveTextContent("Ship the release"));
   } finally {
@@ -1289,7 +1289,7 @@ test("Details' Blocks is read again when another issue starts waiting on this on
   }
 });
 
-test("Details' Blocks draws the new title of an issue that waits on this one once it is renamed", async () => {
+test("Details' Needed by draws the new title of an issue that waits on this one once it is renamed", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   let title = "Ship the release";
@@ -1314,7 +1314,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
     );
 
     await waitFor(() =>
-      expect(row, "Blocks keeps the old title of CORE-5 after its rename").toHaveTextContent(
+      expect(row, "Needed by keeps the old title of CORE-5 after its rename").toHaveTextContent(
         "Ship the second release"
       )
     );
@@ -1326,7 +1326,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
   }
 });
 
-test("Details' Blocks keeps the titles it drew while the names read of a changed set is out, until that read fails", async () => {
+test("Details' Needed by keeps the titles it drew while the names read of a changed set is out, until that read fails", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1358,7 +1358,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     await waitFor(() => expect(titleReads(titles, newcomer)).toBe(1));
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks drew CORE-5 by its key alone while the names read of the new set is out"
+      "Needed by drew CORE-5 by its key alone while the names read of the new set is out"
     ).toHaveTextContent("Ship the release");
 
     await act(async () =>
@@ -1368,7 +1368,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks drew a title its failed read holds no answer for"
+      "Needed by drew a title its failed read holds no answer for"
     ).not.toHaveTextContent("Ship the release");
 
     const retried = Promise.withResolvers<ReferenceTargets>();
@@ -1385,7 +1385,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     );
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks drew the titles of the set before while the read Retry sent is out"
+      "Needed by drew the titles of the set before while the read Retry sent is out"
     ).not.toHaveTextContent("Ship the release");
 
     await act(async () =>
@@ -1407,7 +1407,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
   }
 });
 
-test("Blocked by keeps the titles it drew while the names read of a changed list is out", async () => {
+test("Needs keeps the titles it drew while the names read of a changed list is out", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1438,7 +1438,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
     await waitFor(() => expect(titleReads(titles, added)).toBe(1));
     expect(
       detailsRow(PROPERTY_LABELS.blocked_by),
-      "Blocked by drew CORE-3 by its key alone while the names read of the new list is out"
+      "Needs drew CORE-3 by its key alone while the names read of the new list is out"
     ).toHaveTextContent("Fix the build");
 
     await act(async () =>
@@ -1457,7 +1457,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
   }
 });
 
-test("Details' Blocks says nothing while its read is out, and None once it answers with none", async () => {
+test("Details' Needed by says nothing while its read is out, and None once it answers with none", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const answer = Promise.withResolvers<GraphReferences>();
@@ -1470,7 +1470,7 @@ test("Details' Blocks says nothing while its read is out, and None once it answe
     );
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks reads None while its read is out"
+      "Needed by reads None while its read is out"
     ).not.toHaveTextContent(CONTROL_LABELS.none);
 
     answer.resolve({
@@ -1480,7 +1480,7 @@ test("Details' Blocks says nothing while its read is out, and None once it answe
     await waitFor(() =>
       expect(
         detailsRow(PROPERTY_LABELS.blocks),
-        "Blocks does not read None for an answer that holds nothing waiting on the issue"
+        "Needed by does not read None for an answer that holds nothing waiting on the issue"
       ).toHaveTextContent(CONTROL_LABELS.none)
     );
   } finally {
@@ -1536,11 +1536,11 @@ test("a refresh that fails over an answer a row of Details holds keeps that answ
     }
     expect(
       detailsRow(PROPERTY_LABELS.blocked_by),
-      "Blocked by took away the titles its failed refresh left it"
+      "Needs took away the titles its failed refresh left it"
     ).toHaveTextContent("Fix the build");
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks took away the titles its failed refresh left it"
+      "Needed by took away the titles its failed refresh left it"
     ).toHaveTextContent("Ship the release");
   } finally {
     unmount();
@@ -1647,7 +1647,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
-        "the titles answered, but Blocked by still says they failed"
+        "the titles answered, but Needs still says they failed"
       ).toBeNull()
     );
     expect(
@@ -1683,7 +1683,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
     const waiting = await blocksRow().findByRole("link", { name: "CORE-5" });
     expect(
       document.activeElement,
-      "Blocks answered, and the focus fell to the page rather than to the first issue it drew"
+      "Needed by answered, and the focus fell to the page rather than to the first issue it drew"
     ).toBe(waiting);
   } finally {
     stopBlurring();
@@ -1694,7 +1694,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
   }
 });
 
-test("Blocks hands the focus of its Retry to its None when the read answers with none", async () => {
+test("Needed by hands the focus of its Retry to its None when the read answers with none", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1716,7 +1716,7 @@ test("Blocks hands the focus of its Retry to its None when the read answers with
     const none = await blocksRow().findByText(CONTROL_LABELS.none);
     expect(
       document.activeElement,
-      "Blocks answered with none, and the focus fell to the page rather than to its None"
+      "Needed by answered with none, and the focus fell to the page rather than to its None"
     ).toBe(none);
   } finally {
     unmount();
@@ -1725,7 +1725,7 @@ test("Blocks hands the focus of its Retry to its None when the read answers with
   }
 });
 
-test("Blocks says the titles it could not read, and its Retry draws them and hands the focus to the first issue", async () => {
+test("Needed by says the titles it could not read, and its Retry draws them and hands the focus to the first issue", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1748,11 +1748,11 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
     expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
     expect(
       blocksRow().getByRole("link", { name: "CORE-5" }),
-      "Blocks drew no issue whose title it could not read"
+      "Needed by drew no issue whose title it could not read"
     ).toHaveAttribute("href", "/issues/CORE-5");
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks drew a title it could not read"
+      "Needed by drew a title it could not read"
     ).not.toHaveTextContent("Ship the release");
 
     titles.mockImplementationOnce(() => answered.promise);
@@ -1763,13 +1763,13 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
     await waitFor(() =>
       expect(
         blocksRow().queryByRole("alert"),
-        "the titles answered, but Blocks still says they failed"
+        "the titles answered, but Needed by still says they failed"
       ).toBeNull()
     );
     expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release");
     expect(
       document.activeElement,
-      "the titles answered, and the focus fell to the page rather than to the first issue Blocks draws"
+      "the titles answered, and the focus fell to the page rather than to the first issue Needed by draws"
     ).toBe(blocksRow().getByRole("link", { name: "CORE-5" }));
   } finally {
     unmount();
@@ -1779,7 +1779,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
   }
 });
 
-test("Blocks read again on an event, not by its Retry, leaves the focus its Retry held on the page's body", async () => {
+test("Needed by read again on an event, not by its Retry, leaves the focus its Retry held on the page's body", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences")
@@ -1800,11 +1800,11 @@ test("Blocks read again on an event, not by its Retry, leaves the focus its Retr
       queryClient.refetchQueries({ queryKey: ["references", "to", reference, "blocked_by"] })
     );
     await blocksRow().findByRole("link", { name: "CORE-5" });
-    expect(retry, "Blocks answered, but its Retry is still drawn").not.toBeInTheDocument();
+    expect(retry, "Needed by answered, but its Retry is still drawn").not.toBeInTheDocument();
     await settleFocus();
     expect(
       document.activeElement,
-      "Blocks answered on an event, and the focus left the page's body though the reader pressed nothing"
+      "Needed by answered on an event, and the focus left the page's body though the reader pressed nothing"
     ).toBe(document.body);
   } finally {
     unmount();
@@ -1813,7 +1813,7 @@ test("Blocks read again on an event, not by its Retry, leaves the focus its Retr
   }
 });
 
-test("while the Blocked by editor is open, the titles' Retry hands its focus to the first issue the row waits on", async () => {
+test("while the Needs editor is open, the titles' Retry hands its focus to the first issue the row waits on", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
@@ -1834,7 +1834,7 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
       blockedBy().getByRole("button", { name: CONTROL_LABELS.retry })
     );
     await user.click(blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
-    await blockedBy().findByRole("textbox", { name: "Issues CORE-1 waits on" });
+    await blockedBy().findByRole("textbox", { name: "Issues CORE-1 needs" });
 
     titles.mockImplementationOnce(() => answered.promise);
     act(() => retry.focus());
@@ -1844,7 +1844,7 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
-        "the titles answered, but Blocked by still says they failed"
+        "the titles answered, but Needs still says they failed"
       ).toBeNull()
     );
     expect(
@@ -1881,7 +1881,7 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
     );
     expect(
       blockedBy().queryByRole("button", { name: blockedByControlName("CORE-1", 1) }),
-      "a closed issue's Blocked by draws its control"
+      "a closed issue's Needs draws its control"
     ).toBeNull();
 
     titles.mockImplementationOnce(() => answered.promise);
@@ -1892,7 +1892,7 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
-        "the titles answered, but Blocked by still says they failed"
+        "the titles answered, but Needs still says they failed"
       ).toBeNull()
     );
     expect(
@@ -1942,7 +1942,7 @@ test("the titles' Retry whose read failed again leaves its focus on the page's b
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
-        "the titles answered, but Blocked by still says they failed"
+        "the titles answered, but Needs still says they failed"
       ).toBeNull()
     );
     await settleFocus();
@@ -2037,7 +2037,7 @@ function linksOfRow(name: string): PagedList {
 }
 
 const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
-  ["Blocks", linksOfRow(PROPERTY_LABELS.blocks)],
+  ["Needed by", linksOfRow(PROPERTY_LABELS.blocks)],
   ["Pull request", linksOfRow(PROPERTY_LABELS.pull_request)],
   ["Links", linksOfRow(PROPERTY_LABELS.external_links)],
   [
@@ -2048,7 +2048,7 @@ const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
     },
   ],
   [
-    "Files and documents",
+    "Artifacts",
     {
       box: () => filesRow(),
       entries: () => within(screen.getByTestId("issue-files")).getAllByRole("listitem"),
@@ -2108,7 +2108,7 @@ test.each(PAGED_LISTS)(
   }
 );
 
-test("Blocks drops its issues when the reader's access changes, then draws as many as the reader had opened, with the focus on the same one", async () => {
+test("Needed by drops its issues when the reader's access changes, then draws as many as the reader had opened, with the focus on the same one", async () => {
   const user = userEvent.setup();
   const restoreReads = stubManyEntries();
   const queryClient = detailsQueryClient();
@@ -2895,7 +2895,7 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
+test("in Details, a window focus past 30 s reads no blocker's title, Needed by, Needed by' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
@@ -2963,7 +2963,7 @@ test("the add menu opens the control the panel draws, under the name exported fo
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
     await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.blocked_by }));
     expect(
-      await screen.findByLabelText("Issues CORE-1 waits on"),
+      await screen.findByLabelText("Issues CORE-1 needs"),
       "the menu entry reached no control, so picking it opened nothing"
     ).toBeInTheDocument();
   } finally {
@@ -4196,7 +4196,7 @@ function dueDateTextName(day: string | null): string {
 }
 
 // If this test fails because it is brittle, delete it.
-test("Development draws Due date directly before Blocked by", async () => {
+test("Development draws Due date directly before Needs", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
   const { unmount } = renderDetails();
@@ -4204,7 +4204,7 @@ test("Development draws Due date directly before Blocked by", async () => {
   try {
     await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
     const row = detailsRow(PROPERTY_LABELS.due_date);
-    expect(row.nextElementSibling, "Due date is not drawn directly before Blocked by").toBe(
+    expect(row.nextElementSibling, "Due date is not drawn directly before Needs").toBe(
       detailsRow(PROPERTY_LABELS.blocked_by)
     );
     expect(
@@ -6039,7 +6039,7 @@ test("a close made elsewhere leaves the focus on the blocked-by editor's Save wh
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(await screen.findByLabelText("Issues CORE-1 needs"));
     await user.paste("CORE-3");
     const save = screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by });
     await user.click(save);
@@ -6075,7 +6075,7 @@ test("a close made elsewhere refuses the open blocked-by editor's Save and holds
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
     );
-    const box = await screen.findByLabelText("Issues CORE-1 waits on");
+    const box = await screen.findByLabelText("Issues CORE-1 needs");
     await user.click(box);
     await user.paste("CORE-3");
     drawIssue(getIssue, queryClient, closedIssue);
@@ -6094,7 +6094,7 @@ test("a close made elsewhere refuses the open blocked-by editor's Save and holds
     expect(box, "a closed issue's box takes typing").toHaveValue("CORE-3");
     expect(patchIssue, "a closed issue's Save sent the list").not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
-    expect(screen.queryByLabelText("Issues CORE-1 waits on")).toBeNull();
+    expect(screen.queryByLabelText("Issues CORE-1 needs")).toBeNull();
   } finally {
     stopBlurring();
     unmount();
@@ -6786,7 +6786,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Blocks' None, another issue starting to wait on this one",
+    "Needed by' None, another issue starting to wait on this one",
     {
       after: { waiting: ["CORE-5"] },
       before: { waiting: [] },
@@ -6795,7 +6795,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "a waiting issue's link in Blocks, that issue no longer waiting",
+    "a waiting issue's link in Needed by, that issue no longer waiting",
     {
       after: { waiting: ["CORE-6"] },
       before: { waiting: ["CORE-5", "CORE-6"] },
@@ -6804,7 +6804,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Blocks' Show more, the issues that wait falling to 20",
+    "Needed by' Show more, the issues that wait falling to 20",
     {
       after: { waiting: keysFrom2(PAGE_SIZE) },
       before: { waiting: keysFrom2(PAGE_SIZE + 1) },
@@ -6813,7 +6813,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Blocked by's link, that blocker taken away in another session",
+    "Needs's link, that blocker taken away in another session",
     {
       after: { issue: { ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] } },
       before: {
@@ -6824,7 +6824,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Blocked by's last link, that blocker taken away in another session",
+    "Needs's last link, that blocker taken away in another session",
     {
       after: { issue: { ...issue, blocked_by: [] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2"], needs: ["CORE-2"] } },
@@ -7078,7 +7078,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Blocked by's control, the issue closed in another session",
+    "Needs's control, the issue closed in another session",
     {
       after: { issue: closedIssue },
       before: {},

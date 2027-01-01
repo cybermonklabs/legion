@@ -113,7 +113,7 @@ const INBOX_WRITES = [
   },
   {
     answers: answerAskHandOns,
-    doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
+    doubt: "Dispatch has not confirmed the hand-on of this ask: it may have been made.",
     name: "hand-on",
     refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {

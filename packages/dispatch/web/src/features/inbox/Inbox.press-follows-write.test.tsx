@@ -236,8 +236,8 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
       after: () => [{ ...x, asked_of: null, waiting_on_person: "bob" }, y],
       asks: [x, y],
       press: async (user, pane) => {
-        await menuItemFromKeys(user, pane, "Hand this question to…");
-        const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+        await menuItemFromKeys(user, pane, "Hand this ask to…");
+        const picker = await screen.findByRole("dialog", { name: "Hand this ask to" });
         const bob = await within(picker).findByRole("option", { name: /^bob\b/ });
         act(() => bob.focus());
         await user.keyboard("{Enter}");
@@ -498,7 +498,9 @@ test("a Priority pick that may have been made takes its row, so the last row a l
     const pane = await screen.findByTestId("inbox-pane");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(shortRow("ask-a"));
-    const priority = within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    const priority = within(pane).getByRole("button", {
+      name: pickNamed("Priority level of CORE-1"),
+    });
     act(() => priority.focus());
     await user.keyboard("{Enter}");
     await user.keyboard("P2");

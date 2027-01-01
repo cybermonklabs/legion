@@ -470,7 +470,7 @@ test("a whole answer naming a document's block, as a present search's does withi
   await user.click(comment);
   await user.keyboard(`${BRACKETS}notes`);
 
-  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Documents: notes.md"]));
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Artifacts: notes.md"]));
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md")
@@ -479,7 +479,7 @@ test("a whole answer naming a document's block, as a present search's does withi
   whole.resolve();
   await waitFor(() =>
     expect(drawnRows()).toEqual([
-      "Documents: notes.md",
+      "Artifacts: notes.md",
       "Issues: Notes",
       "Document blocks: The notes say warm the cache",
     ])
@@ -512,14 +512,14 @@ test("a whole answer that names no document block, as a present search's does pa
   await user.click(comment);
   await user.keyboard(`${BRACKETS}notes`);
 
-  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Documents: notes.md"]));
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Artifacts: notes.md"]));
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md")
   );
 
   whole.resolve();
-  await waitFor(() => expect(drawnRows()).toEqual(["Documents: notes.md", "Issues: Notes"]));
+  await waitFor(() => expect(drawnRows()).toEqual(["Artifacts: notes.md", "Issues: Notes"]));
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
@@ -663,7 +663,7 @@ async function openBlocks(user: UserEvent, kind: RefPickerKind) {
 
 const TREE_ROWS: readonly RefPickerRow[] = [
   {
-    detail: "Requirement",
+    detail: "Statement",
     id: "tree-row-rule",
     kind: "requirement",
     label: "Each reader reads its own lease",
@@ -695,7 +695,7 @@ test("each row has its own kind's icon in the flat list", async () => {
     expect(drawnRows()).toEqual([
       "Issues: Relay drops a reply",
       "Comments: I saw the relay drop one",
-      "Documents: notes.md",
+      "Artifacts: notes.md",
       "Asks: Should the relay retry?",
       "Messages: The relay is back",
       "Components: The relay",
@@ -712,9 +712,7 @@ test("each row has its own kind's icon in the flat list", async () => {
 
   await user.clear(comment);
   await user.keyboard(`${BRACKETS}lease`);
-  await waitFor(() =>
-    expect(drawnRows()).toContain("Requirements: Each reader reads its own lease")
-  );
+  await waitFor(() => expect(drawnRows()).toContain("Statements: Each reader reads its own lease"));
   expect(drawnRows()).toContain("Checks: A reader without a lease is refused");
   seen.push(...drawnIcons());
 
@@ -1233,8 +1231,8 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   await user.click(comment);
   await user.keyboard("@plann");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  const documents = screen.getByRole("button", { name: "Documents" });
-  expect(within(documents).getByTitle("Documents")).toContainElement(
+  const documents = screen.getByRole("button", { name: "Artifacts" });
+  expect(within(documents).getByTitle("Artifacts")).toContainElement(
     documents.querySelector("svg")
   );
   expect(page.listAgentArtifacts).not.toHaveBeenCalled();
@@ -1243,9 +1241,9 @@ test("an agent's row lists its conversation's documents, and a document pick is 
 
   await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
   await waitFor(() =>
-    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
+    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Artifacts: shot.png"])
   );
-  expect(screen.getAllByRole("button", { name: "Documents" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Artifacts" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Blocks" })).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("option", { name: /^shot\.png/ }));
@@ -1267,7 +1265,7 @@ test("ArrowRight on an agent's row lists its documents, and Enter takes one", as
 
   await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
   await waitFor(() =>
-    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
+    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Artifacts: shot.png"])
   );
   await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
   await waitFor(() =>
@@ -1640,13 +1638,13 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     expect(
       drawnRows().filter(
         (row) =>
-          row.startsWith("Comments:") || row.startsWith("Messages:") || row.startsWith("Documents:")
+          row.startsWith("Comments:") || row.startsWith("Messages:") || row.startsWith("Artifacts:")
       )
     ).toEqual([
       "Comments: I saw the relay drop one",
       "Comments: I saw the relay drop one",
       "Messages: The relay is back",
-      "Documents: notes.md",
+      "Artifacts: notes.md",
     ])
   );
   expect(labels.get(commentRowId(1))).toBe("I saw the relay drop one");
@@ -1832,7 +1830,7 @@ test("the rows of the tree the writer is in stand before what search finds", asy
   const user = userOnFakeClock();
   const stuck: readonly RefPickerRow[] = [
     {
-      detail: "Requirement",
+      detail: "Statement",
       id: "tree-row-stuck-rule",
       kind: "requirement",
       label: "A stuck reader says so",
@@ -1868,10 +1866,10 @@ test("the rows of the tree the writer is in stand before what search finds", asy
   const comment = await field();
   await user.click(comment);
   await user.keyboard(`${BRACKETS}stuck`);
-  await waitFor(() => expect(drawnRows()).toContain("Requirements: A stuck reader says so"));
+  await waitFor(() => expect(drawnRows()).toContain("Statements: A stuck reader says so"));
   await waitFor(() => expect(drawnRows().length).toBeGreaterThan(2));
   expect(drawnRows().slice(0, 2)).toEqual([
-    "Requirements: A stuck reader says so",
+    "Statements: A stuck reader says so",
     "Checks: A stuck reader is read as stuck",
   ]);
 });
@@ -1879,31 +1877,31 @@ test("the rows of the tree the writer is in stand before what search finds", asy
 test("of the tree's own rows the list draws as many as of the search results, ranked as they are, and more letters reach any row", async () => {
   const user = userOnFakeClock();
   const many: RefPickerRow[] = Array.from({ length: 8_000 }, (_, index) => ({
-    detail: "Requirement",
+    detail: "Statement",
     id: `tree-row-many-${index}`,
     kind: "requirement",
     label: `Requirement ${index} of the tree`,
     reference: `dispatch://requirement/many-${index}`,
   }));
   many.push({
-    detail: "Requirement",
+    detail: "Statement",
     id: "tree-row-named",
     kind: "requirement",
     label: "Requirement 12",
     reference: "dispatch://requirement/named",
   });
   renderHost({ extraRows: many, searchAnswer: async () => searchResponse([]) });
-  const rules = () => drawnRows().filter((row) => row.startsWith("Requirements: "));
+  const rules = () => drawnRows().filter((row) => row.startsWith("Statements: "));
   const comment = await field();
   await user.click(comment);
   await user.keyboard(`${BRACKETS}R`);
   await waitFor(() => expect(rules().length).toBeGreaterThan(0));
   expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
   await user.keyboard("equirement 12");
-  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12"));
+  await waitFor(() => expect(rules()[0]).toBe("Statements: Requirement 12"));
   expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
   await user.keyboard(" of");
-  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12 of the tree"));
+  await waitFor(() => expect(rules()[0]).toBe("Statements: Requirement 12 of the tree"));
   await user.keyboard("{Backspace>17}7999");
-  await waitFor(() => expect(rules()).toEqual(["Requirements: Requirement 7999 of the tree"]));
+  await waitFor(() => expect(rules()).toEqual(["Statements: Requirement 7999 of the tree"]));
 });

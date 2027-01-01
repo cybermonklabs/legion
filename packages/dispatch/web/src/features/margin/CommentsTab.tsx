@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
@@ -279,7 +280,7 @@ export function CommentsTab({
   if (needsYou.length > 0) {
     askRows.push(
       <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`} key="needs-you">
-        Needs you
+        {DISPATCH_NAMES.open_asks}
       </h2>
     );
   }

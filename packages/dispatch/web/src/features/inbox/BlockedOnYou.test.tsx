@@ -68,7 +68,7 @@ test("the control shows 1h when the oldest blocking ask opened ninety minutes ag
   ];
   try {
     expect(blockedOnYouText(needsYou(asks, [], "alice"))).toBe(
-      "Blocked on you: 2 items, oldest 1h"
+      "Asks waiting on you: 2 items, oldest 1h"
     );
   } finally {
     now.mockRestore();
@@ -83,9 +83,9 @@ test("a request whose time cannot be read still counts, and the control's age co
   );
 
   expect(blockedOnYouText(needsYou([], [unreadable, threeHoursAgo], "alice"))).toBe(
-    "Blocked on you: 2 items, oldest 3h"
+    "Asks waiting on you: 2 items, oldest 3h"
   );
-  expect(blockedOnYouText(needsYou([], [unreadable], "alice"))).toBe("Blocked on you: 1 item");
+  expect(blockedOnYouText(needsYou([], [unreadable], "alice"))).toBe("Asks waiting on you: 1 item");
 });
 
 test("an expired credential request is neither counted nor the oldest", () => {
@@ -100,7 +100,7 @@ test("an expired credential request is neither counted nor the oldest", () => {
   };
 
   expect(blockedOnYouText(needsYou([], [pending, expired], "alice"))).toBe(
-    "Blocked on you: 1 item, oldest 3h"
+    "Asks waiting on you: 1 item, oldest 3h"
   );
   expect(needsYou([], [expired], "alice").count).toBe(0);
 });

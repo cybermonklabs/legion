@@ -2330,15 +2330,15 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await expectRows(page, seeded, every, "All after the search");
 
     const sections = head.getByRole("group", { name: "Threads section" });
-    await expect(sections.getByRole("button", { name: "Waiting on me 2" })).toBeVisible();
+    await expect(sections.getByRole("button", { name: "Waiting on you 2" })).toBeVisible();
     await expect(
       page.getByRole("tab", { name: "Threads 2" }),
-      "the Threads tab counts what Waiting on me counts"
+      "the Threads tab counts what Waiting on you counts"
     ).toBeVisible();
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
     await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine");
-    await sections.getByRole("button", { name: /^Waiting on me/ }).click();
-    await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
+    await sections.getByRole("button", { name: /^Waiting on you/ }).click();
+    await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on you");
     await sections.getByRole("button", { exact: true, name: "Agents" }).click();
     await expectRows(page, seeded, [seeded.agents, seeded.agentsComment], "Agents");
     await expect.poll(() => viewParam(page, "section")).toBe("agents");

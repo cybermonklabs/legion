@@ -151,7 +151,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     const archivistCard = agentRow(page, archivist.session_id);
     const idleToggle = agentGroupToggle(page, "idle");
     const quietToggle = agentGroupToggle(page, "quiet");
-    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Needs you (1)");
+    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Waiting on you (1)");
     await expect(agentGroupToggle(page, "active")).toHaveAccessibleName("Active (1)");
     await expect(idleToggle).toHaveAccessibleName("Idle (1)");
     await expect(quietToggle).toHaveAccessibleName("Quiet (1)");
@@ -224,7 +224,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await plannerCard.getByRole("button", { name: "Copy session title Planner" }).click();
     await expect.poll(copied).toEqual([planner.session_id, "Planner"]);
 
-    const needsYou = plannerCard.getByRole("link", { name: "Needs you 1" });
+    const needsYou = plannerCard.getByRole("link", { name: "Asks waiting on you 1" });
     await expect(needsYou).toHaveAttribute("href", `/?agent=${planner.session_id}`);
     const waitingOnAgent = plannerCard.getByRole("link", { name: "Waiting on agent 2" });
     await expect(waitingOnAgent).toHaveAttribute(
@@ -233,9 +233,11 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     );
     await expect(plannerCard.getByText(/^Open asks/)).toHaveCount(0);
     await expect(
-      reviewerCard.getByRole("link", { name: /Needs you|Waiting on agent/ })
+      reviewerCard.getByRole("link", { name: /Asks waiting on you|Waiting on agent/ })
     ).toHaveCount(0);
-    await expect(reviewerCard.getByText(/^(Needs you|Waiting on agent|Open asks)/)).toHaveCount(0);
+    await expect(
+      reviewerCard.getByText(/^(Asks waiting on you|Waiting on agent|Open asks)/)
+    ).toHaveCount(0);
 
     await reviewerCard.getByRole("button", { name: "Pin Reviewer" }).click();
     await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toBeVisible();
@@ -292,7 +294,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(page.getByRole("group", { name: "Inbox section" })).toHaveCount(0);
     await page.goBack();
-    await expect(plannerCard.getByRole("link", { name: "Needs you 1" })).toBeVisible();
+    await expect(plannerCard.getByRole("link", { name: "Asks waiting on you 1" })).toBeVisible();
 
     await waitingOnAgent.click();
     await expect(page).toHaveURL(

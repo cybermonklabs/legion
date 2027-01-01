@@ -74,7 +74,7 @@ test("document issue queries draw exact permitted rows with separate view contro
   await expect(section.getByText("Project: CORE, OTHER", { exact: true })).toBeVisible();
   await expect(section.getByText("Label: list-check, verified", { exact: true })).toBeVisible();
   await expect(first.getByRole("columnheader")).toHaveCount(5);
-  for (const column of ["Status", "Key", "Title", "Priority", "Open asks"]) {
+  for (const column of ["Status", "Key", "Title", "Priority level", "Open asks"]) {
     await expect(first.getByRole("button", { exact: true, name: column })).toBeVisible();
     await expect(
       first.getByRole("button", { name: new RegExp(`^Filter ${column}`) })

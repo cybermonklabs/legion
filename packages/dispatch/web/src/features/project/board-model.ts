@@ -1,4 +1,5 @@
 import type { IssueStatus } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import type { IssuePriority, IssueSummary, UpdateIssueInput } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
@@ -188,7 +189,7 @@ export type PriorityLane = IssuePriority | null;
 export const priorityLanes: readonly PriorityLane[] = [0, 1, 2, 3, null];
 
 export function laneLabel(lane: PriorityLane): string {
-  return lane === null ? "No priority" : `P${lane}`;
+  return lane === null ? DISPATCH_NAMES.no_priority_level : `P${lane}`;
 }
 
 export function laneKey(lane: PriorityLane): string {

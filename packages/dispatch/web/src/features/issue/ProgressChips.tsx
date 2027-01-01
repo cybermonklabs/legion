@@ -5,16 +5,17 @@ import { pillClassName } from "../../components/Pill";
 import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 
-function countNoun(total: number, noun: "tasks" | "children"): string {
-  if (total === 1) return noun === "tasks" ? "task" : "child";
-  return noun;
+function countWords(count: ProgressCount, noun: "tasks" | "children"): string {
+  const share = `${count.done}/${count.total}`;
+  if (noun === "tasks") return `checklist ${share}`;
+  return `${share} ${count.total === 1 ? "child" : "children"}`;
 }
 
 function countTitle(count: ProgressCount, noun: "tasks" | "children"): string {
   const one = count.total === 1;
   const what =
     noun === "tasks"
-      ? `task-list item${one ? "" : "s"} in the spec (- [ ] and - [x], nested lists included) ${one ? "is" : "are"} checked`
+      ? `checklist item${one ? "" : "s"} in the spec (- [ ] and - [x], nested lists included) ${one ? "is" : "are"} checked`
       : `child issue${one ? "" : "s"} ${one ? "is" : "are"} done`;
   return `${count.done} of ${count.total} ${what}.`;
 }
@@ -54,7 +55,7 @@ export function ProgressChips({
                 style={{ width: `${count.total === 0 ? 0 : (100 * count.done) / count.total}%` }}
               />
             </span>
-            <span className="whitespace-nowrap">{`${count.done}/${count.total} ${countNoun(count.total, noun)}`}</span>
+            <span className="whitespace-nowrap">{countWords(count, noun)}</span>
           </span>
         ) : (
           <span
@@ -63,7 +64,7 @@ export function ProgressChips({
             key={noun}
             title={countTitle(count, noun)}
           >
-            {`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
+            {countWords(count, noun)}
           </span>
         )
       )}

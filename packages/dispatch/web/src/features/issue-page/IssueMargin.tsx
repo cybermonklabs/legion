@@ -491,7 +491,7 @@ export function IssueMarginPanel({
             <DetailsErrorLine
               error={blocking.error}
               failure={blocking.errorUpdateCount}
-              message="Could not read what this issue blocks."
+              message="Could not read which issues need this one."
               onRetry={retryRead(blocking)}
               {...blockingRetry}
               retrying={blocking.isFetching}

@@ -12,8 +12,8 @@ test("the header's bar fills to done of total and names each count", () => {
   );
   try {
     const tasks = screen.getByTestId("issue-progress-tasks");
-    expect(tasks.textContent).toBe("3/4 tasks");
-    expect(tasks.getAttribute("title")).toContain("3 of 4 task-list items");
+    expect(tasks.textContent).toBe("checklist 3/4");
+    expect(tasks.getAttribute("title")).toContain("3 of 4 checklist items");
     const fills = [tasks, screen.getByTestId("issue-progress-children")].map(
       (chip) => (chip.querySelector("[aria-hidden] > span") as HTMLElement).style.width
     );
@@ -48,9 +48,9 @@ test("a count of one is written in the singular, label and title alike", () => {
   );
   try {
     const tasks = screen.getByTestId("issue-progress-tasks");
-    expect(tasks.textContent).toBe("1/1 task");
+    expect(tasks.textContent).toBe("checklist 1/1");
     expect(tasks.getAttribute("title")).toBe(
-      "1 of 1 task-list item in the spec (- [ ] and - [x], nested lists included) is checked."
+      "1 of 1 checklist item in the spec (- [ ] and - [x], nested lists included) is checked."
     );
     const children = screen.getByTestId("issue-progress-children");
     expect(children.textContent).toBe("0/1 child");

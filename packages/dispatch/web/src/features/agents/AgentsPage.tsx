@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   Button,
@@ -529,11 +530,11 @@ function AgentMessageList({
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.
  *  `assignees` is the list's own filter: absent leaves the Inbox's default, the reader's own,
- *  which is what the `Needs you` pill counts and opens, the agent's asks on the reader's work;
+ *  which is what the `Asks waiting on you` pill counts and opens, the agent's asks on the reader's work;
  *  an empty array clears it, which is what the `Waiting on agent` pill needs, since the questions
  *  it counts sit on anybody's issue - that list is this session's whole open list, both turns,
  *  rather than the counted part alone. Neither link names the Inbox's `section`: an agent
- *  narrowing is drawn beside no Blocked on you switch, and the Inbox drops `section` from an
+ *  narrowing is drawn beside no Asks waiting on you switch, and the Inbox drops `section` from an
  *  address that holds an agent (`inbox-route.ts`). */
 function AskCountPill({
   agent,
@@ -819,7 +820,7 @@ function AgentRow({
               count={needsYou}
               selected
               title={`Open asks from ${label} waiting on your answer`}
-              wording="Needs you"
+              wording={DISPATCH_NAMES.asks_waiting_on_you}
             />
           )}
           {waitingOnAgent === 0 ? null : (
@@ -1434,7 +1435,7 @@ function WindowedList({
  *  first drawn in the group the answer gives it. */
 export const GROUPING_HOLD_MS = 2_000;
 
-/** What puts a session in Needs you while either read that places a row in its group has not
+/** What puts a session in Waiting on you while either read that places a row in its group has not
  *  answered: nothing. */
 const NO_NEEDS_YOU: NeedsYouBySession = new Map();
 
@@ -1531,11 +1532,11 @@ export function AgentsPage(): ReactNode {
   const writePin = useAgentPinWrite();
   // The viewer's own state for each session, which the rows already read for their unread
   // badges: one query, one answer, and the replies they have not read are what put a session in
-  // Needs you beside the asks that wait on them.
+  // Waiting on you beside the asks that wait on them.
   const agentStateRead = useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: groupingProps });
   const agentStates = agentStateRead.data ?? {};
   // Whether the grouping is the answered one. Until the session counts and the agent state have
-  // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
+  // each answered, no session is put in Waiting on you (`grouped`), and each group heading is drawn
   // without its count rather than with one taken from a read that has not come in (or whose first
   // read failed). Until then a machine's heading leaves out how many of its agents match, too. Every
   // pill of a row or of a machine is absent at zero, so none of them draws a number from such a read
@@ -1595,7 +1596,7 @@ export function AgentsPage(): ReactNode {
   if (selected.size === 0 && chosenOpen) setChosenOpen(false);
   // Not memoised: the grouping is a function of the clock, and is recomputed on every render of
   // this page. Every listed session is grouped, the ones the filters exclude included: their
-  // rows stay mounted, hidden, like a collapsed section's. Needs you takes both reads: while either
+  // rows stay mounted, hidden, like a collapsed section's. Waiting on you takes both reads: while either
   // has not answered, neither puts a session there, so no row is drawn there from half of what
   // places it.
   const grouped = groupingAnswered
@@ -1856,7 +1857,7 @@ export function AgentsPage(): ReactNode {
     >
       <PageHeader title="Agents">
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
-          <span>Live Envoy sessions and their Dispatch activity.</span>
+          <span>Live agents and their activity in Dispatch.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
             Broadcasts
           </Link>
@@ -1906,7 +1907,7 @@ export function AgentsPage(): ReactNode {
               // there is.
               message={
                 unheldRoles.length > 0 && unheldRoles.length === filters.roles.length
-                  ? `No live session holds ${unheldRoles.join(", ")}. Outside an issue, this list holds only the roles a live session carries; Dispatch keeps no list of every role.`
+                  ? `No live agent holds ${unheldRoles.join(", ")}. Outside an issue, this list holds only the roles a live agent carries; Dispatch keeps no list of every role.`
                   : "No agent matches these filters."
               }
             />

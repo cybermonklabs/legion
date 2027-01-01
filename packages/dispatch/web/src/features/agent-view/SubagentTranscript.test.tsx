@@ -355,7 +355,7 @@ describe("a subagent's transcript", () => {
       /Planner.*Map the relay.*task.*running/u
     );
     expect(within(child).getByTestId("agent-read-only")).toHaveTextContent(
-      "Read-only: Map the relay's own session"
+      "Read-only: Map the relay's own conversation"
     );
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Delivery mode" })).toBeNull();
@@ -615,7 +615,7 @@ describe("a subagent's transcript", () => {
     view.frame(subagents(1, scout()));
     const child = await openFromPill(/Map the relay/u);
     expect(
-      await within(child).findByText("The session did not send this subagent's transcript.")
+      await within(child).findByText("The agent did not send this subagent's transcript.")
     ).toBeVisible();
     await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
     expect(
@@ -708,7 +708,7 @@ describe("a subagent's transcript", () => {
     view.frame(subagents(2));
     await waitFor(() => expect(view.reads()).toEqual([CURSOR, CURSOR]));
     const bar = within(child).getByTestId("agent-subagent-bar");
-    expect(bar).toHaveTextContent("No longer in the session's list");
+    expect(bar).toHaveTextContent("No longer in the agent's list");
     expect(bar).not.toHaveTextContent(/running|1m/u);
   });
 
@@ -727,7 +727,7 @@ describe("a subagent's transcript", () => {
     await within(child).findByText("The relay passes pages through.");
     const bar = within(child).getByTestId("agent-subagent-bar");
     expect(bar).toHaveTextContent("Map the relay");
-    expect(bar).toHaveTextContent("task · done 1s · No longer in the session's list");
+    expect(bar).toHaveTextContent("task · done 1s · No longer in the agent's list");
     await userEvent.click(within(child).getByRole("button", { name: /^Back to/u }));
     await waitFor(() => expect(transcript()).toBeNull());
   });

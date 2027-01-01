@@ -91,7 +91,7 @@ import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed";
 
-export const LEFT_LIST_WORDS = "The live session list no longer holds this session";
+export const LEFT_LIST_WORDS = "The list of live agents no longer holds this agent";
 
 interface PresenceView {
   readonly dot: string;
@@ -105,25 +105,22 @@ function connectionPresence(dot: string, label: string): PresenceView {
     dot,
     kind: "connection",
     label,
-    title: `Connection to the session's conversation: ${label}`,
+    title: `Connection to the agent's conversation: ${label}`,
   };
 }
 
 const STATUS: Record<Presence, PresenceView> = {
-  connecting: connectionPresence(connectionDotConnecting, "Connecting to the session"),
+  connecting: connectionPresence(connectionDotConnecting, "Connecting to the agent"),
   live: connectionPresence(liveDotBg, "Live"),
   "not-answering": connectionPresence(connectionDotFailed, "Not answering"),
   "not-listed": {
     dot: connectionDotFailed,
     kind: "list",
-    label: "Not in the session list",
+    label: "Not in the list of agents",
     title: LEFT_LIST_WORDS,
   },
   reconnecting: connectionPresence(connectionDotConnecting, "Reconnecting"),
-  unavailable: connectionPresence(
-    connectionDotFailed,
-    "This session's conversation is unavailable"
-  ),
+  unavailable: connectionPresence(connectionDotFailed, "This agent's conversation is unavailable"),
 };
 
 type ListFact = "gone" | "unresponsive";
@@ -138,23 +135,23 @@ function livePresence(
 }
 
 const NOT_ANSWERING_WHY =
-  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running.";
+  "This agent is not answering the live view: its plugin does not stream its conversation, or the agent is no longer running.";
 
 export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears here until it answers.`;
 
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
 
-export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
+export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the agent streams appears here until it answers.`;
 
 export const MISSED_HEARTBEATS_TEXT =
-  "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
+  "This agent has missed its heartbeats, so the list of live agents marks it unresponsive. It has not ended.";
 
 export const LEFT_LIST_TEXT = `${LEFT_LIST_WORDS}.`;
 
-export const NOTHING_YET_TEXT = "Nothing yet. This session's next turn appears here as it happens.";
+export const NOTHING_YET_TEXT = "Nothing yet. This agent's next turn appears here as it happens.";
 
 export const WAITING_TEXT =
-  "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does.";
+  "Waiting for this agent to answer. A busy agent can be slow to answer. Its conversation appears here when it does.";
 
 interface SilenceTexts {
   readonly empty: string;
@@ -285,7 +282,7 @@ export function AgentConversationPage({
   if (status === "live") {
     stopUnavailable =
       turn === undefined && hasReplayOrCommands
-        ? "This session does not report its turns, so Dispatch cannot stop it."
+        ? "This agent does not report its turns, so Dispatch cannot stop it."
         : turn?.reason;
   }
   const listFact: ListFact | undefined =
@@ -348,7 +345,7 @@ export function AgentConversationPage({
     stopPress?.result === null
       ? stopPress.ended
         ? "The turn has ended."
-        : "The session did not answer. The turn may still stop."
+        : "The agent did not answer. The turn may still stop."
       : stopPress?.result;
   const stopping = useRef(false);
   const stopTurn =
@@ -381,7 +378,7 @@ export function AgentConversationPage({
           result = "There was nothing to stop.";
           break;
         case "cannot_stop":
-          result = answer.reason ?? "This session could not stop the turn.";
+          result = answer.reason ?? "This agent could not stop the turn.";
           break;
         default:
           result = "Dispatch could not confirm whether the turn stopped.";
@@ -391,7 +388,7 @@ export function AgentConversationPage({
       result =
         error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
           ? error.stopNoAnswerCause === "no_responder"
-            ? "The stop reached no session. Nothing stopped."
+            ? "The stop reached no agent. Nothing stopped."
             : null
           : (doubtedNote(error, what, made, anew) ??
             apiErrorMessage(error, "Could not stop the turn."));
@@ -505,11 +502,11 @@ export function AgentConversationPage({
           <AgentListRefilling className={`text-xs ${textMutedOnCanvas}`} />
         ) : isPending ? (
           <span className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-list-loading">
-            Loading the live session list…
+            Loading the list of live agents…
           </span>
         ) : (
           <span className={`text-xs ${dangerText}`} data-testid="agent-list-unreachable">
-            Could not check the live session list — Envoy listener unreachable.
+            Could not check the list of live agents — Envoy listener unreachable.
           </span>
         )}
         {agent === undefined ? null : (
@@ -542,12 +539,12 @@ export function AgentConversationPage({
       </header>
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
-          Could not load your messages with this session.
+          Could not load your messages with this agent.
         </p>
       ) : null}
       {status === "unavailable" ? (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
-          This Dispatch cannot reach the session's conversation.
+          This Dispatch cannot reach the agent's conversation.
         </p>
       ) : null}
       {}
@@ -569,7 +566,7 @@ export function AgentConversationPage({
             "the switch",
             "sent",
             "Picking a model or thinking level again sends a new switch."
-          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the agent")}`}
         </p>
       )}
       {}
@@ -596,7 +593,7 @@ export function AgentConversationPage({
           sends={sends}
           placeholder={
             switchPending
-              ? "Waiting for the session to answer the switch…"
+              ? "Waiting for the agent to answer the switch…"
               : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
           }
           replayCount={replays}
@@ -665,7 +662,7 @@ export function AgentConversationPage({
             {}
             {agent === undefined && current ? (
               <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
-                Not in the live session list — it may have ended.
+                Not in the list of live agents — it may have ended.
               </span>
             ) : null}
             {agent === undefined ? null : (
@@ -673,7 +670,7 @@ export function AgentConversationPage({
                 <span
                   className={`min-w-0 truncate ${textMutedOnCanvas}`}
                   data-testid="agent-footer-machine"
-                  title={`The machine this session runs on: ${sessionMachineAndHost(agent)}`}
+                  title={`The machine this agent runs on: ${sessionMachineAndHost(agent)}`}
                 >
                   {sessionMachineAndHost(agent)}
                 </span>

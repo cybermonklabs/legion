@@ -20,13 +20,13 @@ export const rowKinds: Record<RefPickerRow["kind"], string> = {
   "comment-block": "Comment blocks",
   component: "Components",
   date: "Dates",
-  document: "Documents",
+  document: "Artifacts",
   "document-block": "Document blocks",
   issue: "Issues",
   message: "Messages",
   "message-block": "Message blocks",
   person: "People",
-  requirement: "Requirements",
+  requirement: "Statements",
   role: "Roles",
 };
 

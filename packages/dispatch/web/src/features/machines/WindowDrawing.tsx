@@ -11,7 +11,7 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { type AgentGroup, agentGroup } from "../agents/agent-groups";
+import { AGENT_GROUP_LABELS, type AgentGroup, agentGroup } from "../agents/agent-groups";
 import type { NeedsYouBySession } from "../agents/ask-tally";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import type { MachinePane, MachineWindow } from "./machine-model";
@@ -36,7 +36,7 @@ const LIST_REASON_TEXT: Record<ListReason, string> = {
 };
 
 const UNNAMED_PANES_TEXT =
-  "This window holds a pane the layout it was drawn from does not name, so the session in that pane is named here rather than above. Each session reports the layout it last read, and a pane split off after that reading is in no cell of it.";
+  "This window holds a pane the layout it was drawn from does not name, so the agent in that pane is named here rather than above. Each agent reports the layout it last read, and a pane split off after that reading is in no cell of it.";
 
 type WindowShape =
   | { readonly layout: TmuxLayout; readonly reason: undefined }
@@ -52,13 +52,6 @@ function windowShape(
   if (panesTooSmall(layout, width)) return { layout, reason: "panes-too-small" };
   return { layout, reason: undefined };
 }
-
-const STATE_LABEL: Record<AgentGroup, string> = {
-  active: "Active",
-  idle: "Idle",
-  "needs-you": "Needs you",
-  quiet: "Quiet",
-};
 
 function useMeasuredWidth(node: HTMLElement | null): number | undefined {
   const [width, setWidth] = useState<number | undefined>(undefined);
@@ -160,19 +153,19 @@ function PaneBody({
     <>
       <AgentName sessionId={pane.session.session_id} storedTitle={pane.session.title} />
       <span data-state={group} data-testid="window-pane-state">
-        {STATE_LABEL[group]}
+        {AGENT_GROUP_LABELS[group]}
       </span>
       {pane.zoomed ? <span data-testid="window-pane-zoomed">Zoomed</span> : null}
       {pane.otherSessions.length === 0 ? null : (
         <span
           data-testid="window-pane-others"
-          title={`Other sessions naming this pane: ${pane.otherSessions
+          title={`Other agents naming this pane: ${pane.otherSessions
             .map((other) => agentText.sessionText(other.session_id, other.title))
             .join(", ")}`}
         >
           {pane.otherSessions.length === 1
-            ? "1 other session names this pane"
-            : `${pane.otherSessions.length} other sessions name this pane`}
+            ? "1 other agent names this pane"
+            : `${pane.otherSessions.length} other agents name this pane`}
           {pane.otherSessions.map((other) => (
             <span
               data-agent={other.session_id}

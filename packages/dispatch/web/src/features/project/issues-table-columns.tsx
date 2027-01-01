@@ -1,4 +1,5 @@
 import type { UserState } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { Checkbox, Count } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
@@ -108,7 +109,7 @@ const renderings = (
     enableHiding: false,
   },
   priority: {
-    header: "Priority",
+    header: DISPATCH_NAMES.priority_level,
     accessorFn: (item) => issuePriority(item.issue).level ?? undefined,
     sortUndefined: "last",
     sortDescFirst: false,
@@ -139,7 +140,7 @@ const renderings = (
         <span className="flex flex-wrap items-center gap-1 font-semibold">
           <Link
             aria-label={key}
-            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            className={`${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
@@ -270,7 +271,7 @@ const renderings = (
     ),
   },
   asks: {
-    header: "Open asks",
+    header: DISPATCH_NAMES.open_asks,
     accessorFn: (item) => item.issue.open_asks,
     sortDescFirst: true,
     cell: ({ getValue }) =>

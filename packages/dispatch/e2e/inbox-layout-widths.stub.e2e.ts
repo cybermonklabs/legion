@@ -726,7 +726,7 @@ async function row27(page: Page, scene: LayoutItems, testInfo: TestInfo): Promis
         .toBe(true);
       expect
         .soft(
-          controls.some((control) => control.name.includes("Blocked on you")),
+          controls.some((control) => control.name.includes("Asks waiting on you")),
           `${named}: the Blocked line is a control of that row, which holds ${drawn}`
         )
         .toBe(true);

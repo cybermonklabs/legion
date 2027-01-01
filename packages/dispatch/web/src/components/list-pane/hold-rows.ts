@@ -160,7 +160,7 @@ export function holdRows<Row extends ListRow>({
         );
   // A snooze out, from the row or the bar, keeps its listed row in its band until the write
   // lands (`heldRow`), under the same grouping and view. A refused or stopped write holds
-  // nothing. Under Blocked on you, which lists no snoozed ask, the row goes at once and the
+  // nothing. Under Asks waiting on you, which lists no snoozed ask, the row goes at once and the
   // hand does not hold it (`leavingNow`). An Assign to me, hand-on, answer, decline, question
   // back, reply or review out holds its row as the hand does. An own Send follows the live read
   // only while its pane or view keeps that row's form, and only until this hold has kept its row

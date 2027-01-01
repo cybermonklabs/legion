@@ -394,7 +394,7 @@ paneTest(
     await expect(scroller.locator("[data-ask-question]")).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
-    await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toBeFocused();
+    await expect(inboxPane(page).getByRole("region", { name: "Ask body" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(rows.nth(1)).toBeFocused();
   }
@@ -428,7 +428,7 @@ emptyTest(
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
     await page.goto("/");
-    await expect(page.getByText("Nothing needs you")).toBeVisible();
+    await expect(page.getByText("Nothing is waiting on you")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(scene.rows);
     await expect(inboxPane(page)).toHaveCount(0);
 

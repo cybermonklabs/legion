@@ -668,7 +668,7 @@ describe("the activity pane", () => {
     cleanup();
     renderPage(view, SESSION);
     expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
-      "Nothing to show until the session reports its work."
+      "Nothing to show until the agent reports its work."
     );
   });
 
@@ -726,7 +726,7 @@ describe("Stop", () => {
     const reason = await screen.findByTestId("agent-stop-unavailable");
     noStopButton();
     expect(reason.textContent).toBe(
-      "This session does not report its turns, so Dispatch cannot stop it."
+      "This agent does not report its turns, so Dispatch cannot stop it."
     );
   });
 
@@ -1197,7 +1197,7 @@ describe("Stop", () => {
       await userOnFakeClock().click(stopButton());
       await tick(2_000);
       expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
-        "The session did not answer. The turn may still stop."
+        "The agent did not answer. The turn may still stop."
       );
       expect(interrupt).toHaveBeenCalledTimes(1);
       view.frame(IDLE_TURN);
@@ -1218,17 +1218,17 @@ describe("Stop", () => {
     const view = openStopView({ replay: [RUNNING_TURN] });
     await userEvent.setup().click(stopButton());
     const outcome = await screen.findByTestId("agent-stop-outcome");
-    expect(outcome).toHaveTextContent("The stop reached no session. Nothing stopped.");
+    expect(outcome).toHaveTextContent("The stop reached no agent. Nothing stopped.");
     expect(screen.queryByText(/The turn may still stop/)).not.toBeInTheDocument();
     expect(interrupt).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(1);
     view.frame(IDLE_TURN);
     expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
-      "The stop reached no session. Nothing stopped."
+      "The stop reached no agent. Nothing stopped."
     );
     view.frame({ ...NEXT_TURN, seq: 4 });
     expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
-      "The stop reached no session. Nothing stopped."
+      "The stop reached no agent. Nothing stopped."
     );
     expect(screen.queryByText(/The turn may still stop/)).not.toBeInTheDocument();
     expect(interrupt).toHaveBeenCalledTimes(1);
@@ -1254,7 +1254,7 @@ describe("Stop", () => {
       const view = openStopView({ replay: [RUNNING_TURN] });
       await userEvent.setup().click(stopButton());
       const outcome = await screen.findByTestId("agent-stop-outcome");
-      expect(outcome).toHaveTextContent("The session did not answer. The turn may still stop.");
+      expect(outcome).toHaveTextContent("The agent did not answer. The turn may still stop.");
       expect(interrupt).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledTimes(1);
       view.frame(IDLE_TURN);
@@ -1316,7 +1316,7 @@ describe("Stop", () => {
     openStopView({ replay: [{ ...RUNNING_TURN, seq: 90 }] });
     await userEvent.setup().click(stopButton());
     expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
-      "The session did not answer. The turn may still stop."
+      "The agent did not answer. The turn may still stop."
     );
     const first = sockets.latest();
     act(() => first.restart());
@@ -1471,7 +1471,7 @@ describe("Stop", () => {
     [
       "AGENT_NO_ANSWER timeout",
       new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" }),
-      "The session did not answer. The turn may still stop.",
+      "The agent did not answer. The turn may still stop.",
     ],
     ...lateEndings.map(
       ([ending, { stopped }]) =>
@@ -1526,7 +1526,7 @@ describe("Stop", () => {
         )
       );
       expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
-        "The stop reached no session. Nothing stopped."
+        "The stop reached no agent. Nothing stopped."
       );
       await afterFrameAndTasks();
       expect(screen.queryByRole("button", { name: "Stopping…" })).not.toBeInTheDocument();
@@ -1565,12 +1565,12 @@ function SessionLinks(): ReactNode {
 }
 
 const CONNECTION_LABELS = [
-  "Connecting to the session",
+  "Connecting to the agent",
   "Live",
   "Not answering",
-  "Not in the session list",
+  "Not in the list of agents",
   "Reconnecting",
-  "This session's conversation is unavailable",
+  "This agent's conversation is unavailable",
 ];
 
 function connectionStatus(view: HTMLElement = screen.getByTestId("agent-conversation")): string[] {
@@ -2214,7 +2214,7 @@ test("the first live turn shows an earlier-turn control that waits, out of the T
 
 test.each([
   ["says the session can send them", "Waiting to check for earlier turns."],
-  ["says the session cannot send them", "This session cannot send earlier turns."],
+  ["says the session cannot send them", "This agent cannot send earlier turns."],
   ["fails", "Waiting to check for earlier turns."],
 ] as const)(
   "the check for earlier turns that a replay with no cursor starts shows one line and no button, before the check answers and after it %s",
@@ -3875,14 +3875,14 @@ test("a reload inside a Send's accept window draws the Send at its stored place 
 });
 
 const QUEUED_SEND =
-  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
-const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
-const UNACCEPTED_SEND = "Sent to this session (Send), not yet accepted";
+  "Queued: this agent is stopped; it gets the message if it runs again within 72 hours";
+const ACCEPTED_SEND = "Accepted by this agent (Send), not yet confirmed in its conversation";
+const UNACCEPTED_SEND = "Sent to this agent (Send), not yet accepted";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
 const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
 const UNKNOWN_READ_ONLY = "Dispatch does not know whether the agent read this message.";
 const UNKNOWN_READ = `${UNKNOWN_READ_ONLY} ${SEND_AGAIN_RUNS_TWICE}`;
-const CLOSED_BEFORE_SEEN = `The session reported that it closed before the agent saw this message. ${SEND_AGAIN_RUNS_TWICE}`;
+const CLOSED_BEFORE_SEEN = `The agent's program reported that it closed before the agent saw this message. ${SEND_AGAIN_RUNS_TWICE}`;
 const FIRST_CONVERSATION = `session:${SESSION}`;
 
 test("a Send whose attempt waits for a stopped session says it is queued once the session is not listed, live and after a reload", async () => {
@@ -4104,7 +4104,7 @@ test("a Send its session accepted and then refused shows the session's answer, n
     state: "failed",
   });
   expect(
-    await within(row).findByText("The session answered: The session refused the turn")
+    await within(row).findByText("The agent answered: The session refused the turn")
   ).toBeInTheDocument();
   expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 });
@@ -5351,7 +5351,7 @@ test("the live view says a session advertising no delivery mode takes no message
   });
 
   expect((await screen.findByTestId("agent-takes-no-messages")).textContent).toBe(
-    "This session advertises no delivery mode, so a message sent here records a failed attempt. A session advertises none while its plugin cannot reach its conversation."
+    "This agent advertises no delivery mode, so a message sent here records a failed attempt. An agent advertises none while its plugin cannot reach its conversation."
   );
 
   cleanup();
@@ -5364,7 +5364,7 @@ test("the live view says a session advertising no delivery mode takes no message
   });
 
   expect((await screen.findByTestId("agent-takes-no-messages")).textContent).toBe(
-    "This session advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
+    "This agent advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
   );
   await modeSettled("aside");
 
@@ -5403,8 +5403,8 @@ test("the live view says how many messages the session holds and why, until it h
   expect(line()).toBeUndefined();
 
   const reads = [
-    [1, "record_unsaved", "1 message held: the session's record cannot be saved"],
-    [3, "record_unsaved", "3 messages held: the session's record cannot be saved"],
+    [1, "record_unsaved", "1 message held: the agent's record cannot be saved"],
+    [3, "record_unsaved", "3 messages held: the agent's record cannot be saved"],
     [3, "a_later_reason" as never, "3 messages held"],
   ] as const;
   for (const [count, reason, words] of reads) {
@@ -5448,7 +5448,7 @@ test("the live view says the session may have ended only from a current agent li
   for (const spy of spies.splice(0)) spy.mockRestore();
   renderLiveView({ agentState: {}, agents: [], messages: [], putAgentState: putAgentState() });
   expect((await screen.findByTestId("agent-not-listed")).textContent).toBe(
-    "Not in the live session list — it may have ended."
+    "Not in the list of live agents — it may have ended."
   );
   expect(screen.queryByTestId("agent-list-refilling")).not.toBeInTheDocument();
 });
@@ -5853,12 +5853,12 @@ test("the live view connects, goes live on the session's answer, and reconnects 
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  expect(connectionStatus()).toEqual(["Connecting to the session"]);
+  expect(connectionStatus()).toEqual(["Connecting to the agent"]);
 
   const first = sockets.latest();
   act(() => first.open());
   expect(first.subscribed("agent").view).toEqual({ kind: "agent", session_id: SESSION });
-  expect(connectionStatus()).toEqual(["Connecting to the session"]);
+  expect(connectionStatus()).toEqual(["Connecting to the agent"]);
   answer(first, [assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Before the restart.")]);
   await within(screen.getByTestId("agent-thread")).findByText("Before the restart.");
   expect(connectionStatus()).toEqual(["Live"]);
@@ -6096,7 +6096,7 @@ test.each(GAP_ROW_SHAPES)(
     const [line] = lines as [HTMLElement];
     expect(line).toHaveTextContent("Some turns may be missing.");
     if (earlier === undefined) {
-      expect(line).toHaveTextContent("This session cannot send earlier turns.");
+      expect(line).toHaveTextContent("This agent cannot send earlier turns.");
     } else {
       expect(within(line).getByRole("button", { name: "Load missing turns" })).toBeTruthy();
     }
@@ -6225,17 +6225,17 @@ test("a missing-scope refusal shows the view unavailable", async () => {
     )
   );
   expect((await screen.findByTestId("agent-stream-unavailable")).textContent).toBe(
-    "This Dispatch cannot reach the session's conversation."
+    "This Dispatch cannot reach the agent's conversation."
   );
-  expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
+  expect(connectionStatus()).toEqual(["This agent's conversation is unavailable"]);
 
   act(() => first.restart());
-  expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
+  expect(connectionStatus()).toEqual(["This agent's conversation is unavailable"]);
   await waitFor(() => expect(sockets.latest()).not.toBe(first));
   const second = sockets.latest();
   act(() => second.open());
   expect(second.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
-  expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
+  expect(connectionStatus()).toEqual(["This agent's conversation is unavailable"]);
   expect(screen.getByTestId("agent-stream-unavailable")).toBeTruthy();
 });
 
@@ -6688,7 +6688,7 @@ test("a session not answering the live view keeps the empty transcript's explana
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Not answering"]);
-  expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
+  expect(screen.getByTitle("Connection to the agent's conversation: Not answering")).toBeTruthy();
 });
 
 test("a session not answering the live view shows Dispatch's messages under a line that says so", async () => {
@@ -6706,7 +6706,7 @@ test("a session not answering the live view shows Dispatch's messages under a li
   expect(within(thread).queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Not answering"]);
-  expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
+  expect(screen.getByTitle("Connection to the agent's conversation: Not answering")).toBeTruthy();
 
   view.respond(true);
   expect(connectionStatus()).toEqual(["Live"]);
@@ -6811,7 +6811,7 @@ test("a session answering the live view shows no not-answering line and reads li
   await screen.findByTestId("agent-footer-machine");
   await within(screen.getByTestId("agent-thread")).findByText("Where is the dashboard?");
   expect(connectionStatus()).toEqual(["Live"]);
-  expect(screen.getByTitle("Connection to the session's conversation: Live")).toBeTruthy();
+  expect(screen.getByTitle("Connection to the agent's conversation: Live")).toBeTruthy();
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
 });
@@ -6891,7 +6891,7 @@ test("a listed session the registry next leaves out reads not in the session lis
   expect(connectionStatus()).toEqual(["Live"]);
 
   await nextRegistryRead(view, []);
-  await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
+  await waitFor(() => expect(connectionStatus()).toEqual(["Not in the list of agents"]));
   expect(screen.getByTitle(LEFT_LIST_WORDS)).toBeTruthy();
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(LEFT_LIST_TEXT);
   expect(screen.queryByText(NOT_ANSWERING_EMPTY_TEXT)).not.toBeInTheDocument();
@@ -6899,7 +6899,7 @@ test("a listed session the registry next leaves out reads not in the session lis
 
   view.frame(assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Still here."));
   await within(screen.getByTestId("agent-thread")).findByText("Still here.");
-  expect(connectionStatus()).toEqual(["Not in the session list"]);
+  expect(connectionStatus()).toEqual(["Not in the list of agents"]);
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(LEFT_LIST_TEXT);
   expect(screen.queryByText(NOT_ANSWERING_NOTICE)).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
@@ -6981,13 +6981,13 @@ test("a failed read of the registry list leaves its last word standing: no Live 
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(MISSED_HEARTBEATS_TEXT);
 
   await nextRegistryRead(view, []);
-  await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
+  await waitFor(() => expect(connectionStatus()).toEqual(["Not in the list of agents"]));
   await nextRegistryRead(
     view,
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" })
   );
   await screen.findByTestId("agent-list-unreachable");
-  expect(connectionStatus()).toEqual(["Not in the session list"]);
+  expect(connectionStatus()).toEqual(["Not in the list of agents"]);
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(LEFT_LIST_TEXT);
 });
 
@@ -7026,9 +7026,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     );
     expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
     expect(connectionStatus()).toEqual(["Not answering"]);
-    expect(
-      screen.getByTitle("Connection to the session's conversation: Not answering")
-    ).toBeTruthy();
+    expect(screen.getByTitle("Connection to the agent's conversation: Not answering")).toBeTruthy();
     const header = screen.getByTestId("agent-view-header");
     expect(within(header).queryAllByTestId("agent-unresponsive")).toHaveLength(note ? 1 : 0);
   });
@@ -7051,9 +7049,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     );
     expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
     expect(connectionStatus()).toEqual(["Not answering"]);
-    expect(
-      screen.getByTitle("Connection to the session's conversation: Not answering")
-    ).toBeTruthy();
+    expect(screen.getByTitle("Connection to the agent's conversation: Not answering")).toBeTruthy();
     const header = screen.getByTestId("agent-view-header");
     expect(within(header).queryAllByTestId("agent-unresponsive")).toHaveLength(note ? 1 : 0);
   });
@@ -7115,7 +7111,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching model to anthropic/model-b…"
   );
-  expect(input).toHaveAccessibleName("Waiting for the session to answer the switch…");
+  expect(input).toHaveAccessibleName("Waiting for the agent to answer the switch…");
   expect(input.value).toBe("and then run the tests");
   expect(picker("Model").textContent).toBe("anthropic/model-a");
 
@@ -7125,7 +7121,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   ]);
   await waitFor(() =>
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
-      "The session answered: Model set to anthropic/model-b."
+      "The agent answered: Model set to anthropic/model-b."
     )
   );
   expect(picker("Model").textContent).toBe("anthropic/model-a");
@@ -7157,7 +7153,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   ]);
   await waitFor(() =>
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
-      "The session answered: Thinking set to high."
+      "The agent answered: Thinking set to high."
     )
   );
   expect(sendHeld()).toBe(false);
@@ -7179,7 +7175,7 @@ test("a refused switch shows the session's reason and the header keeps its value
   ]);
   await waitFor(() =>
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
-      "The session answered: Failed to set model: No API key for openai/model-c"
+      "The agent answered: Failed to set model: No API key for openai/model-c"
     )
   );
   expect(picker("Model").textContent).toBe("anthropic/model-a");
@@ -7214,7 +7210,7 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     );
     await jump(30_000);
     expect(screen.getByTestId("agent-switch-status").textContent).toContain(
-      "No answer came from the session within 30 seconds"
+      "No answer came from the agent within 30 seconds"
     );
     expect(held(picker("Model"))).toBe(false);
   });
@@ -7222,7 +7218,7 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
   await view.storeThread([{ message: { ...sent, deliveries: [failed] }, replies: [] }]);
   await waitFor(() =>
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
-      "No answer came from the session: The session stopped before delivery."
+      "No answer came from the agent: The session stopped before delivery."
     )
   );
 });
@@ -7798,7 +7794,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
     )
   );
   await waitFor(() => expect(sendHeld()).toBe(true));
-  const wait = "Waiting for the session to answer the switch…";
+  const wait = "Waiting for the agent to answer the switch…";
   const describedBy = (sendButton().getAttribute("aria-describedby") ?? "")
     .split(" ")
     .map((id) => document.getElementById(id)?.textContent ?? "")
@@ -8068,7 +8064,7 @@ test("the row under the message box names the machine label its session's launch
   const machine = await screen.findByTestId("agent-footer-machine");
   expect(machine.textContent).toBe("example-devpods (example-pod-a)");
   expect(machine.getAttribute("title")).toBe(
-    "The machine this session runs on: example-devpods (example-pod-a)"
+    "The machine this agent runs on: example-devpods (example-pod-a)"
   );
 });
 
@@ -8144,7 +8140,7 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
   );
   expect(screen.getByTestId("agent-context-ring")).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByTestId("agent-context-popover").textContent).toContain(
-    "The session is not reporting its context window now."
+    "The agent is not reporting its context window now."
   );
 
   view.frame(contextFrame(5, 16_384, 32_768));

@@ -551,7 +551,7 @@ function PageWithMenu({
 
 test.each([
   ["statusMenu", "Status options"],
-  ["priorityMenu", "Priority of CORE-1 options"],
+  ["priorityMenu", "Priority level of CORE-1 options"],
 ] as const)(
   "%s opens and closes its list with the page's own state, gives the focus back to the page's element, and opens nothing on a closed issue",
   async (menu, list) => {

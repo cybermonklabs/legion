@@ -920,14 +920,14 @@ export function sessionSettingsView(
       notice:
         replays === 0
           ? undefined
-          : "This session does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.",
+          : "This agent does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.",
       reported: false,
     };
   }
   if (!settings.reported) {
     return {
       model: lastTurn,
-      notice: "This session's Oh My Pi does not tell Dispatch its model and thinking level.",
+      notice: "This agent's Oh My Pi does not tell Dispatch its model and thinking level.",
       reported: false,
     };
   }
@@ -943,7 +943,7 @@ export function sessionSettingsView(
     notice:
       modelPicker && thinkingPicker
         ? undefined
-        : "This session switches its model and thinking level only at its own terminal.",
+        : "This agent switches its model and thinking level only at its own terminal.",
     reported: true,
     settings,
     thinkingPicker,

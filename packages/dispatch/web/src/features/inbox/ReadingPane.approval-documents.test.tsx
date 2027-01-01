@@ -1345,7 +1345,7 @@ async function expectApproves(
   });
 }
 
-const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
+const QUESTION_CHANGED = "Your answer was not saved, because the ask changed.";
 const READS_4_ASKS_5 = "You are reading version 4 of spec.md. This request is for version 5.";
 
 test("a pick of the version the request names follows the request: when it moves, Approve is held until the new version is drawn", async () => {
@@ -1595,7 +1595,7 @@ test("a request for changes refused because the request moved, whose list read f
     answerAsk.mockReturnValue(new Promise<never>(() => {}));
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
     expect(foot().getByRole("alert")).toHaveTextContent(
-      "Your answer was not saved, because the question changed."
+      "Your answer was not saved, because the ask changed."
     );
     await user.click(send);
     await afterFrameAndTasks();
@@ -1933,7 +1933,7 @@ test("a request for changes refused because the request moved on draws the versi
     served = moved;
     await user.click(foot().getByRole("button", { name: "Send request for changes" }));
     expect(
-      await foot().findByText("Your answer was not saved, because the question changed.")
+      await foot().findByText("Your answer was not saved, because the ask changed.")
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(client.getQueryData<{ ask: Ask }>(["ask-thread", row.id])?.ask.edited_at).toBe(

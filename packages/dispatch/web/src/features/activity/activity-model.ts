@@ -159,7 +159,7 @@ function describe(
     case "user_thread_state.updated":
       return "read a thread";
     case "decision.kept":
-      return "kept a decision";
+      return "agreed with a decision";
     case "github_repository.invalidated":
       return "invalidated GitHub snippet authority";
     case "priority.updated":
@@ -221,7 +221,7 @@ function describe(
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "marked the issue ready to start"
-        : `marked the issue as waiting on ${event.payload.unmet_blockers.join(", ") || "its blockers"}`;
+        : `recorded that the issue needs ${event.payload.unmet_blockers.join(", ") || "other issues"}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":
@@ -327,8 +327,8 @@ function describe(
     case "ask.rewrite_failed":
       return [
         event.type === "ask.rewriting"
-          ? "asked Dispatch to rewrite the question “"
-          : "could not rewrite the question “",
+          ? "asked Dispatch to rewrite the ask “"
+          : "could not rewrite the ask “",
         eventProse(
           event,
           "payload.rewrite.original.body",
@@ -338,7 +338,7 @@ function describe(
         "”",
       ];
     case "ask.edited":
-      return ['edited the question "', askQuestionProse(event), '"'];
+      return ['edited the ask "', askQuestionProse(event), '"'];
     case "ask.handed_back":
       return ["handed “", askQuestionProse(event), "” back for approval"];
     case "ask.asked_of":
@@ -442,7 +442,7 @@ function describe(
       const head = `did not deliver event ${event.payload.event_id} (${event.payload.event_type}) to role ${event.payload.role}`;
       const keeps = event.payload.keeps;
       return event.payload.reason === "expired"
-        ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
+        ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no agent took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
     case "workflow.report.accepted":

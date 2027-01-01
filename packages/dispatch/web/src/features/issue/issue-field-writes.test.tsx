@@ -265,7 +265,7 @@ function shownPriorities() {
 }
 
 function priorityTriggers(): HTMLElement[] {
-  return screen.getAllByRole("button", { name: pickNamed("Priority of CORE-1") });
+  return screen.getAllByRole("button", { name: pickNamed("Priority level of CORE-1") });
 }
 
 async function pickPriority(user: UserEvent, priority: string, index = 0): Promise<void> {

@@ -67,7 +67,7 @@ export const TILES = {
   children: "Children done",
   met: "Statements met",
   passed: "Checks passed",
-  questions: "Questions waiting on others",
+  questions: "Asks waiting on others",
 } as const;
 
 export function literal(text: string): string {

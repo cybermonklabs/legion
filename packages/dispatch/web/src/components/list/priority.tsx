@@ -1,4 +1,5 @@
 import type { IssuePriority } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
@@ -116,8 +117,8 @@ export function PriorityEditor({
   const label =
     priority === null
       ? variant === "badge" && page === null
-        ? "No priority"
-        : (page?.PROPERTY_LABELS.priority ?? "Priority")
+        ? DISPATCH_NAMES.no_priority_level
+        : DISPATCH_NAMES.priority_level
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
@@ -132,7 +133,7 @@ export function PriorityEditor({
         ]
           .filter((words) => words !== null)
           .join(". ");
-  const message = write.error ?? `Could not update the priority of ${issueKey}.`;
+  const message = write.error ?? `Could not update the priority level of ${issueKey}.`;
   const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
     <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
   ) : (
@@ -158,9 +159,9 @@ export function PriorityEditor({
         <MultiSelect
           ariaDisabled={disabled}
           chevron={false}
-          emptyMessage="No priority matches that."
+          emptyMessage="No priority level matches that."
           menuKeys
-          label={`Priority of ${issueKey}`}
+          label={`${DISPATCH_NAMES.priority_level} of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
           onOpenChange={setOpen}
@@ -173,7 +174,7 @@ export function PriorityEditor({
           optionShortcut={(option) => (option === UNSET ? undefined : option)}
           options={PRIORITY_OPTIONS}
           restoreFocusTo={menu.restoreFocusTo}
-          searchLabel="Search priorities"
+          searchLabel="Search priority levels"
           triggerClassName={
             variant === "design"
               ? page === null
@@ -254,7 +255,11 @@ function DesignPriorityFace({
       {priority === 0 && urgentMark === "square" ? (
         <UrgentSquare />
       ) : priority === null && compact ? (
-        <span aria-label="No priority" className="inline-flex shrink-0" role="img">
+        <span
+          aria-label={DISPATCH_NAMES.no_priority_level}
+          className="inline-flex shrink-0"
+          role="img"
+        >
           <PriorityBars priority={null} />
         </span>
       ) : (
@@ -262,7 +267,7 @@ function DesignPriorityFace({
       )}
       {priority === null ? (
         compact ? null : (
-          <span {...page?.pageChrome}>No priority</span>
+          <span {...page?.pageChrome}>{DISPATCH_NAMES.no_priority_level}</span>
         )
       ) : (
         <span {...page?.authorText}>{label}</span>

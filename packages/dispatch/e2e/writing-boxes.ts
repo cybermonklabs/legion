@@ -155,13 +155,13 @@ export async function seedArchitecture(): Promise<void> {
 }
 
 export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
-  "[[": ["Documents: zephyr.md", "Issues: Zephyr rollout", `Agents: ${SESSION.title}`],
+  "[[": ["Artifacts: zephyr.md", "Issues: Zephyr rollout", `Agents: ${SESSION.title}`],
   "@": [`Agents: ${SESSION.title}`],
   "#": ["Issues: Zephyr rollout"],
 };
 
 export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
-  "[[": [`Issues: ${HOST_TITLE}`, "Documents: spec.md"],
+  "[[": [`Issues: ${HOST_TITLE}`, "Artifacts: spec.md"],
   "@": [],
   "#": [`Issues: ${HOST_TITLE}`],
 };

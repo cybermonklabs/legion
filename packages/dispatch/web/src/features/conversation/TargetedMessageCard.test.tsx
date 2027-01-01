@@ -268,7 +268,7 @@ test.each([
     const view = render(card({ attempts: [duplicate, ...later] }));
     try {
       const words =
-        "Already sent by an earlier attempt, so not sent again unless the session restarted since it was sent";
+        "Already sent by an earlier attempt, so not sent again unless the agent restarted since it was sent";
       expect(view.container.textContent).toContain(words);
       expect(view.container.textContent).not.toMatch(/deliver/iu);
     } finally {

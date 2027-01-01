@@ -130,7 +130,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await pressOnceTheShellListens(page, "g");
     await page.keyboard.press("i");
     await expect.poll(() => viewOf(page)).toEqual(remembered);
-    await page.getByRole("button", { name: /^Blocked on you/ }).click();
+    await page.getByRole("button", { name: /^Asks waiting on you/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
     await chooseView(page, "Group by", "none");
     await shutDisplayMenu(page);
@@ -267,7 +267,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
 });
 
 // SLOW(>=2s): enter a temporary view by address, choose All, then sign out through the sidebar.
-test("leaving a shared Blocked on you view keeps restored filters private to the reader", async ({
+test("leaving a shared Asks waiting on you view keeps restored filters private to the reader", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
@@ -837,7 +837,7 @@ test("a remembered filter that hides every row says so at the plain Inbox addres
       await expect.poll(() => viewOf(page).urgency, where).toBe("high");
       const empty = page.getByRole("region", { name: "Inbox empty state" });
       await expect(empty, where).toHaveText(/^Nothing matches these filters/);
-      await expect(page.getByText("Nothing needs you"), where).toHaveCount(0);
+      await expect(page.getByText("Nothing is waiting on you"), where).toHaveCount(0);
       const clear = empty.getByRole("button", { exact: true, name: "Clear filters" });
       await expect(clear, `${where}: Clear filters in the empty state`).toBeInViewport();
       await clear.focus();

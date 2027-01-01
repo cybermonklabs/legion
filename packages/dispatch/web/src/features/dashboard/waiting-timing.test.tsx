@@ -526,7 +526,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
   }
 });
 
-test("Hand this question to hands the focus on when an earlier read of the asks was paused at its landing", async () => {
+test("Hand this ask to hands the focus on when an earlier read of the asks was paused at its landing", async () => {
   const user = userEvent.setup();
   const store = questions(1);
   const ask = store.asks[0] as IssueAskRow;
@@ -544,7 +544,7 @@ test("Hand this question to hands the focus on when an earlier read of the asks 
     const picker = await screen.findByRole("button", { name: "More actions" });
     act(() => picker.focus());
     await user.keyboard("{Enter}");
-    const item = await screen.findByRole("menuitem", { name: "Hand this question to…" });
+    const item = await screen.findByRole("menuitem", { name: "Hand this ask to…" });
     act(() => item.focus());
     await user.keyboard("{Enter}");
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
@@ -572,7 +572,7 @@ test("Hand this question to hands the focus on when an earlier read of the asks 
   }
 });
 
-test("Hand this question to hands the focus on once its write lands", async () => {
+test("Hand this ask to hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const store = questions(1);
   const ask = store.asks[0] as IssueAskRow;
@@ -588,7 +588,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
   try {
     const picker = await screen.findByRole("button", { name: "More actions" });
     await user.click(picker);
-    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this ask to…" }));
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
     await user.click(await within(people).findByRole("option", { name: "bob" }));
     await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));

@@ -1,5 +1,6 @@
 import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -654,7 +655,7 @@ const SECTION_EMPTY: Record<ThreadsView["section"], string> = {
   agents: "No thread between agents on this issue.",
   all: "No threads on this issue yet.",
   mine: "You have not written in a thread of this issue.",
-  waiting: "Nothing on this issue waits on you.",
+  waiting: `${DISPATCH_NAMES.nothing_is_waiting_on_you}.`,
 };
 
 function emptyWords(view: ThreadsView, more: boolean): string {
@@ -1108,7 +1109,7 @@ export default function ThreadsTab({
     effect: "moves the reader",
     id: "snooze",
     keys: "h",
-    label: `Snooze the ${reading ? "open" : "focused"} question`,
+    label: `Snooze the ${reading ? "open" : "focused"} ask`,
     run: () => {
       if (reading) {
         openPane()?.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR)?.focus();
@@ -1136,7 +1137,7 @@ export default function ThreadsTab({
     effect: "moves the reader",
     id: "option",
     keys: ASK_OPTION_KEYS,
-    label: `Pick an option of the ${reading ? "open" : "focused"} question`,
+    label: `Pick an option of the ${reading ? "open" : "focused"} ask`,
     suppressRepeat: true,
     run: (event) => {
       const offered = optionsToOpen();

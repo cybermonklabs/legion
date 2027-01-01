@@ -2241,7 +2241,7 @@ test("ticks follow the reader's clock across local midnight", () => {
 // R2, R6: a row that draws no planned bar says why in its track, in muted words: a task with no
 // size says "No estimate", and a task that waits on a row whose end is not known says "Waits on"
 // and that row's label, the task's own line.
-test("a row with no planned bar says why in its track: Waits on and a label, or No estimate", () => {
+test("a row with no planned bar says why in its track: Needs and a label, or No estimate", () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
     sizes: { t2: 30 },

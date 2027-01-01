@@ -522,7 +522,7 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       await requestApproval(issue.primary_artifact_id, { summary }, session)
     );
     expect(handedBack.ask.id).toBe(requested.ask.id);
-    await expect(page.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Asks waiting on you: 1 item/ })).toBeVisible();
     await page.reload();
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(row).toContainText(`Approve spec.md (version 1)? ${summary}`);
@@ -574,7 +574,7 @@ test("a hand-back is an Activity line, live and after a reload, and leaves one a
     const handedBack = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
     expect(handedBack.ask.id).toBe(requested.ask.id);
     await expect(handBackLine).toHaveCount(1);
-    await expect(rows.filter({ hasText: "edited the question" })).toHaveCount(0);
+    await expect(rows.filter({ hasText: "edited the ask" })).toHaveCount(0);
 
     await page.reload();
     await expect(handBackLine).toHaveCount(1);
@@ -638,7 +638,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
 
     await shown.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(
-      answering.getByText("Your answer was not saved, because the question changed.")
+      answering.getByText("Your answer was not saved, because the ask changed.")
     ).toHaveCount(0);
     await expect
       .poll(async () => (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval)

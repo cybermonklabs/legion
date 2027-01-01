@@ -35,9 +35,9 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await expect(actions.getByRole("option", { name: "Create issue" }).locator("kbd")).toHaveText([
       "c",
     ]);
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
+    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Go to Documents" })).toHaveCount(1);
+    await expect(actions.getByRole("option", { name: "Go to Artifacts" })).toHaveCount(1);
     for (const absent of ["Search and actions", "Search"]) {
       await expect(actions.getByRole("option", { exact: true, name: absent })).toHaveCount(0);
     }
@@ -71,17 +71,17 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
+    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toHaveCount(0);
 
     await actions.getByRole("option", { name: "Reopen issue" }).click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => getIssue(issue.key).then((read) => read.status)).toBe("backlog");
 
-    await expect(listTrigger(page, `Priority of ${issue.key}`)).toBeEnabled();
+    await expect(listTrigger(page, `Priority level of ${issue.key}`)).toBeEnabled();
     await page.locator("body").focus();
     await page.keyboard.press(`${await modKey(page)}+k`);
     await input.fill("priority p2");
-    const setP2 = actions.getByRole("option", { name: "Set priority P2" });
+    const setP2 = actions.getByRole("option", { name: "Set priority level P2" });
     await expect(actions.getByRole("option")).toHaveCount(1);
     await expect(dialog.getByText('No results for "priority p2"')).toBeVisible();
     await expect(input).not.toHaveAttribute("aria-activedescendant");
@@ -94,8 +94,8 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     );
     await input.press("Enter");
     await expect(dialog).toHaveCount(0);
-    await expect(listTrigger(page, `Priority of ${issue.key}`)).toHaveAccessibleName(
-      `Priority of ${issue.key} P2`
+    await expect(listTrigger(page, `Priority level of ${issue.key}`)).toHaveAccessibleName(
+      `Priority level of ${issue.key} P2`
     );
     await expect.poll(() => getIssue(issue.key).then((read) => read.priority)).toBe(2);
   } finally {
@@ -312,7 +312,7 @@ test("a header write in flight withdraws the rows whose buttons it disables", as
     const closeButton = page.getByRole("button", { name: "Close issue" });
     await closeButton.click();
     await expect(closeButton).toBeDisabled();
-    await expect(listTrigger(page, `Priority of ${issue.key}`)).toBeDisabled();
+    await expect(listTrigger(page, `Priority level of ${issue.key}`)).toBeDisabled();
 
     await page.locator("body").focus();
     await page.keyboard.press(`${await modKey(page)}+k`);
@@ -321,7 +321,7 @@ test("a header write in flight withdraws the rows whose buttons it disables", as
     });
     await expect(actions.getByRole("option", { name: "Go to Inbox" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
+    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toHaveCount(0);
     release.resolve();
   } finally {
     await context.close();
@@ -356,17 +356,17 @@ test("a Set priority row the server refuses is reported by the header, in the di
     const dialog = page.getByRole("dialog", { name: "Search" });
     await dialog
       .getByRole("group", { name: "Actions" })
-      .getByRole("option", { name: "Set priority P2" })
+      .getByRole("option", { name: "Set priority level P2" })
       .click();
     await expect(dialog).toHaveCount(0);
 
     const header = page.getByTestId("issue-header");
-    const priority = listTrigger(header, `Priority of ${issue.key}`);
+    const priority = listTrigger(header, `Priority level of ${issue.key}`);
     const failure = header.getByRole("alert").filter({ hasText: "Dispatch refused the priority" });
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${issue.key} No priority level`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
     expect(patches).toBe(1);
 
@@ -374,7 +374,7 @@ test("a Set priority row the server refuses is reported by the header, in the di
     await page.keyboard.press("3");
     await expect.poll(() => patches).toBe(2);
     await expect(failure).toHaveCount(1);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${issue.key} No priority level`);
   } finally {
     await context.close();
   }
@@ -452,7 +452,7 @@ test("hits that arrive after the reader has arrowed keep the highlight on the ro
     const input = page.getByRole("combobox", { name: "Search" });
     const rows = dialog.getByRole("group", { exact: true, name: "Actions" }).getByRole("option");
     await input.fill("go to");
-    const documents = rows.filter({ hasText: "Go to Documents" });
+    const documents = rows.filter({ hasText: "Go to Artifacts" });
     await expect(documents).toHaveCount(1);
     await expect(rows.filter({ hasNotText: /^Go to / })).toHaveCount(0);
     await expect(rows.first()).toBeVisible();

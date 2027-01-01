@@ -112,7 +112,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
     await readMark;
     expect(await unreadThreadRows()).toBe(1);
     await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
-    await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
+    await expect(bar.getByRole("button", { name: /^Asks waiting on you: 12 items/ })).toBeVisible();
     await control(bar, CONTROL.moreMenu).click();
     await expect(
       page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "Mark all read" })
@@ -151,19 +151,19 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
   try {
     const page = await context.newPage();
     const held = await holdIssuePatches(page, key);
-    const headerPicker = pagePicker(page, `Priority of ${key}`);
+    const headerPicker = pagePicker(page, `Priority level of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(headerPicker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(headerPicker, "P1");
     await expect.poll(() => held.sent.length).toBe(1);
     await pickFromList(headerPicker, "P2");
-    await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await expect(headerPicker).toHaveAccessibleName(`Priority level of ${key} P2`);
     await openInboxDrawer(page);
-    const rowPicker = listTrigger(drawer(page), `Priority of ${key}`);
-    await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P2`);
+    const rowPicker = listTrigger(drawer(page), `Priority level of ${key}`);
+    await expect(rowPicker).toHaveAccessibleName(`Priority level of ${key} P2`);
     await pickFromList(rowPicker, "P0");
-    await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P0`);
+    await expect(rowPicker).toHaveAccessibleName(`Priority level of ${key} P0`);
     expect(
       held.sent.map((patch) => patch.body),
       "P1 is still the only save out"
@@ -177,7 +177,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
     ).toEqual([1, 0]);
     expect(await getIssue(key)).toMatchObject({ priority: 0 });
     await closeInboxDrawer(page);
-    await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P0`);
+    await expect(headerPicker).toHaveAccessibleName(`Priority level of ${key} P0`);
   } finally {
     await context.close();
   }
@@ -195,7 +195,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   try {
     const page = await context.newPage();
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
-    const listedInDrawer = await watchShown(page, `Priority of ${key}`, inDrawer);
+    const listedInDrawer = await watchShown(page, `Priority level of ${key}`, inDrawer);
     const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
@@ -211,14 +211,14 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
     await expect(drawer(page).getByTestId("inbox-list")).toBeVisible();
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
+    await expect(listTrigger(drawer(page), `Priority level of ${key}`)).toHaveCount(0);
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
     await expect.poll(() => readAnsweredSince(detailReads, renamedAt)).toBe(true);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
+    await expect(listTrigger(drawer(page), `Priority level of ${key}`)).toHaveCount(0);
     held.release();
     await savesEnded(page, held);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority level of ${key}`)).toBeVisible();
 
     expectReadWhileHeld(detailReads, held, renamedAt);
 
@@ -241,7 +241,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     ).toEqual([]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
     expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority level of ${key}`)).toBeVisible();
     await closeInboxDrawer(page);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
   } finally {

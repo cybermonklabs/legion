@@ -979,8 +979,7 @@ function withAskCard(children: ReactNode): ReactNode {
   );
 }
 
-const textOnlyLine =
-  "This question is text: it must be opened as an ask before anyone can answer it.";
+const textOnlyLine = "This ask is only text: someone must open it before anyone can answer it.";
 
 function answerControls(shell: HTMLElement): Element[] {
   return Array.from(shell.querySelectorAll("button, input, textarea, select"));

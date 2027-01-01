@@ -1524,7 +1524,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       name: "Actions",
     });
     await expect(actions.getByRole("option", { name: "Close issue" })).toBeVisible();
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
+    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     const palette = page.getByRole("dialog", { name: "Search" });
@@ -1546,7 +1546,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await focusThePage(page);
     await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(
-      actions.getByRole("option", { name: "Set priority P2" }),
+      actions.getByRole("option", { name: "Set priority level P2" }),
       "the palette hides Set priority while the priority takes input"
     ).toBeVisible();
     await page.keyboard.press("Escape");
@@ -1569,7 +1569,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     const reopen = actions.getByRole("option", { name: "Reopen issue" });
     await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
+    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toHaveCount(0);
     await reopen.click();
     await expect(palette, "Reopen issue did not close the palette").toHaveCount(0);
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("backlog");

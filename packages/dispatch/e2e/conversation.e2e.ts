@@ -217,7 +217,7 @@ test("Conversation updates an open ask in place after an agent edit and preserve
     await expect(card).toContainText(/Edited /);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
     await expect(
-      conversation.getByText('edited the question "Which transport', { exact: false })
+      conversation.getByText('edited the ask "Which transport', { exact: false })
     ).toHaveCount(0);
     await card.getByText("Show 1 previous version").click();
     await expect(card.getByText("Which implementation?")).toBeVisible();
@@ -230,7 +230,7 @@ test("Conversation updates an open ask in place after an agent edit and preserve
       page
         .getByRole("list", { name: "Issue activity" })
         .getByRole("listitem")
-        .filter({ hasText: 'edited the question "Which transport' })
+        .filter({ hasText: 'edited the ask "Which transport' })
     ).toHaveCount(1);
     await page.getByRole("tab", { name: "Conversation" }).click();
 

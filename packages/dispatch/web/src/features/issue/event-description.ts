@@ -32,10 +32,10 @@ function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   );
   if (changed.length === 0 || !inheritedOnly) return undefined;
   const { from, level } = issuePriority(payload);
-  if (level === null) return "Priority now none";
+  if (level === null) return "Priority level now none";
   return from === null
-    ? `Priority now P${level}`
-    : `Priority now ${inheritedPriorityWords(level, from)}`;
+    ? `Priority level now P${level}`
+    : `Priority level now ${inheritedPriorityWords(level, from)}`;
 }
 
 export function eventDescription(event: DispatchEvent): SentencePart[] {
@@ -110,10 +110,10 @@ type ChangedNodeLine = {
 };
 
 const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
-  ask: "question",
+  ask: "ask",
   check: "check",
   comment: "post",
-  requirement: "requirement",
+  requirement: "statement",
 };
 
 function nodeKind(node: ChangedNodeLine): string {
@@ -132,10 +132,14 @@ function firstWords(text: string): string {
     : words.join(" ");
 }
 
+function withArticle(kind: string): string {
+  return `${/^[aeiou]/u.test(kind) ? "an" : "a"} ${kind}`;
+}
+
 function countedKinds(kinds: readonly string[]): string {
   const counted = [...new Set(kinds)].map((kind) => {
     const count = kinds.filter((each) => each === kind).length;
-    return count === 1 ? `a ${kind}` : `${count} ${kind}s`;
+    return count === 1 ? withArticle(kind) : `${count} ${kind}s`;
   });
   return counted.length === 1
     ? counted.join("")
@@ -147,11 +151,11 @@ export function nodeChangeSentence(
 ): string {
   const nodes: readonly ChangedNodeLine[] = payload.nodes;
   const [only] = nodes;
-  if (only === undefined) return "changed no requirement or check";
+  if (only === undefined) return "changed no statement or check";
   if (nodes.length === 1) {
     const words =
       only.text === undefined || only.text.trim() === "" ? "" : `: "${firstWords(only.text)}"`;
-    return `${nodeVerb(only.act)} a ${nodeKind(only)}${words}`;
+    return `${nodeVerb(only.act)} ${withArticle(nodeKind(only))}${words}`;
   }
   const verbs = [...new Set(nodes.map((node) => nodeVerb(node.act)))];
   const parts = verbs.map(
@@ -213,7 +217,7 @@ export function closedAs(
 }
 
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
-  const recorder = actorKind === "user" ? "a person" : "a session";
+  const recorder = actorKind === "user" ? "a person" : "an agent";
   return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
 }
 
@@ -268,7 +272,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "user_thread_state.updated":
       return "Thread read";
     case "decision.kept":
-      return "Kept a decision";
+      return "Agreed with a decision";
     case "github_repository.invalidated":
       return "GitHub snippet authority invalidated";
     case "priority.updated":
@@ -343,9 +347,9 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "message.delivery":
       return deliveryReceipt("Message", event.payload);
     case "message.accepted":
-      return "Message taken as the session's own turn";
+      return "Message taken as the agent's own turn";
     case "message.withdrawn":
-      return "Message withdrawn from the session's queue";
+      return "Message withdrawn from the agent's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -407,8 +411,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "issue.eligibility_changed":
       return event.payload.eligible
-        ? "Ready to start: every blocker is met"
-        : `Waiting on ${event.payload.unmet_blockers.join(", ") || "its blockers"}`;
+        ? "Ready to start: no issue it needs still holds it"
+        : `Needs ${event.payload.unmet_blockers.join(", ") || "other issues"}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":
@@ -501,7 +505,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "role.undelivered": {
       const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
       return event.payload.reason === "expired"
-        ? `${kept} for an hour and no session took it`
+        ? `${kept} for an hour and no agent took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
     case "workflow.report.accepted":

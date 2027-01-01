@@ -97,7 +97,7 @@ export const SAME_ADDRESS_SEND_WORDS = {
   recovery: {
     before: "If you close this dialog without discarding, find this send in ",
     elsewhere: "Pending changes",
-    session: "the recipient's session",
+    session: "the recipient's conversation",
   },
   twice: {
     comment: "If the first comment was posted, the same text can be posted twice.",

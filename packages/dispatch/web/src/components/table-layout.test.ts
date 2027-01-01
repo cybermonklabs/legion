@@ -41,12 +41,13 @@ interface Drawn {
   readonly columns?: LayoutColumns;
   readonly hidden?: readonly string[];
   readonly values?: Readonly<Record<string, number>>;
+  readonly words?: Readonly<Record<string, number>>;
 }
 
 function drawTable(
   boxWidth: number,
   needs: Readonly<Record<string, number>>,
-  { broken = {}, columns = HEADED, hidden = [], values = {} }: Drawn = {}
+  { broken = {}, columns = HEADED, hidden = [], values = {}, words = {} }: Drawn = {}
 ) {
   const shown = columns.ids.filter((id) => !hidden.includes(id));
   const cells = (tag: "td" | "th") =>
@@ -60,10 +61,10 @@ function drawTable(
     this: Element
   ) {
     const cell = this.parentElement?.closest<HTMLElement>("th, td");
-    const headings = this.getAttribute("style")?.includes("min-content")
-      ? { ...needs, ...broken }
-      : needs;
-    const need = (cell?.tagName === "TD" ? values : headings)[cell?.dataset.column ?? ""];
+    const isBroken = this.getAttribute("style")?.includes("min-content") === true;
+    const headings = isBroken ? { ...needs, ...broken } : needs;
+    const row = isBroken ? { ...values, ...words } : values;
+    const need = (cell?.tagName === "TD" ? row : headings)[cell?.dataset.column ?? ""];
     return new DOMRect(0, 0, this === box ? boxWidth : need, 40);
   });
   const view = renderHook(() => useTableLayout(`headed-${boxWidth}`, columns));
@@ -147,14 +148,17 @@ test("a fitted column keeps its heading in one row, another column may break it 
   expect(widthsFor(390, needs, drawn).sizing).toMatchObject({ count: 76, key: 120 });
 });
 
-test("a value that counts on a phone only widens its column there and does not choose the form", () => {
+test("a value that is whole on a phone only widens its column there, needs its longest word elsewhere, and does not choose the form", () => {
   const needs = { count: 76, key: 60, owner: 112, title: 130 };
-  const long = { columns: { ...HEADED, fits: { key: { phoneOnly: true } } }, values: { key: 200 } };
+  const columns = { ...HEADED, fits: { key: { wholeOnPhoneOnly: true } } };
+  const long = { columns, values: { key: 200 }, words: { key: 60 } };
   expect(widthsFor(452, needs, long)).toMatchObject({ compact: false, sizing: { key: 104 } });
   expect(widthsFor(390, needs, long)).toMatchObject({ compact: true, sizing: { key: 200 } });
   const keyLast = { ...long, hidden: ["title"] };
   expect(widthsFor(1000, needs, keyLast).sizing).toMatchObject({ key: 104 });
   expect(widthsFor(300, needs, keyLast).sizing).toMatchObject({ key: 201 });
+  const longWord = { ...long, words: { key: 140 } };
+  expect(widthsFor(1000, needs, longWord).sizing).toMatchObject({ key: 140 });
 });
 
 test("a heading that is drawn anew is measured anew, in a table without a fitted column too", async () => {

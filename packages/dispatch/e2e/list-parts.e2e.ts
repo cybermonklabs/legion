@@ -289,13 +289,13 @@ async function expectPriorityControl(
   await expect(trigger).toHaveRole("button");
   await expect(trigger).toHaveAccessibleDescription(words);
   if (side === "own") {
-    await expect(trigger).toHaveAccessibleName(`Priority of ${key} P1`);
-    await expectExposed(control, [`- button "Priority of ${key} P1": P1`, wordsLine]);
+    await expect(trigger).toHaveAccessibleName(`Priority level of ${key} P1`);
+    await expectExposed(control, [`- button "Priority level of ${key} P1": P1`, wordsLine]);
     return;
   }
-  await expect(trigger).toHaveAccessibleName(`Priority of ${key} P0`);
+  await expect(trigger).toHaveAccessibleName(`Priority level of ${key} P0`);
   await expectExposed(control, [
-    `- button "Priority of ${key} P0": P0`,
+    `- button "Priority level of ${key} P0": P0`,
     "- text: · from",
     `- link "${seeded.parent.key}":`,
     `  - /url: /issues/${seeded.parent.key}`,
@@ -950,7 +950,7 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     await patchIssue(seeded.issues.own.key, { priority: 0 }, { login: "bob" });
     await expect(
       listForm(row, "priority", "design").locator("[data-issue-priority]")
-    ).toHaveAccessibleName(`Priority of ${seeded.issues.own.key} P0`);
+    ).toHaveAccessibleName(`Priority level of ${seeded.issues.own.key} P0`);
     await expect(row).toHaveAttribute("data-inbox-group", "P1");
     await expect(answer).toHaveValue("Ship after the audit");
     await expect(ship).toBeChecked();

@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -536,7 +537,7 @@ function InboxBody({
     setAddressSearch(filter.q);
     if ((filter.q ?? "") !== "") setPhoneSearching(true);
   }
-  // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
+  // The Inbox's asks for the Assignee choice, with what Asks waiting on you counts beside them
   // (`useInboxAsks`).
   const { askCounts, inbox, ownAsks, waitingOn } = useInboxAsks(filter.assignees, viewer);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
@@ -587,7 +588,7 @@ function InboxBody({
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   const handle = useRef<InboxListPane>(null);
   const adoptedInbox = useMotionHold(inbox.data, listRef);
-  // The credential requests the Inbox lists above its asks: the section, the Blocked on you
+  // The credential requests the Inbox lists above its asks: the section, the Asks waiting on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
   // The person reading is the default when neither the address nor saved view names an assignee.
@@ -739,7 +740,7 @@ function InboxBody({
   // it in, though the optimistic moment puts it into Snoozed or out of it, and is drawn even when
   // that band is folded (`heldRow`). Its move is made in the commit this lets go of it, once the
   // write lands (see `SnoozeControl`). A refused or stopped write holds no row, and its reason
-  // stays with the ask for every control drawn for it. Under the Blocked on you narrowing
+  // stays with the ask for every control drawn for it. Under the Asks waiting on you narrowing
   // (`?section=needs-you`), which lists no snoozed ask, the optimistic moment drops the row at
   // once: the hand's own hold keeps no row a press of the reader's is taking away (`leavingNow`).
   const snoozeWrites = useInboxWrites(AskSnoozeContext);
@@ -2040,7 +2041,7 @@ function InboxBody({
             { assignees: undefined, filters: undefined }
           );
 
-  // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
+  // The switch's Asks waiting on you: the asks waiting on the reader plus the credential requests they
   // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
   // narrows the list to exactly those asks and leaves the credential requests above it: it takes
   // off the four fields, the assignee and the search text with the section it writes, so the
@@ -2092,7 +2093,7 @@ function InboxBody({
             { label: "All", value: "all" },
             {
               count: counted?.count,
-              label: "Blocked on you",
+              label: DISPATCH_NAMES.asks_waiting_on_you,
               short: "You",
               title: blockedOnYouText(counted),
               value: "needs-you",
@@ -2185,7 +2186,7 @@ function InboxBody({
   const selectedCount = selectedAsks.length + selectedThreads.length;
   // In flight the count is the press's. While Snoozed is folded the optimistic moment has taken
   // its rows out of the rows the selection counts as drawn (`drawnIds`), though the list keeps
-  // each where the reader saw it until the write lands. Under the Blocked on you narrowing it
+  // each where the reader saw it until the write lands. Under the Asks waiting on you narrowing it
   // has taken them out of the list. Settled, the count is what a second press would act on: the
   // rows still marked. Said here rather than left to the bar's own count so the bar still stands
   // over an emptied selection, which is where a refusal of that press lands.
@@ -2208,7 +2209,7 @@ function InboxBody({
   //
   // The picker stays while its own write is out. While Snoozed is folded, the optimistic moment
   // takes every marked ask out of the asks the selection counts (`selectedAsks`), and under the
-  // Blocked on you narrowing out of the list. A picker unmounted under the reader's hand drops
+  // Asks waiting on you narrowing out of the list. A picker unmounted under the reader's hand drops
   // their focus. One pick at a time: a second while the first is in the air re-sends every id,
   // and its answer can settle after the live one's and overwrite what the reader was told. It is
   // held by `aria-disabled` rather than `disabled` because the browser takes focus off a control
@@ -2598,8 +2599,8 @@ function InboxBody({
     // nothing are the last choice's, and that read can bring the new choice's.
     //
     // Where the thread read was refused after its retries (`threads.refused`), the list says so
-    // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
-    // you" would tell a reader whose threads could not be read that nothing waits on them.
+    // in place of the skeleton and the empty state, whatever that would have said: "Nothing is
+    // waiting on you" would tell a reader whose threads could not be read that nothing waits on them.
     const rowsPending = threadRowsPending || inbox.isPlaceholderData;
     return { emptyMessage, rowsPending };
   };

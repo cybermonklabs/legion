@@ -383,9 +383,9 @@ async function expectTheColumnStop(
   await expect(scroller).toBeFocused();
   expect(
     await holdsFocus(scroller),
-    `the focus is on the column's own stop, the region named Question body; it is on ${await describeFocus(page)}`
+    `the focus is on the column's own stop, the region named Ask body; it is on ${await describeFocus(page)}`
   ).toBe(true);
-  await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toHaveAttribute(
+  await expect(inboxPane(page).getByRole("region", { name: "Ask body" })).toHaveAttribute(
     "data-testid",
     "inbox-pane-scroller"
   );
@@ -613,7 +613,7 @@ test("an answer's Send keeps the focus in the column's foot while the Inbox is r
     await expect(paneScroller(page)).toBeFocused();
     await frameAndTask(page);
     expect(await page.evaluate(() => Reflect.get(window, "focusReached"))).toEqual([
-      `Question body of ${second}`,
+      `Ask body of ${second}`,
     ]);
   } finally {
     await alice.close();

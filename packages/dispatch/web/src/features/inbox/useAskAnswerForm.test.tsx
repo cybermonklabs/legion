@@ -1798,7 +1798,7 @@ test("an answer that may have been saved, then refused because the question chan
     await tick(0);
     expect(answerAsk).toHaveBeenCalledTimes(3);
     expect(card.getByRole("alert").textContent).toBe(
-      `${doubt} The last try was not saved, because the question changed.`
+      `${doubt} The last try was not saved, because the ask changed.`
     );
     expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
@@ -1834,7 +1834,7 @@ test("an answer that may have been saved names no Retry once the card shows the 
     await tick(0);
     expect(card.getByText(/Answered by/)).toBeInTheDocument();
     expect(card.getByRole("alert").textContent).toBe(
-      "Dispatch has not confirmed your answer: it may have been saved. The question has closed, and the record above shows how."
+      "Dispatch has not confirmed your answer: it may have been saved. The ask has closed, and the record above shows how."
     );
     expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {

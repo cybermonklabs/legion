@@ -78,7 +78,7 @@ export const NO_DELIVERY_WORDS = {
     it: "it",
     they: "they",
   },
-  unlisted: "A session advertises none while its plugin cannot reach its conversation.",
+  unlisted: "An agent advertises none while its plugin cannot reach its conversation.",
 } as const;
 
 export function noDeliveryReasons(
@@ -106,7 +106,7 @@ export function noDeliveryReasons(
 
 export function noDeliveryLine(capabilities: readonly string[]): string | undefined {
   if (deliveryModesOf(capabilities).length > 0) return undefined;
-  return `This session advertises no delivery mode, so a message sent here records a failed attempt. ${noDeliveryReasons([{ capabilities, title: "This session" }])}`;
+  return `This agent advertises no delivery mode, so a message sent here records a failed attempt. ${noDeliveryReasons([{ capabilities, title: "This agent" }])}`;
 }
 
 export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
@@ -208,7 +208,7 @@ export function withAnswer<Row extends MentionAttemptRow>(
   return held.state === "pending" ? rows.map((row) => (row === held ? answer : row)) : [...rows];
 }
 
-const unlessRestarted = "unless the session restarted since it was sent";
+const unlessRestarted = "unless the agent restarted since it was sent";
 
 function insideDuplicateWindow(createdAt: string, now: number): boolean {
   const age = now - Date.parse(createdAt);
@@ -259,10 +259,10 @@ export const unknownReadFact = "Dispatch does not know whether the agent read th
 
 export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
 
-export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
+export const closedBeforeSeenText = `The agent's program reported that it closed before the agent saw this message. ${runsTwice}`;
 
 export function answeredErrorText(error: string | null | undefined): string {
-  return `The session answered: ${error ?? "the attempt failed"}`;
+  return `The agent answered: ${error ?? "the attempt failed"}`;
 }
 
 export const withdrawnText = "A stop withdrew this message before it ran.";
@@ -317,7 +317,7 @@ export function safeRetryGuidance(surface: "card" | "mention", cause?: string | 
     cause === HIDDEN_DELIVERY_CAUSE || (cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause));
   if (surface === "mention") {
     return possiblyDelivered
-      ? "Retry sends it again, so the session can get it twice."
+      ? "Retry sends it again, so the agent can get it twice."
       : "Retry sends it again.";
   }
   const safe = `Retry won't deliver it twice ${unlessRestarted}`;
@@ -326,7 +326,7 @@ export function safeRetryGuidance(surface: "card" | "mention", cause?: string | 
 }
 
 export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
-  const answered = "The session answered with an error";
+  const answered = "The agent answered with an error";
   return surface === "card"
     ? `${answered}; send it in another mode instead.`
     : `${answered}; mention it in a new comment to send it again.`;

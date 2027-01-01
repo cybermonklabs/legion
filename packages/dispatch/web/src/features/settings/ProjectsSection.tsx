@@ -154,7 +154,7 @@ export function ProjectsSection(): ReactNode {
           <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
             Every project names a default assignee, and it cannot be cleared. An issue created
             without an assignee or an explicit unassigned choice falls back to that person when no
-            creator or parent takes it. A question without an explicit recipient also reaches that
+            creator or parent takes it. An ask without an explicit recipient also reaches that
             person when its issue is unassigned or it is on a project document. A project's default
             repository is optional. An issue takes it when it and its parent issues name no
             repository.

@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
@@ -52,7 +53,7 @@ export function MachineHeading({
               </span>
               {needsYou === 0 ? null : (
                 <LabelPill>
-                  {needsYou} {needsYou === 1 ? "needs" : "need"} you
+                  {needsYou} {DISPATCH_NAMES.waiting_on_you.toLowerCase()}
                 </LabelPill>
               )}
             </span>

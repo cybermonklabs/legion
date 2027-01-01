@@ -263,14 +263,16 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
   expect(within(row).getByRole("link", { name: "CORE-9" }).getAttribute("href")).toBe(
     "/issues/CORE-9"
   );
-  expect(within(row).getByTestId("issue-progress-tasks").textContent).toBe("3/7 tasks");
+  expect(within(row).getByTestId("issue-progress-tasks").textContent).toBe("checklist 3/7");
   expect(within(row).getByTestId("issue-progress-children").textContent).toBe("1/2 children");
   expect(within(row).getAllByText("2", { exact: true }).length).toBeGreaterThan(0);
   expect(within(row).getByTestId("issue-route-unreachable").textContent).toContain(
     "Nobody holds it right now"
   );
   expect(within(row).getByTitle("Unread")).toBeDefined();
-  expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
+  expect(
+    within(row).getByRole("button", { name: pickNamed("Priority level of CORE-1") })
+  ).toBeDefined();
 });
 
 test("nothing the List offers names an epic, and an issue labelled epic is a row as each other issue is", async () => {
@@ -525,7 +527,7 @@ test("Start next refused after its first step keeps the selection, marks the iss
   );
 });
 
-test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", async () => {
+test("Clear filters also clears Open asks, Unread and the lapsed-claim filter", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1", { open_asks: 2 })], "?needs-you=1&unread=1&unclaimed=1");
   await user.click(await screen.findByRole("button", { name: "Clear filters" }));
@@ -533,9 +535,10 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
     screen.getByRole("button", { name: /^Filter Claimed by/ }).getAttribute("aria-label")
   ).toBe("Filter Claimed by");
   await user.click(screen.getByRole("button", { name: "Filter" }));
-  for (const name of ["Needs you", "Unread", "Unclaimed"]) {
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  for (const name of ["Open asks", "Unread", "Unclaimed"]) {
     await waitFor(() =>
-      expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
+      expect(within(panel).getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
     );
   }
 });
@@ -1358,7 +1361,7 @@ test("with the agent registry refused, the header filters draw every count it do
   await screen.findByTestId("unclaimed-unchecked");
   expect(screen.queryByRole("row", { name: "CORE-3 Work CORE-3" })).toBeNull();
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
-  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+  expect(await headerOptions(user, "Priority level")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   const claims = await headerOptions(user, "Claimed by");
   expect(claims).toHaveLength(3);
   expect(claims.filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 2 issues"]);
@@ -1394,7 +1397,7 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   });
   expect(registry).toHaveBeenCalledTimes(2);
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
-  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+  expect(await headerOptions(user, "Priority level")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   expect(screen.getByTestId("unclaimed-unchecked")).toBeTruthy();
   await act(async () => {
     held.resolve([]);
@@ -1418,7 +1421,7 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
     { agents: registry.promise }
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  for (const header of ["Assignee", "Priority", "Claimed by"]) {
+  for (const header of ["Assignee", "Priority level", "Claimed by"]) {
     const names = await headerOptions(user, header);
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).not.toMatch(/, \d+ issues?$/);
@@ -1426,7 +1429,7 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
   registry.resolve([runningAgent({ session_id: "session-quiet", state: "unresponsive" })]);
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
-  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+  expect(await headerOptions(user, "Priority level")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   expect(await headerOptions(user, "Claimed by")).toContain("Nobody or lapsed, 2 issues");
 });
 
@@ -1554,7 +1557,7 @@ test.each([
       search
     );
     await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-    await groupRowsBy(user, "Priority");
+    await groupRowsBy(user, "Priority level");
     await waitFor(() =>
       expect(headings().map((text) => text.match(/P\d/)?.[0])).toEqual(["P0", "P1", "P2", "P3"])
     );
@@ -1688,7 +1691,7 @@ test("the List narrows Title and unpins from the right in a 700 px box", async (
   );
   expect(await headerLayout(700)).toEqual([
     "- 44px 0px",
-    "Priority 140px 44px",
+    "Priority level 140px 44px",
     "Key 200px 184px",
     "Queue 124px -",
     "Title 116px -",
@@ -1702,7 +1705,7 @@ test("the List pins Select, Key and Title on a 390 px phone", async () => {
     "- 44px 0px",
     "Key 88px 44px",
     "Title 199.5px 132px",
-    "Priority 140px -",
+    "Priority level 140px -",
     "Queue 124px -",
     ...UNPINNED_REST,
   ]);
@@ -1742,7 +1745,7 @@ test("picking Done draws no header filter count until the closed issues are read
   await user.click(screen.getByRole("option", { name: "Done, not loaded" }));
   await user.keyboard("{Escape}");
   await screen.findByText("Loading closed issues…");
-  for (const header of ["Assignee", "Priority"]) {
+  for (const header of ["Assignee", "Priority level"]) {
     const names = await headerOptions(user, header);
     expect(names).toHaveLength(2);
     for (const name of names) expect(name).not.toMatch(/, \d+ issues?$/);
@@ -1750,7 +1753,7 @@ test("picking Done draws no header filter count until the closed issues are read
   closed.resolve(rows);
   await screen.findByRole("row", { name: "CORE-3 Work CORE-3" });
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 3 issues", "bob, 1 issue"]);
-  expect(await headerOptions(user, "Priority")).toEqual(["P1, 3 issues", "P2, 1 issue"]);
+  expect(await headerOptions(user, "Priority level")).toEqual(["P1, 3 issues", "P2, 1 issue"]);
 });
 
 test.each(["bogus", "Done", "in-progress"])(
@@ -2101,7 +2104,7 @@ test("a row's Start next refused after an unanswered attempt, whose list read ag
     expect(within(moved).queryByRole("button", { name: "Start next" })).toBeNull();
     expect(
       document.activeElement ===
-        within(moved).getByRole("button", { name: pickNamed("Priority of CORE-2") }),
+        within(moved).getByRole("button", { name: pickNamed("Priority level of CORE-2") }),
       `Focus was ${focusedName()}`
     ).toBe(true);
   } finally {
@@ -2486,7 +2489,7 @@ test.each(sortedPicks)(
       expect(listedKeys()[0]).toBe("CORE-1");
       const priority = (key: string) =>
         within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
-          name: pickNamed(`Priority of ${key}`),
+          name: pickNamed(`Priority level of ${key}`),
         });
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
@@ -2540,7 +2543,7 @@ async function longSortedList() {
   restores.push(() => scrollToSpy.mockRestore());
   const priority = () =>
     within(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).getByRole("button", {
-      name: pickNamed("Priority of CORE-1"),
+      name: pickNamed("Priority level of CORE-1"),
     });
   return { box, client, end: rows.length * 64 - 600, priority, rows, scrolledTo };
 }
@@ -3030,7 +3033,7 @@ test("a page that fails while Finish reads the whole list ends Finish in an erro
 });
 
 const REGISTRY_OPENS = [
-  "Priority",
+  "Priority level",
   "Queue",
   "Key",
   "Title",

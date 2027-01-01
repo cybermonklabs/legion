@@ -73,7 +73,9 @@ for (const hasTouch of [false, true]) {
         }
         await pickInboxField(page, "project", /^CORE,/, drawer(page));
         const bar = controlRow(drawer(page));
-        await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
+        await expect(
+          bar.getByRole("button", { name: /^Asks waiting on you: 12 items/ })
+        ).toBeVisible();
         await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
         await control(bar, CONTROL.moreMenu).click();
         const more = page.getByRole("menu", { name: "More" });

@@ -229,7 +229,7 @@ function SessionQueueBlocker({
       text={
         late.kind === composerSend.name
           ? "Waiting for an earlier message to this agent."
-          : "Waiting for an earlier change to this session."
+          : "Waiting for an earlier change to this agent."
       }
       tone={textPrimaryOnSurface}
     />

@@ -34,13 +34,13 @@ export const MARGIN_SECTION_NAMES = freeze({
 
 export const HELP_LINES = freeze({
   blocked_by:
-    "Type the issues this one waits on, with a space or a comma between them, or save an empty box to remove them all.",
+    "Type the issues this one needs, with a space or a comma between them, or save an empty box to remove them all.",
   route_shape:
     "Type role: and a role name of lowercase letters, digits and hyphens, such as role:reviewer, or session: and an agent's session id, or leave the box empty to remove the route.",
 } as const);
 
 export const KEY_REPORTS = freeze({
-  no_next_question: "No further open question.",
+  no_next_question: "No further open ask.",
   no_decision: "No decision is recorded behind this row.",
   no_text: "This row has no text to put the caret in.",
   first_row: "This is the first row.",

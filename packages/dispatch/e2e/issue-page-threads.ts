@@ -55,7 +55,7 @@ export const CHOICES = {
   agents: "Agents",
   all: "All",
   mine: "Mine",
-  waiting: "Waiting on me",
+  waiting: "Waiting on you",
 } as const;
 
 export const CHOICE_ORDER = ["mine", "waiting", "all", "agents"] as const;
@@ -77,7 +77,7 @@ export function daemonName(project: string): string {
 }
 
 export const KIND_WORDS = {
-  ask: "Question",
+  ask: "Ask",
   comment: "Comment",
   message: "Message",
   messageTo: "Message to",

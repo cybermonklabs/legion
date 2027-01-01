@@ -40,7 +40,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await page.setViewportSize({ width: 1280, height: 900 });
     await openIssue(page, issue.key, "Keyboard issue");
     const header = page.getByTestId("issue-header");
-    const priority = listTrigger(page, `Priority of ${issue.key}`);
+    const priority = listTrigger(page, `Priority level of ${issue.key}`);
     const status = listTrigger(header, "Status");
 
     await page.keyboard.press("p");
@@ -57,7 +57,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     );
     await page.keyboard.press("2");
     expect((await patch).postDataJSON()).toEqual({ priority: 2 });
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} P2`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${issue.key} P2`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
 
@@ -72,7 +72,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await focusThePage(page);
 
     await page.reload();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} P2`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${issue.key} P2`);
     await expect(header.getByRole("button", { name: "Unpin issue" })).toBeVisible();
     await focusThePage(page);
 
@@ -130,10 +130,13 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(dialog).toBeVisible();
     const issueSection = dialog.getByRole("region", { name: "Issue", exact: true });
-    await expect(issueSection).toContainText("Set priority P0–P3");
+    await expect(issueSection).toContainText("Set priority level P0–P3");
     await expect(issueSection).toContainText("Focus the status");
     await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Set priority P0–P3" }).locator("kbd")
+      issueSection
+        .getByRole("listitem")
+        .filter({ hasText: "Set priority level P0–P3" })
+        .locator("kbd")
     ).toHaveText(["0", "3"]);
     const advertised = new Map<string, string[]>();
     for (const text of labels) {
@@ -493,14 +496,14 @@ test("a priority the server refuses shows the header's own failure, whether the 
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    const priority = listTrigger(header, `Priority of ${issue.key}`);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    const priority = listTrigger(header, `Priority level of ${issue.key}`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${issue.key} No priority level`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
     await pickFromList(priority, "P3");
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${issue.key} No priority level`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
   } finally {
     await context.close();
@@ -526,7 +529,7 @@ test("Escape leaves a focused header list's trigger, so the next chord is a chor
 
     for (const [key, control] of [
       ["s", listTrigger(page.getByTestId("issue-header"), "Status")],
-      ["p", listTrigger(page, `Priority of ${issue.key}`)],
+      ["p", listTrigger(page, `Priority level of ${issue.key}`)],
     ] as const) {
       await page.keyboard.press(key);
       await expect(control).toBeFocused();

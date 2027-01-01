@@ -36,7 +36,7 @@ const FITTED_AT_LEAST = 72;
 
 export interface ColumnFit {
   readonly most?: number;
-  readonly phoneOnly?: boolean;
+  readonly wholeOnPhoneOnly?: boolean;
 }
 
 export interface LayoutColumns extends StoredColumns {
@@ -186,7 +186,10 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     } = columns;
     const { fitted, headerFloors } = measured;
     const fittedWide = Object.fromEntries(
-      Object.entries(fitted).filter(([id]) => fits[id]?.phoneOnly !== true)
+      Object.entries(fitted).map(([id, fit]) => [
+        id,
+        fits[id]?.wholeOnPhoneOnly === true ? { ...fit, width: fit.narrowest } : fit,
+      ])
     );
     const heading = (id: string, divided?: string) =>
       (headerFloors[id] ?? 0) + (id === divided ? PINNED_DIVIDER : 0);
@@ -195,7 +198,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
         const fit = fittedWide[id]?.width;
-        const width = sizing[id] ?? fit ?? sizes[id];
+        const own = fits[id]?.wholeOnPhoneOnly === true ? undefined : fit;
+        const width = sizing[id] ?? own ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
     );
@@ -358,7 +362,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
           keep: (need) => headers.set(id, { markup, need, windowWidth }),
         });
       if (!fitsColumn(id)) continue;
-      const narrowest = fits?.[id]?.most !== undefined;
+      const { most, wholeOnPhoneOnly } = fits?.[id] ?? {};
+      const narrowest = most !== undefined || wholeOnPhoneOnly === true;
       for (const line of drawnRows) {
         const row = line.getAttribute(rowAttribute) ?? "";
         const cell = line.cells[header.cellIndex];

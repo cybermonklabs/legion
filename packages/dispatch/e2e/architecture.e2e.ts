@@ -470,7 +470,7 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
   }
 });
 
-for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
+for (const tab of ["Architecture", "Artifacts", "Issues Board"] as const) {
   // SLOW(>=2s): Sync the project source, seed the six issues and switch to List.
   test(`Project ${tab} fetches the table only after opening Issues List`, async ({ browser }) => {
     const { login } = await seedArchitecture();
@@ -484,7 +484,7 @@ for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
       if (tab === "Architecture") {
         await page.goto("/projects/CORE");
         await expect(page.getByTestId("architecture-source")).toBeVisible();
-      } else if (tab === "Documents") {
+      } else if (tab === "Artifacts") {
         await page.goto("/projects/CORE/documents");
         await expect(page.getByRole("button", { name: "New document" })).toBeVisible();
       } else {

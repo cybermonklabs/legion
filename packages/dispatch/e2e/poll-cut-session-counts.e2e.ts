@@ -65,17 +65,20 @@ test("the Agents page and a machine page draw each session's counts and issue ke
     const reads = await recordWireReads(page);
 
     await openAgents(page);
-    await expect(pill(page, asker.session_id, "Needs you"), "step 2: the Asker's").toHaveText(
-      "Needs you 1"
-    );
+    await expect(
+      pill(page, asker.session_id, "Asks waiting on you"),
+      "step 2: the Asker's"
+    ).toHaveText("Asks waiting on you 1");
     await expect(
       pill(page, waiter.session_id, "Waiting on agent"),
       "step 2: the Waiter's"
     ).toHaveText("Waiting on agent 1");
     await expect(pill(page, asker.session_id, "Waiting on agent")).toHaveCount(0);
-    await expect(pill(page, waiter.session_id, "Needs you")).toHaveCount(0);
+    await expect(pill(page, waiter.session_id, "Asks waiting on you")).toHaveCount(0);
     await expect(agentRow(page, idler.session_id)).toBeVisible();
-    await expect(pill(page, idler.session_id, "(Needs you|Waiting on agent)")).toHaveCount(0);
+    await expect(
+      pill(page, idler.session_id, "(Asks waiting on you|Waiting on agent)")
+    ).toHaveCount(0);
     const search = page.getByRole("searchbox", { name: "Search agents" });
     const titles = shownAgentRows(page).locator("h2");
     await search.fill(issues.a);
@@ -112,7 +115,9 @@ test("the Agents page and a machine page draw each session's counts and issue ke
       .toBe("none");
 
     await openAgents(page);
-    await expect(pill(page, asker.session_id, "Needs you")).toHaveText("Needs you 1");
+    await expect(pill(page, asker.session_id, "Asks waiting on you")).toHaveText(
+      "Asks waiting on you 1"
+    );
     await page.evaluate(() => Reflect.set(window, "__pollCutSessionCountsLoad", true));
     const ask = await createAsk(
       issues.a,
@@ -125,9 +130,9 @@ test("the Agents page and a machine page draw each session's counts and issue ke
       })
       .toBe(true);
     await expect(
-      pill(page, asker.session_id, "Needs you"),
+      pill(page, asker.session_id, "Asks waiting on you"),
       "step 3: the Asker's count after the ask's event"
-    ).toHaveText("Needs you 2");
+    ).toHaveText("Asks waiting on you 2");
     expect(
       await page.evaluate(() => Reflect.get(window, "__pollCutSessionCountsLoad")),
       "step 3: the page was loaded again"

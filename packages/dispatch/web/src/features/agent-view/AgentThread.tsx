@@ -651,7 +651,7 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
     <div className="pb-2" data-testid="agent-history-gap">
       <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
         <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
-        {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
+        {control.kind === "unavailable" ? <p>This agent cannot send earlier turns.</p> : null}
       </div>
       {control.kind !== "unavailable" ? (
         <HistoryPageButton
@@ -859,7 +859,7 @@ export function AgentTranscript({
               <EarlierTurnsControl control={earlierTurns} keepPlace={follow.keepPlaceForPrepend} />
             ) : earlierTurns?.kind === "unavailable" ? (
               <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
-                This session cannot send earlier turns.
+                This agent cannot send earlier turns.
               </p>
             ) : earlierTurns?.kind === "checking" ? (
               <p className={`pb-2 text-sm ${textMutedOnCanvas}`}>

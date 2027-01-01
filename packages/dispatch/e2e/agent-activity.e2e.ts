@@ -883,7 +883,7 @@ async function openScout(view: Locator, from: Locator, title = "Map the relay"):
   const child = view.getByRole("region", { name: `Transcript of ${title}` });
   await expect(child.getByText("The relay passes pages through.")).toBeVisible();
   await expect(view.getByTestId("agent-read-only")).toContainText(
-    `Read-only: ${title}'s own session`
+    `Read-only: ${title}'s own conversation`
   );
   await expect(view.getByTestId("agent-thread")).toBeHidden();
   await expect(view.getByRole("textbox")).toHaveCount(0);
@@ -989,7 +989,7 @@ test("at 390 px a subagent's transcript opens from the Subagents list and Back r
     ).toBe(0);
     await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 4, subagents: [], v: 1 });
     await expect(child.getByTestId("agent-subagent-bar")).toContainText(
-      "No longer in the session's list"
+      "No longer in the agent's list"
     );
     expect(
       await outside(view, child.getByTestId("agent-subagent-bar")),
@@ -1036,7 +1036,7 @@ test("at 390 px a Subagents list open when the only subagent leaves keeps its ro
 
     const child = await openScout(view, list);
     await expect(child.getByTestId("agent-subagent-bar")).toContainText(
-      "task · done 1m · No longer in the session's list"
+      "task · done 1m · No longer in the agent's list"
     );
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);

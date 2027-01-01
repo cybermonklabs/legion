@@ -395,7 +395,7 @@ test("an agent's edit while the rewrite runs keeps the agent's wording, and the 
     await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
     await expect(badge).toHaveAttribute(
       "title",
-      /the asking agent changed the question while it was rewritten/
+      /the asking agent changed the ask while it was rewritten/
     );
     await expect(hand.question).toContainText("before the main ledger moves");
     expect((await askNow(seeded.askId)).question).toBe(agentsWording);
@@ -428,7 +428,7 @@ test("an answer sent against the old wording is refused, and the card says that 
     await hand.card.locator("[data-ask-option]").first().check();
     await hand.card.locator("[data-ask-action]").click();
     expect((await refused).status()).toBe(409);
-    await expect(hand.card).toContainText("This question changed while you were answering");
+    await expect(hand.card).toContainText("This ask changed while you were answering");
     expect((await askNow(seeded.askId)).state).toBe("open");
   } finally {
     await alice.close();
@@ -563,7 +563,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
     expect(refined.state).toBe("open");
     expect(refined.answer ?? null).toBeNull();
     expect(refined.question).toContain(REFINED);
-    await expect(hand.card).toContainText("This question changed while you were answering");
+    await expect(hand.card).toContainText("This ask changed while you were answering");
     await expect(hand.question).toContainText(REFINED);
 
     const taken = answerResponse();

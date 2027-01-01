@@ -840,8 +840,8 @@ test("a link reads the same under either of its names, told apart by what it com
     source_seq: null,
   });
   const names = {
-    "Attached document": ["attached_to", "part_of", "artifact"],
-    "Blocked issue": ["blocked_by", "needs", "issue"],
+    "Attached artifact": ["attached_to", "part_of", "artifact"],
+    "Needed by": ["blocked_by", "needs", "issue"],
     "Child issue": ["child_of", "part_of", "issue"],
     Component: ["depends_on", "needs", "component"],
   } as const;

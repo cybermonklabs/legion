@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useCallback } from "react";
 
 import type { IssueSummary } from "../../api/types";
@@ -70,7 +71,7 @@ export function useIssueFilters(): IssueFiltersState {
     ...(search.trim() === ""
       ? []
       : [{ label: `Search: ${search.trim()}`, remove: () => setSearch("") }]),
-    ...(needsYou ? [{ label: "Needs you", remove: () => setNeedsYou(false) }] : []),
+    ...(needsYou ? [{ label: DISPATCH_NAMES.open_asks, remove: () => setNeedsYou(false) }] : []),
     ...(unread ? [{ label: "Unread", remove: () => setUnread(false) }] : []),
     ...(unclaimed ? [{ label: "Unclaimed", remove: () => setUnclaimed(false) }] : []),
     ...(roots ? [{ label: "Roots only", remove: () => setRoots(false) }] : []),

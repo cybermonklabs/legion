@@ -118,8 +118,8 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
     const opened = reads.mark();
     await page.goto("/projects/CORE");
     await expect(
-      page.getByRole("link", { exact: true, name: "Blocked on you · 2" }),
-      "step 4: the project page's Blocked on you pill"
+      page.getByRole("link", { exact: true, name: "Asks waiting on you · 2" }),
+      "step 4: the project page's Asks waiting on you pill"
     ).toBeVisible();
     await reads.settle([INBOX]);
     expect

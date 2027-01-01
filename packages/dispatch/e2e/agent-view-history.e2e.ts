@@ -375,9 +375,9 @@ test("earlier turns load after reconnect when the view saw its first live turn b
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
     const turns = thread.locator("[data-message-id]");
-    await expect(view.getByTitle("Connection to the session's conversation: Live")).toBeVisible();
+    await expect(view.getByTitle("Connection to the agent's conversation: Live")).toBeVisible();
     await expect(thread.getByTestId("agent-thread-empty")).toHaveText(
-      "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does."
+      "Waiting for this agent to answer. A busy agent can be slow to answer. Its conversation appears here when it does."
     );
     await publishAgentStreamFrame(id, turn(3, t3));
     await expect(turns).toHaveText([t3]);
@@ -424,7 +424,7 @@ test("earlier turns load after reconnect when the view saw its first live turn b
     await expect(line).toHaveCount(0);
     await expect(load).toHaveCount(0);
     await expect(
-      thread.getByText("This session cannot send earlier turns.", { exact: true })
+      thread.getByText("This agent cannot send earlier turns.", { exact: true })
     ).toHaveCount(0);
   } finally {
     await context.close();
@@ -549,7 +549,7 @@ test("a session without earlier turns support still accepts Send @phone", async 
     await page.goto(`/agents/${sessionId}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
-    await expect(thread.getByText("This session cannot send earlier turns.")).toBeVisible();
+    await expect(thread.getByText("This agent cannot send earlier turns.")).toBeVisible();
     await expect(thread.getByText("The older plugin can still replay.")).toBeVisible();
     await expect(thread.getByRole("button", { name: "Load earlier turns" })).toHaveCount(0);
     await view.getByTestId("agent-composer").locator("textarea").fill("Read the current file.");
@@ -595,7 +595,7 @@ test("the turns stay where they are when the check for earlier turns answers", a
     const top = await offsetInThread(tool);
 
     answer.resolve();
-    await expect(thread.getByText("This session cannot send earlier turns.")).toBeVisible();
+    await expect(thread.getByText("This agent cannot send earlier turns.")).toBeVisible();
     await expect(thread.getByText("Waiting to check for earlier turns.")).toHaveCount(0);
     expect(await offsetInThread(tool)).toBe(top);
   } finally {
@@ -624,7 +624,7 @@ test("a cursorless reconnect marks an unavailable gap between retained and repla
     const turns = thread.locator("[data-message-id]");
     const anchor = thread.locator('[data-message-id="turn-3"]');
     await expect(turns).toHaveCount(16);
-    await expect(thread.getByText("This session cannot send earlier turns.")).toBeVisible();
+    await expect(thread.getByText("This agent cannot send earlier turns.")).toBeVisible();
     await anchor.evaluate((element) => {
       const box = element.closest('[data-testid="agent-thread"]');
       if (box === null) throw new Error("turn is outside its transcript");
@@ -640,7 +640,7 @@ test("a cursorless reconnect marks an unavailable gap between retained and repla
     });
     const gap = thread.getByTestId("agent-history-gap");
     await expect(
-      gap.getByText("This session cannot send earlier turns.", { exact: true })
+      gap.getByText("This agent cannot send earlier turns.", { exact: true })
     ).toBeVisible();
     await expect(gap.getByRole("button")).toHaveCount(0);
     await expect(turns).toHaveCount(17);
@@ -704,7 +704,7 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
     const status = gap.getByRole("status");
     await expect(status.getByText("Some turns may be missing.", { exact: true })).toBeVisible();
     await expect(
-      status.getByText("This session cannot send earlier turns.", { exact: true })
+      status.getByText("This agent cannot send earlier turns.", { exact: true })
     ).toBeVisible();
     await expect(gap.getByRole("button")).toHaveCount(0);
     await expect(turns).toHaveText([

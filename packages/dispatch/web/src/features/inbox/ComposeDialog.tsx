@@ -110,7 +110,7 @@ function issueCommentDraft(
       return {
         body,
         parties: written,
-        refusal: "A selected session cannot be mentioned on an issue.",
+        refusal: "An agent you selected cannot be mentioned on an issue.",
       };
     }
     missing.push(mention);
@@ -149,7 +149,7 @@ function outcomeWords(outcome: Outcome): string {
     case "sent":
       return "Sent";
     case "stored":
-      return `Stored for later: the session ${queuedWait}`;
+      return `Stored for later: the agent ${queuedWait}`;
     case "on its way":
       return "On its way";
     case "failed":

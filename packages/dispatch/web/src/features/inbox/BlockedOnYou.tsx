@@ -1,4 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { CredentialRequests } from "../../api/credential-pending";
 import { readsOnePerson } from "../../api/inbox-one-read";
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
@@ -24,10 +25,10 @@ export interface NeedsYou {
 }
 
 export function blockedOnYouText(needs: NeedsYou | undefined): string {
-  if (needs === undefined) return "Blocked on you";
+  if (needs === undefined) return DISPATCH_NAMES.asks_waiting_on_you;
   const { count, oldest } = needs;
   const items = `${count} ${count === 1 ? "item" : "items"}`;
-  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${compactAgeWords(oldest)}`}`;
+  return `${DISPATCH_NAMES.asks_waiting_on_you}: ${items}${oldest === undefined ? "" : `, oldest ${compactAgeWords(oldest)}`}`;
 }
 
 export function needsYou(

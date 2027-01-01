@@ -74,7 +74,7 @@ test("refused own Retry in the Inbox: a kept hand-on whose card settles while it
     expect(within(pane).queryByRole("button", { name: "Discard" })).toBeNull();
 
     const words =
-      'Dispatch has not confirmed the hand-on of this question: it may have been made. Dispatch\'s last answer: "this ask is no longer open".';
+      'Dispatch has not confirmed the hand-on of this ask: it may have been made. Dispatch\'s last answer: "this ask is no longer open".';
     await act(async () => {
       refused.reject(refusedNamingNoKey(409, "ASK_NOT_OPEN", "this ask is no longer open"));
       await refused.promise.catch(() => undefined);

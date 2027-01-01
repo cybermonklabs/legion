@@ -368,7 +368,7 @@ test("a mounted workspace hands Stop focus to Delivery mode when a timed-out tur
       )
     );
     expect(await view.findByTestId("agent-stop-outcome")).toHaveTextContent(
-      "The session did not answer. The turn may still stop."
+      "The agent did not answer. The turn may still stop."
     );
     await afterFrameAndTasks();
     expect(stop).toHaveFocus();

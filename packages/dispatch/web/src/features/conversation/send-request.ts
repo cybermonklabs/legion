@@ -507,7 +507,7 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
     return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
   }
   if (owner.kind === "session") {
-    return () => Promise.reject(new Error("The direct session channel does not support asks."));
+    return () => Promise.reject(new Error("A direct message to an agent cannot be an ask."));
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));

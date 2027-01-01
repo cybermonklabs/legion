@@ -187,7 +187,7 @@ test("a zoomed pane is marked, and a pane two sessions name says how many", () =
     expect(within(top).getByTestId("window-pane-zoomed").textContent).toBe("Zoomed");
     expect(left).toHaveAttribute("data-zoomed", "false");
     expect(within(left).getByTestId("window-pane-others").textContent).toBe(
-      "1 other session names this pane"
+      "1 other agent names this pane"
     );
   } finally {
     view.unmount();
@@ -294,7 +294,7 @@ test("a pane whose session holds an open ask waiting on the viewer needs them", 
     const [top, left] = boxes();
 
     expect(within(top).getByTestId("window-pane-state")).toHaveAttribute("data-state", "needs-you");
-    expect(within(top).getByTestId("window-pane-state").textContent).toBe("Needs you");
+    expect(within(top).getByTestId("window-pane-state").textContent).toBe("Waiting on you");
     expect(within(left).getByTestId("window-pane-state")).toHaveAttribute("data-state", "idle");
   } finally {
     view.unmount();
@@ -334,7 +334,7 @@ test("a pane the drawn layout does not name is named under the window, drawn or 
     expect(blocks).toHaveLength(2);
     for (const block of blocks) {
       expect(within(block).getByTestId("window-unnamed-panes-reason").textContent).toBe(
-        "This window holds a pane the layout it was drawn from does not name, so the session in that pane is named here rather than above. Each session reports the layout it last read, and a pane split off after that reading is in no cell of it."
+        "This window holds a pane the layout it was drawn from does not name, so the agent in that pane is named here rather than above. Each agent reports the layout it last read, and a pane split off after that reading is in no cell of it."
       );
       const rows = within(block).getAllByTestId("window-unnamed-pane-row");
       expect(rows.map((row) => row.getAttribute("data-pane"))).toEqual(["%7"]);
@@ -380,8 +380,8 @@ test("a session whose pane a fresher session took is named in that pane's box", 
   );
   try {
     const others = within(boxes()[1]).getByTestId("window-pane-others");
-    expect(others.textContent).toBe("2 other sessions name this pane");
-    expect(others).toHaveAttribute("title", "Other sessions naming this pane: Stray, Moved");
+    expect(others.textContent).toBe("2 other agents name this pane");
+    expect(others).toHaveAttribute("title", "Other agents naming this pane: Stray, Moved");
     expect(
       within(others)
         .getAllByTestId("window-pane-other")

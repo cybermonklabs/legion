@@ -13,16 +13,16 @@ const NOW = Date.parse(SENT) + 5_000;
 const BODY = "Start an agent on the cache costs";
 
 const QUEUED =
-  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+  "Queued: this agent is stopped; it gets the message if it runs again within 72 hours";
 const KEPT =
   "Kept for role:reviewer: the role's next session gets it if one takes the role within one hour";
-const UNACCEPTED = "Sent to this session (Send), not yet accepted";
-const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conversation";
+const UNACCEPTED = "Sent to this agent (Send), not yet accepted";
+const ACCEPTED = "Accepted by this agent (Send), not yet confirmed in its conversation";
 const RUNS_TWICE = "Sending it again may run it twice.";
 const UNKNOWN_ONLY = "Dispatch does not know whether the agent read this message.";
 const UNKNOWN = `${UNKNOWN_ONLY} ${RUNS_TWICE}`;
-const CLOSED = `The session reported that it closed before the agent saw this message. ${RUNS_TWICE}`;
-const REFUSED = "The session answered: The session refused the turn";
+const CLOSED = `The agent's program reported that it closed before the agent saw this message. ${RUNS_TWICE}`;
+const REFUSED = "The agent answered: The session refused the turn";
 const FAILED_AFTER_ACCEPT =
   "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn";
 
@@ -119,7 +119,7 @@ test.each([
     "an aside no session accepted for 30 seconds",
     [attempt({ delivery: "aside" })],
     WAITED,
-    { sendStatus: "Sent to this session (Aside), not yet accepted" },
+    { sendStatus: "Sent to this agent (Aside), not yet accepted" },
   ],
   [
     "an attempt no session accepted for 30 seconds while the list is not read",
@@ -155,7 +155,7 @@ test.each([
     "an attempt still on its way to Envoy after 30 seconds",
     [attempt({ envelope_id: null, state: "pending" })],
     WAITED,
-    { sendStatus: "Sending to this session (Send)" },
+    { sendStatus: "Sending to this agent (Send)" },
   ],
   ["an unaccepted attempt the session answered", [attempt({ reply_id: "ordinary" })], WAITED, {}],
   ["a repeat of an attempt Envoy already held", [attempt({ duplicate: true })], WAITED, {}],
@@ -352,7 +352,7 @@ test("a queued attempt that names no session yet, sent to this session, says thi
 
 test("an attempt on its way that names no session yet, sent to this session, says so after 30 seconds", () => {
   const pending = attempt({ envelope_id: null, session_id: "", state: "pending" });
-  expect(line([pending], WAITED)).toEqual({ sendStatus: "Sending to this session (Send)" });
+  expect(line([pending], WAITED)).toEqual({ sendStatus: "Sending to this agent (Send)" });
 });
 
 test("an attempt in a mode this page does not know still says that it is queued or why it failed", () => {
@@ -402,7 +402,7 @@ const after = (ms: number) => ({ now: Date.parse(SENT) + ms });
 const TURN = { turnRunning: true } as const;
 const BUSY_TURN = "The agent is busy in a turn";
 const UNSAVED = { held: { count: 2, reason: "record_unsaved" } } as const;
-const UNSAVED_LINE = "2 messages held: the session's record cannot be saved";
+const UNSAVED_LINE = "2 messages held: the agent's record cannot be saved";
 
 test.each([
   ["at 9 s in a running turn", { ...TURN, ...after(9_999) }, {}],
@@ -498,7 +498,7 @@ test.each([
   [
     "an attempt still on its way to Envoy",
     [attempt({ envelope_id: null, state: "pending" })],
-    { sendStatus: "Sending to this session (Send)" },
+    { sendStatus: "Sending to this agent (Send)" },
   ],
   [
     "an attempt that failed",

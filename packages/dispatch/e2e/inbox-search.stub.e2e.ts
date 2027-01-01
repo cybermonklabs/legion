@@ -166,7 +166,7 @@ test.describe("inbox search", () => {
     await openInbox(page, scene.listed);
 
     const credentials = page.getByRole("region", { name: "Credential requests" });
-    const blocked = page.getByRole("button", { name: /^Blocked on you: 5 items/ });
+    const blocked = page.getByRole("button", { name: /^Asks waiting on you: 5 items/ });
     await expect(credentials.getByRole("link")).toHaveCount(1);
     await expect(credentials.getByRole("link")).toContainText("LEDGER_API_KEY");
     await expect(blocked).toBeVisible();

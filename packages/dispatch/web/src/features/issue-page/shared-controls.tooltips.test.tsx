@@ -1422,7 +1422,7 @@ const UNRESPONSIVE_READING =
 const CLAIM_EXPLAINS =
   "A claim marks who is implementing this issue, so two agents never take the same work.";
 const VACANCY =
-  ", so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.";
+  ", so this issue's messages reach nobody at the moment. An agent that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.";
 
 const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
@@ -1536,7 +1536,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Not running",
       RUNNING_READING,
       "Open live conversation with Implementer",
-      `This session has missed its heartbeats since ${localTime(HEARD_AT)}. It has not ended: it keeps its roles and claims, and messages sent to it are stored until it answers.`,
+      `This agent has missed its heartbeats since ${localTime(HEARD_AT)}. It has not ended: it keeps its roles and claims, and messages sent to it are stored until it answers.`,
       localTime(HEARD_AT),
     ],
   ],
@@ -1546,7 +1546,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       LIVE_SESSION,
       "Running state unknown",
-      `Claimed by ${UNNAMED_SESSION} · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} Couldn't check whether that session is still running: Envoy listener unreachable.`,
+      `Claimed by ${UNNAMED_SESSION} · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} Couldn't check whether that agent is still running: Envoy listener unreachable.`,
       LIVE_SESSION,
       "Running state unknown",
       localTime(CLAIMED_AT),
@@ -1565,16 +1565,16 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       `Claimed by Implementer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS}`,
       RUNNING_READING,
       localTime(CLAIMED_AT),
-      `Claimed by ${UNNAMED_SESSION} · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session is no longer running, so anyone may claim it.`,
+      `Claimed by ${UNNAMED_SESSION} · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That agent is no longer running, so anyone may claim the issue.`,
       GONE_SESSION,
       "Not running",
       localTime(CLAIMED_AT),
-      `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It keeps this issue until ${localTime(FREE_FROM)}, when another agent may take it.`,
+      `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That agent has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It keeps this issue until ${localTime(FREE_FROM)}, when another agent may take it.`,
       UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
       localTime(FREE_FROM),
-      `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It kept this issue until ${localTime(FREED_AT)}, so another agent may take it now. It has not ended, and may yet answer.`,
+      `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That agent has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It kept this issue until ${localTime(FREED_AT)}, so another agent may take it now. It has not ended, and may yet answer.`,
       UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
@@ -1624,11 +1624,11 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     mountNamed("RouteReach, each marker"),
     [
       "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route.",
-      `No running session holds role:architect right now${VACANCY}`,
+      `No running agent holds role:architect right now${VACANCY}`,
       `${UNNAMED_SESSION} is not running right now${VACANCY}`,
       GONE_SESSION,
       "Not running",
-      "Reviewer has missed its heartbeats without ending, so it still holds this route: what is sent to this issue is stored for it and waits until it answers. Nothing has to be done about it unless it stays this way - a session past the listener's gone horizon leaves the role unheld, and the route then reads as reaching nobody.",
+      "Reviewer has missed its heartbeats without ending, so it still holds this route: what is sent to this issue is stored for it and waits until it answers. Nothing has to be done about it unless it stays this way - an agent past the listener's gone horizon leaves the role unheld, and the route then reads as reaching nobody.",
     ],
   ],
   [

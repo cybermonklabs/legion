@@ -306,7 +306,9 @@ for (const { closed, name, read, status } of [
     const { view } = renderThread(<ThreadPane thread={thread} />);
     try {
       const pane = await screen.findByTestId("inbox-pane");
-      const priority = await within(pane).findByRole("button", { name: /^Priority of CORE-7/u });
+      const priority = await within(pane).findByRole("button", {
+        name: /^Priority level of CORE-7/u,
+      });
       if (closed) {
         await waitFor(() => expect(priority).toHaveAttribute("aria-disabled", "true"));
       } else {

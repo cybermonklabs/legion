@@ -634,7 +634,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a write in a thread no page holds keeps Waiting on me's rows drawn until that thread's own read answers, then draws the page whole with it", async () => {
+  test("a write in a thread no page holds keeps Waiting on you's rows drawn until that thread's own read answers, then draws the page whole with it", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const reply = commentReply(OLDEST, PLANNER, AGENT_REPLY, "A reply past All's first pages.");
@@ -651,12 +651,12 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.waiting));
       await waitFor(() =>
-        expect(rowIds(), "Waiting on me draws no row of the post no page holds").toContain(
+        expect(rowIds(), "Waiting on you draws no row of the post no page holds").toContain(
           POST.comment.id
         )
       );
       const before = rowIds();
-      expect(before, "Waiting on me draws the thread before its write").not.toContain(
+      expect(before, "Waiting on you draws the thread before its write").not.toContain(
         OLDEST.comment.id
       );
       watch = watchRows();
@@ -676,10 +676,10 @@ describe("live updates (R14)", () => {
       await waitFor(() =>
         expect(
           drawn.server.threadReads.get(OLDEST.comment.id),
-          "Waiting on me sent no read of the thread its new row names"
+          "Waiting on you sent no read of the thread its new row names"
         ).toBe(1)
       );
-      expect(rowIds(), "Waiting on me drew other rows while the thread's read was out").toEqual(
+      expect(rowIds(), "Waiting on you drew other rows while the thread's read was out").toEqual(
         before
       );
       await act(async () => threadRead.resolve());
@@ -755,7 +755,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.waiting));
-      await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      await waitFor(() => expect(left(), "Waiting on you counts no thread left").toBe(1));
       const more = showNext();
       act(() => more.focus());
       await user.keyboard("{Enter}");
@@ -784,7 +784,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.waiting));
-      await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      await waitFor(() => expect(left(), "Waiting on you counts no thread left").toBe(1));
       const before = rowIds();
       const more = showNext();
       act(() => more.focus());
@@ -822,7 +822,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await userEvent.setup().click(choice(THREADS_WORDS.choices.waiting));
-      await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      await waitFor(() => expect(left(), "Waiting on you counts no thread left").toBe(1));
       const more = showNext();
       act(() => more.focus());
       const stays = choice(THREADS_WORDS.new_thread);
@@ -879,7 +879,7 @@ describe("live updates (R14)", () => {
   });
 });
 
-describe("Waiting on me's order (R6)", () => {
+describe("Waiting on you's order (R6)", () => {
   test("an ask its agent resolved after the newest reply in the reader's remark is drawn below the remark, where the route lists it by its own newest reply", async () => {
     const remark = commentThread("73914aae");
     const open = (ASKS.threads ?? []).find((row) => row.id.startsWith("4b7efdcf"));
@@ -928,11 +928,11 @@ describe("Waiting on me's order (R6)", () => {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.waiting));
       await waitFor(() =>
-        expect(rowIds(), "Waiting on me draws no row of the resolved ask").toContain(open.id)
+        expect(rowIds(), "Waiting on you draws no row of the resolved ask").toContain(open.id)
       );
       expect(
         rowIds().filter((id) => id === remark.comment.id || id === open.id),
-        "Waiting on me draws the resolved ask above the reader's remark"
+        "Waiting on you draws the resolved ask above the reader's remark"
       ).toEqual([remark.comment.id, open.id]);
     } finally {
       drawn.done();

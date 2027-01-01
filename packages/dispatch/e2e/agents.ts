@@ -502,7 +502,7 @@ export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastInput>[] {
   return sends;
 }
 
-export const BROADCAST_REFUSED = "no selected session can receive this message";
+export const BROADCAST_REFUSED = "no selected agent can receive this message";
 
 export const QUEUED = (name: string) =>
   `Queued: ${name} is stopped; it gets the message if it runs again within 72 hours`;

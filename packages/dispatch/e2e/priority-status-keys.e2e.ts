@@ -83,7 +83,7 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
     const page = await context.newPage();
     await openIssue(page, issue.key, "Keyed priority");
     const writes = issueWrites(page, issue.key);
-    const trigger = listTrigger(page.getByTestId("issue-header"), `Priority of ${issue.key}`);
+    const trigger = listTrigger(page.getByTestId("issue-header"), `Priority level of ${issue.key}`);
     let { box, list } = await openMenu(trigger);
     await expectMarked(box, list, "P2");
     await expect(list.getByRole("option", { selected: true })).toHaveAccessibleName("P2");
@@ -117,7 +117,7 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
     await expect(list.getByRole("option")).toHaveCount(4);
     for (let press = 0; press < 5; press += 1) await page.keyboard.down("0");
     await page.keyboard.up("0");
-    await expect(trigger).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+    await expect(trigger).toHaveAccessibleName(`Priority level of ${issue.key} P0`);
     await expect(trigger).toBeFocused();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 0 });
@@ -169,14 +169,14 @@ test("a digit in a card's open list moves the card to its lane and leaves the fo
     await page.getByRole("button", { name: "Board" }).click();
     await page.getByRole("button", { name: "Show lanes" }).click();
     const card = page.getByRole("article", { name: `${issue.key} Lane card` });
-    const trigger = listTrigger(card, `Priority of ${issue.key}`);
+    const trigger = listTrigger(card, `Priority level of ${issue.key}`);
     const laneOf = () =>
       card.evaluate((node) => node.closest("[data-board-lane]")?.getAttribute("data-board-lane"));
     const from = await laneOf();
     await openMenu(trigger);
     await page.keyboard.press("0");
     await expect.poll(laneOf).not.toBe(from);
-    await expect(trigger).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+    await expect(trigger).toHaveAccessibleName(`Priority level of ${issue.key} P0`);
     await expect(trigger).toBeFocused();
 
     const top = await laneOf();
@@ -216,7 +216,7 @@ test("the priority list opened on a card just picked into another lane stays ope
     await page.getByRole("button", { name: "Board" }).click();
     await page.getByRole("button", { name: "Show lanes" }).click();
     const card = (title: string) => page.getByRole("article", { name: new RegExp(` ${title}$`) });
-    const trigger = listTrigger(card("Lane card"), `Priority of ${issue.key}`);
+    const trigger = listTrigger(card("Lane card"), `Priority level of ${issue.key}`);
     await expectQueriesSettled(page, traffic, () => expect(trigger).toBeVisible());
     const laneRead = (lane: string) => (read: URL) =>
       read.pathname === "/api/v2/projects/CORE/issues" &&
@@ -227,7 +227,7 @@ test("the priority list opened on a card just picked into another lane stays ope
 
     await openMenu(trigger);
     await page.keyboard.press("0");
-    await expect(trigger).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+    await expect(trigger).toHaveAccessibleName(`Priority level of ${issue.key} P0`);
     await Promise.all([oldLane.requested, newLane.requested]);
     await createIssue({ priority: 3, project: "CORE", title: "Old lane answered" });
     await createIssue({ priority: 0, project: "CORE", title: "New lane answered" });
@@ -271,7 +271,7 @@ test("Shift+K in a lane with more cards than are loaded moves a card by one plac
         .evaluateAll((cards) => cards.map((card) => card.getAttribute("data-board-card")));
     const trigger = listTrigger(
       page.getByRole("article", { name: "CORE-52 Card 52" }),
-      "Priority of CORE-52"
+      "Priority level of CORE-52"
     );
     await expectQueriesSettled(page, traffic, () => expect(trigger).toBeVisible());
     const laneRead = (level: string) => (read: URL) =>
@@ -283,7 +283,7 @@ test("Shift+K in a lane with more cards than are loaded moves a card by one plac
 
     await openMenu(trigger);
     await page.keyboard.press("3");
-    await expect(trigger).toHaveAccessibleName("Priority of CORE-52 P3");
+    await expect(trigger).toHaveAccessibleName("Priority level of CORE-52 P3");
     await oldLane.requested;
     await expect.poll(async () => (await keys()).at(-1)).toBe("CORE-52");
     const writes = issueWrites(page, "CORE-2");
@@ -315,7 +315,7 @@ test("on a narrow phone with large letters every row of the priority list shows 
     const page = await context.newPage();
     await openIssue(page, issue.key, "Narrow");
     const writes = issueWrites(page, issue.key);
-    const trigger = listTrigger(page.getByTestId("issue-header"), `Priority of ${issue.key}`);
+    const trigger = listTrigger(page.getByTestId("issue-header"), `Priority level of ${issue.key}`);
     await trigger.tap();
     const list = listOf(trigger);
     await expect(list.getByRole("option")).toHaveCount(5);
@@ -347,7 +347,7 @@ test("on a narrow phone with large letters every row of the priority list shows 
     );
     expect(rows.filter(({ cut }) => cut)).toEqual([]);
     await list.getByRole("option", { exact: true, name: "P1" }).tap();
-    await expect(trigger).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+    await expect(trigger).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
     expect(writes).toEqual([{ priority: 1 }]);
   } finally {
     await context.close();

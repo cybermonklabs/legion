@@ -2935,7 +2935,7 @@ const asker = {
 function handOnControl(scope: Locator | Page, askId: string): Locator {
   return scope
     .locator(`[data-ask-hand-on="${askId}"]`)
-    .getByRole("button", { name: "Hand this question to" });
+    .getByRole("button", { name: "Hand this ask to" });
 }
 
 function cardHandOn(card: Locator): Locator {
@@ -2945,7 +2945,7 @@ function cardHandOn(card: Locator): Locator {
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
   const person = handOnPerson(
-    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    control.page().getByRole("listbox", { name: "Hand this ask to options" }),
     login
   );
   await expect(person).toHaveCount(1);
@@ -3028,17 +3028,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
-      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
+      alicePage.getByRole("button", { name: /^Asks waiting on you: 2 items/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 2" })
     ).toBeVisible();
 
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (1)"]);
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
-      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
+      bobPage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 1" })
     ).toBeVisible();
 
     await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
@@ -3055,17 +3059,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
-      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
+      alicePage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 1" })
     ).toBeVisible();
 
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (2)"]);
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
-      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
+      bobPage.getByRole("button", { name: /^Asks waiting on you: 2 items/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 2" })
     ).toBeVisible();
 
     for (const [who, page] of [
@@ -3206,7 +3214,7 @@ function printedCounts(stdout: string): { agent: number; human: number; total: n
   };
   return {
     agent: number(/^Waiting on agent \((\d+)\):$/m),
-    human: number(/^Waiting on human \((\d+)\):$/m),
+    human: number(/^Waiting on person \((\d+)\):$/m),
     total: number(/^(\d+) unanswered asks? (?:you authored|on the [A-Z][A-Z0-9]* project's)/m),
   };
 }
@@ -3925,7 +3933,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       const grew = ((await blockedBy.boundingBox())?.height ?? 0) - before;
       expect(
         grew > 100,
-        `Blocked by grew ${Math.round(grew)} px once the titles landed, so the row proves nothing`
+        `Needs grew ${Math.round(grew)} px once the titles landed, so the row proves nothing`
       ).toBe(true);
       const place = await collaborators.evaluate((control) => {
         let box = control.parentElement;
@@ -4103,7 +4111,7 @@ async function grows(
 }
 
 // SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
-test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
+test("t o, then a wheel that leaves Needs partly in view above the focused control: the control stays where the wheel left it as Needs grows", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -4115,12 +4123,12 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
     try {
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const view = await historyViewport(page);
-      const blocked = await boxOf(blockedBy, "Blocked by");
+      const blocked = await boxOf(blockedBy, "Needs");
       await wheelOverDetails(page, Math.round(blocked.y + blocked.height - 80 - view.top));
-      const left = await boxOf(blockedBy, "Blocked by");
+      const left = await boxOf(blockedBy, "Needs");
       expect(
         left.y < view.top && left.y + left.height > view.top,
-        `at ${size.width} px the wheel left Blocked by at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
+        `at ${size.width} px the wheel left Needs at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
       ).toBe(true);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       expect(
@@ -4128,12 +4136,12 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
         `at ${size.width} px the wheel took the Collaborators control out of Details' view`
       ).toBe(true);
 
-      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+      const grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after the wheel, Blocked by grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after the wheel, Needs grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -4145,7 +4153,7 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 });
 
 // SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
-test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
+test("t o, then Shift: the focused Collaborators control stays where it landed as Needs grows above it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -4159,12 +4167,12 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       await nextFrames(page);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+      const grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after Shift, Blocked by grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after Shift, Needs grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -4175,7 +4183,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
   expect(moved, moved.join("; ")).toEqual([]);
 });
 
-test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
+test("t o, then a wheel at 390 px that takes Needs wholly above Details' view: no row in view moves as Needs grows", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4185,12 +4193,12 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   try {
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const view = await historyViewport(page);
-    const blocked = await boxOf(blockedBy, "Blocked by");
+    const blocked = await boxOf(blockedBy, "Needs");
     await wheelOverDetails(page, Math.ceil(blocked.y + blocked.height - view.top) + 8);
-    const left = await boxOf(blockedBy, "Blocked by");
+    const left = await boxOf(blockedBy, "Needs");
     expect(
       left.y + left.height <= view.top,
-      `the wheel left Blocked by's foot at ${Math.round(left.y + left.height)} px, in the view from ${Math.round(view.top)}`
+      `the wheel left Needs's foot at ${Math.round(left.y + left.height)} px, in the view from ${Math.round(view.top)}`
     ).toBe(true);
     const shell = await boxOf(marginShell(page), "Details");
     const middle = await page.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), {
@@ -4201,11 +4209,11 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
     const before = await middleTop();
     expect(before, "nothing is drawn at the middle of Details' view").toBeDefined();
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
     const after = await middleTop();
     expect(
       Math.abs((after ?? Number.POSITIVE_INFINITY) - (before ?? 0)) <= 1,
-      `Blocked by grew ${Math.round(grew)} px above Details' view and moved the row at its middle from ${Math.round(before ?? 0)} px to ${Math.round(after ?? 0)} px`
+      `Needs grew ${Math.round(grew)} px above Details' view and moved the row at its middle from ${Math.round(before ?? 0)} px to ${Math.round(after ?? 0)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -4214,7 +4222,7 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 });
 
 // SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
-test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Blocked by grows, and keeps the control again once a wheel brings it back", async ({
+test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Needs grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4237,17 +4245,17 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       below.y >= view.bottom,
       `the wheel left the Collaborators control at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
     ).toBe(true);
-    const blockedTop = (await boxOf(blockedBy, "Blocked by")).y;
+    const blockedTop = (await boxOf(blockedBy, "Needs")).y;
     expect(
       blockedTop >= view.top && blockedTop < view.bottom,
-      `Blocked by's top stood at ${Math.round(blockedTop)} px, out of Details' view`
+      `Needs's top stood at ${Math.round(blockedTop)} px, out of Details' view`
     ).toBe(true);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    const blockedAfter = (await boxOf(blockedBy, "Blocked by")).y;
+    const grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
+    const blockedAfter = (await boxOf(blockedBy, "Needs")).y;
     expect(
       Math.abs(blockedAfter - blockedTop) <= 1,
-      `with the focused control out of view, Blocked by grew ${Math.round(grew)} px and its top went from ${Math.round(blockedTop)} px to ${Math.round(blockedAfter)} px`
+      `with the focused control out of view, Needs grew ${Math.round(grew)} px and its top went from ${Math.round(blockedTop)} px to ${Math.round(blockedAfter)} px`
     ).toBe(true);
 
     const away = await boxOf(collaboratorsControl(page), "the Collaborators control");
@@ -4258,17 +4266,17 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       `the wheel back left the Collaborators control at ${Math.round(before.y)} px, out of Details' view`
     ).toBe(true);
     const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    const blocksAt = await boxOf(blocks, "Blocks");
+    const blocksAt = await boxOf(blocks, "Needed by");
     expect(
       blocksAt.y >= view.top,
-      `Blocks stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
+      `Needed by stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
     ).toBe(true);
-    const blocksGrew = await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
+    const blocksGrew = await grows(page, blocks, "Needed by", waiting.resolve, "Waiter 4:");
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await expect(collaboratorsControl(page)).toBeFocused();
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `back in view, Blocks grew ${Math.round(blocksGrew)} px above the focused Collaborators control and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `back in view, Needed by grew ${Math.round(blocksGrew)} px above the focused Collaborators control and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -4311,17 +4319,17 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await nextFrames(page);
 
     const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
+    await grows(page, blocks, "Needed by", waiting.resolve, "Waiter 4:");
 
     await page.keyboard.press("Shift+Tab");
     await expect(collaboratorsControl(page)).not.toBeFocused();
     await nextFrames(page);
     const view = await historyViewport(page);
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const blockedAt = await boxOf(blockedBy, "Blocked by");
+    const blockedAt = await boxOf(blockedBy, "Needs");
     expect(
       blockedAt.y + blockedAt.height <= view.top,
-      `Blocked by still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
+      `Needs still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
     ).toBe(true);
     const onEntry = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
@@ -4334,11 +4342,11 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
       `the Collaborators control stood out of Details' view (${Math.round(before.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
     ).toBe(true);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `after the hold ended, Blocked by grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `after the hold ended, Needs grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     log.resolve();
@@ -5896,12 +5904,12 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
 
     const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
     const blocking = blocks.getByRole("link");
-    await expect(blocking, "Blocks drew 10 entries, not 20").toHaveCount(PAGE_SIZE);
+    await expect(blocking, "Needed by drew 10 entries, not 20").toHaveCount(PAGE_SIZE);
     await showEveryEntry(
       blocking,
       blocks.getByRole("button", { name: CONTROL_LABELS.show_more }),
       LONG_LIST,
-      "Blocks"
+      "Needed by"
     );
 
     const components = detailsRow(page, PROPERTY_LABELS.components);
@@ -5922,7 +5930,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       documents,
       filesList(page).locator("xpath=..").getByRole("button", { name: CONTROL_LABELS.show_more }),
       LONG_LIST,
-      "Files and documents"
+      "Artifacts"
     );
 
     const { control: referencedBy, panel } = await openReferencedBy(page);
@@ -6070,7 +6078,7 @@ async function afterOpener(
   return { context, page };
 }
 
-test("t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view", async ({
+test("t o, a wheel to the history and the pointer coming to rest on its newest entry: Needs growing wholly above Details' view moves no row in the view", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -6085,10 +6093,10 @@ test("t o, a wheel to the history and the pointer coming to rest on its newest e
     await wheelOverDetails(page, Math.round(landed.y - 500));
     const view = await historyViewport(page);
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const blocked = await boxOf(blockedBy, "Blocked by");
+    const blocked = await boxOf(blockedBy, "Needs");
     expect(
       blocked.y + blocked.height <= view.top,
-      `the wheel left Blocked by's foot at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
+      `the wheel left Needs's foot at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
     ).toBe(true);
     const resting = await boxOf(entry, "the history's newest entry");
     expect(
@@ -6098,11 +6106,11 @@ test("t o, a wheel to the history and the pointer coming to rest on its newest e
     await restThePointer(page, { x: resting.x + 60, y: resting.y + 12 });
     const before = await rowsInDetailsView(page);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
     const moved = movedRows(before, await settledRows(page));
     expect(
       moved,
-      `Blocked by grew ${Math.round(grew)} px above Details' view and moved ${moved.join(", ")}`
+      `Needs grew ${Math.round(grew)} px above Details' view and moved ${moved.join(", ")}`
     ).toEqual([]);
   } finally {
     titles.resolve();
@@ -6151,10 +6159,10 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
     const target = view.top + place.historyTop * (view.bottom - view.top);
     await wheelOverDetails(page, Math.round(landed.y - target));
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const blocked = await boxOf(blockedBy, "Blocked by");
+    const blocked = await boxOf(blockedBy, "Needs");
     expect(
       blocked.y + blocked.height <= view.top,
-      `${named}: Blocked by's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
+      `${named}: Needs's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
     ).toBe(true);
     const entries = await historyEntries(page).evaluateAll(
       (all, shown) =>
@@ -6180,7 +6188,7 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
         const before = await rowsInDetailsView(page);
         let grew = 300;
         if (growths === 0) {
-          grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+          grew = await grows(page, blockedBy, "Needs", titles.resolve, "Blocker 4:");
         } else {
           await blockedBy.evaluate((row, padding) => {
             (row as HTMLElement).style.paddingBottom = `${padding}px`;
@@ -6190,7 +6198,7 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
         const shifted = movedRows(before, await settledRows(page));
         if (shifted.length > 0) {
           moved.push(
-            `${named}, the pointer on entry ${entries.indexOf(id)}'s ${part} part: Blocked by grew ${Math.round(grew)} px above the view and moved ${shifted.join(", ")}`
+            `${named}, the pointer on entry ${entries.indexOf(id)}'s ${part} part: Needs grew ${Math.round(grew)} px above the view and moved ${shifted.join(", ")}`
           );
         }
       }
@@ -6209,7 +6217,7 @@ for (const place of READER_PLACES) {
 }
 
 for (const [group, places] of READER_PLACE_GROUPS) {
-  test(`wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (${group})`, async ({
+  test(`wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (${group})`, async ({
     browser,
   }) => {
     test.setTimeout(60_000 + places.length * 35_000);

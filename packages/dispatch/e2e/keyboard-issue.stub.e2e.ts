@@ -179,7 +179,7 @@ closedTest(
     await expect(row("Edit the title")).toHaveAttribute("data-enabled", "false");
     await expect(row("Focus the status")).toHaveAttribute("data-enabled", "false");
     await expect(row("Edit labels")).toHaveAttribute("data-enabled", "false");
-    await expect(row("Set priority P0–P3")).toHaveAttribute("data-enabled", "false");
+    await expect(row("Set priority level P0–P3")).toHaveAttribute("data-enabled", "false");
     await expect(row("Pin or unpin the issue")).toHaveAttribute("data-enabled", "true");
     await expect(row("Conversation tab")).toHaveAttribute("data-enabled", "true");
   }

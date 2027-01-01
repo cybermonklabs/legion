@@ -12,7 +12,7 @@ const names = {
 };
 
 test("a row names its record's kind in the page's words", () => {
-  expect(threadRow(record("59ab65ed"), names).kind).toBe("Question");
+  expect(threadRow(record("59ab65ed"), names).kind).toBe("Ask");
   expect(threadRow(record("b5979723"), names).kind).toBe("Comment");
   expect(threadRow(record("c1d04870"), names).kind).toBe("Comment on text");
   expect(threadRow(record("b6099daa"), names).kind).toBe("Comment on text");

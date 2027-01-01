@@ -983,7 +983,7 @@ export function IssueBoard({
       effect: "moves the reader",
       id: "priority",
       keys: "p",
-      label: "Focus the card's priority",
+      label: "Focus the card's priority level",
       run: () =>
         cardAround(document.activeElement)
           ?.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR)

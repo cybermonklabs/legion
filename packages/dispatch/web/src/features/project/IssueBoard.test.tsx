@@ -1105,7 +1105,7 @@ async function loadMoreAfterLastCard(user: UserEvent) {
   if (last === undefined) throw new Error("the column drew no card");
   act(() => within(last).getAllByRole("link")[0]?.focus());
   await user.tab();
-  expect(within(last).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+  expect(within(last).getByRole("button", { name: /^Priority level of CORE-50\b/ })).toHaveFocus();
   return { more, todo };
 }
 
@@ -1193,7 +1193,9 @@ test("guard: returning to held Load more by keyboard does not revive its last-pa
     expect(more).toHaveAttribute("aria-disabled", "true");
 
     await user.tab({ shift: true });
-    expect(within(todo).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+    expect(
+      within(todo).getByRole("button", { name: /^Priority level of CORE-50\b/ })
+    ).toHaveFocus();
     const flushFrames = holdFrames();
     try {
       await user.tab();
@@ -1523,7 +1525,7 @@ const laneIssues: IssueSummary[] = [
   }),
 ];
 
-test("Priority of CORE-1 hands the focus on at its press", async () => {
+test("Priority level of CORE-1 hands the focus on at its press", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<Issue>();
   const patch = answerIssuePatches().mockImplementation(() => answer.promise);
@@ -1531,12 +1533,14 @@ test("Priority of CORE-1 hands the focus on at its press", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   try {
     const first = await screen.findByRole("region", { name: "P0 lane" });
-    const priority = within(first).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    const priority = within(first).getByRole("button", {
+      name: pickNamed("Priority level of CORE-1"),
+    });
     act(() => priority.focus());
-    await pick(user, "Priority of CORE-1", "P3");
+    await pick(user, "Priority level of CORE-1", "P3");
     const lane = screen.getByRole("region", { name: "P3 lane" });
     const moved = await within(lane).findByRole("button", {
-      name: pickNamed("Priority of CORE-1"),
+      name: pickNamed("Priority level of CORE-1"),
     });
     expect(priority).not.toBeInTheDocument();
     expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
@@ -1577,7 +1581,7 @@ test("lanes group the board into priority bands, each with its own set of column
       "P3 card"
     );
 
-    const noPriorityLane = screen.getByRole("region", { name: "No priority lane" });
+    const noPriorityLane = screen.getByRole("region", { name: "No priority level lane" });
     expect(
       within(within(noPriorityLane).getByRole("region", { name: "In progress" })).getByRole(
         "article",
@@ -1692,12 +1696,14 @@ async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.reso
   const stopFixup = emulateChromiumFocusFixup();
   const lane = (level: "0" | "3") => screen.getByRole("region", { name: `P${level} lane` });
   const triggerInP3 = () =>
-    within(lane("3")).queryByRole("button", { name: pickNamed("Priority of CORE-1") });
+    within(lane("3")).queryByRole("button", { name: pickNamed("Priority level of CORE-1") });
   const reads = { "0": Promise.withResolvers<void>(), "3": Promise.withResolvers<void>() };
   await screen.findByRole("region", { name: "P0 lane" });
-  const priority = within(lane("0")).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  const priority = within(lane("0")).getByRole("button", {
+    name: pickNamed("Priority level of CORE-1"),
+  });
   act(() => priority.focus());
-  await pick(userEvent.setup(), "Priority of CORE-1", "P3");
+  await pick(userEvent.setup(), "Priority level of CORE-1", "P3");
   await waitFor(() => expect(triggerInP3()).toHaveFocus());
   const asked = new Set<string>();
   let taken = false;
@@ -1763,7 +1769,7 @@ for (const order of [
   ["0", "3"],
   ["3", "0"],
 ] as const) {
-  test(`${order[0] === "3" ? "guard: " : ""}Priority of CORE-1 has the focus once its write's reads end, the P${order[0]} lane's before the P${order[1]} lane's, and the page never has it`, async () => {
+  test(`${order[0] === "3" ? "guard: " : ""}Priority level of CORE-1 has the focus once its write's reads end, the P${order[0]} lane's before the P${order[1]} lane's, and the page never has it`, async () => {
     const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
     try {
       for (const level of order) {
@@ -1793,7 +1799,7 @@ for (const order of [
   ["0", "3"],
   ["3", "0"],
 ] as const) {
-  test(`Priority of CORE-1, picked into a lane that draws its first 50 cards and not this one, leaves the focus on the lane's column, also once a later refresh draws it, the P${order[0]} lane answering first`, async () => {
+  test(`Priority level of CORE-1, picked into a lane that draws its first 50 cards and not this one, leaves the focus on the lane's column, also once a later refresh draws it, the P${order[0]} lane answering first`, async () => {
     const board = await pickIntoP3Lane(fullP3Lane);
     try {
       for (const level of order) await board.laneAnswers(level);
@@ -1946,7 +1952,9 @@ function priorityCard(): HTMLElement {
 }
 
 function priorityPicker(): HTMLElement {
-  return within(priorityCard()).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  return within(priorityCard()).getByRole("button", {
+    name: pickNamed("Priority level of CORE-1"),
+  });
 }
 
 test("clearing an own P2 on the board keeps P2 pending until the answer says it inherits P0", async () => {
@@ -1957,7 +1965,7 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
   const { cleanup } = renderBoard({}, undefined, list, "/projects/CORE", true);
   try {
     await screen.findByRole("article", { name: "CORE-1 Plan the work" });
-    await pick(user, "Priority of CORE-1", "Unset");
+    await pick(user, "Priority level of CORE-1", "Unset");
     await waitFor(() =>
       expect(patchIssue, "board clear PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -2027,7 +2035,7 @@ test.each(lanePicks)(
       await tick(100);
       const before = screen.getByRole("region", { name: unset ? "P2 lane" : "P0 lane" });
       const trigger = within(before).getByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
+        name: pickNamed("Priority level of CORE-1"),
       });
       act(() => trigger.focus());
       await user.keyboard("{Enter}");
@@ -2050,7 +2058,9 @@ test.each(lanePicks)(
         await tick(1_000);
       }
       const after = screen.getByRole("region", { name: unset ? "P0 lane" : "P3 lane" });
-      const moved = within(after).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+      const moved = within(after).getByRole("button", {
+        name: pickNamed("Priority level of CORE-1"),
+      });
       expect(trigger).not.toBeInTheDocument();
       expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
     } finally {
@@ -2079,7 +2089,7 @@ test.each([
     );
     const controlIn = async (lane: string) =>
       within(await screen.findByRole("region", { name: lane })).findByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
+        name: pickNamed("Priority level of CORE-1"),
       });
     try {
       const own = await controlIn("P0 lane");
@@ -2124,7 +2134,7 @@ test("with lanes on, a card that a refused pick put back stays drawn with the fo
   const oldLanes = Promise.withResolvers<void>();
   const controlIn = async (lane: string) =>
     within(await screen.findByRole("region", { name: lane })).findByRole("button", {
-      name: pickNamed("Priority of CORE-1"),
+      name: pickNamed("Priority level of CORE-1"),
     });
   try {
     const own = await controlIn("P3 lane");
@@ -2203,7 +2213,7 @@ async function pickIntoP0Lane(
   const lane = (name: string) => screen.getByRole("region", { name: `${name} lane` });
   const cards = (name: string) => articleLabels(lane(name)).map((label) => label?.split(" ")[0]);
   const card = (key: string) => screen.getByRole("article", { name: new RegExp(`^${key} `) });
-  const control = () => screen.getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  const control = () => screen.getByRole("button", { name: pickNamed("Priority level of CORE-1") });
   await screen.findByRole("region", { name: "P3 lane" });
   await waitFor(() => expect(client.isFetching()).toBe(0));
   const reading = () =>
@@ -2270,7 +2280,7 @@ for (const newLane of ["held", "failed"] as const) {
       await board.user.keyboard("{Enter}1");
       await waitFor(() => expect(board.cards("P1")).toEqual(["CORE-1"]));
       expect(board.cards("P0")).toEqual(["CORE-5", "CORE-6"]);
-      expect(board.control()).toHaveAccessibleName("Priority of CORE-1 P1");
+      expect(board.control()).toHaveAccessibleName("Priority level of CORE-1 P1");
       expect(board.sent()).toEqual([["CORE-1", { priority: 1 }]]);
       await board.laterLands();
       await waitFor(() => expect(board.cards("P1")).toEqual(["CORE-1"]));
@@ -2735,10 +2745,12 @@ test("Enter and o open the focused card once, p focuses its priority list's trig
     act(() => alpha.focus());
 
     await user.keyboard("p");
-    const priority = within(alpha).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    const priority = within(alpha).getByRole("button", {
+      name: pickNamed("Priority level of CORE-1"),
+    });
     expect(priority).toHaveFocus();
     await user.keyboard("j");
-    const search = screen.getByRole("combobox", { name: "Search priorities" });
+    const search = screen.getByRole("combobox", { name: "Search priority levels" });
     expect(search).toHaveFocus();
     expect(search).toHaveValue("j");
     await user.keyboard("{Escape}");
@@ -3130,7 +3142,7 @@ function renderControlRow(
   return { getMyState, listIssues, view };
 }
 
-test("Needs you keeps only issues with open asks and lives in the URL", async () => {
+test("Open asks keeps only issues with open asks and lives in the URL", async () => {
   const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", open_asks: 1, title: "Answer me" }),
@@ -3140,11 +3152,11 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
   try {
     await screen.findByText("Answer me");
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await user.click(screen.getByRole("button", { name: "Open asks" }));
     expect(screen.getByText("Answer me")).toBeTruthy();
     expect(screen.queryByText("Quiet")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?needs-you=1");
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
+    await user.click(within(bar()).getByRole("button", { name: "Remove Open asks filter" }));
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Quiet")).toBeTruthy();
   } finally {
@@ -3301,14 +3313,14 @@ test("collapses filter controls by default and retains the disclosure preference
     expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
 
     await user.click(disclosure);
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await user.click(screen.getByRole("button", { name: "Open asks" }));
     expect(screen.getByRole("button", { name: "Filter · 1" })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
 
     await user.click(screen.getByRole("button", { name: "Filter · 1" }));
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
+    await user.click(within(bar()).getByRole("button", { name: "Remove Open asks filter" }));
     expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))

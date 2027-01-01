@@ -53,10 +53,10 @@ export interface SessionSwitch {
   ) => Promise<Message | null>;
 }
 
-const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the session last reported.`;
+const NO_ANSWER = `No answer came from the agent within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the agent last reported.`;
 
 const ANSWER_LOST =
-  "The switch was sent, but Dispatch lost its answer; the session's reply shows in the thread. The header shows the model and thinking level the session last reported.";
+  "The switch was sent, but Dispatch lost its answer; the agent's reply shows in the thread. The header shows the model and thinking level the agent last reported.";
 
 interface StoredAnswer {
   readonly phase: "ended" | "unanswered";
@@ -86,7 +86,7 @@ function storedAnswer(
           questionDocument: reply.question_document,
           tree: reply.body_tree,
         },
-        words: "The session answered: ",
+        words: "The agent answered: ",
       },
     };
   }
@@ -107,7 +107,7 @@ function storedAnswer(
   if (attempt?.state !== "failed") return undefined;
   return {
     phase: "ended",
-    status: { words: `No answer came from the session: ${attempt.error ?? "the attempt failed"}` },
+    status: { words: `No answer came from the agent: ${attempt.error ?? "the attempt failed"}` },
   };
 }
 
@@ -193,7 +193,7 @@ export function useSessionSwitch(
         attempt?.accepted_as === "user_turn" ? acceptedAttemptFailure(attempt) : undefined;
       if (attempt?.state === "failed") {
         const words =
-          failure ?? `No answer came from the session: ${attempt.error ?? "the attempt failed"}`;
+          failure ?? `No answer came from the agent: ${attempt.error ?? "the attempt failed"}`;
         const phase =
           failure !== undefined && !rowAnsweredWithError(attempt) ? "unanswered" : "ended";
         setCurrent((previous) =>

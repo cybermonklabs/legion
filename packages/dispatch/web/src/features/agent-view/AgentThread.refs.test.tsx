@@ -402,11 +402,11 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
 
   await type(user, input, "@plan");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  await user.click(screen.getByRole("button", { name: "Documents" }));
+  await user.click(screen.getByRole("button", { name: "Artifacts" }));
 
   await waitFor(() => expect(pane?.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
   await waitFor(() =>
-    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
+    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Artifacts: shot.png"])
   );
   await user.click(screen.getByRole("option", { name: /^shot\.png/ }));
   await waitFor(() =>
@@ -437,7 +437,7 @@ test("ArrowLeft closes the parts ArrowRight opened, and leaves the caret where i
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
   await user.keyboard("{ArrowRight}");
   await waitFor(() =>
-    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
+    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Artifacts: shot.png"])
   );
 
   await user.keyboard("{ArrowLeft}");
@@ -452,10 +452,10 @@ test("an agent whose conversation holds no file says so when its documents are o
 
   await type(user, input, "@plan");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  await user.click(screen.getByRole("button", { name: "Documents" }));
+  await user.click(screen.getByRole("button", { name: "Artifacts" }));
 
   await waitFor(() => expect(pane?.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
-  expect(await screen.findByText("No documents.")).toBeInTheDocument();
+  expect(await screen.findByText("No artifacts.")).toBeInTheDocument();
   expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
 });
 

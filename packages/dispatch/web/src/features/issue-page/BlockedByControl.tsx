@@ -111,7 +111,7 @@ export function BlockedByControl({
           <PageField
             {...heldField(isClosed)}
             describedBy={formHelp("issue-blocked-by-help", closedId)}
-            label={`Issues ${issue.key} waits on`}
+            label={`Issues ${issue.key} needs`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
             ref={input}

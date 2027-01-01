@@ -356,7 +356,7 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
     holding = false;
     for (const release of held.splice(0)) release();
     await expect(
-      card.getByText("This question changed while you were answering", { exact: false })
+      card.getByText("This ask changed while you were answering", { exact: false })
     ).toBeVisible();
     await card.getByRole("radio", { name: "Ship" }).check();
     await frameAndTask(page);

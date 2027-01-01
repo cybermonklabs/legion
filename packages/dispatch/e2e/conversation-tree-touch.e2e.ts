@@ -382,7 +382,7 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   expect(rewrites, "a letter other than r asked for a rewrite").toEqual([]);
   for (const [letter, name, field] of [
     ["n", "Decline to answer", "Note (optional)"],
-    ["a", "Hand this question to", undefined],
+    ["a", "Hand this ask to", undefined],
   ] as const) {
     await page.keyboard.press(letter);
     const opened = page.getByRole("dialog", { name });

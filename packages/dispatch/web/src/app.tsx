@@ -810,7 +810,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       effect: "moves the reader",
       id: "go-documents",
       keys: "g d",
-      label: "Go to Documents",
+      label: "Go to Artifacts",
       run: () => {
         if (routeProject !== undefined) {
           goTo(buildProjectPath({ kind: "documents", project: routeProject }));

@@ -596,7 +596,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await page.goto("/?group=waiting-on");
     await expect(rows).toHaveCount(2);
     await expect(page.getByRole("heading", { name: "Waiting on you" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Open asks" })).toHaveCount(0);
 
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);
@@ -686,9 +686,9 @@ test("under Waiting on, Sort by priority puts a P0 ask ahead of a P2 ask clarifi
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${p0Issue.key}`);
-    const priority = listTrigger(page, `Priority of ${p0Issue.key}`);
+    const priority = listTrigger(page, `Priority level of ${p0Issue.key}`);
     await pickFromList(priority, "P0");
-    await expect(priority).toHaveAccessibleName(`Priority of ${p0Issue.key} P0`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${p0Issue.key} P0`);
     await expect.poll(() => getIssue(p0Issue.key)).toMatchObject({ priority: 0 });
     await createComment(p0Issue.key, { ask_id: p0Ask.id, body: `Clarify ${p0Ask.id}` });
     await createComment(p2Issue.key, { ask_id: p2Ask.id, body: `Clarify ${p2Ask.id}` });
@@ -718,8 +718,8 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
     const page = await alice.newPage();
     await page.goto("/");
     const controls = await askControls(page, ask.id);
-    const control = listTrigger(controls, `Priority of ${issue.key}`);
-    await expect(control).toHaveAccessibleName(`Priority of ${issue.key} P2`);
+    const control = listTrigger(controls, `Priority level of ${issue.key}`);
+    await expect(control).toHaveAccessibleName(`Priority level of ${issue.key} P2`);
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
@@ -727,7 +727,7 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
     );
     await pickFromList(control, "P0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
-    await expect(control).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+    await expect(control).toHaveAccessibleName(`Priority level of ${issue.key} P0`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 0 });
     expect(new URL(page.url()).pathname).toBe("/");
 
@@ -739,13 +739,13 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
     });
 
     await page.reload();
-    await expect(control).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+    await expect(control).toHaveAccessibleName(`Priority level of ${issue.key} P0`);
   } finally {
     await alice.close();
   }
 });
 
-test("a snoozed row stays in Snoozed and leaves the Blocked on you control and the Inbox count alone until un-snoozed", async ({
+test("a snoozed row stays in Snoozed and leaves the Asks waiting on you control and the Inbox count alone until un-snoozed", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -757,7 +757,7 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
     const page = await alice.newPage();
     await page.goto("/");
     const row = inboxRow(page, ask.id);
-    const blockedOnYou = page.getByRole("button", { name: /Blocked on you: 1 item/ });
+    const blockedOnYou = page.getByRole("button", { name: /Asks waiting on you: 1 item/ });
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(blockedOnYou).toBeVisible();
     await expectInboxCount(page, 1);
@@ -810,7 +810,7 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
       .click();
     expect((await remove).postDataJSON()).toEqual({ snoozed_until: null });
     await expect(row).toHaveAttribute("data-inbox-section", "human");
-    await expect(page.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Asks waiting on you: 1 item/ })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
     await expect
       .poll(async () => (await getInbox({ login: "alice" })).at(0)?.snoozed_until)
@@ -829,7 +829,7 @@ test("a pending credential request alone is listed, counted, and keeps the empty
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const empty = page.getByText("Nothing needs you");
+    const empty = page.getByText("Nothing is waiting on you");
     await page.goto("/");
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
@@ -868,7 +868,7 @@ test("a pending credential request alone is listed, counted, and keeps the empty
     await expect(empty).toHaveCount(0);
     await expectInboxCount(page, 1);
     await expect(
-      page.getByRole("button", { name: /^Blocked on you: 1 item, oldest/ })
+      page.getByRole("button", { name: /^Asks waiting on you: 1 item, oldest/ })
     ).toBeVisible();
 
     const shot = testInfo.outputPath(`inbox-credential-request-${testInfo.project.name}.png`);
@@ -1015,7 +1015,7 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const empty = page.getByText("Nothing needs you");
+    const empty = page.getByText("Nothing is waiting on you");
     await page.goto("/");
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
@@ -1050,7 +1050,7 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
   }
 });
 
-test("Nothing needs you stays on screen through a focus and a return to the Inbox", async ({
+test("Nothing is waiting on you stays on screen through a focus and a return to the Inbox", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
@@ -1104,7 +1104,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
         if (frame.type === "events_start") starts.push(frame.replay_complete === true);
       });
     });
-    const empty = page.getByText("Nothing needs you");
+    const empty = page.getByText("Nothing is waiting on you");
     await page.clock.install();
     await page.goto("/");
     await expect(empty).toBeVisible();
@@ -1114,7 +1114,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       const record = window as Window & { emptyStateGone?: number };
       record.emptyStateGone = 0;
       new MutationObserver(() => {
-        if (!document.body.textContent?.includes("Nothing needs you")) {
+        if (!document.body.textContent?.includes("Nothing is waiting on you")) {
           record.emptyStateGone = (record.emptyStateGone ?? 0) + 1;
         }
       }).observe(document.body, { characterData: true, childList: true, subtree: true });
@@ -1221,7 +1221,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     const bobPage = await bob.newPage();
 
     await alicePage.goto("/");
-    await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
+    await expect(alicePage.getByText("Nothing is waiting on you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(alicePage);
     await expect(assigneeFilter(alicePage)).toHaveText("AssigneeYou");
@@ -1248,7 +1248,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(assigneeFilter(alicePage)).toHaveText("Assigneebob");
 
     await alicePage.goto("/");
-    await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
+    await expect(alicePage.getByText("Nothing is waiting on you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
   } finally {
     await alice.close();
@@ -1426,7 +1426,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
   }
 });
 
-test("the Inbox count, the Blocked on you control and an Agents card count the reader's own work, whatever the filter lists", async ({
+test("the Inbox count, the Asks waiting on you control and an Agents card count the reader's own work, whatever the filter lists", async ({
   browser,
 }) => {
   await setLiveSessions([{ session_id: session.actor.id, title: "e2e-session-title" }]);
@@ -1447,25 +1447,25 @@ test("the Inbox count, the Blocked on you control and an Agents card count the r
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     await expectInboxCount(page, 2);
-    await expect(page.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Asks waiting on you: 2 items/ })).toBeVisible();
 
     await clearAssigneeFilter(page);
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
     await expectInboxCount(page, 2);
-    await expect(page.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Asks waiting on you: 2 items/ })).toBeVisible();
 
     await navigateInApp(page, "/agents");
     const card = agentRow(page, session.actor.id);
-    await expect(card.getByRole("link", { name: "Needs you 2" })).toBeVisible();
+    await expect(card.getByRole("link", { name: "Asks waiting on you 2" })).toBeVisible();
     await expectInboxCount(page, 2);
 
     await patchIssue(theirs.key, { assignee: "alice" });
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-    await expect(card.getByRole("link", { name: "Needs you 3" })).toBeVisible();
+    await expect(card.getByRole("link", { name: "Asks waiting on you 3" })).toBeVisible();
     await expectInboxCount(page, 3);
     await navigateInApp(page, "/");
-    await expect(page.getByRole("button", { name: /^Blocked on you: 3 items/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Asks waiting on you: 3 items/ })).toBeVisible();
     await expectInboxCount(page, 3);
   } finally {
     await alice.close();
@@ -1744,7 +1744,7 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
         request.method() === "PATCH" &&
         new URL(request.url()).pathname === `/api/v1/issues/${first.key}`
     );
-    await pickFromList(listTrigger(controls, `Priority of ${first.key}`), "P0");
+    await pickFromList(listTrigger(controls, `Priority level of ${first.key}`), "P0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 

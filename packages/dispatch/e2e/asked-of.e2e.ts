@@ -113,17 +113,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
-      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
+      alicePage.getByRole("button", { name: /^Asks waiting on you: 2 items/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 2" })
     ).toBeVisible();
 
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (1)"]);
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
-      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
+      bobPage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 1" })
     ).toBeVisible();
 
     await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
@@ -140,17 +144,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
-      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
+      alicePage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 1" })
     ).toBeVisible();
 
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (2)"]);
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
-      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
+      bobPage.getByRole("button", { name: /^Asks waiting on you: 2 items/ })
+    ).toBeVisible();
+    await expect(
+      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Asks waiting on you 2" })
     ).toBeVisible();
 
     for (const [who, page] of [
@@ -283,7 +291,7 @@ test("an agent sets and clears the issue assignee from the command", async ({
 
     const bobPage = await bob.newPage();
     await bobPage.goto("/?group=waiting-on");
-    await expect(bobPage.getByText("Nothing needs you")).toBeVisible();
+    await expect(bobPage.getByText("Nothing is waiting on you")).toBeVisible();
 
     const assigned = await runDispatch(
       ["issue-update", "--issue", issue.key, "--assignee", "bob"],

@@ -13,7 +13,7 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
   const mod = await modKey(page);
   const palette = page.getByRole("dialog", { name: "Search" });
   const filters = page.getByRole("dialog", { name: "Filter" });

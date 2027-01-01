@@ -1795,7 +1795,7 @@ test("/architecture renders nothing while the source lookup is pending, like the
   }
 });
 
-test("renders header, tabs, and the Issues panel; /documents selects Documents", async () => {
+test("renders header, tabs, and the Issues panel; /documents selects Artifacts", async () => {
   const user = userEvent.setup();
   const page = renderPage("/projects/CORE");
 
@@ -1805,9 +1805,9 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
     expect(screen.getByRole("tab", { name: "Issues" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel", { name: "Issues" })).toBeTruthy();
 
-    await user.click(screen.getByRole("tab", { name: "Documents" }));
-    expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel", { name: "Documents" })).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Artifacts" }));
+    expect(screen.getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Artifacts" })).toBeTruthy();
   } finally {
     page.restore();
   }
@@ -1815,7 +1815,7 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
   const documents = renderPage("/projects/CORE/documents");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
   } finally {
     documents.restore();
   }
@@ -1825,7 +1825,7 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
   const waiting = renderPage("/projects/CORE", undefined, "alice", 1);
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(await screen.findByRole("link", { name: "Blocked on you · 1" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: "Asks waiting on you · 1" })).toHaveAttribute(
       "href",
       "/"
     );
@@ -1845,7 +1845,7 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
       ).toBe("success")
     );
     await act(async () => {});
-    expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Asks waiting on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();
   }
@@ -1941,7 +1941,7 @@ test("the Icebox and Done toggle lives in Board view only and persists per signe
   }
 });
 
-test("v toggles List and Board on the issues tab and writes the preference; it is inert on Documents", async () => {
+test("v toggles List and Board on the issues tab and writes the preference; it is inert on Artifacts", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";
   const page = renderPage("/projects/CORE");

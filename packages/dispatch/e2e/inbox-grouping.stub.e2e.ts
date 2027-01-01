@@ -71,7 +71,7 @@ test("the list bands by priority and by whose turn it is, and its rows stay one 
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(scene.rows.length);
 
-  expect(await bandHeadings(page)).toEqual(["P0 (1)", "P2 (3)", "No priority (1)"]);
+  expect(await bandHeadings(page)).toEqual(["P0 (1)", "P2 (3)", "No priority level (1)"]);
 
   await page.goto("/?assignee=everyone&group=waiting-on");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(scene.rows.length);

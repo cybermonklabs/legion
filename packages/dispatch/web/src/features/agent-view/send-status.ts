@@ -14,7 +14,7 @@ import {
 import { attemptParts } from "../conversation/delivery-headline";
 import type { DispatchMarks } from "./dispatch-marks";
 
-const THIS_SESSION = "this session";
+const THIS_AGENT = "this agent";
 
 const SESSION_CLOCK_MARGIN_MS = 60_000;
 
@@ -39,9 +39,7 @@ export interface SendStatusContext {
 
 export function heldLine(count: number, reason: string | undefined): string {
   const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
-  return reason === "record_unsaved"
-    ? `${messages}: the session's record cannot be saved`
-    : messages;
+  return reason === "record_unsaved" ? `${messages}: the agent's record cannot be saved` : messages;
 }
 
 interface UnacceptedWait {
@@ -104,10 +102,10 @@ export function sendStatusMarks(
     return failed === undefined ? {} : { sendStatus: failed };
   }
   const seen = watched || rowsReachBack(rowsSince, source);
-  const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
+  const [attempt] = deliveryAttempts([latest], THIS_AGENT, source.target);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
-  const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
+  const recipient = attempt.keptForRole === true ? (source.target ?? THIS_AGENT) : THIS_AGENT;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
   const busy = turnRunning === true && now >= Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;

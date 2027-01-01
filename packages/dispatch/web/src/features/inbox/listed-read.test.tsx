@@ -715,14 +715,14 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
   }
 });
 
-test("Hand this question to on a card drawn from the list says it waits for the read, a pick from its key sends nothing and says why, and it sends after the read", async () => {
+test("Hand this ask to on a card drawn from the list says it waits for the read, a pick from its key sends nothing and says why, and it sends after the read", async () => {
   const user = userEvent.setup();
   const pane = drawPane();
   try {
     const page = within(document.body);
     const card = within(pane.container);
     await user.click(await card.findByRole("button", { name: "More actions" }));
-    const item = await page.findByRole("menuitem", { name: /^Hand this question to/ });
+    const item = await page.findByRole("menuitem", { name: /^Hand this ask to/ });
     expect(item).toHaveAttribute("aria-disabled", "true");
     expect(item).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
     await user.click(item);
@@ -735,7 +735,7 @@ test("Hand this question to on a card drawn from the list says it waits for the 
     expect(shownWait(pane.container)).toHaveLength(1);
     await pane.land();
     await user.click(await card.findByRole("button", { name: "More actions" }));
-    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this ask to/ }));
     await user.click(await page.findByRole("option", { name: /^bob/ }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/asked-of"])

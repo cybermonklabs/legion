@@ -5,6 +5,7 @@ import type {
   IssueMapOutside,
   IssueMapResponse,
 } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 
 export interface CardWords {
   readonly joins: ReadonlySet<string>;
@@ -49,8 +50,8 @@ export function issueMapWords(
     words.set(card.key, {
       joins: new Set([...waitsOn, ...unblocked]),
       lines: [
-        ...(waitsOn.length === 0 ? [] : [`After ${waitsOn.join(", ")}`]),
-        ...(unblocked.length === 0 ? [] : [`Unblocks ${unblocked.join(", ")}`]),
+        ...(waitsOn.length === 0 ? [] : [`${DISPATCH_NAMES.needs} ${waitsOn.join(", ")}`]),
+        ...(unblocked.length === 0 ? [] : [`${DISPATCH_NAMES.needed_by} ${unblocked.join(", ")}`]),
         ...(loop.length === 0 ? [] : [`In a loop with ${loop.join(", ")}`]),
       ],
       outside: outside.get(card.key) ?? [],
@@ -60,7 +61,7 @@ export function issueMapWords(
 }
 
 export function waitsOnLead(issue: IssueMapOutside): string {
-  return `Waits on ${issue.key} ${issue.title} · `;
+  return `${DISPATCH_NAMES.needs} ${issue.key} ${issue.title} · `;
 }
 
 export function tooManyToDrawLine(cards: number): string {

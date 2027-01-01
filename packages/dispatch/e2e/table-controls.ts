@@ -768,8 +768,8 @@ async function openProjectList(page: Page, scene: SurfaceScene): Promise<Surface
     row: controlRow(root),
     firstRow,
     head: root.getByRole("heading", { level: 1 }),
-    narrow: () => pickIssueFlag(page, "Needs you"),
-    narrowing: "Needs you picked",
+    narrow: () => pickIssueFlag(page, "Open asks"),
+    narrowing: "Open asks picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -794,8 +794,8 @@ async function openProjectBoard(page: Page, scene: SurfaceScene): Promise<Surfac
     row: controlRow(root),
     firstRow,
     head: root.getByRole("heading", { level: 1 }),
-    narrow: () => pickIssueFlag(page, "Needs you"),
-    narrowing: "Needs you picked",
+    narrow: () => pickIssueFlag(page, "Open asks"),
+    narrowing: "Open asks picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1182,7 +1182,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
         ? [
             ...pageControls,
             'segmented-control "All"',
-            'segmented-control "Blocked on you"',
+            'segmented-control "Asks waiting on you"',
             'panel-trigger "Filter"',
             'more-menu "More"',
             'bar-action "New message"',
@@ -1190,7 +1190,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
         : [
             ...pageControls,
             'segmented-control "All"',
-            'segmented-control "Blocked on you"',
+            'segmented-control "Asks waiting on you"',
             'panel-trigger "Filter"',
             'display-menu "View"',
             'more-menu "More"',
@@ -1227,7 +1227,8 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
 
 export function designOf(reading: BarReading): string[] {
   return reading.controls.map(
-    (one) => `${one.control} "${one.name.replace(/^Blocked on you: .*$/, "Blocked on you")}"`
+    (one) =>
+      `${one.control} "${one.name.replace(/^Asks waiting on you: .*$/, "Asks waiting on you")}"`
   );
 }
 

@@ -275,7 +275,7 @@ test("empty pickers use only the signed-in reader's recent items", async ({ brow
 
     const issue = `Issues: ${world.target.key} ${world.target.title}`;
     const opened = `Issues: ${world.host.key} ${world.host.title}`;
-    const document = `Documents: ${artifact.name}`;
+    const document = `Artifacts: ${artifact.name}`;
     const hash = await openRefPicker(field, "#");
     await expect.poll(() => pickerRows(hash)).toEqual([opened, issue]);
     const graph = await openRefPicker(field, "[[");
@@ -577,10 +577,10 @@ test("the rows are one list: equal names first, a search hit before a local row,
 
     const list = await openRefPicker(field, "[[relay_switch");
     const keywordRows = [
-      "Documents: relay-switch.md",
+      "Artifacts: relay-switch.md",
       "Components: Relay Switch",
-      "Documents: relay-switch-runbook.md",
-      "Documents: operations.md",
+      "Artifacts: relay-switch-runbook.md",
+      "Artifacts: operations.md",
       "Agents: Night shift",
     ];
     await expect.poll(() => pickerRows(list)).toEqual(keywordRows);
@@ -593,7 +593,7 @@ test("the rows are one list: equal names first, a search hit before a local row,
     await wholeAnswer;
     await expect
       .poll(() => pickerRows(list))
-      .toEqual([...keywordRows.slice(0, 3), "Documents: handoff.md", ...keywordRows.slice(3)]);
+      .toEqual([...keywordRows.slice(0, 3), "Artifacts: handoff.md", ...keywordRows.slice(3)]);
     await expect(highlightedRow(list)).toContainText("relay-switch.md");
 
     const parties = await openFresh(field, `@${ROLE_TOKEN}`);
@@ -861,7 +861,7 @@ for (const trigger of ["@", "#", "[["] as const) {
           content: "A document the keyboard can pick.\n",
           name: `${title}.md`,
         });
-        candidates.set(`Documents: ${artifact.name}`, `dispatch://CORE/artifact/${artifact.slug}`);
+        candidates.set(`Artifacts: ${artifact.name}`, `dispatch://CORE/artifact/${artifact.slug}`);
         searched.push({ id: artifact.id, kind: "document" });
       }
     }
@@ -884,7 +884,7 @@ for (const trigger of ["@", "#", "[["] as const) {
       autosaved.push(`Issues: ${host.title}`);
       if (trigger === "[[") {
         const spec = await getArtifact(document.id);
-        autosaved.push(`Documents: ${spec.name}`);
+        autosaved.push(`Artifacts: ${spec.name}`);
       }
     }
 

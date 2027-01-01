@@ -86,7 +86,7 @@ test("project table filters narrow issues; documents stay scoped to the project"
         .locator(`[data-issue-row="${child.key}"]`)
         .getByRole("link", { name: parent.key, exact: true })
     ).toBeVisible();
-    const blockedOnYou = page.getByRole("link", { name: "Blocked on you · 1" });
+    const blockedOnYou = page.getByRole("link", { name: "Asks waiting on you · 1" });
     const issueTable = page.getByRole("table", { name: "Project issues table" });
     await expect(issueTable).toBeVisible();
     expect((await page.getByTestId("issues-table-scroll").boundingBox())?.y).toBeLessThan(420);
@@ -130,12 +130,12 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await expect(page.getByText("Child work", { exact: true })).toHaveCount(0);
     await search.clear();
     const flags = await openFilterPanel(page);
-    await flags.getByRole("button", { name: "Needs you", exact: true }).click();
+    await flags.getByRole("button", { name: "Open asks", exact: true }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Needs attention", { exact: true })).toBeVisible();
     await expect(page.getByText("Backlog work", { exact: true })).toHaveCount(0);
 
-    await page.getByRole("tab", { name: "Documents" }).click();
+    await page.getByRole("tab", { name: "Artifacts" }).click();
     await expect(page).toHaveURL("/projects/CORE/documents");
     await page.getByRole("button", { name: "New document" }).click();
     await page.getByRole("textbox", { name: "Title" }).fill("Design notes");
@@ -169,14 +169,14 @@ test("picker keeps the newest pick: a reload before the saves end sends both pic
   try {
     const page = await context.newPage();
     const held = await holdIssuePatches(page, key);
-    const picker = pagePicker(page, `Priority of ${key}`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => held.sent.length).toBe(1);
     await pickFromList(picker, "P2");
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P2`);
     await page.reload();
     await expect(picker).toBeVisible();
     held.release();
@@ -187,7 +187,7 @@ test("picker keeps the newest pick: a reload before the saves end sends both pic
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([1, 2]);
     expect(await getIssue(key)).toMatchObject({ priority: 2 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P2`);
   } finally {
     await context.close();
   }
@@ -204,21 +204,21 @@ test("picker keeps the newest pick: a pick made after leaving and coming back is
   try {
     const page = await context.newPage();
     const held = await holdIssuePatches(page, key);
-    const picker = pagePicker(page, `Priority of ${key}`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P0");
     await expect.poll(() => held.sent.length).toBe(1);
     await pickFromList(picker, "P1");
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P1`);
 
     await navigateInApp(page, `/issues/${other.key}`);
-    await expect(pagePicker(page, `Priority of ${other.key}`)).toBeVisible();
+    await expect(pagePicker(page, `Priority level of ${other.key}`)).toBeVisible();
     await navigateInApp(page, `/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P1`);
     await pickFromList(picker, "P2");
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P2`);
     expect(
       held.sent.map((patch) => patch.body),
       "P0 is still the only save out"
@@ -231,7 +231,7 @@ test("picker keeps the newest pick: a pick made after leaving and coming back is
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([0, 2]);
     expect(await getIssue(key)).toMatchObject({ priority: 2 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P2`);
   } finally {
     await context.close();
   }
@@ -246,11 +246,11 @@ test("picker keeps the newest pick: two picks made while a save is out send only
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${key}`, "main");
+    const shown = await watchShown(page, `Priority level of ${key}`, "main");
     const held = await holdIssuePatches(page, key);
-    const picker = pagePicker(page, `Priority of ${key}`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
     await expect.poll(() => shown.values.at(-1)).toBe("P3");
     const fromFirst = shown.values.length;
 
@@ -278,7 +278,7 @@ test("picker keeps the newest pick: two picks made while a save is out send only
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([1, 0]);
     expect(await getIssue(key)).toMatchObject({ priority: 0 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P0`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P0`);
   } finally {
     await context.close();
   }
@@ -293,12 +293,12 @@ test("picker keeps a pick on screen: the priority on the issue page, over a read
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${key}`, "main");
+    const shown = await watchShown(page, `Priority level of ${key}`, "main");
     const held = await holdIssuePatches(page, key);
     const reads = logReads(page, detailRead(key));
-    const picker = pagePicker(page, `Priority of ${key}`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -316,7 +316,7 @@ test("picker keeps a pick on screen: the priority on the issue page, over a read
       "P1",
     ]);
     expect(await getIssue(key)).toMatchObject({ priority: 1, title: renamed });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P1`);
   } finally {
     await context.close();
   }
@@ -374,12 +374,12 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${key}`, "main");
+    const shown = await watchShown(page, `Priority level of ${key}`, "main");
     const held = await holdIssuePatches(page, key);
     const reads = logReads(page, detailRead(key));
-    const picker = pagePicker(page, `Priority of ${key}`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => held.sent.length).toBe(1);
@@ -414,7 +414,7 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
       `every value the badge showed from the reload on: ${JSON.stringify(shown.values.slice(beforeReload))}`
     ).toEqual(["P2"]);
     expect(await getIssue(key)).toMatchObject({ priority: 2 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P2`);
   } finally {
     await context.close();
   }
@@ -430,14 +430,14 @@ test("a pick that is late and still being tried stays on screen over a read, and
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${key}`, "main");
+    const shown = await watchShown(page, `Priority level of ${key}`, "main");
     const busy = await refuseIssuePatches(page, key);
     const reads = logReads(page, detailRead(key));
-    const picker = pagePicker(page, `Priority of ${key}`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
     const late = stopTrying(page, `${key} set to P1`);
     await page.clock.install();
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -473,7 +473,7 @@ test("a pick that is late and still being tried stays on screen over a read, and
       `the server stored the pick once; the route passed on ${JSON.stringify(busy.forwarded)}`
     ).toEqual([1]);
     expect(await getIssue(key)).toMatchObject({ priority: 1, title: renamed });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P1`);
     expect(shown.values.slice(fromPick), "every value the badge showed from the pick on").toEqual([
       "P1",
     ]);

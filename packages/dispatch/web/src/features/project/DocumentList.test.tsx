@@ -196,7 +196,7 @@ test("Documents mounts one window of its documents and reads the next 50 near th
   const { listProjectArtifacts, pageReads, view } = renderList(others(201));
 
   try {
-    const list = await screen.findByRole("list", { name: "201 project documents" });
+    const list = await screen.findByRole("list", { name: "201 project artifacts" });
     const top = mountedNames();
     expect(top.length).toBeLessThan(50);
     expect(top).toEqual(top.map((_, index) => `Other ${index}`));
@@ -209,7 +209,7 @@ test("Documents mounts one window of its documents and reads the next 50 near th
     expect(pageReads()).toEqual([0, 50]);
     expect(mountedNames()).not.toContain("Other 0");
     expect(mountedNames().length).toBeLessThan(50);
-    expect(screen.getByRole("list", { name: "201 project documents" })).toBe(list);
+    expect(screen.getByRole("list", { name: "201 project artifacts" })).toBe(list);
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -223,7 +223,7 @@ test("Documents opened again at the same scroll shows the rows that it showed", 
   const left = renderList(documents);
   let shown: (string | null)[] = [];
   try {
-    await screen.findByRole("list", { name: "120 project documents" });
+    await screen.findByRole("list", { name: "120 project artifacts" });
     act(() => scrollToRow(48, rowPx));
     await waitFor(() => expect(mountedNames()).toContain("Other 60"));
     shown = mountedNames();
@@ -247,12 +247,12 @@ test("a document deleted between two page reads hides no other one: the loaded p
   const { listProjectArtifacts, pageReads, view } = renderList(documents);
 
   try {
-    await screen.findByRole("list", { name: "120 project documents" });
+    await screen.findByRole("list", { name: "120 project artifacts" });
     documents.shift();
     act(() => scrollToRow(40));
     await waitFor(() => expect(mountedNames()).toContain("Other 50"), { timeout: 3_000 });
     expect(pageReads()).toEqual([0, 50, 0, 50]);
-    expect(screen.getByRole("list", { name: "119 project documents" })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "119 project artifacts" })).toBeInTheDocument();
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -265,7 +265,7 @@ test("a documents event reads every loaded page again", async () => {
   const { listProjectArtifacts, pageReads, queryClient, view } = renderList(documents);
 
   try {
-    await screen.findByRole("list", { name: "120 project documents" });
+    await screen.findByRole("list", { name: "120 project artifacts" });
     act(() => scrollToRow(40));
     await waitFor(() => expect(mountedNames()).toContain("Other 50"));
     documents.splice(45, 1, summary({ id: "other-45", name: "Renamed", slug: "other-45" }));
@@ -307,13 +307,13 @@ test("a next page that fails keeps the documents, and Retry reads it", async () 
   const { listProjectArtifacts, pageReads, view } = renderList(others(120));
 
   try {
-    await screen.findByRole("list", { name: "120 project documents" });
+    await screen.findByRole("list", { name: "120 project artifacts" });
     listProjectArtifacts.mockRejectedValueOnce(
       new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
     );
     act(() => scrollToRow(40));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load more documents.");
-    expect(screen.queryByText("Could not load documents.")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load more artifacts.");
+    expect(screen.queryByText("Could not load artifacts.")).not.toBeInTheDocument();
     expect(mountedNames()).toContain("Other 49");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(mountedNames()).toContain("Other 50"));
@@ -330,7 +330,7 @@ test("when the last page takes Retry away, the focus goes to that page's first d
   const { listProjectArtifacts, view } = renderList(others(55));
 
   try {
-    await screen.findByRole("list", { name: "55 project documents" });
+    await screen.findByRole("list", { name: "55 project artifacts" });
     listProjectArtifacts.mockRejectedValueOnce(
       new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
     );
@@ -385,7 +385,7 @@ test("New document makes an empty document and opens its document page", async (
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
 
   try {
-    await screen.findByText("No documents yet.");
+    await screen.findByText("No artifacts yet.");
     await user.click(screen.getByRole("button", { name: "New document" }));
     await user.click(screen.getByRole("textbox", { name: "Title" }));
     await user.paste("Design notes");
@@ -436,7 +436,7 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(lostUpload.promise);
 
   try {
-    await screen.findByText("No documents yet.");
+    await screen.findByText("No artifacts yet.");
     await user.click(screen.getByRole("button", { name: "New document" }));
     await user.click(screen.getByRole("textbox", { name: "Title" }));
     await user.paste("Design notes");
@@ -563,7 +563,7 @@ test("Cancel during a title check makes no document, and the next title is check
   };
 
   try {
-    await screen.findByText("No documents yet.");
+    await screen.findByText("No artifacts yet.");
     const first = Promise.withResolvers<Awaited<ReturnType<typeof api.listProjectArtifacts>>>();
     const second = Promise.withResolvers<Awaited<ReturnType<typeof api.listProjectArtifacts>>>();
     const free = { items: [], limit: 2, offset: 0, total: 0 };
@@ -667,7 +667,7 @@ test("a New document over a title Dispatch holds reads the blank write's refusal
   );
 
   try {
-    await screen.findByText("No documents yet.");
+    await screen.findByText("No artifacts yet.");
     await user.click(screen.getByRole("button", { name: "New document" }));
     await user.click(screen.getByRole("textbox", { name: "Title" }));
     await user.paste("Design notes");
@@ -800,7 +800,7 @@ test("a failed upload starts with the name of its file", async () => {
 const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
 
 function retryOfList(): HTMLElement {
-  const line = screen.getByText("Could not load documents.").closest<HTMLElement>("[role=alert]");
+  const line = screen.getByText("Could not load artifacts.").closest<HTMLElement>("[role=alert]");
   if (line === null) throw new Error("the failed read of the list is no alert");
   return within(line).getByRole("button", { name: "Retry" });
 }
@@ -833,7 +833,7 @@ test("an upload in doubt keeps its message and the documents while the read of t
     await user.click(retryOfList());
     await tick(0);
     expect(screen.getByRole("listitem", { name: /data\.bin/ })).toBeInTheDocument();
-    expect(screen.queryByText("Could not load documents.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Could not load artifacts.")).not.toBeInTheDocument();
     expect(doubt()).toBeInTheDocument();
   } finally {
     view.unmount();

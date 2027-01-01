@@ -365,7 +365,7 @@ test("with the answer card preview off, a new issue from the bar gets its route 
   expect(await fileUnderThePreview("off")).toEqual({
     ...filedAlike,
     messages: [["CORE-7", { body: words, delivery: "aside", target: "session:sess-1" }]],
-    said: "CORE-7 is made, and its first message went to the session sess-1.",
+    said: "CORE-7 is made, and its first message went to the agent sess-1.",
   });
 });
 
@@ -373,6 +373,6 @@ test("with the answer card preview on, a new issue from the bar gets its route a
   expect(await fileUnderThePreview("on")).toEqual({
     ...filedAlike,
     messages: [],
-    said: "CORE-7 is made and routed to the session sess-1.",
+    said: "CORE-7 is made and routed to the agent sess-1.",
   });
 });

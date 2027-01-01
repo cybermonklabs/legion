@@ -1277,8 +1277,8 @@ test("the hand-on action is on an open question and on no closed one", async () 
     const card = within(view.container);
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
-    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    expect(await page.findByRole("dialog", { name: "Hand this question to" })).toBeTruthy();
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this ask to/ }));
+    expect(await page.findByRole("dialog", { name: "Hand this ask to" })).toBeTruthy();
     expect(await page.findByRole("option", { name: "alice" })).toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1348,7 +1348,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
   try {
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
-    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this ask to/ }));
     const bob = await page.findByRole("option", { name: "bob" });
     const before = threadReads;
     await user.click(bob);
@@ -1389,8 +1389,8 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     const more = await within(view.container).findByRole("button", { name: "More actions" });
     const before = new Set(textBoxes());
     await user.click(more);
-    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this ask to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this ask to" });
     await within(picker).findByRole("option", { name: "bob" });
     const own = textBoxes().filter((box) => !before.has(box));
     expect(own, "the hand-on list holds no text box of its own").toHaveLength(1);
@@ -1410,7 +1410,7 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     await waitFor(() =>
       expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
     );
-    expect(page.queryByRole("dialog", { name: "Hand this question to" })).not.toBeInTheDocument();
+    expect(page.queryByRole("dialog", { name: "Hand this ask to" })).not.toBeInTheDocument();
     expect(more).toHaveFocus();
   } finally {
     view.unmount();
@@ -1434,8 +1434,8 @@ test("the hand-on list says the people could not be loaded when their read fails
   const page = within(document.body);
   try {
     await user.click(await within(view.container).findByRole("button", { name: "More actions" }));
-    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this ask to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this ask to" });
     expect(await within(picker).findByText("Could not load the people list.")).toBeTruthy();
     expect(rows(picker), "only the person asked now").toEqual(["✓alice"]);
   } finally {

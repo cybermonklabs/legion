@@ -1225,7 +1225,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await expect(page.getByTestId("issue-details")).toBeHidden();
 
     const stateRow = await top(listTrigger(header, "Status"));
-    expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
+    expect(await top(page.getByLabel(/^Priority level of /))).toBe(stateRow);
     expect(await top(close)).toBe(await top(detailsButton));
     expect(await top(close)).toBeGreaterThan(stateRow);
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);

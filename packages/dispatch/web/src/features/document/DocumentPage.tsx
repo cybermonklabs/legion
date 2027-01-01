@@ -80,7 +80,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
     const missing = (
       <ArtifactNotFound
         label="Document not found"
-        linkText={`Back to ${project} documents`}
+        linkText={`Back to ${project} artifacts`}
         to={buildProjectPath({ kind: "documents", project })}
       >
         <KeptEditsNotFound owner={{ project }} slug={slug} />

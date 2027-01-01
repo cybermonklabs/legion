@@ -82,7 +82,7 @@ const FIELD_FORMS: readonly TypedForm[] = (
 
 const TYPED_FORMS: readonly TypedForm[] = [
   {
-    box: `Issues ${issue.key} waits on`,
+    box: `Issues ${issue.key} needs`,
     draft: "CORE-2",
     name: "the blocked-by editor",
     node: <BlockedByRow />,

@@ -39,7 +39,7 @@ async function handOnTo(container: HTMLElement, person: string) {
   const user = userEvent.setup();
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   const page = within(document.body);
-  await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+  await user.click(await page.findByRole("menuitem", { name: /^Hand this ask to/ }));
   const pick = await page.findByRole("option", { name: person });
   jest.useFakeTimers();
   await userOnFakeClock().click(pick);
@@ -64,7 +64,7 @@ test("a hand-on the reader stopped says that it may have been made, and not that
     await stopTheLateWrite(queryClient);
 
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the hand-on of this question: it may have been made."
+      "Dispatch has not confirmed the hand-on of this ask: it may have been made."
     );
     expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
@@ -128,7 +128,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
     );
     expect(card.getByRole("alert").textContent).toBe(
       stoppedWriteNote("your answer", "saved", {
-        anew: "The question has closed, and the record above shows how.",
+        anew: "The ask has closed, and the record above shows how.",
         stopped: new SendStoppedError(),
       })
     );

@@ -851,7 +851,7 @@
         "the row in hand stands above the Open agents sheet it is dragged in, below xl": 3.69
       },
       "agents-groups.e2e.ts": {
-        "a session with an open ask is in Needs you however long the registry has been silent": 2.2,
+        "a session with an open ask is in Waiting on you however long the registry has been silent": 2.2,
         "an agent row carries its state, its name, its age, its directory and its pin, which reaches the rail": 1.52,
         "an agent row stands at the height recorded for its width @phone": 1.17,
         "an ended session that replied is under Replied, no longer connected and in no group": 2.16,
@@ -1330,7 +1330,7 @@
       },
       "ask-card-menu.e2e.ts": {
         "a question handed on names who handed it on and when, and whose turn it is": 2.28,
-        "an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines": 2.45,
+        "an approval request's chevron opens Hand this ask to and Define, and no Ask back; r does nothing, n opens New message, and d defines": 2.45,
         "b sends the box as a comment at once, and the action's own send takes either modified Enter": 2.15,
         "in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other": 2.02,
         "inside the answer box the card's keys type text": 1.98,
@@ -2376,7 +2376,7 @@
         "a hundred and twenty threads sort by priority, count up, and follow their issue's priority live": 3.16
       },
       "inbox.e2e.ts": {
-        "Nothing needs you stays on screen through a focus and a return to the Inbox": 1.86,
+        "Nothing is waiting on you stays on screen through a focus and a return to the Inbox": 1.86,
         "a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit": 2.84,
         "a clarification moves an ask under Waiting on agents until the asker hands the turn back": 6.16,
         "a credential request seeded after the Inbox loads appears, and counts, without a reload; clearing it leaves the same way": 1.4,
@@ -2389,7 +2389,7 @@
         "a refused snooze wraps beside its own control and never widens the page: a long reason @phone": 3.61,
         "a refused snooze wraps beside its own control and never widens the page: the handler's own reason @phone": 2.9,
         "a reply on the live event feed refreshes a thread hydrated by the Inbox response": 1.69,
-        "a snoozed row stays in Snoozed and leaves the Blocked on you control and the Inbox count alone until un-snoozed": 3.75,
+        "a snoozed row stays in Snoozed and leaves the Asks waiting on you control and the Inbox count alone until un-snoozed": 3.75,
         "a stale Inbox body landing inside the debounce seeds a later card's thread": 4.41,
         "an agent's issue reaches the Inbox of the person its own project names, and no other": 2.97,
         "an ask thread shows its newest two replies, expands the earlier ones, and puts a fresh reply last": 2.39,
@@ -2400,7 +2400,7 @@
         "credential record path › a pending secret request with no approve_url is listed, counted, and renders an unlinked row": 1.09,
         "credential record path › opens the Inbox": 1.05,
         "inbox shows current asks and answers issue asks in the margin": 6.9,
-        "the Inbox count, the Blocked on you control and an Agents card count the reader's own work, whatever the filter lists": 3.33,
+        "the Inbox count, the Asks waiting on you control and an Agents card count the reader's own work, whatever the filter lists": 3.33,
         "the Inbox opens on the reader's own questions, every visit, and ?assignee= names whose it lists": 4.57,
         "the Inbox sets its question's issue priority in place": 2.48,
         "the assignee filter takes several people and Unassigned, narrows its rows, and lives in the address": 4.46,
@@ -2408,6 +2408,7 @@
       },
       "insert-menu-items.e2e.ts": {
         "insert menu: Bullet list by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"- \" stores, reaches a second reader and undoes in one step": 15.85,
+        "insert menu: Checklist by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"- [ ] \" stores, reaches a second reader and undoes in one step": 15.86,
         "insert menu: Code block by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"``` \" stores, reaches a second reader and undoes in one step": 13.93,
         "insert menu: Divider by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"---\" stores, reaches a second reader and undoes in one step": 13.41,
         "insert menu: Escape closes the menu and the address box, and a slash typed as text stays text": 4.38,
@@ -2416,8 +2417,7 @@
         "insert menu: Heading 3 by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"### \" stores, reaches a second reader and undoes in one step": 15.1,
         "insert menu: Link by the pointer and the keyboard after the plus, a slash and the key opens the address box, writes the link and undoes it in one step": 10.9,
         "insert menu: Numbered list by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"1. \" stores, reaches a second reader and undoes in one step": 14.35,
-        "insert menu: Quote by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"> \" stores, reaches a second reader and undoes in one step": 14.09,
-        "insert menu: Task list by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"- [ ] \" stores, reaches a second reader and undoes in one step": 15.86
+        "insert menu: Quote by the pointer and the keyboard after the plus, a slash and the key is stored as typing \"> \" stores, reaches a second reader and undoes in one step": 14.09
       },
       "install.e2e.ts": {
         "Chromium can install Dispatch": 3.3
@@ -2517,8 +2517,8 @@
         "the Details panel holds the Legion block with the phase, every role and the place @phone": 4.59,
         "the Legion block names the place, the wait and a failed read in each state": 14.38,
         "the Legion block reads nothing while Details is shut": 2.62,
-        "the shared controls of Details keep the focus while their write lands › Details' Blocked by Cancel keeps the focus in its row while the save is out, and the save sends one write": 5.54,
-        "the shared controls of Details keep the focus while their write lands › Details' Blocked by Save keeps the focus in its row while the save is out and lands, and sends one write": 5.92,
+        "the shared controls of Details keep the focus while their write lands › Details' Needs Cancel keeps the focus in its row while the save is out, and the save sends one write": 5.54,
+        "the shared controls of Details keep the focus while their write lands › Details' Needs Save keeps the focus in its row while the save is out and lands, and sends one write": 5.92,
         "the shared controls of Details keep the focus while their write lands › Details' priority picker keeps the focus in the priority's line while a removal lands, and sends one write": 6.19,
         "the shared controls of Details keep the focus while their write lands › Details' priority picker keeps the focus in the priority's line while an added priority lands, and sends one write": 6.18
       },
@@ -2666,11 +2666,11 @@
         "open-asks names the person each ask waits on, before and after a hand-on": 4.49,
         "t o after the history is read down by Show more leaves the focused Collaborators control wholly in Details' view, though its open list makes its row taller than the view": 5.9,
         "t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows": 4.33,
-        "t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view": 3.24,
-        "t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it": 6.75,
-        "t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows": 2.65,
-        "t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows": 5.68,
-        "t o, then a wheel that takes the focused control out of Details' view: the hold yields as Blocked by grows, and keeps the control again once a wheel brings it back": 3.7,
+        "t o, a wheel to the history and the pointer coming to rest on its newest entry: Needs growing wholly above Details' view moves no row in the view": 3.24,
+        "t o, then Shift: the focused Collaborators control stays where it landed as Needs grows above it": 6.75,
+        "t o, then a wheel at 390 px that takes Needs wholly above Details' view: no row in view moves as Needs grows": 2.65,
+        "t o, then a wheel that leaves Needs partly in view above the focused control: the control stays where the wheel left it as Needs grows": 5.68,
+        "t o, then a wheel that takes the focused control out of Details' view: the hold yields as Needs grows, and keeps the control again once a wheel brings it back": 3.7,
         "t v after the history is read down by Show more brings the history's heading to the top of Details' view": 6.8,
         "t v and t o open Details at the history and at the collaborators, and an agents' turn's address marks it": 11.18,
         "t v at 390 px with the history's log read leaves its heading at the top of Details' view when a row above it shrinks as the key lands": 2.43,
@@ -2704,12 +2704,12 @@
         "what references the focused row names a task whose block opens with long attributes by the task's first line": 5.64,
         "what references the focused row names each task that serves it by the task's first line": 2.19,
         "what references the focused row opens from its facts, and each row leads to the citing node": 5.73,
-        "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t o, the history's top at 10 % of the view)": 10.7,
-        "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t o, the history's top at 45 % of the view)": 10.43,
-        "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t o, the history's top at 75 % of the view)": 6.9,
-        "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t v, the history's top at 10 % of the view)": 10.07,
-        "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t v, the history's top at 45 % of the view)": 10.44,
-        "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t v, the history's top at 75 % of the view)": 6.74
+        "wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (t o, the history's top at 10 % of the view)": 10.7,
+        "wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (t o, the history's top at 45 % of the view)": 10.43,
+        "wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (t o, the history's top at 75 % of the view)": 6.9,
+        "wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (t v, the history's top at 10 % of the view)": 10.07,
+        "wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (t v, the history's top at 45 % of the view)": 10.44,
+        "wherever the reader is in Details and wherever their pointer rests on the history, Needs growing above the view moves no row in it (t v, the history's top at 75 % of the view)": 6.74
       },
       "issue-page-n-dialog-return.e2e.ts": {
         "a dialog opened from a row's act gives the focus back to the row": 5
@@ -2793,9 +2793,9 @@
         "/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list": 24.16,
         "@ in a box that writes a comment names an agent, and a box that writes a message offers no @": 9.25,
         "All merges the three pages by last activity, 20 at a time, and says how many are left": 4.39,
-        "Mine, Waiting on me and Agents each list their own threads from their own reads": 7.9,
+        "Mine, Waiting on you and Agents each list their own threads from their own reads": 7.9,
         "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 11.27,
-        "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 25.68,
+        "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on you @phone": 25.68,
         "a cold load of /threads/<id> stays within 40 requests, for a record past All's first pages and for an id that names no record": 12.97,
         "a message address whose record opens after Tab keeps the focus on the reader's control": 5.4,
         "a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark": 10.23,
@@ -3902,13 +3902,13 @@
         "the person's Approve in the Inbox's reading column of a broken statement under the root shows Dispatch's refusal, and Request changes sends the findings to the author": 4.14,
         "the person's Approve in the Inbox's reading column of a request whose approved spec stands beside a broken Verification text shows Dispatch's refusal": 2.34,
         "the person's Approve on the Inbox card of a broken statement under the root shows Dispatch's refusal and picks Request changes with the findings": 4.1,
-        "the person's Approve on the Needs you card of the issue page shows Dispatch's refusal and picks Request changes with the findings": 4.72,
+        "the person's Approve on the Open asks card of the issue page shows Dispatch's refusal and picks Request changes with the findings": 4.72,
         "the person's Approve on the header of a broken statement under the root shows Dispatch's refusal, and Request changes sends the findings to the author": 3.64,
         "the person's note survives a refused Approve: the field holds Dispatch's reason, an empty line and the note, in each card of the request": 4.73,
         "the person's refused Approve in the Inbox's reading column that comes after a live update took away the control they moved to leaves the focus on the body": 5.87,
-        "the person's refused Approve in the issue page's header shows in the Needs you card of the same request, and a refusal in that card shows in the header": 4.71,
+        "the person's refused Approve in the issue page's header shows in the Open asks card of the same request, and a refusal in that card shows in the header": 4.71,
         "the person's refused Approve on Dashboard that comes after a live update took away the control they moved to leaves the focus on the body": 5.11,
-        "the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Needs you card beside it shows the refusal too": 4.64
+        "the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Open asks card beside it shows the refusal too": 4.64
       },
       "spec-suggestion-decoration.e2e.ts": {
         "an open Spec suggestion decoration shows its replacement without object-valued DOM attributes": 1.9
@@ -4001,12 +4001,12 @@
         "k-keep: each page's own bindings still run": 7.72,
         "k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone": 7.83,
         "k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone": 35.3,
-        "k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone": 22.8,
-        "k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you": 26.55,
+        "k-keep: the Inbox drawer keeps every view, bulk action, Asks waiting on you, Clear filters and stored choice it had, and its e and o keys @phone": 22.8,
+        "k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Asks waiting on you": 26.55,
         "k-keep: the priorities page keeps its search, column filter and chip, grouping, columns, New priority and keys, and a priority's own page its issues table's": 4.49,
         "k-keep: the project List keeps its grouping, columns, pager, layout and keys, and the Board its filters' disclosure and its keys": 13.87,
         "k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone": 12.41,
-        "k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing": 5.97,
+        "k-needs-you: Asks waiting on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing": 5.97,
         "offline, Start next hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @webkit": 8.06,
         "the Agents page and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390": 16.32,
         "the Agents page's group, machine and role round-trip through the address, a reload, a chip and Back": 4.38,
@@ -4016,7 +4016,7 @@
         "the project List's header filters draw no count while the closed issues they count are out": 3.23,
         "the project List, the Board and the Agents page open the rows their parameters name": 12.67,
         "the three parameters this change adds ride in the address and survive a reload, and the drawer writes none": 11.29,
-        "with a field narrowing and a search on, choosing Blocked on you lists exactly the number it shows": 2.37,
+        "with a field narrowing and a search on, choosing Asks waiting on you lists exactly the number it shows": 2.37,
         "with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute": 6.28,
         "with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides": 11.43,
         "with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out": 4.46,
@@ -4436,8 +4436,8 @@
         "agent live composer: a typed run through the / list as it narrows and closes is one undo step @webkit @firefox": 2.14,
         "agent live composer: a typed run while the agent's turn starts, streams and ends is one undo step @webkit @firefox": 5.58,
         "agent live composer: focused attachment undo survives reload @webkit @firefox": 3.49,
-        "agent row composer: a typed run while another row moves out of Needs you into a closed group is one undo step @webkit @firefox": 3.94,
-        "agent row composer: a typed run while another row moves out of Needs you past the window is one undo step @webkit @firefox": 3.49,
+        "agent row composer: a typed run while another row moves out of Waiting on you into a closed group is one undo step @webkit @firefox": 3.94,
+        "agent row composer: a typed run while another row moves out of Waiting on you past the window is one undo step @webkit @firefox": 3.49,
         "agent row composer: a typed run while another session reads an ended agent's reply is one undo step @webkit @firefox": 1.81,
         "approval reason: a typed run is one undo step": 2.61,
         "ask answer shared with the margin: a typed run and a deletion to empty undo key by key while the margin's box follows @webkit @firefox": 2.83,
@@ -4489,7 +4489,7 @@
         "issue page composer: a typed run after a refused Send is one undo step @webkit @firefox": 2.56,
         "message reply: a quote after typed words is an undo step of its own @webkit @firefox": 3.63,
         "staged row's ask answer: an attachment append after a press on the box moves no focus @webkit @firefox": 3.41,
-        "threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox": 3.28
+        "threads record reply: a typed run while its read takes its row out of Waiting on you is one undo step @webkit @firefox": 3.28
       },
       "threads-order.e2e.ts": {
         "a document block's thread folds and places its box by the chosen order": 5.09,
@@ -4505,7 +4505,7 @@
         "a suggestion accepted while its thread's own reply is out keeps the reply's draft and refusal": 2.76,
         "accepting a later suggestion over an earlier one's text leaves the earlier Conversation turn orphaned": 2.01,
         "an agent comment reply appears in the root Conversation thread": 1.94,
-        "an answered ask's thread keeps a reply typed before the card leaves Needs you": 2.04,
+        "an answered ask's thread keeps a reply typed before the card leaves Open asks": 2.04,
         "an ask is a thread: replies before and after answering, then a live agent reply": 3.17,
         "an orphaned suggestion stays non-actionable through resolve and reopen": 2.71,
         "only comment authors edit root and reply text in Conversation": 4.01,
@@ -5040,8 +5040,8 @@
         "agent live composer: a typed run through the / list as it narrows and closes is one undo step @webkit @firefox": 3.27,
         "agent live composer: a typed run while the agent's turn starts, streams and ends is one undo step @webkit @firefox": 7.23,
         "agent live composer: focused attachment undo survives reload @webkit @firefox": 5.41,
-        "agent row composer: a typed run while another row moves out of Needs you into a closed group is one undo step @webkit @firefox": 4.46,
-        "agent row composer: a typed run while another row moves out of Needs you past the window is one undo step @webkit @firefox": 4.83,
+        "agent row composer: a typed run while another row moves out of Waiting on you into a closed group is one undo step @webkit @firefox": 4.46,
+        "agent row composer: a typed run while another row moves out of Waiting on you past the window is one undo step @webkit @firefox": 4.83,
         "agent row composer: a typed run while another session reads an ended agent's reply is one undo step @webkit @firefox": 3.46,
         "ask answer shared with the margin: a typed run and a deletion to empty undo key by key while the margin's box follows @webkit @firefox": 4.95,
         "ask answer shared with the margin: an undo in either box takes back the draft's newest typed run @webkit @firefox": 4.9,
@@ -5091,7 +5091,7 @@
         "message reply: a quote after typed words is an undo step of its own @webkit @firefox": 7.18,
         "staged row's ask answer: Tab and Shift+Tab in a list indent in place and keep the focus @firefox": 5.32,
         "staged row's ask answer: an attachment append after a press on the box moves no focus @webkit @firefox": 6.09,
-        "threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox": 4.69
+        "threads record reply: a typed run while its read takes its row out of Waiting on you is one undo step @webkit @firefox": 4.69
       },
       "whole-text-input.e2e.ts": {
         "**Zed** inserted over a selection from Al|pha to Bra|vo keeps every character and its marks, then one Undo restores the document @firefox @webkit": 5.68,
@@ -5481,7 +5481,7 @@
       },
       "issue-page-threads.e2e.ts": {
         "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 10.51,
-        "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 7.79,
+        "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on you @phone": 7.79,
         "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 8.97,
         "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 11.28,
         "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 5.27
@@ -5601,7 +5601,7 @@
         "k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key @phone": 3.47,
         "k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone": 9.13,
         "k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone": 19.8,
-        "k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone": 20.8,
+        "k-keep: the Inbox drawer keeps every view, bulk action, Asks waiting on you, Clear filters and stored choice it had, and its e and o keys @phone": 20.8,
         "k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone": 12.19,
         "k-one-row: on a phone one 44px bar leads to one 44px reading strip, replaced while a row is marked @phone @phone-only": 6.86
       },
@@ -5769,7 +5769,7 @@
         "an authenticated user sees their empty inbox": 0.89
       },
       "spec-primary.stub.e2e.ts": {
-        "issue landing keeps Spec primary and puts open asks in Needs you": 1.35
+        "issue landing keeps Spec primary and puts open asks in Open asks": 1.35
       },
       "table-controls-interactions.stub.e2e.ts": {
         "a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768": 47.19,
@@ -6089,8 +6089,8 @@
         "agent live composer: a typed run through the / list as it narrows and closes is one undo step @webkit @firefox": 5.1,
         "agent live composer: a typed run while the agent's turn starts, streams and ends is one undo step @webkit @firefox": 9.26,
         "agent live composer: focused attachment undo survives reload @webkit @firefox": 8.13,
-        "agent row composer: a typed run while another row moves out of Needs you into a closed group is one undo step @webkit @firefox": 6.36,
-        "agent row composer: a typed run while another row moves out of Needs you past the window is one undo step @webkit @firefox": 6.91,
+        "agent row composer: a typed run while another row moves out of Waiting on you into a closed group is one undo step @webkit @firefox": 6.36,
+        "agent row composer: a typed run while another row moves out of Waiting on you past the window is one undo step @webkit @firefox": 6.91,
         "agent row composer: a typed run while another session reads an ended agent's reply is one undo step @webkit @firefox": 4.42,
         "ask answer shared with the margin: a typed run and a deletion to empty undo key by key while the margin's box follows @webkit @firefox": 5.16,
         "ask answer shared with the margin: an undo in either box takes back the draft's newest typed run @webkit @firefox": 5.96,
@@ -6136,7 +6136,7 @@
         "issue page composer: a typed run after a refused Send is one undo step @webkit @firefox": 6.25,
         "message reply: a quote after typed words is an undo step of its own @webkit @firefox": 9.12,
         "staged row's ask answer: an attachment append after a press on the box moves no focus @webkit @firefox": 10.07,
-        "threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox": 5.88
+        "threads record reply: a typed run while its read takes its row out of Waiting on you is one undo step @webkit @firefox": 5.88
       },
       "whole-text-input.e2e.ts": {
         "**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @webkit": 4.2,

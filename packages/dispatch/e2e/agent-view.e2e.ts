@@ -935,12 +935,12 @@ test("a Send no row carries stands below the session's later rows until Dispatch
 });
 
 const QUEUED_FOR_THIS_SESSION =
-  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+  "Queued: this agent is stopped; it gets the message if it runs again within 72 hours";
 
-const NOT_YET_ACCEPTED = "Sent to this session (Send), not yet accepted";
+const NOT_YET_ACCEPTED = "Sent to this agent (Send), not yet accepted";
 
 const ACCEPTED_BY_THIS_SESSION =
-  "Accepted by this session (Send), not yet confirmed in its conversation";
+  "Accepted by this agent (Send), not yet confirmed in its conversation";
 
 const UNKNOWN_READ =
   "Dispatch does not know whether the agent read this message. Sending it again may run it twice.";
@@ -1461,7 +1461,7 @@ test("a session that has published nothing renders as empty, not as a conversati
     await page.goto(`/agents/${sessionID}/live`);
     await expect(page.getByTestId("agent-conversation")).toBeVisible();
     await expect(page.getByTestId("agent-thread-empty")).toHaveText(
-      "Nothing yet. This session's next turn appears here as it happens."
+      "Nothing yet. This agent's next turn appears here as it happens."
     );
   } finally {
     await context.close();
@@ -1514,15 +1514,15 @@ test("a session nobody answers for is told so, and recovers when a responder app
 });
 
 const NOT_ANSWERING =
-  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running. Nothing appears here until it answers.";
+  "This agent is not answering the live view: its plugin does not stream its conversation, or the agent is no longer running. Nothing appears here until it answers.";
 
 const NOT_ANSWERING_ABOVE_TURNS =
-  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running. No new turns arrive until it answers.";
+  "This agent is not answering the live view: its plugin does not stream its conversation, or the agent is no longer running. No new turns arrive until it answers.";
 
 const MISSED_HEARTBEATS =
-  "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
+  "This agent has missed its heartbeats, so the list of live agents marks it unresponsive. It has not ended.";
 
-const LEFT_LIST = "The live session list no longer holds this session.";
+const LEFT_LIST = "The list of live agents no longer holds this agent.";
 
 const CLIENT_EXCUSES = [/Claude Code/i, /Envoy channel/i, /--channels/];
 
@@ -1548,7 +1548,7 @@ test("the live view says how many messages the session reports as held and why, 
 
     await reportHeldMessages(session, 2, "record_unsaved");
     await nextRegistryPoll(page);
-    await expect(line).toHaveText("2 messages held: the session's record cannot be saved");
+    await expect(line).toHaveText("2 messages held: the agent's record cannot be saved");
 
     await reportHeldMessages(session, 0);
     await nextRegistryPoll(page);
@@ -1587,14 +1587,14 @@ test("a session that answers nothing is told what is true of the session, and th
   }
 });
 
-const CONNECTION_LIVE = "Connection to the session's conversation: Live";
-const CONNECTION_NOT_ANSWERING = "Connection to the session's conversation: Not answering";
-const CONNECTION_RECONNECTING = "Connection to the session's conversation: Reconnecting";
-const NOT_LISTED = "The live session list no longer holds this session";
+const CONNECTION_LIVE = "Connection to the agent's conversation: Live";
+const CONNECTION_NOT_ANSWERING = "Connection to the agent's conversation: Not answering";
+const CONNECTION_RECONNECTING = "Connection to the agent's conversation: Reconnecting";
+const NOT_LISTED = "The list of live agents no longer holds this agent";
 
 function connection(page: Page): Locator {
   return frontLiveView(page).getByTitle(
-    /^(Connection to the session's conversation: |The live session list no longer holds this session$)/
+    /^(Connection to the agent's conversation: |The list of live agents no longer holds this agent$)/
   );
 }
 
@@ -1786,7 +1786,7 @@ test("a silent session says so in the header and in a line above its messages, i
 });
 
 const NO_DELIVERY_MODE =
-  "This session advertises no delivery mode, so a message sent here records a failed attempt.";
+  "This agent advertises no delivery mode, so a message sent here records a failed attempt.";
 
 async function attemptOf(
   sessionID: string,
@@ -1817,7 +1817,7 @@ test("a session whose capabilities hold no delivery mode is warned of in its liv
   try {
     for (const [session, reason] of [
       [unknown, "None of the capabilities it lists is a delivery mode this Dispatch knows."],
-      [none, "A session advertises none while its plugin cannot reach its conversation."],
+      [none, "An agent advertises none while its plugin cannot reach its conversation."],
     ] as const) {
       const thread = await seedAgentThread({
         body: `What is the status, ${session.title}?`,

@@ -193,7 +193,7 @@ test("k-bar: the phone Inbox puts its switch, its Filter and View rows and Mark 
     "aria-pressed",
     "true"
   );
-  const blocked = panel.getByRole("button", { name: `Blocked on you: ${scene.count} items` });
+  const blocked = panel.getByRole("button", { name: `Asks waiting on you: ${scene.count} items` });
   await expect(blocked.getByText(String(scene.count), { exact: true })).toBeVisible();
   for (const name of ["Filter", "List", "Threads"]) {
     await expect(panel.getByRole("group", { exact: true, name })).toBeVisible();
@@ -314,7 +314,7 @@ const LIST_COLUMN_FILTERS: Record<string, "picks" | "text"> = {
   Key: "text",
   Labels: "picks",
   "Open asks": "picks",
-  Priority: "picks",
+  "Priority level": "picks",
   Queue: "picks",
   Status: "picks",
   Title: "text",
@@ -612,7 +612,7 @@ test("the three parameters this change adds ride in the address and survive a re
   const agents = page.getByTestId("main-content");
   await openFilterPanel(page, agents);
   for (const [name, option] of [
-    ["group", "Needs you"],
+    ["group", "Waiting on you"],
     ["role", "planner"],
   ] as const) {
     const trigger = page.getByRole("button", { name: `Filter by ${name}` });
@@ -755,7 +755,7 @@ async function expectInboxFacetCounts(
 
 // SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and view.
 // If this test fails because it is brittle, delete it.
-test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you", async ({
+test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Asks waiting on you", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -882,7 +882,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
 
   await page.goto("/?assignee=everyone");
   await controlRow(main)
-    .getByRole("button", { name: /^Blocked on you\b/ })
+    .getByRole("button", { name: /^Asks waiting on you\b/ })
     .click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
   await pickInboxField(page, "type", /^Question,/, main);
@@ -1446,7 +1446,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   const reviewer = agentRow(page, KEPT_AGENT.reviewer);
   const tester = agentRow(page, KEPT_AGENT.tester);
   const everyRow = ["Planner", "Reviewer", "Auditor", "Tester", "Sleeper"];
-  const opened = ["Needs you (1)", "Active (1)", "Idle (2)", "Quiet (1)"] as const;
+  const opened = ["Waiting on you (1)", "Active (1)", "Idle (2)", "Quiet (1)"] as const;
 
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
@@ -1467,8 +1467,8 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
     "the select-all header's count"
   ).toBeVisible();
   await expect(
-    planner.getByRole("link", { exact: true, name: "Needs you 1" }),
-    "the row's Needs you count"
+    planner.getByRole("link", { exact: true, name: "Asks waiting on you 1" }),
+    "the row's Asks waiting on you count"
   ).toBeVisible();
   await expect(
     planner.getByRole("link", { exact: true, name: "Waiting on agent 1" }),
@@ -1487,7 +1487,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await expect(titles, "the search box, by a title").toHaveText(["Reviewer"]);
   await expectAgentGroups(
     page,
-    ["Needs you (0)", "Active (1)", "Idle (0)", "Quiet (0)"],
+    ["Waiting on you (0)", "Active (1)", "Idle (0)", "Quiet (0)"],
     "the search box"
   );
   await expect(
@@ -1501,14 +1501,19 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
 
   const filter = control(controlRow(main), CONTROL.panelTrigger);
   for (const [field, option, shown, headings] of [
-    ["group", "Quiet", ["Sleeper"], ["Needs you (0)", "Active (0)", "Idle (0)", "Quiet (1)"]],
+    ["group", "Quiet", ["Sleeper"], ["Waiting on you (0)", "Active (0)", "Idle (0)", "Quiet (1)"]],
     [
       "machine",
       "box-2",
       ["Auditor", "Tester", "Sleeper"],
-      ["Needs you (0)", "Active (0)", "Idle (2)", "Quiet (1)"],
+      ["Waiting on you (0)", "Active (0)", "Idle (2)", "Quiet (1)"],
     ],
-    ["role", "reviewer", ["Reviewer"], ["Needs you (0)", "Active (1)", "Idle (0)", "Quiet (0)"]],
+    [
+      "role",
+      "reviewer",
+      ["Reviewer"],
+      ["Waiting on you (0)", "Active (1)", "Idle (0)", "Quiet (0)"],
+    ],
   ] as const) {
     await openFilterPanel(page, main);
     await expect(agentFilter(page, field), `the ${field} narrowing`).toBeVisible();
@@ -1607,7 +1612,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   ).toBeVisible();
   await expectAgentGroups(
     page,
-    ["Needs you (0)", "Active (0)", "Idle (2, 2 selected)", "Quiet (1, 1 selected)"],
+    ["Waiting on you (0)", "Active (0)", "Idle (2, 2 selected)", "Quiet (1, 1 selected)"],
     "select-all"
   );
   const composer = page.getByRole("region", { name: "Broadcast" });
@@ -1693,7 +1698,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
 
   await page.goto("/agents?group=bogus,quiet,needs-you");
   await expect(filter, "an unknown group is dropped").toHaveAccessibleName("Filter · 2");
-  await rows("Needs you, Quiet", "Any", "Any", "the groups in the page's order");
+  await rows("Waiting on you, Quiet", "Any", "Any", "the groups in the page's order");
   await expect(titles).toHaveText(["Charlie"]);
 });
 
@@ -2196,7 +2201,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 
   for (const [field, value, chip, matches] of [
     ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
-    ["priority", /^P0,/, "Priority: P0", (row: ViewRow) => row.priority === "P0"],
+    ["priority", /^P0,/, "Priority level: P0", (row: ViewRow) => row.priority === "P0"],
     ["urgency", /^Blocking,/, "Urgency: Blocking", (row: ViewRow) => row.urgency === "blocking"],
     ["project", /^CORE,/, "Project: CORE", (row: ViewRow) => row.project === "CORE"],
   ] as const) {
@@ -2333,7 +2338,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 
 // SLOW(>=2s): eleven seeded rows worked through every bulk action, view and stored choice.
 // If this test fails because it is brittle, delete it.
-test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
+test("k-keep: the Inbox drawer keeps every view, bulk action, Asks waiting on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
   page,
 }, testInfo) => {
   const { bar, drawerTrigger, fieldRow, listed, peek, rowOf, search, seeded } =
@@ -2406,7 +2411,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await expect(rowOf(comment.id)).toHaveCount(1);
 
   const sections = controlRow(peek).getByRole("group", { name: "Inbox section" });
-  const blocked = sections.getByRole("button", { name: /^Blocked on you: \d+ items?\b/ });
+  const blocked = sections.getByRole("button", { name: /^Asks waiting on you: \d+ items?\b/ });
   await expect(blocked, "the count of what waits on the reader").toBeVisible();
   const waiting = Number(
     /: (\d+) item/.exec((await blocked.getAttribute("aria-label")) ?? "")?.[1]
@@ -2415,10 +2420,10 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await blocked.click();
   await expect(blocked).toHaveAttribute("aria-pressed", "true");
   await expect(listed, "the count of what waits on the reader").toHaveCount(waiting);
-  await expect(drawerTrigger, "Blocked on you drew a chip").toHaveAccessibleName("Filter");
+  await expect(drawerTrigger, "Asks waiting on you drew a chip").toHaveAccessibleName("Filter");
 
   await pickInboxField(page, "type", /^Question,/, peek);
-  await expect(blocked, "a field's narrowing took Blocked on you off").toHaveAttribute(
+  await expect(blocked, "a field's narrowing took Asks waiting on you off").toHaveAttribute(
     "aria-pressed",
     "true"
   );
@@ -2452,7 +2457,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
-  await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(
+  await expect(blocked, "Clear filters took Asks waiting on you off").toHaveAttribute(
     "aria-pressed",
     "true"
   );
@@ -2497,7 +2502,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
 
 // SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
 // If this test fails because it is brittle, delete it.
-test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing", async ({
+test("k-needs-you: Asks waiting on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -2559,15 +2564,15 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   const bar = controlRow(main);
   const sections = bar.getByRole("group", { name: "Inbox section" });
   const all = sections.getByRole("button", { exact: true, name: "All" });
-  const blocked = sections.getByRole("button", { name: /^Blocked on you\b/ });
+  const blocked = sections.getByRole("button", { name: /^Asks waiting on you\b/ });
   await expect(list).toBeVisible();
   await expect(
-    main.getByText(/^Blocked on you: /),
+    main.getByText(/^Asks waiting on you: /),
     "the old banner's words are still drawn above the Inbox's list"
   ).toHaveCount(0);
 
-  await expect(blocked).toHaveAccessibleName(/^Blocked on you: 4 items/);
-  await expect(blocked).toHaveText("Blocked on you 4");
+  await expect(blocked).toHaveAccessibleName(/^Asks waiting on you: 4 items/);
+  await expect(blocked).toHaveText("Asks waiting on you 4");
   const sidebar = page.getByRole("navigation", { name: "Navigation" }).getByRole("link", {
     name: /^Inbox/,
   });
@@ -2581,11 +2586,11 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
-  await expect(page, "Blocked on you changed the explicit Inbox view").toHaveURL(
+  await expect(page, "Asks waiting on you changed the explicit Inbox view").toHaveURL(
     /[?&]show=inbox(&|$)/
   );
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
-    await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
+    await expect(page, `Asks waiting on you left ?${param}= on`).not.toHaveURL(
       new RegExp(`[?&]${param}=`)
     );
   }
@@ -2604,17 +2609,17 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   expect(
     drawn.length + (await credentials.getByRole("listitem").count()),
-    "the page lists a different number of items than Blocked on you carries"
+    "the page lists a different number of items than Asks waiting on you carries"
   ).toBe(4);
-  await expect(control(bar, CONTROL.chip), "Blocked on you drew a chip").toHaveCount(0);
+  await expect(control(bar, CONTROL.chip), "Asks waiting on you drew a chip").toHaveCount(0);
   await expect(
     control(bar, CONTROL.panelTrigger),
-    "Filter counts Blocked on you"
+    "Filter counts Asks waiting on you"
   ).toHaveAccessibleName("Filter");
-  await expect(doneControl(page), "Blocked on you did not keep the Inbox view").toHaveAttribute(
-    "aria-pressed",
-    "false"
-  );
+  await expect(
+    doneControl(page),
+    "Asks waiting on you did not keep the Inbox view"
+  ).toHaveAttribute("aria-pressed", "false");
 
   await all.click();
   await expect(page).not.toHaveURL(/section=/);
@@ -2635,7 +2640,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
   await page.goto("/agents");
-  await page.getByRole("link", { name: /^Needs you \d+$/ }).click();
+  await page.getByRole("link", { name: /^Asks waiting on you \d+$/ }).click();
   await expect(page).toHaveURL(
     new RegExp(`[?&]agent=${encodeURIComponent(SURFACE_SESSION.actor.id)}(&|$)`)
   );
@@ -2652,13 +2657,13 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   await setPendingCredentialRequests([]);
   await page.goto("/");
   await expect(rows).toHaveCount(mine.length + 2);
-  await expect(blocked).toHaveAccessibleName("Blocked on you");
-  await expect(blocked).toHaveText("Blocked on you");
+  await expect(blocked).toHaveAccessibleName("Asks waiting on you");
+  await expect(blocked).toHaveText("Asks waiting on you");
 
   await createAsk(mine[0]?.issue ?? "", { question: "One more?" }, SURFACE_SESSION);
   await page.goto("/projects/CORE/issues");
-  const pill = page.getByRole("link", { name: /^Blocked on you · / });
-  await expect(pill, "the project page's pill is gone").toHaveText("Blocked on you · 1");
+  const pill = page.getByRole("link", { name: /^Asks waiting on you · / });
+  await expect(pill, "the project page's pill is gone").toHaveText("Asks waiting on you · 1");
   await expect(pill, "the project page's pill links elsewhere").toHaveAttribute("href", "/");
 });
 
@@ -2774,7 +2779,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
 });
 
 // If this test fails because it is brittle, delete it.
-test("with a field narrowing and a search on, choosing Blocked on you lists exactly the number it shows", async ({
+test("with a field narrowing and a search on, choosing Asks waiting on you lists exactly the number it shows", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -2790,8 +2795,8 @@ test("with a field narrowing and a search on, choosing Blocked on you lists exac
   await page.goto("/?priority=P0&q=ledger&sort=urgency&group=waiting-on");
   const rows = page.locator("[data-inbox-row]");
   await expect(rows).toHaveCount(1);
-  const blocked = page.getByRole("button", { name: /^Blocked on you: 3 items/ });
-  await expect(blocked).toHaveText("Blocked on you 3");
+  const blocked = page.getByRole("button", { name: /^Asks waiting on you: 3 items/ });
+  await expect(blocked).toHaveText("Asks waiting on you 3");
 
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
@@ -3812,7 +3817,7 @@ test("the project List's header filters draw no count while the closed issues th
   await expect(page.getByText("Loading closed issues…")).toBeVisible();
   await expect.poll(() => held.length).toBeGreaterThan(0);
   const wrong: string[] = [];
-  for (const header of ["Assignee", "Priority"]) {
+  for (const header of ["Assignee", "Priority level"]) {
     wrong.push(
       ...(await headerOptions(header, 2))
         .filter((name) => /, \d+ issues?$/u.test(name))
@@ -3824,7 +3829,7 @@ test("the project List's header filters draw no count while the closed issues th
   await expect(page.getByText("Loading closed issues…")).toHaveCount(0);
   await expect(page.locator(`[data-issue-row="${closed[0]}"]`)).toBeVisible();
   expect(await headerOptions("Assignee", 2)).toEqual(["alice, 3 issues", "bob, 1 issue"]);
-  expect(await headerOptions("Priority", 2)).toEqual(["P1, 3 issues", "P2, 1 issue"]);
+  expect(await headerOptions("Priority level", 2)).toEqual(["P1, 3 issues", "P2, 1 issue"]);
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
@@ -4458,7 +4463,7 @@ test("with the agent list refused, the project List's header filters draw each c
       hidden: [] as string[],
       filters: [
         { count: 2, header: "Assignee", wanted: ["alice, 2 issues", "bob, 1 issue"] },
-        { count: 2, header: "Priority", wanted: ["P1, 2 issues", "P2, 1 issue"] },
+        { count: 2, header: "Priority level", wanted: ["P1, 2 issues", "P2, 1 issue"] },
         { count: 9, header: "Status", wanted: ["Triage, 3 issues"] },
         { count: 1, header: "Labels", wanted: ["alpha, 2 issues"] },
         { count: 2, header: "Claimed by", wanted: ["Nobody, 3 issues"] },
@@ -4472,7 +4477,7 @@ test("with the agent list refused, the project List's header filters draw each c
       hidden: [held.more],
       filters: [
         { count: 2, header: "Assignee", wanted: ["alice, 1 issue", "bob, 1 issue"] },
-        { count: 2, header: "Priority", wanted: ["P1, 1 issue", "P2, 1 issue"] },
+        { count: 2, header: "Priority level", wanted: ["P1, 1 issue", "P2, 1 issue"] },
         { count: 9, header: "Status", wanted: ["Triage, 2 issues"] },
         { count: 1, header: "Labels", wanted: ["alpha, 1 issue"] },
         { count: 3, header: "Claimed by", wanted: ["Nobody, 2 issues"] },
@@ -4935,7 +4940,7 @@ test("with the agent list refused, the project List's header filters keep each c
   };
   const filters = [
     { count: 2, header: "Assignee", wanted: ["alice, 2 issues", "bob, 1 issue"] },
-    { count: 2, header: "Priority", wanted: ["P1, 2 issues", "P2, 1 issue"] },
+    { count: 2, header: "Priority level", wanted: ["P1, 2 issues", "P2, 1 issue"] },
     { count: 1, header: "Labels", wanted: ["alpha, 2 issues"] },
   ];
   const lacking = async (where: string): Promise<string[]> => {

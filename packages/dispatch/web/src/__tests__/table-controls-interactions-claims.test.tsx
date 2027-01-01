@@ -32,7 +32,7 @@ const pages = [
     name: "project Board",
     path: "/projects/CORE/issues",
     ready: "[data-board-card]",
-    controls: ["Labels", "Needs you", "Unread", "Unclaimed", "Roots only"],
+    controls: ["Labels", "Open asks", "Unread", "Unclaimed", "Roots only"],
   },
   {
     name: "Agents page",

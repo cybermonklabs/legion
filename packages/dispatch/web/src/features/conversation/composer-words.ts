@@ -35,7 +35,7 @@ export const COMPOSER_WORDS = {
     afterCommand: { after: ".", before: "Type the message after " },
     editChanged: "Use your edit or discard it before you save.",
     empty: "Type a comment first.",
-    emptyQuestion: "Type the question first.",
+    emptyQuestion: "Type the ask first.",
   },
   refused: { before: "Couldn't send — ", unanswered: "network error" },
 } as const;

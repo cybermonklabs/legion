@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { Chip } from "@legion/design/ui";
 import type { Table } from "@tanstack/react-table";
 import {
@@ -257,7 +258,7 @@ export function IssueTableToolbar({
     claim?.setFilterValue(next.length === 0 ? undefined : next);
   };
   const flagged = [
-    { label: "Needs you", on: flags.needsYou, remove: () => flags.setNeedsYou(false) },
+    { label: DISPATCH_NAMES.open_asks, on: flags.needsYou, remove: () => flags.setNeedsYou(false) },
     { label: "Unread", on: flags.unread, remove: () => flags.setUnread(false) },
     { label: "Unclaimed", on: unclaimed, remove: () => setUnclaimed(false) },
   ].filter(({ on }) => on);

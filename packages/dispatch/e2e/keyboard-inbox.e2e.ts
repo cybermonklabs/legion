@@ -661,12 +661,12 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
 
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
-    const body = inboxPane(page).getByRole("region", { name: "Question body" });
+    const body = inboxPane(page).getByRole("region", { name: "Ask body" });
     await expect(body).toHaveCount(1);
     await expect(body).toBeFocused();
     const drawn = await body.elementHandle();
     if (drawn === null) {
-      throw new Error("the pane drew no Question body region");
+      throw new Error("the pane drew no Ask body region");
     }
     expect(await scroller.evaluate((node, other) => node === other, drawn)).toBe(true);
 

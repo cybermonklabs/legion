@@ -185,7 +185,7 @@ test("on an ask that offers options the action reads Ask back until an option is
       expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
       const items = (await menuOf(user, root)).flat();
       expect(items, ask.kind).not.toContain("Ask back");
-      expect(items, ask.kind).toContain("Hand this question to…");
+      expect(items, ask.kind).toContain("Hand this ask to…");
       await user.click(body.getByRole("radio", { name: option }));
       expect(body.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
       expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
@@ -468,7 +468,7 @@ test("an anchored ask draws its quote and its document, and a block ask its Open
   }
 });
 
-test("an open question names whose turn it is only where it is not the reader's, and its menu holds Hand this question to… and Decline to answer", async () => {
+test("an open question names whose turn it is only where it is not the reader's, and its menu holds Hand this ask to… and Decline to answer", async () => {
   const user = userEvent.setup();
   const mine = draw(<Body ask={openAsk({ waiting_on_person: "alice" })} />);
   try {
@@ -476,11 +476,11 @@ test("an open question names whose turn it is only where it is not the reader's,
     await body.findByRole("radio", { name: "Hold" });
     expect(body.queryByTestId("turn-ask-1")).toBe(null);
     expect(body.queryByText(/Asked of/)).toBe(null);
-    expect(body.queryByRole("combobox", { name: "Hand this question to" })).toBe(null);
+    expect(body.queryByRole("combobox", { name: "Hand this ask to" })).toBe(null);
     expect(body.queryByRole("button", { name: "Decline to answer" })).toBe(null);
     await user.click(body.getByRole("button", { name: "More actions" }));
     const page = within(document.body);
-    expect(await page.findByRole("menuitem", { name: "Hand this question to…" })).toBeTruthy();
+    expect(await page.findByRole("menuitem", { name: "Hand this ask to…" })).toBeTruthy();
     expect(page.getByRole("menuitem", { name: "Decline to answer" })).toBeTruthy();
   } finally {
     mine.unmount();
@@ -534,16 +534,16 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
   const page = within(document.body);
   try {
     await user.click(
-      within(view.container).getByRole("button", { name: pickNamed("Hand this question to") })
+      within(view.container).getByRole("button", { name: pickNamed("Hand this ask to") })
     );
-    const list = await page.findByRole("listbox", { name: "Hand this question to options" });
+    const list = await page.findByRole("listbox", { name: "Hand this ask to options" });
     await within(list).findByRole("option", { name: "bob" });
     const nobody = within(list).getByRole("option", { name: "Nobody" });
     expect(within(list).getAllByRole("option")[0]).toBe(nobody);
     expect(nobody).toHaveAttribute("aria-disabled", "true");
     expect(nobody).toHaveAttribute("aria-selected", "true");
     await user.click(nobody);
-    expect(page.getByRole("listbox", { name: "Hand this question to options" })).toBe(list);
+    expect(page.getByRole("listbox", { name: "Hand this ask to options" })).toBe(list);
     expect(handAskTo).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -800,7 +800,7 @@ test("AskBody draws the split button on every host", async () => {
       action: "Ask back",
       ask: openAsk(),
       menu: [
-        ["Rewrite", "Rewrite with instructions…", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Hand this ask to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],
@@ -808,13 +808,13 @@ test("AskBody draws the split button on every host", async () => {
     {
       action: "Ask back",
       ask: approvalAsk(),
-      menu: [["Hand this question to…"], ["Define selected words"]],
+      menu: [["Hand this ask to…"], ["Define selected words"]],
     },
     {
       action: "Answer",
       ask: openAsk({ id: "ask-free", options: [] }),
       menu: [
-        ["Rewrite", "Rewrite with instructions…", "Ask back", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Ask back", "Hand this ask to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],

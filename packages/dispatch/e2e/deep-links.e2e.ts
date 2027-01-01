@@ -328,7 +328,7 @@ test("a linked card the margin's later cards push down is scrolled back into vie
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     asksHeld.resolve();
-    await expect(sheet.getByRole("heading", { name: "Needs you" })).toBeVisible();
+    await expect(sheet.getByRole("heading", { name: "Open asks" })).toBeVisible();
     await expect(card).toBeInViewport();
     await expectSettledInside(card, sheet);
   } finally {
@@ -433,7 +433,7 @@ test("a press in the document while a comment link is still landing does not end
     await page.mouse.wheel(0, -2000);
     await expect(markSpan(page, markId)).not.toBeInViewport();
     asksHeld.resolve();
-    await expect(sheet.getByRole("heading", { name: "Needs you" })).toBeVisible();
+    await expect(sheet.getByRole("heading", { name: "Open asks" })).toBeVisible();
 
     await expect(card).toBeInViewport();
     await expectSettledInside(card, sheet);

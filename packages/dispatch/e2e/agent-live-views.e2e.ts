@@ -213,7 +213,7 @@ test("a view that slept comes back with its conversation and says that it came b
     await expectInFront(page, 0);
     await expect(frontThread(page)).toContainText(`Rig 1 turn ${TURNS - 1}:`);
     await expect(
-      frontLiveView(page).getByTitle("Connection to the session's conversation: Live")
+      frontLiveView(page).getByTitle("Connection to the agent's conversation: Live")
     ).toBeVisible();
     await expect
       .poll(async () => (await readLiveViews(page)).views[RIG_IDS[0]]?.state)

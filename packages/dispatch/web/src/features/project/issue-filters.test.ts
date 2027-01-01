@@ -27,7 +27,7 @@ test("parses every filter from the URL and counts them", () => {
       "Label: a",
       "Label: b",
       "Search: ship",
-      "Needs you",
+      "Open asks",
       "Unread",
     ]);
   } finally {

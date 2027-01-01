@@ -1,4 +1,5 @@
 import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { Button, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
@@ -40,8 +41,8 @@ import { excerptSource, type TextSource } from "./text-references";
 const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   anchored_to: "Anchored item",
   answers: "Answer",
-  attached_to: "Attached document",
-  blocked_by: "Blocked issue",
+  attached_to: "Attached artifact",
+  blocked_by: DISPATCH_NAMES.needed_by,
   child_of: "Child issue",
   followed_by: "Follower",
   needs: "needed by",

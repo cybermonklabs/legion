@@ -546,7 +546,7 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "your answer",
       "saved",
       {
-        anew: "The question has closed, and the record above shows how.",
+        anew: "The ask has closed, and the record above shows how.",
         stopped: new SendInterruptedError(),
       }
     ),
@@ -586,7 +586,7 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a " +
       "Retry is a new write, and it can be saved twice.",
     "a closed question interrupted before anything went out":
-      "Not sent: this page was closed before your answer went out. The question has closed, and " +
+      "Not sent: this page was closed before your answer went out. The ask has closed, and " +
       "the record above shows how.",
   });
   expect({

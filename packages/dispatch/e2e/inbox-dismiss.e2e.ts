@@ -174,7 +174,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
-    expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
+    expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority level (1)"]);
     expect(await typeFilterCount(page, "Threads")).toBe(2);
 
     await selectRow(page, replyRowId(seeded.reply));
@@ -196,7 +196,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.ask);
     await expectSidebarInboxCount(page, 2);
 
-    expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
+    expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority level (1)"]);
     expect(await typeFilterCount(page, "Threads")).toBe(1);
 
     await expect.poll(async () => dismissedThreads()).toBe(1);

@@ -1980,7 +1980,7 @@ describe("what the header shows of the session's settings", () => {
     expect(sessionSettingsView(state, true, 1)).toEqual({
       model: "anthropic/old-model",
       notice:
-        "This session does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.",
+        "This agent does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.",
       reported: false,
     });
   });
@@ -1993,7 +1993,7 @@ describe("what the header shows of the session's settings", () => {
     ]);
     expect(sessionSettingsView(state, true, 1)).toEqual({
       model: "anthropic/old-model",
-      notice: "This session's Oh My Pi does not tell Dispatch its model and thinking level.",
+      notice: "This agent's Oh My Pi does not tell Dispatch its model and thinking level.",
       reported: false,
     });
   });
@@ -2009,7 +2009,7 @@ describe("what the header shows of the session's settings", () => {
     ]);
     expect(sessionSettingsView(terminalOnly, true, 1)).toEqual({
       modelPicker: false,
-      notice: "This session switches its model and thinking level only at its own terminal.",
+      notice: "This agent switches its model and thinking level only at its own terminal.",
       reported: true,
       settings: settingsFrame(2),
       thinkingPicker: true,
@@ -2022,7 +2022,7 @@ describe("what the header shows of the session's settings", () => {
       ]);
       expect(sessionSettingsView(state, true, 1)).toEqual({
         modelPicker: false,
-        notice: "This session switches its model and thinking level only at its own terminal.",
+        notice: "This agent switches its model and thinking level only at its own terminal.",
         reported: true,
         settings: settingsFrame(2),
         thinkingPicker: false,

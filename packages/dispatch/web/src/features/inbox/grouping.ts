@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -73,7 +74,7 @@ export const TYPE_LABELS: Record<InboxFilterType, string> = {
 
 export function dimensionValueLabel(dimension: InboxDimension, value: string): string {
   if (value === NO_FILTER_VALUE) {
-    if (dimension === "priority") return "No priority";
+    if (dimension === "priority") return DISPATCH_NAMES.no_priority_level;
     if (dimension === "urgency") return "No urgency";
     return "No project";
   }
@@ -85,7 +86,7 @@ export function dimensionValueLabel(dimension: InboxDimension, value: string): s
 
 export const DIMENSION_LABELS: Record<InboxDimension, string> = {
   assignee: "Assignee",
-  priority: "Priority",
+  priority: DISPATCH_NAMES.priority_level,
   project: "Project",
   type: "Type",
   urgency: "Urgency",

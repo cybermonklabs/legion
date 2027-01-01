@@ -35,7 +35,7 @@ import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
 
 function priorityBadge(scope: Locator, label: string): Locator {
-  return scope.getByRole("button", { name: new RegExp(`^Priority of \\S+ ${label}$`) });
+  return scope.getByRole("button", { name: new RegExp(`^Priority level of \\S+ ${label}$`) });
 }
 
 function patchOf(page: Page, key: string) {
@@ -198,7 +198,7 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await page.keyboard.press("v");
     await expect(listButton).toHaveAttribute("aria-pressed", "true");
     expect(await viewPreference()).toBe("list");
-    await page.getByRole("tab", { name: "Documents" }).click();
+    await page.getByRole("tab", { name: "Artifacts" }).click();
     await expect(page).toHaveURL(/\/projects\/CORE\/documents$/);
     await page.locator("body").focus();
     await page.keyboard.press("v");
@@ -282,7 +282,7 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
 
     await alphaCard.focus();
     await page.keyboard.press("p");
-    const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
+    const priority = listTrigger(alphaCard, `Priority level of ${alpha.key}`);
     await expect(priority).toBeFocused();
     await page.keyboard.press("j");
     const typed = listOf(priority).getByRole("combobox");
@@ -456,7 +456,7 @@ test("project list rows and board cards set an issue's priority in place", async
     const page = await context.newPage();
     await page.goto("/projects/CORE");
     const listRow = page.getByRole("row", { name: `${issue.key} Prioritized card`, exact: true });
-    const listControl = listTrigger(listRow, `Priority of ${issue.key}`);
+    const listControl = listTrigger(listRow, `Priority level of ${issue.key}`);
     await expect(priorityBadge(listRow, "P1")).toBeVisible();
     const listBox = await listControl.boundingBox();
     expect(listBox?.height ?? 0).toBeGreaterThanOrEqual(32);
@@ -473,7 +473,7 @@ test("project list rows and board cards set an issue's priority in place", async
     await page.getByRole("button", { name: "Board" }).click();
     const card = page.getByRole("article", { name: `${issue.key} Prioritized card` });
     await expect(priorityBadge(card, "P3")).toBeVisible();
-    const cardControl = listTrigger(card, `Priority of ${issue.key}`);
+    const cardControl = listTrigger(card, `Priority level of ${issue.key}`);
     await cardControl.focus();
     const cardPatch = page.waitForRequest(
       (request) =>
@@ -492,13 +492,13 @@ test("project list rows and board cards set an issue's priority in place", async
     ]);
 
     const unsetCard = page.getByRole("article", { name: `${unset.key} Unprioritized card` });
-    await expect(priorityBadge(unsetCard, "No priority")).toBeVisible();
+    await expect(priorityBadge(unsetCard, "No priority level")).toBeVisible();
     const unsetPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
         new URL(request.url()).pathname === `/api/v1/issues/${unset.key}`
     );
-    await pickFromList(listTrigger(unsetCard, `Priority of ${unset.key}`), "P0");
+    await pickFromList(listTrigger(unsetCard, `Priority level of ${unset.key}`), "P0");
     expect((await unsetPatch).postDataJSON()).toEqual({ priority: 0 });
     await expect(priorityBadge(unsetCard, "P0")).toBeVisible();
     await expect.poll(() => getIssue(unset.key)).toMatchObject({ priority: 0 });
@@ -507,7 +507,7 @@ test("project list rows and board cards set an issue's priority in place", async
     await page.keyboard.press("Tab");
     await expect(unsetCard.getByRole("link")).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(listTrigger(unsetCard, `Priority of ${unset.key}`)).toBeFocused();
+    await expect(listTrigger(unsetCard, `Priority level of ${unset.key}`)).toBeFocused();
     const shot = testInfo.outputPath(`board-priority-${testInfo.project.name}.png`);
     await page.screenshot({ path: shot });
     await testInfo.attach(`board priority (${testInfo.project.name})`, {
@@ -697,7 +697,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await page.evaluate(() => window.scrollTo(0, 0));
     await backAtTop();
 
-    const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
+    const priority = listTrigger(alphaCard, `Priority level of ${alpha.key}`);
     await priority.tap();
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
@@ -883,7 +883,7 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
 
     const p0Lane = page.getByRole("region", { name: "P0 lane" });
     const p3Lane = page.getByRole("region", { name: "P3 lane" });
-    const noPriorityLane = page.getByRole("region", { name: "No priority lane" });
+    const noPriorityLane = page.getByRole("region", { name: "No priority level lane" });
     await expect(p0Lane.getByRole("region", { name: "Todo" }).getByRole("article")).toHaveText([
       /P0 card/,
     ]);
@@ -902,7 +902,7 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     await expect(page.getByRole("region", { name: "P0 lane" })).toBeVisible();
 
     const noPriorityCard = page
-      .getByRole("region", { name: "No priority lane" })
+      .getByRole("region", { name: "No priority level lane" })
       .getByRole("article", { name: `${none.key} No priority card` });
     const p0Todo = page.getByRole("region", { name: "P0 lane" }).getByRole("region", {
       name: "Todo",
@@ -917,7 +917,7 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     });
     await expect(p0Todo.getByRole("article")).toHaveText([/No priority card/, /P0 card/]);
     await expect(
-      page.getByRole("region", { name: "No priority lane" }).getByRole("article")
+      page.getByRole("region", { name: "No priority level lane" }).getByRole("article")
     ).toHaveCount(0);
     await expect.poll(() => getIssue(none.key)).toMatchObject({ priority: 0 });
 
@@ -997,13 +997,13 @@ test("picker keeps a pick on screen: the priority on the project board, over a l
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${key}`);
+    const shown = await watchShown(page, `Priority level of ${key}`);
     const held = await holdIssuePatches(page, key);
     const reads = logReads(page, todoBoardRead);
     await page.goto("/projects/CORE");
     await openBoard(page);
-    const picker = listTrigger(page, `Priority of ${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    const picker = listTrigger(page, `Priority level of ${key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -1021,7 +1021,7 @@ test("picker keeps a pick on screen: the priority on the project board, over a l
       "P1",
     ]);
     expect(await getIssue(key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P1`);
   } finally {
     await context.close();
   }
@@ -1043,14 +1043,14 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
   const page = await context.newPage();
   await page.setViewportSize({ width: 1920, height: 900 });
   try {
-    const shown = await watchShown(page, `Priority of ${issue.key}`);
+    const shown = await watchShown(page, `Priority level of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     await page.goto("/projects/CORE");
     await openBoard(page);
     await page.getByRole("button", { name: "Show lanes" }).click();
     const card = page.getByRole("article", { name: `${issue.key} Picked card` });
-    const picker = listTrigger(card, `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    const picker = listTrigger(card, `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -1106,7 +1106,7 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
     expect(await getIssue(issue.key)).toMatchObject({ priority: 2 });
     await page.reload();
     await expect(p2Todo.getByRole("article", { name: `${issue.key} Picked card` })).toBeVisible();
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P2`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P2`);
   } finally {
     await context.close();
   }
@@ -1121,12 +1121,12 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${key}`);
+    const shown = await watchShown(page, `Priority level of ${key}`);
     const held = await holdIssuePatches(page, key);
     const reads = logReads(page, todoBoardRead);
     await page.goto(`/issues/${key}`);
-    const picker = pagePicker(page, `Priority of ${key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
+    const picker = pagePicker(page, `Priority level of ${key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -1136,8 +1136,8 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     await navigateInApp(page, "/projects/CORE");
     await openBoard(page);
     const card = page.getByRole("article", { name: `${key} Priority under a held save` });
-    await expect(listTrigger(card, `Priority of ${key}`)).toHaveAccessibleName(
-      `Priority of ${key} P1`
+    await expect(listTrigger(card, `Priority level of ${key}`)).toHaveAccessibleName(
+      `Priority level of ${key} P1`
     );
     await expect.poll(() => reads.some((read) => read.answeredAt !== undefined)).toBe(true);
     const renamedAt = Date.now();
@@ -1145,8 +1145,8 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     await expect(page.getByRole("article", { name: `${other} ${renamed}` })).toBeVisible();
     await expect.poll(() => readAnsweredSince(reads, renamedAt)).toBe(true);
     await nextFrames(page);
-    await expect(listTrigger(card, `Priority of ${key}`)).toHaveAccessibleName(
-      `Priority of ${key} P1`
+    await expect(listTrigger(card, `Priority level of ${key}`)).toHaveAccessibleName(
+      `Priority level of ${key} P1`
     );
     held.release();
     await savesEnded(page, held);
@@ -1159,8 +1159,8 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
       `every value shown from the pick on: ${JSON.stringify(shown.values.slice(fromPick))}`
     ).toEqual(["P1"]);
     expect(await getIssue(key)).toMatchObject({ priority: 1 });
-    await expect(listTrigger(card, `Priority of ${key}`)).toHaveAccessibleName(
-      `Priority of ${key} P1`
+    await expect(listTrigger(card, `Priority level of ${key}`)).toHaveAccessibleName(
+      `Priority level of ${key} P1`
     );
   } finally {
     await context.close();

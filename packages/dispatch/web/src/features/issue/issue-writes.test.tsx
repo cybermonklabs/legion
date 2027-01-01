@@ -506,7 +506,9 @@ test("IssuePage submits the selected priority through the issue mutation", async
   const { unmount } = renderIssuePage();
 
   try {
-    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    const priority = await screen.findByRole("button", {
+      name: pickNamed("Priority level of CORE-1"),
+    });
     await user.click(priority);
     const list = within(panelOf(priority)).getByRole("listbox");
     expect(rows(list)).toEqual(["✓Unset", "P0", "P1", "P2", "P3"]);
@@ -529,13 +531,15 @@ test("IssuePage keeps an optimistic priority selection while its save is pending
   const { unmount } = renderIssuePage();
 
   try {
-    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    const priority = await screen.findByRole("button", {
+      name: pickNamed("Priority level of CORE-1"),
+    });
     await pickIn(user, () => priority, "P0");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
 
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 P0");
+    expect(priority).toHaveAccessibleName("Priority level of CORE-1 P0");
 
     await act(async () => {
       save.resolve({ ...issue, priority: 0 });
@@ -555,18 +559,20 @@ test("IssuePage restores the previous priority after a failed save", async () =>
   const { unmount } = renderIssuePage();
 
   try {
-    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    const priority = await screen.findByRole("button", {
+      name: pickNamed("Priority level of CORE-1"),
+    });
     await pickIn(user, () => priority, "P0");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 P0");
+    expect(priority).toHaveAccessibleName("Priority level of CORE-1 P0");
 
     act(() => {
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 No priority");
+    expect(priority).toHaveAccessibleName("Priority level of CORE-1 No priority level");
     expect(priority).not.toHaveAttribute("aria-disabled");
     expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {

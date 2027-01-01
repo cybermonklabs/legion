@@ -29,14 +29,14 @@ const MODELS = ["anthropic/model-a", "anthropic/model-b", "openai/model-c"];
 const LEVELS = ["auto", "low", "medium", "high"];
 
 const NO_ANSWER =
-  "No answer came from the session within 30 seconds. The header shows the model and thinking level the session last reported.";
+  "No answer came from the agent within 30 seconds. The header shows the model and thinking level the agent last reported.";
 const RESTART_NOTICE =
-  "This session does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.";
+  "This agent does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.";
 const UNREPORTED_NOTICE =
-  "This session's Oh My Pi does not tell Dispatch its model and thinking level.";
+  "This agent's Oh My Pi does not tell Dispatch its model and thinking level.";
 const TERMINAL_ONLY_NOTICE =
-  "This session switches its model and thinking level only at its own terminal.";
-const PENDING_HINT = "Waiting for the session to answer the switch…";
+  "This agent switches its model and thinking level only at its own terminal.";
+const PENDING_HINT = "Waiting for the agent to answer the switch…";
 
 const PROBE = { intervals: [50, 50, 100, 100, 250] };
 
@@ -429,7 +429,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
 
     await answer(id, stored, "Model set to anthropic/model-b.");
     await publishAgentStreamFrame(id, reported(3, "anthropic/model-b", "auto"));
-    await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
+    await expect(status).toHaveText("The agent answered: Model set to anthropic/model-b.");
     await expectPicked(page, "anthropic/model-b", "auto");
     await expect(
       page
@@ -489,7 +489,7 @@ test("a thinking level picked in the header sends /effort, and the session's ans
 
     await answer(id, stored, "Thinking set to high.");
     await publishAgentStreamFrame(id, reported(3, "anthropic/model-a", "high"));
-    await expect(status).toHaveText("The session answered: Thinking set to high.");
+    await expect(status).toHaveText("The agent answered: Thinking set to high.");
     await expectPicked(page, "anthropic/model-a", "high");
     await expect(thinking).toBeEnabled();
   } finally {
@@ -517,7 +517,7 @@ test("a switch the session refuses shows its reason and leaves the header on the
     await answer(id, stored, "Failed to set model: No API key for openai/model-c");
     await expect(status).toBeVisible();
     await expect(status).toHaveText(
-      "The session answered: Failed to set model: No API key for openai/model-c"
+      "The agent answered: Failed to set model: No API key for openai/model-c"
     );
     await expectPicked(page, "anthropic/model-a", "auto");
     await expect(model).toBeEnabled();
@@ -674,11 +674,11 @@ test("a switch the session never answers says so after 30 seconds and keeps the 
     await expectNoSidewaysScroll(page, testInfo.project.name, status);
 
     await answer(id, stored, "Model set to anthropic/model-b.");
-    await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
+    await expect(status).toHaveText("The agent answered: Model set to anthropic/model-b.");
 
     await setSessionSendStatus(id, 404);
     await pickFromList(model, "openai/model-c");
-    await expect(status).toHaveText(/^No answer came from the session: \S/);
+    await expect(status).toHaveText(/^No answer came from the agent: \S/);
     await expect(status).not.toHaveText(NO_ANSWER);
     await expect(model).toBeEnabled();
     await expect(send).toBeEnabled();
@@ -704,7 +704,7 @@ test("a switch to a session that is not running is refused rather than stored fo
 
     await setSessionStopped(id, true);
     await pickFromList(model, "anthropic/model-b");
-    await expect(status).toHaveText("No answer came from the session: the session is stopped");
+    await expect(status).toHaveText("No answer came from the agent: the session is stopped");
     await expect(model).toBeEnabled();
     await expect(thinking).toBeEnabled();
     await expectPicked(page, "anthropic/model-a", "auto");
@@ -736,12 +736,12 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     const toModelB = await storedSwitch(id, "/model anthropic/model-b");
     await answer(id, toModelB, "Model set to anthropic/model-b.");
-    await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
+    await expect(status).toHaveText("The agent answered: Model set to anthropic/model-b.");
     await expect(model).toBeEnabled();
     await expectPicked(page, "anthropic/model-a", "auto");
     await publishAgentStreamFrame(id, reported(3, "anthropic/model-b", "auto"));
     await expectPicked(page, "anthropic/model-b", "auto");
-    await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
+    await expect(status).toHaveText("The agent answered: Model set to anthropic/model-b.");
 
     await pickFromList(thinking, "high");
     await expect(status).toHaveText("Switching thinking level to high…");
@@ -751,7 +751,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expect(status).toHaveText("Switching thinking level to high…");
     await expect(thinking).toBeDisabled();
     await answer(id, toHigh, "Thinking set to high.");
-    await expect(status).toHaveText("The session answered: Thinking set to high.");
+    await expect(status).toHaveText("The agent answered: Thinking set to high.");
     await expect(thinking).toBeEnabled();
 
     await pickFromList(model, "anthropic/model-a");
@@ -776,7 +776,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
 
     await publishAgentStreamFrame(id, reported(5, "anthropic/model-a", "low"));
     await answer(id, toLow, "Thinking set to low.");
-    await expect(status).toHaveText("The session answered: Thinking set to low.");
+    await expect(status).toHaveText("The agent answered: Thinking set to low.");
     await expectPicked(page, "anthropic/model-a", "low");
     await expect(model).toBeEnabled();
   } finally {

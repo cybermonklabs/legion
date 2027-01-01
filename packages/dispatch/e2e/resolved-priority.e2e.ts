@@ -117,7 +117,7 @@ async function expectPageControl(
   await page.goto(`/issues/${key}`);
   const header = page.getByTestId("issue-header");
   await expect(
-    listTrigger(header, `Priority of ${key}`),
+    listTrigger(header, `Priority level of ${key}`),
     `the priority control of ${key}'s header`
   ).toHaveCount(1);
   await expect(header, `${key}'s priority control`).toContainText(inherited(level, from));
@@ -173,7 +173,7 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     const priorityCell = page
       .locator(`[data-issue-row="${tree.child}"]`)
       .getByRole("cell")
-      .filter({ has: listTrigger(page, `Priority of ${tree.child}`) });
+      .filter({ has: listTrigger(page, `Priority level of ${tree.child}`) });
     await expect(priorityCell, "the child's Priority cell").toContainText(
       inherited("P0", tree.root)
     );
@@ -253,7 +253,7 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
 });
 
 function priorityLines(stdout: string): string[] {
-  return stdout.split("\n").filter((line) => line.startsWith("Priority:"));
+  return stdout.split("\n").filter((line) => line.startsWith("Priority level:"));
 }
 
 const MOVES = /\bmov(?:e|es|ing)\b/i;
@@ -303,8 +303,8 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
   mkdirSync(home, { recursive: true });
 
   for (const [key, line] of [
-    [tree.child, `Priority: P0 (from ${tree.root})`],
-    [tree.ownP0Child, `Priority: P0 (from ${tree.ownP0})`],
+    [tree.child, `Priority level: P0 (from ${tree.root})`],
+    [tree.ownP0Child, `Priority level: P0 (from ${tree.ownP0})`],
   ] as const) {
     const read = await runDispatch(["read", "--issue", key], home);
     expect(read.code, `read --issue ${key}: ${read.stdout}${read.stderr}`).toBe(0);
@@ -387,7 +387,7 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
   expect(read.code, `read --issue ${key}: ${read.stdout}${read.stderr}`).toBe(0);
   expect
     .soft(priorityLines(read.stdout), `the Priority line of read --issue ${key}`)
-    .toEqual([`Priority: P0 (from ${tree.ownP0})`]);
+    .toEqual([`Priority level: P0 (from ${tree.ownP0})`]);
 
   await page.setViewportSize(WIDE);
   await expectPageControl(page, key, "P0", tree.ownP0);

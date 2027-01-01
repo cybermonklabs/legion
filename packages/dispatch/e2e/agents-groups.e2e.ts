@@ -132,14 +132,14 @@ test("the Agents page lists its sessions in four collapsible counted groups", as
     await expect(agentRow(page, ASKER)).toBeVisible();
 
     for (const [group, name] of [
-      ["needs-you", "Needs you"],
+      ["needs-you", "Waiting on you"],
       ["active", "Active"],
       ["idle", "Idle"],
       ["quiet", "Quiet"],
     ] as const) {
       await expect(page.getByTestId(`agents-group-name-${group}`)).toHaveText(name);
     }
-    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Needs you (1)");
+    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Waiting on you (1)");
     await expect(agentGroupToggle(page, "active")).toHaveAccessibleName("Active (1)");
     await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (2)");
     await expect(agentGroupToggle(page, "quiet")).toHaveAccessibleName("Quiet (1)");
@@ -177,7 +177,7 @@ test("the Agents page lists its sessions in four collapsible counted groups", as
 });
 
 // SLOW(>=2s): a session seeded with an open ask and a two-hour silence, then one page load.
-test("a session with an open ask is in Needs you however long the registry has been silent", async ({
+test("a session with an open ask is in Waiting on you however long the registry has been silent", async ({
   browser,
 }) => {
   await setLiveSessions([session(ASKER, "Asker", 2 * 60 * 60_000)]);
@@ -194,7 +194,7 @@ test("a session with an open ask is in Needs you however long the registry has b
 
     expect(2 * 60 * 60_000).toBeGreaterThan(QUIET_AFTER_MS);
     await expect(row).toHaveAttribute("data-agent-section", "needs-you");
-    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Needs you (1)");
+    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Waiting on you (1)");
     await expect(agentGroupToggle(page, "active")).toHaveAccessibleName("Active (0)");
     await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (0)");
     await expect(agentGroupToggle(page, "quiet")).toHaveAccessibleName("Quiet (0)");
@@ -220,7 +220,7 @@ test("an ended session that replied is under Replied, no longer connected and in
     await expect(agentRow(page, SILENT)).toBeVisible();
 
     await expect(agentRow(page, ENDED)).toHaveCount(0);
-    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Needs you (0)");
+    await expect(agentGroupToggle(page, "needs-you")).toHaveAccessibleName("Waiting on you (0)");
     await expect(agentGroupToggle(page, "active")).toHaveAccessibleName("Active (0)");
     await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (1)");
     await expect(agentGroupToggle(page, "quiet")).toHaveAccessibleName("Quiet (0)");
@@ -258,7 +258,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
     await expect(agentRow(page, SILENT)).toBeVisible();
 
     await openFilter(page, "group");
-    await expect(filterOptions(page)).toHaveText(["Needs you", "Active", "Idle", "Quiet"]);
+    await expect(filterOptions(page)).toHaveText(["Waiting on you", "Active", "Idle", "Quiet"]);
     const groupSearch = page.getByRole("combobox", { name: "Search groups" });
     await groupSearch.fill("qui");
     await expect(filterOptions(page)).toHaveText(["Quiet"]);

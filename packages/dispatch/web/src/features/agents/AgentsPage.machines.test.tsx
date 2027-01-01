@@ -162,9 +162,9 @@ test("/machines opens Agents with each machine closed, in the order of the names
   try {
     expect(screen.getByTestId("address")).toHaveTextContent("/agents?by=machine");
     expect(machinesDrawn(region)).toEqual([
-      { link: "/machines/box%20one%2Ftwo", open: false, says: "1 session · 0 in a pane" },
-      { link: "/machines/devbox", open: false, says: "3 sessions · 2 in a pane2 need you" },
-      { link: "/machines/relay", open: false, says: "1 session · 0 in a pane" },
+      { link: "/machines/box%20one%2Ftwo", open: false, says: "1 agent · 0 in a pane" },
+      { link: "/machines/devbox", open: false, says: "3 agents · 2 in a pane2 waiting on you" },
+      { link: "/machines/relay", open: false, says: "1 agent · 0 in a pane" },
     ]);
     expect(rowsDrawn(region)).toEqual([]);
   } finally {
@@ -202,7 +202,7 @@ for (const [narrowing, address] of [
         {
           link: "/machines/devbox",
           open: true,
-          says: "3 sessions · 2 in a pane · 1 matching1 needs you",
+          says: "3 agents · 2 in a pane · 1 matching1 waiting on you",
         },
       ]);
       expect(rowsDrawn(region)).toEqual(["ada"]);
@@ -219,7 +219,7 @@ test("a machine says how many match and who needs the reader only once the reads
   });
   try {
     expect(machinesDrawn(region)).toEqual([
-      { link: "/machines/devbox", open: true, says: "3 sessions · 2 in a pane" },
+      { link: "/machines/devbox", open: true, says: "3 agents · 2 in a pane" },
     ]);
   } finally {
     close();

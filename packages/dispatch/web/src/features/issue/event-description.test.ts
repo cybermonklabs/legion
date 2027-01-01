@@ -997,19 +997,19 @@ test.each([
     changed: ["resolved_priority"],
     resolved_priority: 0,
     priority_from: "ACME-1",
-    line: "Priority now P0, from ACME-1",
+    line: "Priority level now P0, from ACME-1",
   },
   {
     changed: ["resolved_priority", "priority_from"],
     resolved_priority: null,
     priority_from: null,
-    line: "Priority now none",
+    line: "Priority level now none",
   },
   {
     changed: ["priority_from"],
     resolved_priority: 0,
     priority_from: "ACME-3",
-    line: "Priority now P0, from ACME-3",
+    line: "Priority level now P0, from ACME-3",
   },
 ])("the issue activity line says $line", ({ line, ...change }) => {
   const payload = {
@@ -1145,7 +1145,7 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
   expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
     "Moved a check",
   ]);
-  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no requirement or check"]);
+  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no statement or check"]);
 });
 
 test("a node.changed that moved a question or a post says who moved which, as the tree names them, with its first words", () => {

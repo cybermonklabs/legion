@@ -148,7 +148,7 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await alice.close();
 });
 
-test("an answered ask's thread keeps a reply typed before the card leaves Needs you", async ({
+test("an answered ask's thread keeps a reply typed before the card leaves Open asks", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -180,7 +180,7 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     const margin = page.getByTestId("margin-sheet");
     const card = margin.getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("Ship the change?");
-    await expect(margin.getByRole("heading", { name: "Needs you" })).toBeVisible();
+    await expect(margin.getByRole("heading", { name: "Open asks" })).toBeVisible();
 
     const { promise: typed, resolve: releaseAsks } = Promise.withResolvers<void>();
     await page.route(
@@ -193,12 +193,12 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     await card.getByRole("radio", { name: "Ship" }).check();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(margin.getByText(/Answered by/)).toBeVisible();
-    await expect(margin.getByRole("heading", { name: "Needs you" })).toBeVisible();
+    await expect(margin.getByRole("heading", { name: "Open asks" })).toBeVisible();
 
     const thread = margin.getByTestId(`thread-${ask.id}`);
     await thread.getByLabel("Reply").fill("Shipping now.");
     releaseAsks();
-    await expect(margin.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
+    await expect(margin.getByRole("heading", { name: "Open asks" })).toHaveCount(0);
     await expect(thread.getByLabel("Reply")).toHaveValue("Shipping now.");
     await thread.getByRole("button", { name: "Reply" }).click();
     await expect(thread.getByText("Shipping now.")).toBeVisible();
@@ -646,7 +646,9 @@ test("a session retraction leaves its reason on the card and removes the human's
   const inboxPage = await alice.newPage();
   await inboxPage.goto("/");
   await expect(inboxRow(inboxPage, ask.id)).toBeVisible();
-  await expect(inboxPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
+  await expect(
+    inboxPage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+  ).toBeVisible();
 
   const issuePage = await alice.newPage();
   await issuePage.goto(`/issues/${issue.key}`);
@@ -663,11 +665,11 @@ test("a session retraction leaves its reason on the card and removes the human's
     bobSession
   );
 
-  const blockedOnYou = inboxPage.getByRole("button", { exact: true, name: "Blocked on you" });
+  const blockedOnYou = inboxPage.getByRole("button", { exact: true, name: "Asks waiting on you" });
   await expect(blockedOnYou).toBeVisible();
-  await expect(blockedOnYou).toHaveText("Blocked on you");
+  await expect(blockedOnYou).toHaveText("Asks waiting on you");
   await expect(inboxRow(inboxPage, ask.id)).toHaveCount(0);
-  await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
+  await expect(inboxPage.getByText("Nothing is waiting on you")).toBeVisible();
   await expect(margin.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
   await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText(
@@ -680,7 +682,7 @@ test("a session retraction leaves its reason on the card and removes the human's
     fullPage: true,
     path: testInfo.outputPath("ask-retraction-thread.png"),
   });
-  await expect(issuePage.getByRole("heading", { exact: true, name: "Needs you" })).toHaveCount(0);
+  await expect(issuePage.getByRole("heading", { exact: true, name: "Open asks" })).toHaveCount(0);
 
   await issuePage.getByRole("tab", { name: "Conversation" }).click();
   const conversation = issuePage.getByRole("region", { name: "Conversation" });

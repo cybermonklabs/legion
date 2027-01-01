@@ -1127,7 +1127,7 @@ function fieldEditors(page: Page, key: string): [string, Locator][] {
         .getByRole("combobox", { name: STATUS_NAME })
         .or(page.getByRole("button", { name: STATUS_NAME })),
     ],
-    ["priority", listTrigger(page, `Priority of ${key}`)],
+    ["priority", listTrigger(page, `Priority level of ${key}`)],
     ["assignee", listTrigger(page, assigneeControlName(key))],
     ["labels", page.getByRole("button", { name: LABELS_EDITOR_NAME })],
     [

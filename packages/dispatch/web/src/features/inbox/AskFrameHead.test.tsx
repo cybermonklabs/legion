@@ -186,7 +186,7 @@ test("a priority pick Dispatch refuses says Dispatch's reason with Retry and add
     const parts = drawnHeadParts(head);
     await pickIn(
       user,
-      () => within(head).getByRole("button", { name: /^Priority of CORE-1/u }),
+      () => within(head).getByRole("button", { name: /^Priority level of CORE-1/u }),
       "P0"
     );
     const alert = await within(view.container).findByRole("alert");
@@ -207,7 +207,7 @@ test("Discard on a refused priority pick takes the note away, keeps the priority
   );
   const { head, view } = openHead();
   try {
-    const priority = () => within(head).getByRole("button", { name: /^Priority of CORE-1/u });
+    const priority = () => within(head).getByRole("button", { name: /^Priority level of CORE-1/u });
     expect(priority()).toHaveTextContent("P1");
     await pickIn(user, priority, "P0");
     const alert = await within(view.container).findByRole("alert");
@@ -389,7 +389,7 @@ for (const { closed, held, name, status } of [
     try {
       const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
       if (head === null) throw new Error("the card drew no head band");
-      const priority = within(head).getByRole("button", { name: /^Priority of CORE-1/u });
+      const priority = within(head).getByRole("button", { name: /^Priority level of CORE-1/u });
       await user.click(priority);
       if (closed) {
         expect(priority).toHaveAttribute("aria-disabled", "true");

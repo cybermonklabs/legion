@@ -179,7 +179,7 @@ test("a credential request opened while the Inbox drawer is open shows in it wit
     await openInboxDrawer(page);
     const box = drawer(page);
     const request = box.getByRole("region", { name: "Credential requests" }).getByRole("link");
-    const empty = box.getByText("Nothing needs you");
+    const empty = box.getByText("Nothing is waiting on you");
     await expect(empty).toBeVisible();
     await moveClockUntilAnswers(page, reads, {
       after: opened,

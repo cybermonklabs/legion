@@ -105,7 +105,7 @@ function renderAnswerRemoval() {
   };
 }
 
-test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
+test("an unanchored margin ask leaves Open asks while its answer is still out", async () => {
   const { answerAsk, close, listIssueAsks, margin, queryClient, user } = renderAnswerRemoval();
   try {
     const card = await margin.findByTestId(`ask-${unanchoredAsk.id}`);

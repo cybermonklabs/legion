@@ -74,7 +74,7 @@ test("an open question's menu holds its other actions in three groups, each with
       [
         { key: "r", label: "Rewrite" },
         { key: "Shift+R", label: "Rewrite with instructions…" },
-        { key: "a", label: "Hand this question to…" },
+        { key: "a", label: "Hand this ask to…" },
       ],
       [{ key: "n", label: "Decline to answer" }],
       [{ key: "d", label: "Define selected words" }],
@@ -97,7 +97,7 @@ test("an open question's menu holds its other actions in three groups, each with
         { key: "r", label: "Rewrite" },
         { key: "Shift+R", label: "Rewrite with instructions…" },
         { key: "b", label: "Ask back" },
-        { key: "a", label: "Hand this question to…" },
+        { key: "a", label: "Hand this ask to…" },
       ],
       [{ key: "n", label: "Decline to answer" }],
       [{ key: "d", label: "Define selected words" }],
@@ -422,7 +422,7 @@ test("an approval request's menu is shorter: it is not rewritten and cannot be d
     await screen.findByRole("radio", { name: "Approve" });
     expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
     expect(await menuGroups(user)).toEqual([
-      [{ key: "a", label: "Hand this question to…" }],
+      [{ key: "a", label: "Hand this ask to…" }],
       [{ key: "d", label: "Define selected words" }],
     ]);
   } finally {
@@ -781,7 +781,7 @@ test("of two cards on a page, the one holding the focus has the keys, and the co
       expect.arrayContaining([
         "Ask back",
         "Decline to answer",
-        "Hand this question to…",
+        "Hand this ask to…",
         "Pick option 1",
         "Pick option 2",
         "Rewrite",

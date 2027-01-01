@@ -598,7 +598,7 @@ for (const { label, press, recorded, refusal, stopped } of [
     label: "Answer to",
     press: "Send request for changes",
     recorded: "changes_requested",
-    refusal: "Your answer was not saved, because the question changed.",
+    refusal: "Your answer was not saved, because the ask changed.",
     stopped: "Dispatch has not confirmed your answer",
   },
 ] as const) {

@@ -594,7 +594,7 @@ test("the header keeps state actions available while approval awaits", async () 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", STATUS)).not.toBeNull();
     expect(
-      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority level of CORE-1") })
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -1673,7 +1673,7 @@ test("Tab goes past the Status of a closed issue, from Reopen into Backlog to Pr
     act(() => screen.getByRole("button", { name: CONTROL_LABELS.reopen_into_backlog }).focus());
     await user.tab();
     expect(
-      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority level of CORE-1") })
     ).toHaveFocus();
   } finally {
     view.unmount();
@@ -3532,7 +3532,9 @@ test("the header links the issue's pull request by its number and its state", as
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveTextContent(`#5545`);
       expect(link).toHaveTextContent(word);
-      const priority = within(line).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+      const priority = within(line).getByRole("button", {
+        name: pickNamed("Priority level of CORE-1"),
+      });
       const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
       const progress = within(line).getByTestId("issue-progress-children");
       const count = within(line).getByTestId("issue-whose-turn");

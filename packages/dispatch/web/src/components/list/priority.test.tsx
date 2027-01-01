@@ -236,7 +236,7 @@ function renderControl({
   return { commits, container: view.container, queryClient, unmount: view.unmount, user };
 }
 
-const PRIORITY = "Priority of CORE-1";
+const PRIORITY = "Priority level of CORE-1";
 
 function trigger(): HTMLButtonElement {
   return screen.getByRole("button", { name: pickNamed(PRIORITY) }) as HTMLButtonElement;
@@ -269,7 +269,7 @@ test.each(["badge", "header"] as const)(
       seed: { ...details, priority: null, resolved_priority: null },
     });
     try {
-      const unsetWords = variant === "header" ? "Priority" : "No priority";
+      const unsetWords = variant === "header" ? "Priority level" : "No priority level";
       expect(
         screen.getByText(unsetWords, { selector: "span" }),
         `${variant} unset priority`
@@ -479,8 +479,8 @@ test("PriorityControl sends null for Unset and shows the muted tag", async () =>
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: null }, keyedAttempt)
     );
-    expect(trigger()).toHaveAccessibleName(`${PRIORITY} No priority`);
-    expect(screen.getByText("No priority", { selector: "span" })).toBeTruthy();
+    expect(trigger()).toHaveAccessibleName(`${PRIORITY} No priority level`);
+    expect(screen.getByText("No priority level", { selector: "span" })).toBeTruthy();
     expect(screen.queryByText("P1", { selector: "span" })).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -758,13 +758,13 @@ test("P0 draws the bars where its page names them, and no chevron where the cont
   }
 });
 
-test("no priority in a compact head draws its bars in the muted grey under the name No priority, with no words at any width, its chevron below 768 px", () => {
+test("no priority in a compact head draws its bars in the muted grey under the name No priority level, with no words at any width, its chevron below 768 px", () => {
   const view = renderDesign(null, { compact: true });
   try {
     const control = trigger();
-    expect(control).toHaveAccessibleName(`${PRIORITY} No priority`);
+    expect(control).toHaveAccessibleName(`${PRIORITY} No priority level`);
     expect(control.textContent).toBe("");
-    expect(within(control).getByRole("img", { name: "No priority" })).toBeTruthy();
+    expect(within(control).getByRole("img", { name: "No priority level" })).toBeTruthy();
     const chevron = control.querySelectorAll("svg")[1];
     expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
     expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
@@ -815,10 +815,10 @@ test("the priority tag and reference badge use the same level-chip classes", () 
   }
 });
 
-test("an unset priority's badge says No priority in the muted grey on no fill, unlike a level's tag", () => {
+test("an unset priority's badge says No priority level in the muted grey on no fill, unlike a level's tag", () => {
   const none = renderControl({ seed: { ...details, priority: null, resolved_priority: null } });
   try {
-    const words = screen.getByText("No priority", { selector: "span" });
+    const words = screen.getByText("No priority level", { selector: "span" });
     const classes = Array.from(words.classList);
     expect(classes.some((name) => name.startsWith("bg-"))).toBe(false);
     expect(classes).toEqual(expect.arrayContaining(textMutedOnSurface.split(" ")));

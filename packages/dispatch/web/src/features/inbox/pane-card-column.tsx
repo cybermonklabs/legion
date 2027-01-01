@@ -14,7 +14,7 @@ function PaneScroller({ children, pane }: { children: ReactNode; pane: PaneScrol
   const { content, scroller, sectionBar } = pane;
   return (
     <section
-      aria-label="Question body"
+      aria-label="Ask body"
       className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset ${CARD_SCROLLER_CORNERS} ${focusVisibleRing}`}
       data-inbox-pane-scroller=""
       data-testid="inbox-pane-scroller"

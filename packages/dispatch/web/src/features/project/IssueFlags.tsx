@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { type BarSize, Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
@@ -12,7 +13,7 @@ export function IssueFlagChips({ size = "comfortable" }: { size?: BarSize }): Re
     <>
       <Chip
         data-control={CONTROL.chip}
-        label="Needs you"
+        label={DISPATCH_NAMES.open_asks}
         onClick={() => filters.setNeedsYou(!filters.needsYou)}
         selected={filters.needsYou}
         size={size}

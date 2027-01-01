@@ -399,7 +399,7 @@ test("a reply the session accepted as a user turn and then answered with an erro
   readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn");
 
   expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
-    "The session answered: The session refused the turn"
+    "The agent answered: The session refused the turn"
   );
   expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
@@ -514,7 +514,7 @@ test("a session the live list no longer holds says so and offers no composer", a
   renderCard(plannerAgentRow());
 
   const ended = await screen.findByTestId("agent-session-ended");
-  expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
+  expect(ended.textContent).toBe("Not in the list of live agents — it may have ended.");
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
@@ -543,7 +543,7 @@ test("a listed session whose capabilities hold no delivery mode warns the same w
   await screen.findByTestId("inbox-thread-agent");
   await waitFor(() => expect(screen.getByText("Takes no messages")).toBeTruthy());
   expect(screen.getByTestId("agent-takes-no-messages").textContent).toBe(
-    "This session advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
+    "This agent advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
   );
 });
 
@@ -1389,7 +1389,7 @@ for (const [state, chevron] of [
       if (control == null) throw new Error("the head drew no priority");
       return control;
     });
-    const button = within(priority).getByRole("button", { name: /^Priority of CORE-1/u });
+    const button = within(priority).getByRole("button", { name: /^Priority level of CORE-1/u });
     expect(button.querySelectorAll("svg")).toHaveLength(chevron ? 2 : 1);
     act(() => button.focus());
     expect(button).toHaveFocus();
@@ -1408,7 +1408,7 @@ test("a comment thread's card, which holds no ask, draws its priority with a che
     if (control === null) throw new Error("the head drew no priority");
     return control;
   });
-  const button = within(priority).getByRole("button", { name: /^Priority of CORE-1/u });
+  const button = within(priority).getByRole("button", { name: /^Priority level of CORE-1/u });
   expect(button.querySelectorAll("svg")).toHaveLength(2);
 });
 

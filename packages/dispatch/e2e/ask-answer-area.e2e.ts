@@ -446,7 +446,7 @@ function referenceFields(page: Page, issueKey: string, askId: string) {
 async function openPlannerRow(field: Locator) {
   const list = await openFresh(field, "Ask @");
   const row = list.getByRole("option", { name: /^Planner\b/ });
-  const documents = row.getByRole("button", { exact: true, name: "Documents" });
+  const documents = row.getByRole("button", { exact: true, name: "Artifacts" });
   await expect(documents).toBeVisible();
   await row.scrollIntoViewIfNeeded();
   return { documents, list, row };
@@ -523,7 +523,7 @@ test("the list of references is whole, nothing covers it and the line being type
 });
 
 // SLOW(>=2s): two pages are drawn, and the list of each opened and pressed at three widths.
-test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it as a whole word or a sign @phone", async ({
+test("the middle of a session's row picks the session on a narrow screen, and Artifacts stands beside it as a whole word or a sign @phone", async ({
   browser,
   hasTouch,
 }) => {
@@ -544,7 +544,7 @@ test("the middle of a session's row picks the session on a narrow screen, and Do
         const at = `${where}, ${width} px`;
         expect(
           Math.round(past),
-          `${at}: a finger on the middle of the row reaches Documents`
+          `${at}: a finger on the middle of the row reaches Artifacts`
         ).toBeGreaterThanOrEqual(20);
         expect(await drawnName(documents), at).not.toBe("a cut word");
         await (hasTouch ? row.tap() : row.click());
@@ -559,7 +559,7 @@ test("the middle of a session's row picks the session on a narrow screen, and Do
 });
 
 // SLOW(>=2s): two pages are drawn, and the list of each opened and pressed twice.
-test("on a wide touch screen a finger just above or below Documents opens the documents of the session", async ({
+test("on a wide touch screen a finger just above or below Artifacts opens the artifacts of the session", async ({
   browser,
 }) => {
   const { ask, issue } = await seedOpenAsk();
@@ -572,11 +572,11 @@ test("on a wide touch screen a finger just above or below Documents opens the do
     for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
       await page.goto(path);
       for (const off of [-21, 21]) {
-        const at = `${where}, ${off} px from the middle of Documents`;
+        const at = `${where}, ${off} px from the middle of Artifacts`;
         const { documents, list } = await openPlannerRow(field);
         expect(await drawnName(documents), at).toBe("the word");
         const box = await documents.boundingBox();
-        if (box === null) throw new Error(`${at}: Documents has no box`);
+        if (box === null) throw new Error(`${at}: Artifacts has no box`);
         expect(box.height / 2, `${at}: the press lands on the button's own box`).toBeLessThan(20);
         await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + off);
         await expect(list.getByTestId("ref-picker-no-parts"), at).toBeVisible();

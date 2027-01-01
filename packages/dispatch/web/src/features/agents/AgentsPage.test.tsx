@@ -434,7 +434,9 @@ test("Agents lists live session activity and capability-aware actions", async ()
     await screen.findByRole("heading", { name: "Agents" });
     const pageRegion = screen.getByRole("region", { name: "Agents" });
     expect(within(pageRegion).getByText("Planner", { exact: true })).toBeTruthy();
-    expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
+    expect(
+      await within(pageRegion).findByText("Asks waiting on you 2", { exact: true })
+    ).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
     const plannerState = within(card(pageRegion, "Planner")).getByRole("img", { name: "Running" });
     expect(plannerState).toHaveAttribute("title", "Running · seen just now");
@@ -641,26 +643,25 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
-    const needsYou = await within(planner).findByRole("link", { name: "Needs you 2" });
+    const needsYou = await within(planner).findByRole("link", { name: "Asks waiting on you 2" });
     expect(needsYou).toHaveAttribute("href", "/?agent=planner-session");
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
     const builderCard = card(region, "Builder");
-    expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
-      "href",
-      "/?agent=builder-session"
-    );
+    expect(
+      await within(builderCard).findByRole("link", { name: "Asks waiting on you 2" })
+    ).toHaveAttribute("href", "/?agent=builder-session");
     const waiting = within(builderCard).getByRole("link", { name: "Waiting on agent 2" });
     expect(waiting).toHaveAttribute("href", "/?agent=builder-session&assignee=everyone");
     expect(waiting.getAttribute("title")).toContain("Builder");
 
     const reviewer = card(region, "Reviewer");
     expect(
-      within(reviewer).queryByRole("link", { name: /Needs you|Waiting on agent/ })
+      within(reviewer).queryByRole("link", { name: /Asks waiting on you|Waiting on agent/ })
     ).not.toBeInTheDocument();
     expect(
-      within(reviewer).queryByText(/^(Needs you|Waiting on agent|Open asks)/)
+      within(reviewer).queryByText(/^(Asks waiting on you|Waiting on agent|Open asks)/)
     ).not.toBeInTheDocument();
     expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
@@ -1043,9 +1044,9 @@ test("Agents lists each session in its group, orders the rows inside one, and ke
       within(region)
         .getAllByRole("heading", { hidden: false, level: 2 })
         .map((heading) => heading.textContent);
-    await within(region).findByText("Needs you 2", { exact: true });
+    await within(region).findByText("Asks waiting on you 2", { exact: true });
     expect(titles()).toEqual(["Planner", "Alpha", "Zulu", "None"]);
-    expect(groupNames(region)).toEqual(["Needs you", "Active", "Idle", "Quiet"]);
+    expect(groupNames(region)).toEqual(["Waiting on you", "Active", "Idle", "Quiet"]);
     expect(groupCount(region, "needs-you")).toBe("(1)");
     expect(groupCount(region, "active")).toBe("(1)");
     expect(groupCount(region, "idle")).toBe("(2)");
@@ -1240,7 +1241,7 @@ function staleAgent(): Agent {
   };
 }
 
-test("Agents lists a session with unread replies under Needs you", async () => {
+test("Agents lists a session with unread replies under Waiting on you", async () => {
   const page = renderAgents({
     agentState: { "reviewer-session": { unread_replies: 2 } },
     listedAgents: agents,
@@ -1267,7 +1268,7 @@ test("Agents lists an ended session under Replied, no longer connected and in no
     const region = await screen.findByRole("region", { name: "Agents" });
     const ended = await screen.findByRole("region", { name: "Replied, no longer connected" });
     expect(within(ended).getByText("New reply 1")).toBeTruthy();
-    expect(groupNames(region)).toEqual(["Needs you", "Active", "Idle", "Quiet"]);
+    expect(groupNames(region)).toEqual(["Waiting on you", "Active", "Idle", "Quiet"]);
     expect(groupCount(region, "needs-you")).toBe("(1)");
     expect(groupCount(region, "active")).toBe("(0)");
     expect(groupCount(region, "idle")).toBe("(1)");
@@ -2073,7 +2074,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "The session answered: The session refused the turn",
+    "The agent answered: The session refused the turn",
     0,
   ],
   [
@@ -5012,7 +5013,7 @@ test("a role no live session holds says so, and says what this list outside an i
   try {
     const empty = await screen.findByRole("region", { name: "Agents filtered empty state" });
     expect(empty.textContent).toBe(
-      "No live session holds merger. Outside an issue, this list holds only the roles a live session carries; Dispatch keeps no list of every role."
+      "No live agent holds merger. Outside an issue, this list holds only the roles a live agent carries; Dispatch keeps no list of every role."
     );
     const region = screen.getByRole("region", { name: "Agents" });
     await user.click(await filterTrigger(user, region, "role"));
@@ -5136,7 +5137,7 @@ test("the group and role filters are searchable multi-selects of their own", asy
 
     const group = await filterTrigger(user, region, "group");
     await user.click(group);
-    expect(optionTexts("group")).toEqual(["Needs you", "Active", "Idle", "Quiet"]);
+    expect(optionTexts("group")).toEqual(["Waiting on you", "Active", "Idle", "Quiet"]);
     await type(user, screen.getByRole("combobox", { name: "Search groups" }), "act");
     expect(optionTexts("group")).toEqual(["Active"]);
     await user.click(filterOption("group", "Active"));
@@ -6217,7 +6218,7 @@ test("the list draws its rows only once the reads that place a row in its group 
   }
 });
 
-test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Needs you from its first draw", async () => {
+test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Waiting on you from its first draw", async () => {
   jest.useFakeTimers();
   const reviewer = sectionsDrawn("reviewer-session");
   const page = renderAgents({
@@ -6286,7 +6287,7 @@ test("a session count read asked again on mount over a stale kept answer holds t
   }
 });
 
-test("a session count read that fails draws the rows, with no heading's count and nobody in Needs you", async () => {
+test("a session count read that fails draws the rows, with no heading's count and nobody in Waiting on you", async () => {
   jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
@@ -6349,7 +6350,7 @@ test("a session count read still out 2 s after the page mounted lets the rows dr
     expect(card(region, "Reviewer")).toBeDefined();
     expect(
       region.querySelector('[data-agent-section="needs-you"]'),
-      "a row in Needs you from half of what places it"
+      "a row in Waiting on you from half of what places it"
     ).toBeNull();
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();

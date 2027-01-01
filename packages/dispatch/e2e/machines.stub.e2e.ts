@@ -215,13 +215,13 @@ const test = fixtured(endpoints, () => {
 });
 
 const MACHINE_COUNTS = [
-  [LONG_HOST, "1 session · 0 in a pane 1 needs you"],
-  [CLUSTER_HOST, "2 sessions · 0 in a pane"],
-  [UNDRAWN_HOST, "5 sessions · 5 in a pane"],
-  [SHARED_NAME_HOST, "2 sessions · 2 in a pane"],
-  [WIDTH_HOST, "8 sessions · 8 in a pane"],
-  [REPEATED_HOST, "4 sessions · 4 in a pane 1 needs you"],
-  ["some-devbox", "1 session · 0 in a pane"],
+  [LONG_HOST, "1 agent · 0 in a pane 1 waiting on you"],
+  [CLUSTER_HOST, "2 agents · 0 in a pane"],
+  [UNDRAWN_HOST, "5 agents · 5 in a pane"],
+  [SHARED_NAME_HOST, "2 agents · 2 in a pane"],
+  [WIDTH_HOST, "8 agents · 8 in a pane"],
+  [REPEATED_HOST, "4 agents · 4 in a pane 1 waiting on you"],
+  ["some-devbox", "1 agent · 0 in a pane"],
 ] as const;
 
 const oneMachine = fixtured(endpoints, () => ({
@@ -292,7 +292,7 @@ test.describe("@machines-in-agents", () => {
       await expect(machines.first().getByRole("button")).toHaveAttribute("aria-expanded", "true");
 
       await page.getByRole("searchbox", { name: "Search agents" }).fill("runner one");
-      const matched = fold(CLUSTER_HOST, "2 sessions · 0 in a pane · 1 matching");
+      const matched = fold(CLUSTER_HOST, "2 agents · 0 in a pane · 1 matching");
       await expect(matched).toHaveAttribute("aria-expanded", "true");
       await expect(machines).toHaveCount(1);
       await expect(page.locator("[data-agent-row]")).toHaveCount(1);
@@ -495,7 +495,7 @@ test.describe("@machines-accounts-for-every-session", () => {
     await expect(page.locator('[data-testid="machine-server"]')).toHaveCount(1);
 
     await expect(page.locator('[data-testid="machine-page"] header')).toContainText(
-      "5 sessions · 5 in a pane"
+      "5 agents · 5 in a pane"
     );
 
     const accounted = await page

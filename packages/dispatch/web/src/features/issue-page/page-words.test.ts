@@ -91,7 +91,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(nodeStateWord("no-result")).toBe("No result");
   expect(nodeStateWord("answered")).toBe("Answered");
   expect(nodeStateWord("waiting_review")).toBe("Waiting for review");
-  expect(nodeStateWord("kept")).toBe("Kept by");
+  expect(nodeStateWord("kept")).toBe("Agreed by");
   expect(nodeStateWord("replaced")).toBe("Replaced");
 });
 
@@ -125,7 +125,7 @@ test("every glyph token has an accessible name", () => {
   expect(GLYPH_NAMES["check-unreadable"]).toBe("Check: could not read");
   expect(GLYPH_NAMES["decision-waiting-review"]).toBe("Decision: waiting for review");
   expect(GLYPH_NAMES["decision-change-requested"]).toBe("Decision: change requested");
-  expect(GLYPH_NAMES["ask-declined"]).toBe("Question: declined");
+  expect(GLYPH_NAMES["ask-declined"]).toBe("Ask: declined");
   expect(GLYPH_NAMES["decision-kept"]).toBe("Decision: kept");
   expect(GLYPH_NAMES[GLYPH_TOKENS.statements.met]).toBe(VERIFICATION_WORDS.states.met);
   expect(GLYPH_NAMES[GLYPH_TOKENS.no_check]).toBe(GAP_WORDS.no_check);
@@ -186,7 +186,7 @@ test("every property has a plain name, and no name is an internal token", () => 
     expect(label, `${field} is named with an internal token`).toMatch(/^[A-Z][^_]*$/);
   }
   expect(PROPERTY_LABELS.route).toBe("Messages go to");
-  expect(PROPERTY_LABELS.blocked_by).toBe("Blocked by");
+  expect(PROPERTY_LABELS.blocked_by).toBe("Needs");
 });
 
 test("every `when` the block schema declares reads as words", () => {

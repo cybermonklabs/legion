@@ -7,7 +7,7 @@ import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
 export const TEXT_ONLY_LINE =
-  "This question is text: it must be opened as an ask before anyone can answer it.";
+  "This ask is only text: someone must open it before anyone can answer it.";
 
 function uuidLiteral(id: string | undefined): string {
   return id === undefined ? "null" : `${sqlLiteral(id)}::uuid`;

@@ -799,11 +799,12 @@ test("a priority picked on the work table shows on its row at once, and stays un
   await user.click(within(work).getByRole("button", { name: "Columns" }));
   await user.click(
     within(screen.getByRole("dialog", { name: "Columns" })).getByRole("checkbox", {
-      name: "Priority",
+      name: "Priority level",
     })
   );
   await user.keyboard("{Escape}");
-  const trigger = () => within(work).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  const trigger = () =>
+    within(work).getByRole("button", { name: pickNamed("Priority level of CORE-1") });
   const cached = () =>
     client.getQueryData(advancesIssuesQuery({ advances: "rocq-lean" }, true).queryKey)?.[0]
       ?.priority;
@@ -836,7 +837,7 @@ test("the work table opens with the issue, its title, its status and its project
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
     expect(within(menu).getByRole("checkbox", { name })).toBeChecked();
-  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Assignee"])
+  for (const name of ["Claimed by", "Updated", "Priority level", "Queue", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
   await description();

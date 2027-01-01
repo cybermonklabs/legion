@@ -164,6 +164,7 @@ interface SingleProps extends SharedProps {
   readonly onPick: (value: string) => void;
   readonly optionShortcut?: (value: string) => string | undefined;
   readonly restoreFocusTo?: RestoreFocus;
+  readonly unmarkedOption?: string;
   readonly value?: string;
 }
 
@@ -218,7 +219,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     wide = false,
   } = props;
   const single = props.mode === "single";
-  const { menuKeys, optionShortcut, restoreFocusTo }: Partial<SingleProps> =
+  const { menuKeys, optionShortcut, restoreFocusTo, unmarkedOption }: Partial<SingleProps> =
     props.mode === "single" ? props : {};
   const optionOfKey = (key: string) =>
     optionShortcut === undefined
@@ -700,6 +701,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 picked={isPicked}
                 shortcutOf={optionShortcut}
                 spokenDetailOf={optionDetailLabel}
+                unmarked={unmarkedOption}
                 values={visibleOptions}
                 whole={wholeWords}
               >

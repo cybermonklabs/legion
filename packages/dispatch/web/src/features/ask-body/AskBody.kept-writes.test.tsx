@@ -85,9 +85,9 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
   }
 });
 
-const picker = () => within(document.body).queryByRole("dialog", { name: "Hand this question to" });
+const picker = () => within(document.body).queryByRole("dialog", { name: "Hand this ask to" });
 
-test("while a kept hand-on's Retry is out, Hand this question to… is refused, a opens no picker, and no second hand-on goes out", async () => {
+test("while a kept hand-on's Retry is out, Hand this ask to… is refused, a opens no picker, and no second hand-on goes out", async () => {
   const ask = openAsk();
   const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -105,7 +105,7 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
       const body = within(bodyOf(first.view.container));
       await user.click(await body.findByRole("button", { name: "More actions" }));
       await user.click(
-        await within(document.body).findByRole("menuitem", { name: /^Hand this question to/ })
+        await within(document.body).findByRole("menuitem", { name: /^Hand this ask to/ })
       );
       await user.click(await within(document.body).findByRole("option", { name: "bob" }));
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
@@ -127,9 +127,7 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
     try {
       const user = userEvent.setup();
       const body = within(bodyOf(second.view.container));
-      const note = await body.findByText(
-        /^Dispatch has not confirmed the hand-on of this question:/
-      );
+      const note = await body.findByText(/^Dispatch has not confirmed the hand-on of this ask:/);
       const landed = Promise.withResolvers<Ask>();
       handedOn.mockImplementation(() => landed.promise);
       await user.click(
@@ -140,10 +138,10 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
 
       await user.click(body.getByRole("button", { name: "More actions" }));
       const item = await within(document.body).findByRole("menuitem", {
-        name: /^Hand this question to/,
+        name: /^Hand this ask to/,
       });
       expect(item).toHaveAttribute("aria-disabled", "true");
-      expect(item).toHaveAttribute("title", "The question is being handed on");
+      expect(item).toHaveAttribute("title", "The ask is being handed on");
       await user.click(item);
       expect(picker()).toBeNull();
       await user.keyboard("{Escape}");

@@ -548,7 +548,7 @@ test("a kept answer refused because the question changed reads the question agai
     answers.mockImplementation(() =>
       Promise.reject(new ApiError(409, { code: "ASK_EDITED", error: "the question changed" }))
     );
-    const changed = "was not saved, because the question changed";
+    const changed = "was not saved, because the ask changed";
     await userEvent.setup().click(await within(place).findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(place.textContent).toContain(changed));
     expect(readsAgain()).toBe(1);
@@ -588,7 +588,7 @@ test.each([
         spyOn(api, "getAsk").mockImplementation(() => read.then(() => thread));
         const answer = () => within(pane()).getByRole("button", { name: "Answer" });
         await userEvent.setup().click(retry);
-        await waitFor(() => expect(place.textContent).toContain("because the question changed"));
+        await waitFor(() => expect(place.textContent).toContain("because the ask changed"));
         if (holds) expect(answer()).toHaveAccessibleDescription(QUESTION_CHANGED);
         else expect(answer()).not.toHaveAccessibleDescription(QUESTION_CHANGED);
         land();

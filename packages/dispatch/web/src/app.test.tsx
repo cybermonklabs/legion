@@ -705,7 +705,7 @@ test("project routes render the project page and a project document route", asyn
 
     const documents = renderRoute("/projects/CORE/documents");
     await screen.findByRole("heading", { name: "Core" });
-    expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
     documents.unmount();
 
     const finished = renderRoute("/projects/CORE/finished");

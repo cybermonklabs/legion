@@ -238,7 +238,7 @@ export function IssuesTable({
 }: {
   /** What the table says when it lists no row and the reader narrowed it by nothing - no filter
    *  but the statuses it opens with, no search, no issues picked (`narrowsNothing`), and neither
-   *  Needs you nor Unread: that its listing holds no issue, in its caller's words. Unset, or once
+   *  Open asks nor Unread: that its listing holds no issue, in its caller's words. Unset, or once
    *  the reader narrowed it, it says no issues match these filters. */
   empty?: string;
   issuesView?: IssuesView;

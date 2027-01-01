@@ -250,7 +250,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     const head = card.locator("[data-ask-card-head]");
     const control = {
       More: head.locator("[data-ask-more]"),
-      Priority: listTrigger(head, `Priority of ${key}`),
+      Priority: listTrigger(head, `Priority level of ${key}`),
       Snooze: listTrigger(head, new RegExp(`^Snooze ${key}\\b`)),
     }[name];
     const cross = async (width: number) => {
@@ -840,7 +840,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
     if (control === "snooze") {
       await pickFromList(listTrigger(card, new RegExp(`^Snooze ${key}\\b`)), "Tomorrow");
     } else if (control === "priority") {
-      await pickFromList(listTrigger(card, `Priority of ${key}`), "P0");
+      await pickFromList(listTrigger(card, `Priority level of ${key}`), "P0");
     } else {
       const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
       await more.click();
@@ -2703,8 +2703,8 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
 
   await page.goto("/agents");
   await openInboxDrawer(page);
-  await expect(listTrigger(drawer(page), `Priority of ${issue.key}`)).toHaveAccessibleName(
-    `Priority of ${issue.key} P1`
+  await expect(listTrigger(drawer(page), `Priority level of ${issue.key}`)).toHaveAccessibleName(
+    `Priority level of ${issue.key} P1`
   );
 });
 
@@ -2778,9 +2778,12 @@ test("the head's priority of an issue with no priority says so in its name at ev
     );
     await expect
       .soft(priority, `at ${width} px the priority's name`)
-      .toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+      .toHaveAccessibleName(`Priority level of ${issue.key} No priority level`);
     await expect
-      .soft(priority.getByRole("img", { name: "No priority" }), `at ${width} px the empty bars`)
+      .soft(
+        priority.getByRole("img", { name: "No priority level" }),
+        `at ${width} px the empty bars`
+      )
       .toBeVisible();
   }
 });

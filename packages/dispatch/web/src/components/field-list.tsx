@@ -48,7 +48,11 @@ const ON_PAGE = {
 
 const ROW = `field-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
-const FIELD_CHOICE_SHAPE = `${ROW} grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-2 text-sm`;
+const FIELD_ROW = `${ROW} grid items-center gap-x-2 text-sm`;
+
+const FIELD_CHOICE_SHAPE = `${FIELD_ROW} grid-cols-[20px_minmax(0,1fr)_auto]`;
+
+const UNMARKED_CHOICE_SHAPE = `${FIELD_ROW} grid-cols-[minmax(0,1fr)_auto]`;
 
 const FIELD_NOTE = "grid grid-cols-[20px_minmax(0,1fr)] gap-x-2 px-3 py-1 text-sm";
 
@@ -111,7 +115,7 @@ export function FieldChoice({
       {...(whole ? { "aria-label": words } : {})}
       {...option}
       active={active}
-      className={`${FIELD_CHOICE_SHAPE} ${colours}`}
+      className={`${option.mark === "none" ? UNMARKED_CHOICE_SHAPE : FIELD_CHOICE_SHAPE} ${colours}`}
     >
       {tooltips && !whole ? (
         <TruncatedText className="min-w-0" title={words}>
@@ -204,6 +208,7 @@ export interface ChoiceRowsProps {
   readonly picked: (value: string) => boolean;
   readonly shortcutOf?: (value: string) => string | undefined;
   readonly spokenDetailOf?: (value: string) => string | undefined;
+  readonly unmarked?: string | undefined;
   readonly values: readonly string[];
   readonly whole?: boolean;
 }
@@ -225,6 +230,7 @@ export function ChoiceRows({
   picked,
   shortcutOf,
   spokenDetailOf,
+  unmarked,
   values,
   whole,
 }: ChoiceRowsProps): ReactNode {
@@ -253,7 +259,7 @@ export function ChoiceRows({
             disabled={disabled}
             id={optionId(value)}
             key={value}
-            mark={mark}
+            mark={value === unmarked ? "none" : mark}
             onClick={(event) => onChoose(value, event)}
             onClickCapture={
               onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)

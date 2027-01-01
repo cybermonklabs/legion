@@ -216,14 +216,14 @@ async function expectThreadsCount(page: Page, width: number, count: number): Pro
     );
     await expect(
       threadsToggle(page),
-      `the Threads control's count ${at} is not the rows of Waiting on me`
+      `the Threads control's count ${at} is not the rows of Waiting on you`
     ).toHaveAccessibleDescription(`${count} ${NEW_REPLIES}`);
     return;
   }
   await presetChooser(page).click();
   await expect(
     threadsMenuItem(page),
-    `the Threads item's count ${at} is not the rows of Waiting on me`
+    `the Threads item's count ${at} is not the rows of Waiting on you`
   ).toHaveAccessibleName(`${THREADS} ${count} ${NEW_REPLIES}`);
   await page.keyboard.press("Escape");
   await expect(openMenu(page)).toHaveCount(0);
@@ -435,7 +435,7 @@ function viewWords(page: Page): Promise<string[]> {
 }
 
 // SLOW(>=2s): the whole seed, then at each width four loads with the view row's presses and
-test("Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone", async ({
+test("Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on you @phone", async ({
   browser,
 }) => {
   test.setTimeout(420_000);
@@ -533,7 +533,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
     for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
-      expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
+      expect(newest, `${row.thread_id} of Waiting on you is in no page of All`).toBeDefined();
       let answered = false;
       const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
         (response) => {
@@ -611,8 +611,8 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
   });
 });
 
-// SLOW(>=2s): the whole seed with the resolved question, then every page of Waiting on me, Mine
-test("Mine, Waiting on me and Agents each list their own threads from their own reads", async ({
+// SLOW(>=2s): the whole seed with the resolved question, then every page of Waiting on you, Mine
+test("Mine, Waiting on you and Agents each list their own threads from their own reads", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -654,26 +654,26 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     ).toEqual([]);
     reads.reset();
     await pickChoice(page, "waiting");
-    const waitingDrawn = await drawEveryPage(page, "Waiting on me");
+    const waitingDrawn = await drawEveryPage(page, "Waiting on you");
     const waitingIds = waitingDrawn.pages.flat();
-    expect(waitingIds, "Waiting on me draws no row of the reader's remark").toContain(
+    expect(waitingIds, "Waiting on you draws no row of the reader's remark").toContain(
       seed.comments.remark
     );
     expect(
       waitingIds.indexOf(seed.comments.remark),
-      "Waiting on me draws the resolved question above the reader's remark"
+      "Waiting on you draws the resolved question above the reader's remark"
     ).toBeLessThan(waitingIds.indexOf(resolved));
-    expect(waitingDrawn.pages, "Waiting on me is not the route's rows in its order").toEqual(
+    expect(waitingDrawn.pages, "Waiting on you is not the route's rows in its order").toEqual(
       pageIds(waiting.pages)
     );
     expect(waitingDrawn.left).toEqual(waiting.pages.map((one) => one.left));
-    expect(waitingIds, "Waiting on me draws no row of the first message thread").toContain(
+    expect(waitingIds, "Waiting on you draws no row of the first message thread").toContain(
       seed.messages.first
     );
-    expect(waitingIds, "Waiting on me draws the third message thread").not.toContain(
+    expect(waitingIds, "Waiting on you draws the third message thread").not.toContain(
       seed.messages.third
     );
-    expect(waitingIds, "Waiting on me draws the Legion daemon's thread").not.toContain(
+    expect(waitingIds, "Waiting on you draws the Legion daemon's thread").not.toContain(
       seed.messages.daemon
     );
     await expectNothingLater(page, reads, () =>
@@ -684,11 +684,11 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     );
     expect(
       threadReads(reads.requests, key, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
-      "Waiting on me reads a thread a page of All holds, or reads a thread twice"
+      "Waiting on you reads a thread a page of All holds, or reads a thread twice"
     ).toEqual(threadReads(reads.requests, key, unheld).sort());
     expect(
       threadReads(reads.requests, key, unheld).length,
-      "Waiting on me does not read each thread no page holds once"
+      "Waiting on you does not read each thread no page holds once"
     ).toBe(Math.min(unheld.size, 20));
 
     const mine = await minePages(key);

@@ -64,7 +64,7 @@ const IssuesTable = lazy(() =>
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
-  { id: "documents", label: "Documents" },
+  { id: "documents", label: "Artifacts" },
   { id: "access", label: "Access" },
 ];
 

@@ -95,7 +95,7 @@ test("a question declined from the Inbox with a note leaves the list and reads d
   await decline(page, card, note);
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
-  await expect(page.getByText("Nothing needs you")).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you")).toBeVisible();
   await expect
     .poll(async () => (await getAsk(ask.id)).ask.resolution, {
       intervals: [50, 50, 100, 200, 500],

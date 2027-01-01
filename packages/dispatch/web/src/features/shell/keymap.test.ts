@@ -692,7 +692,7 @@ test("actions() lists each scope below the innermost dialog once, innermost scop
 
 test("actions() orders a scope's rows by label, never by when its component registered them", () => {
   const { keymap } = harness();
-  keymap.register("issue", [binding("set-p1", [], { label: "Set priority P1" }).definition]);
+  keymap.register("issue", [binding("set-p1", [], { label: "Set priority level P1" }).definition]);
   keymap.register("global", [binding("go-inbox", "g i", { label: "Go to Inbox" }).definition]);
   keymap.register("issue", [binding("close", [], { label: "Close issue" }).definition]);
   keymap.register("global", [binding("create", "c", { label: "Create issue" }).definition]);
@@ -700,7 +700,7 @@ test("actions() orders a scope's rows by label, never by when its component regi
 
   expect(keymap.actions().map((action) => action.label)).toEqual([
     "Close issue",
-    "Set priority P1",
+    "Set priority level P1",
     "Create issue",
     "Go to Inbox",
   ]);

@@ -102,7 +102,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
   );
 }
 
-const DOCUMENTS_NOT_LOADED = "Could not load documents.";
+const DOCUMENTS_NOT_LOADED = "Could not load artifacts.";
 
 const DOCUMENT_ROW_PX = 64;
 
@@ -110,8 +110,8 @@ const documentHeights = new WeakMap<ArtifactV2, number>();
 
 const MORE_DOCUMENTS = {
   loading: "Loading…",
-  more: "Load more documents",
-  refused: "Could not load more documents.",
+  more: "Load more artifacts",
+  refused: "Could not load more artifacts.",
   retry: "Retry",
 };
 
@@ -139,7 +139,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   }, [pages, project, queryClient]);
 
   if (documents.isPending) {
-    return <LoadingSkeleton label="Loading project documents" />;
+    return <LoadingSkeleton label="Loading project artifacts" />;
   }
   if (pages === undefined) {
     return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
@@ -147,7 +147,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const total = pages.at(-1)?.total ?? rows.length;
 
   return (
-    <section aria-label="Project documents" className="space-y-4" ref={section}>
+    <section aria-label="Project artifacts" className="space-y-4" ref={section}>
       <CreateDocument
         check={(title) => projectDocumentHolding(project, title)}
         owner={{ project }}
@@ -190,12 +190,12 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         />
       ) : null}
       {rows.length === 0 ? (
-        <EmptyState label="Project documents empty state" message="No documents yet." />
+        <EmptyState label="Project artifacts empty state" message="No artifacts yet." />
       ) : (
         <RowWindow
           after={after}
           estimate={() => DOCUMENT_ROW_PX}
-          label={`${total} project documents`}
+          label={`${total} project artifacts`}
           onPagePress={onPagePress}
           pageControlRef={pageControlRef}
           rowKey={({ id }) => id}

@@ -286,7 +286,7 @@ test("a machine label's page draws every pod's server apart, though their socket
     const servers = await screen.findAllByTestId("machine-server");
 
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("example-devpods");
-    expect(screen.getByText("2 sessions · 2 in a pane")).toBeDefined();
+    expect(screen.getByText("2 agents · 2 in a pane")).toBeDefined();
     expect(servers.map((server) => within(server).getByRole("heading").textContent)).toEqual([
       `example-pod-a · ${SOCKET_A}`,
       `example-pod-b · ${SOCKET_A}`,
@@ -336,7 +336,7 @@ test("a machine whose sessions are in no pane lists each by its title, with its 
   }
 });
 
-test("a session in no pane that needs the viewer is listed first and reads Needs you", async () => {
+test("a session in no pane that needs the viewer is listed first and reads Waiting on you", async () => {
   const machine = renderMachine(
     [
       session(id("a"), undefined, { title: "Quiet one" }),
@@ -356,7 +356,7 @@ test("a session in no pane that needs the viewer is listed first and reads Needs
     );
     const [first] = screen.getAllByTestId("machine-outside-session-state");
     expect(first.getAttribute("data-state")).toBe("needs-you");
-    expect(first.textContent).toBe("Needs you");
+    expect(first.textContent).toBe("Waiting on you");
   } finally {
     machine.close();
   }
@@ -420,7 +420,7 @@ test("a machine no session names says that, rather than drawing nothing", async 
   const machine = renderMachine([session(id("a"), PLACE)], "other-box");
   try {
     expect((await screen.findByTestId("machine-unknown")).textContent).toBe(
-      "No live session reports this machine, so there is nothing to draw."
+      "No live agent reports this machine, so there is nothing to draw."
     );
     expect(screen.queryByTestId("machine-server")).toBeNull();
   } finally {
@@ -468,14 +468,14 @@ test("a machine name several directories share is said to be a deployment's name
   ]);
   try {
     expect((await screen.findByTestId("machine-shared-name")).textContent).toBe(
-      "This machine name is one a deployment chose, not one host: its sessions report more than one directory."
+      "This machine name is one a deployment chose, not one host: its agents report more than one directory."
     );
   } finally {
     machine.close();
   }
 });
 
-test("a pane whose session the viewer has unread replies from reads Needs you", async () => {
+test("a pane whose session the viewer has unread replies from reads Waiting on you", async () => {
   const machine = renderMachine([session(id("a"), PLACE)], HOST, {
     [id("a")]: { unread_replies: 1 },
   });
@@ -483,13 +483,13 @@ test("a pane whose session the viewer has unread replies from reads Needs you", 
     const state = await screen.findByTestId("window-pane-state");
 
     await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
-    expect(state.textContent).toBe("Needs you");
+    expect(state.textContent).toBe("Waiting on you");
   } finally {
     machine.close();
   }
 });
 
-test("a pane whose session has an ask waiting on the viewer reads Needs you, from the by-session read", async () => {
+test("a pane whose session has an ask waiting on the viewer reads Waiting on you, from the by-session read", async () => {
   const machine = renderMachine([session(id("a"), PLACE), session(id("b"), undefined)], HOST, {}, [
     { issue_keys: ["CORE-1"], session_id: id("a"), waiting_on_agent: 0, waiting_on_you: 1 },
   ]);
@@ -497,7 +497,7 @@ test("a pane whose session has an ask waiting on the viewer reads Needs you, fro
     const state = await screen.findByTestId("window-pane-state");
 
     await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
-    expect(state.textContent).toBe("Needs you");
+    expect(state.textContent).toBe("Waiting on you");
     expect(machine.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     machine.close();

@@ -223,9 +223,8 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   }
 });
 
-const UNSURE_HAND_ON =
-  "Dispatch has not confirmed the hand-on of this question: it may have been made.";
-const S4_HAND_ON = "Not sent: this page was closed before the hand-on of this question went out.";
+const UNSURE_HAND_ON = "Dispatch has not confirmed the hand-on of this ask: it may have been made.";
+const S4_HAND_ON = "Not sent: this page was closed before the hand-on of this ask went out.";
 
 function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   return (
@@ -239,7 +238,7 @@ function handOnPage(client: QueryClient, ask: Ask): ReactNode {
 }
 
 async function handTo(login: string, user: UserEvent = userEvent.setup()): Promise<void> {
-  await user.click(await screen.findByRole("button", { name: pickNamed("Hand this question to") }));
+  await user.click(await screen.findByRole("button", { name: pickNamed("Hand this ask to") }));
   await user.click(await screen.findByRole("option", { name: new RegExp(`^${login}\\b`) }));
 }
 
@@ -506,7 +505,7 @@ test.each([...ORDERS_WITHOUT_KEY])(
       await onFakeClock(() =>
         walkKeptRefusals({
           client,
-          doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
+          doubt: "Dispatch has not confirmed the hand-on of this ask: it may have been made.",
           place,
           sent,
           steps,

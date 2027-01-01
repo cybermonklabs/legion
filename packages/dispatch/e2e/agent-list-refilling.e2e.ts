@@ -340,7 +340,7 @@ test("an empty list that starts refilling never says nobody is connected", async
     const livePage = await alice.newPage();
     await livePage.goto(livePath);
     await expect(
-      livePage.getByText("Not in the live session list — it may have ended.")
+      livePage.getByText("Not in the list of live agents — it may have ended.")
     ).toBeVisible();
 
     const issuePage = await alice.newPage();
@@ -476,7 +476,7 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     const unreachable = page.getByTestId("agent-list-unreachable");
     await untilShown(unreachable, "the live view says the listener is unreachable");
     await expect(unreachable).toHaveText(
-      "Could not check the live session list — Envoy listener unreachable."
+      "Could not check the list of live agents — Envoy listener unreachable."
     );
     await expectNoRefillingWording(page);
     await expectNoAbsenceClaim(page);

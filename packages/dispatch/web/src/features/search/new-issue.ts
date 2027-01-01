@@ -75,7 +75,7 @@ export async function fileNewIssue(
   const target = `session:${settings.session}`;
   const route = await writeOnto(
     writes,
-    `its route to the session ${settings.session}`,
+    `its route to the agent ${settings.session}`,
     `${issue.key} to ${settings.session}`,
     "PATCH",
     (bounds) => api.patchIssue(issue.key, { route: target }, bounds)

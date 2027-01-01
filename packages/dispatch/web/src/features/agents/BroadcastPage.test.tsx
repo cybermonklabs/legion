@@ -250,7 +250,7 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
       within(row).getByText(
         (_, element) =>
           element?.textContent ===
-          "Nobody is carrying this send. Retry uses Send again, which cannot deliver it twice unless the session restarted since it was sent."
+          "Nobody is carrying this send. Retry uses Send again, which cannot deliver it twice unless the agent restarted since it was sent."
       )
     ).toBeTruthy();
     const user = userEvent.setup();

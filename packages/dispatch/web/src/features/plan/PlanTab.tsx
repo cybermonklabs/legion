@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -205,7 +206,7 @@ function Task({
       />
       {task.needs.length > 0 || !recordedNeeds ? (
         <Pointers
-          label="Needs"
+          label={DISPATCH_NAMES.needs}
           references={task.needs}
           targets={targets}
           testId="plan-task-needs"

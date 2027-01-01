@@ -86,14 +86,14 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "live-view-list",
     keys: ["/"],
     label:
-      "In the live view's box, pick a delivery mode, or in a Send or Aside one of the session's commands or skills",
+      "In the live view's box, pick a delivery mode, or in a Send or Aside one of the agent's commands or skills",
   },
   {
     enabled: true,
     id: "shell-input",
     keys: ["!"],
     label:
-      "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the session supports shell input",
+      "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the agent supports shell input",
   },
   {
     enabled: true,

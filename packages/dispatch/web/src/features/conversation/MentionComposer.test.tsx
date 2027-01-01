@@ -3318,7 +3318,7 @@ test("a mentioned session whose capabilities hold no delivery mode decides no mo
 for (const { lists, reasons } of [
   {
     lists: [[], [], []],
-    reasons: "A session advertises none while its plugin cannot reach its conversation.",
+    reasons: "An agent advertises none while its plugin cannot reach its conversation.",
   },
   {
     lists: [["future-capability"], ["other-capability"], ["future-capability"]],
@@ -3327,12 +3327,12 @@ for (const { lists, reasons } of [
   {
     lists: [["future-capability"], [], []],
     reasons:
-      "A session advertises none while its plugin cannot reach its conversation. None of the capabilities Planner lists is a delivery mode this Dispatch knows.",
+      "An agent advertises none while its plugin cannot reach its conversation. None of the capabilities Planner lists is a delivery mode this Dispatch knows.",
   },
   {
     lists: [["future-capability"], [], ["other-capability"]],
     reasons:
-      "A session advertises none while its plugin cannot reach its conversation. None of the capabilities Planner and Tester list is a delivery mode this Dispatch knows.",
+      "An agent advertises none while its plugin cannot reach its conversation. None of the capabilities Planner and Tester list is a delivery mode this Dispatch knows.",
   },
 ]) {
   test(`the no-delivery-mode warning for sessions listing ${JSON.stringify(lists)} says why each takes none`, async () => {

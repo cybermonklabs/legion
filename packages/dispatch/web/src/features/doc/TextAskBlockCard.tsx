@@ -82,7 +82,7 @@ export function AskBlockFrame({
           {children}
           {inBody ? (
             <p className={`mt-3 text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-text-only="">
-              This question is text: it must be opened as an ask before anyone can answer it.
+              This ask is only text: someone must open it before anyone can answer it.
             </p>
           ) : null}
         </>,

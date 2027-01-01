@@ -774,7 +774,7 @@ test("invalid live addresses open no row and preserve the last valid workspace",
   const invalid = `/agents/not%20a%20session/live?beside=${third.id}`;
   await page.goto(invalid);
   await expect(page.getByTestId("agent-stream-unavailable")).toHaveText(
-    "This Dispatch cannot reach the session's conversation."
+    "This Dispatch cannot reach the agent's conversation."
   );
   await expect(page).toHaveURL(invalid);
   await expect(drawnLiveViews(page)).toHaveCount(1);
@@ -1354,7 +1354,7 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
     expect(interrupts).toHaveLength(1);
     answer.resolve();
     await expect(left.getByTestId("agent-stop-outcome")).toHaveText(
-      "The session did not answer. The turn may still stop."
+      "The agent did not answer. The turn may still stop."
     );
     expect(await pressed.evaluate((node) => document.activeElement === node)).toBe(true);
     await publishAgentStreamFrame(first.id, {

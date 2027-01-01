@@ -71,7 +71,7 @@ describe("the four tiles over the captured reads", () => {
     ]);
   });
 
-  test("Questions waiting on others counts the open questions whose turn is not the reader's, of all open questions", () => {
+  test("Asks waiting on others counts the open questions whose turn is not the reader's, of all open questions", () => {
     const tile = questionsTile(ASKS, READER);
     expect(tile.counted.map((ask) => ask.question)).toEqual([
       "Which reads does the first load send?",

@@ -213,7 +213,7 @@ async function openEntries(
   });
   await page.setViewportSize(WINDOW_VIEWPORT);
   await page.goto("/projects/CORE/documents");
-  await expect(page.getByRole("list", { name: `${count} project documents` })).toBeVisible();
+  await expect(page.getByRole("list", { name: `${count} project artifacts` })).toBeVisible();
   return { loaded, offsets };
 }
 
@@ -226,7 +226,7 @@ test("a project's Documents mounts one window of a thousand documents, and refus
   page,
 }) => {
   const { loaded, offsets } = await openEntries(page, 1_000);
-  const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
+  const rows = { key: "data-window-row", rows: '[aria-label="1000 project artifacts"] > li' };
   await expect.poll(() => loaded.length).toBe(DOCUMENT_PAGE_ROWS);
   await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
   expect(offsets).toEqual(["0"]);
@@ -257,7 +257,7 @@ test("a document deleted while the reader is in Documents hides no other documen
   const { offsets } = await openEntries(page, 55);
   await sql("delete from artifacts where project_key = 'CORE' and slug = 'entry-1'");
   await scrollToEnd(page);
-  await expect(page.getByRole("list", { name: "54 project documents" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "54 project artifacts" })).toBeVisible();
   await expect(page.getByRole("link", { exact: true, name: "Entry 51" })).toBeVisible();
   expect(offsets).toEqual(["0", "50", "0", "50"]);
 });
@@ -272,7 +272,7 @@ test("a new document reaches the open Documents and leaves the focus where it wa
   await expect(last).toBeVisible();
   await last.focus();
   await createProjectDocument("CORE", { content: "# New\n\nWritten now.\n", name: "New" });
-  await expect(page.getByRole("list", { name: "56 project documents" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "56 project artifacts" })).toBeVisible();
   await expect(last).toBeFocused();
 });
 
@@ -294,7 +294,7 @@ test("Back from a document draws the rows of a scrolled Documents where they wer
   page,
 }) => {
   const { loaded } = await openEntries(page, 120);
-  const list = page.getByRole("list", { name: "120 project documents" });
+  const list = page.getByRole("list", { name: "120 project artifacts" });
   for (let top = 400; top <= 2_000; top += 400) {
     await page.evaluate((to) => window.scrollTo(0, to), top);
     await viewAtRest(list);

@@ -1,4 +1,5 @@
 import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import type { LayoutColumns } from "../../components/table-layout";
@@ -86,7 +87,8 @@ const one = (
   ...(rest.show === undefined ? {} : { show: rest.show }),
 });
 
-export const priorityName = (value: string) => (value === "" ? "No priority" : `P${value}`);
+export const priorityName = (value: string) =>
+  value === "" ? DISPATCH_NAMES.no_priority_level : `P${value}`;
 export function ageOf(iso: string): string {
   const days = (Date.now() - new Date(iso).getTime()) / 86_400_000;
   return days < 1 ? "Today" : days < 7 ? "This week" : days < 30 ? "This month" : "Older";
@@ -245,7 +247,7 @@ export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   hiddenByDefault: { closed: false, updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
-  fits: { key: { phoneOnly: true } },
+  fits: { key: { wholeOnPhoneOnly: true } },
   pins: {
     wide: { columns: COLUMNS.filter((column) => column.pinned).map(({ id }) => id), share: 0.6 },
     phone: {

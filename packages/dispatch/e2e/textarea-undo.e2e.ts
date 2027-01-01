@@ -1262,9 +1262,9 @@ test("dashboard thread item: a typed run while another session reads another ite
   await typeAcrossRead(browser, page, dashboardThreadRead);
 });
 
-// SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
+// SLOW(>=2s): seeds an unread thread, opens it from Waiting on you in the new page's Threads view,
 // If this test fails because it is brittle, delete it.
-test("threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox", async ({
+test("threads record reply: a typed run while its read takes its row out of Waiting on you is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
@@ -1283,7 +1283,7 @@ test("inbox thread: a typed run while its read empties the wide bar's More is on
 for (const place of ["past the window", "into a closed group"] as const) {
   // SLOW(>=2s): seeds thirty-four sessions with a question, a reply and thirty-two comments, opens
   // If this test fails because it is brittle, delete it.
-  test(`agent row composer: a typed run while another row moves out of Needs you ${place} is one undo step @webkit @firefox`, async ({
+  test(`agent row composer: a typed run while another row moves out of Waiting on you ${place} is one undo step @webkit @firefox`, async ({
     browser,
     page,
   }) => {

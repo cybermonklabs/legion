@@ -263,7 +263,7 @@ test("session-switch-answer: the header's line after a model switch draws every 
     },
     { id: READING_SESSION_ID, kind: "session" }
   );
-  await expect(status).toContainText("The session answered:");
+  await expect(status).toContainText("The agent answered:");
 
   await expectReadsReferences(status.locator(".dispatch-markdown"), world, "link");
   await expect(status.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();

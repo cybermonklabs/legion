@@ -207,7 +207,7 @@ test("on a phone, a Conversation whose read failed opens on its newest message o
       });
     });
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByText("Could not load the questions.")).toBeVisible({
+    await expect(page.getByText("Could not load the asks.")).toBeVisible({
       timeout: 15_000,
     });
     expect(failed, "the asks read and each of its retries failed").toBeGreaterThan(0);
