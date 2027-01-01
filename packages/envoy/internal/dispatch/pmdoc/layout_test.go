@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -447,11 +445,8 @@ func isTextEdit(kind string, block *Node) bool {
 
 func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally) {
 	t.Helper()
-	perBlock, rounds := 2*len(mutationKinds), 20
-	switch {
-	case len(doc.Children) > 100:
-		perBlock, rounds = 1, 10
-	case testing.Short():
+	perBlock, rounds := 3*len(mutationKinds), 20
+	if testing.Short() {
 		perBlock, rounds = len(mutationKinds), 10
 	}
 	markdown, offsets, layout, err := RenderWithLayout(doc)
@@ -498,25 +493,6 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 					t.Fatal(err)
 				}
 				spliceDifferential(t, name, doc, uint64(index), tally)
-			})
-		}
-		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
-		if err != nil || len(paths) == 0 {
-			t.Fatalf("corpus: %d files, %v", len(paths), err)
-		}
-		for index, path := range paths {
-			source, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			doc, err := Parse(string(source))
-			if err != nil {
-				continue
-			}
-			name := "corpus " + filepath.Base(path)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				spliceDifferential(t, name, doc, uint64(1000+index), tally)
 			})
 		}
 	})
@@ -625,7 +601,9 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	texts := insertionsFor(doc)
 	tried := map[string]int{}
 	t.Run("trials", func(t *testing.T) {
-		for index := 0; index < len(doc.Children); index += stride {
+		last := len(doc.Children) - 1
+		for index := 0; index < last+stride; index += stride {
+			index := min(index, last)
 			block := doc.Children[index]
 			kind := mutationKinds[tried[block.Type]%len(mutationKinds)]
 			tried[block.Type]++

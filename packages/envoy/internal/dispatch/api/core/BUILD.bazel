@@ -514,6 +514,7 @@ go_test(
     srcs = [
         "actor_origins_test.go",
         "event_trees_test.go",
+        "first_answer_test.go",
         "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",

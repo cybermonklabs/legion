@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A close that starts over because something changed while Dispatch asked GitHub about its pull
+  request is judged by GitHub's latest answer, also where a new block schema is installed in the same
+  moment and the close runs again.
+time: 2027-01-01T10:35:00Z
+custom:
+  Issue: INFRA-7430
