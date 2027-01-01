@@ -1265,3 +1265,66 @@ func TestAListingCannotSpendARunningChildsTodo(t *testing.T) {
 		})
 	}
 }
+
+func TestAClosedRootReadmitsFromItsListedTodoAcrossAHistoryGap(t *testing.T) {
+	t.Parallel()
+	move := func(seq int64, status string, changed ...string) json.RawMessage {
+		if len(changed) == 0 {
+			changed = []string{"status"}
+		}
+		return nativeStatusMove(writeChild, seq, dispatch.Actor{Kind: "user", ID: "a-person"}, status,
+			map[string]any{"rank": "B", "labels": []string{dispatch.LegionLabel}, "changed": changed})
+	}
+	closed := move(3, record.DoneStatus)
+	for _, tc := range []struct {
+		name string
+		log  []json.RawMessage
+		last int64
+	}{
+		{"whole: edit, todo", []json.RawMessage{closed, move(4, record.DoneStatus, "title"), move(5, "todo")}, 5},
+		{"gap: -, todo", []json.RawMessage{closed, move(5, "todo")}, 5},
+		{"whole: edit, in_progress, todo", []json.RawMessage{closed, move(4, record.DoneStatus, "title"), move(5, "in_progress"), move(6, "todo")}, 6},
+		{"gap: -, in_progress, todo", []json.RawMessage{closed, move(5, "in_progress"), move(6, "todo")}, 6},
+		{"gap: in_progress, -, todo", []json.RawMessage{closed, move(4, "in_progress"), move(6, "todo")}, 6},
+		{"whole: in_progress, todo, edit, edit", []json.RawMessage{closed, move(4, "in_progress"), move(5, "todo"), move(6, "todo", "title"), move(7, "todo", "title")}, 7},
+		{"gap: in_progress, todo, -, edit", []json.RawMessage{closed, move(4, "in_progress"), move(5, "todo"), move(7, "todo", "title")}, 7},
+		{"gap: -, backlog, todo", []json.RawMessage{closed, move(5, "backlog"), move(6, "todo")}, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := closedWriteChild()
+			root.Tree, root.Parent, root.DispatchStatus, root.LastDispatchSeq = writeChild, nil, record.DoneStatus, 3
+			root.ReadmittedSeq, root.ReadmittedGeneration, root.HandedOver = 2, root.Generation, true
+			r := newListedProofRig(t, tc.log, root)
+			r.snaps.snapshot.Parent = nil
+			idle := func() {
+				testwait.Eventually(t, "the issue worker is idle", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
+			}
+			r.snaps.at(tc.last, true)
+			summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
+				HandedOver: true, LastSeq: tc.last}
+			for pass := range 6 {
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("listing %d: %v", pass+1, err)
+				}
+				idle()
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("listed-root-gap-%d", pass), intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("admission after listing %d: %v", pass+1, err)
+				}
+				idle()
+				r.queue.retry(t.Context())
+				idle()
+			}
+			got := r.child()
+			slotted := slotHeld(t, r.w.pool, writeChild)
+			if !slotted || got.Generation != root.Generation+1 || got.StoppedBy != "" {
+				t.Fatalf("listed root after the person's todo: phase=%s generation=%d cursor=%d readmitted=%d stopped by %q slotted=%t; want generation %d with a slot and no stop",
+					got.Phase, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, got.StoppedBy, slotted, root.Generation+1)
+			}
+		})
+	}
+}
