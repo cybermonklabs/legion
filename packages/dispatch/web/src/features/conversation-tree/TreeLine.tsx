@@ -147,7 +147,7 @@ function TreeLineView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
-        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-2.5" : ""}`}
+        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6`}
         data-tree-words=""
       >
         {live ? (
@@ -254,13 +254,15 @@ function TreeLineView({
       >
         {marginWord(line.kind)}
       </span>
-      <span
-        aria-hidden
-        className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-narrow-kind=""
-      >
-        {marginWord(line.kind) ?? "\u00a0"}
-      </span>
+      {marginWord(line.kind) === null ? null : (
+        <span
+          aria-hidden
+          className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
+          data-tree-narrow-kind=""
+        >
+          {marginWord(line.kind)}
+        </span>
+      )}
     </div>
   );
 }

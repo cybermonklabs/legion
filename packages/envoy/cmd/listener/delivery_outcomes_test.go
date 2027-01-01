@@ -653,7 +653,7 @@ var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_in
 
 var leaderlessConsumerAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 
-var anotherStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2001-01-01T00:00:00Z","config":{"metadata":{"` + bus.StreamIDMetadataKey + `":"another-stream"}},"state":{"first_seq":1,"last_seq":1}}`)
+var anotherStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2001-01-01T00:00:00Z","config":{"name":"` + bus.Stream + `","metadata":{"` + bus.StreamIDMetadataKey + `":"another-stream"}},"state":{"first_seq":1,"last_seq":1}}`)
 
 func answerDropped(t *testing.T, admin *natsgo.Conn, dropped droppedRequest, answer []byte) {
 	t.Helper()

@@ -68,13 +68,7 @@ func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, hold *pr
 	if !answersFromEntry(entry) {
 		entry = sessions.LastSeenEntry(ctx, sessionID)
 	}
-	if !answersFromEntry(entry) {
-		return 0
-	}
-	if hidden, err := hold.hidesSessionScope(sessionID, entryScope(entry)); hidden || err != nil {
-		return 0
-	}
-	return entry.UpdatedAt
+	return hold.shownHeartbeat(sessionID, entry)
 }
 
 type roleSetResponse struct {
@@ -1883,10 +1877,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
-	row := listenerwire.InterestRow{Interest: item.Wire()}
+func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, item store.Interest) listenerwire.InterestRow {
+	row := listenerwire.InterestRow{Interest: hold.shownRow(item).Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(ctx, sessions, nil, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(ctx, sessions, hold, item.SessionID, entry)
 	return row
 }
 
@@ -1919,7 +1913,7 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 				continue
 			}
 		}
-		rows = append(rows, interestRowFor(ctx, sessions, item))
+		rows = append(rows, interestRowFor(ctx, sessions, hold, item))
 	}
 	return rows, nil
 }
@@ -1992,7 +1986,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, hold, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -2588,7 +2582,7 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 		}
 	}
 	claim.item.Topics = shownTopics
-	answer := roleSetResponse{Interest: claim.item, HolderEpoch: claim.epoch}
+	answer := roleSetResponse{Interest: hold.shownRow(claim.item), HolderEpoch: claim.epoch}
 	if claim.roleWarning != "" {
 		answer.Warnings = []string{claim.roleWarning}
 	}
@@ -2745,16 +2739,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeBusUnavailable(w, confErr)
 			return
 		}
-		result = confirmed
-		if result.State != roles.Unclaimed {
-			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
-			if err != nil {
-				writeHolderUnchecked(w, logger, role, result.Holder, err)
-				return
-			}
-			if hidden {
-				result = roles.Resolution{State: roles.Unclaimed}
-			}
+		result, err = d.privateProjects.holdOf(r).shownHolder(d.sessions, d.known, confirmed)
+		if err != nil {
+			writeHolderUnchecked(w, logger, role, confirmed.Holder, err)
+			return
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))

@@ -114,10 +114,10 @@ type IssueRouteReach struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// transaction: Changed names each field whose value the write moved, as api's IssueChangedFields
 // names them (for issue.created every field the new issue holds a value in), Ancestors the
 // issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
-// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// the status or the assignee moved, whose Inbox rows the write can move (api/core/issue_patch.go): for
 // a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
@@ -214,7 +214,7 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 }
 
 // WithOwnerClosedAt is the payload carrying closedAt as the issue's closed_at. A close stamps the
-// row's closed_at again after it read the row back (api/issue_patch.go), so the append of its
+// row's closed_at again after it read the row back (api/core/issue_patch.go), so the append of its
 // issue.closed takes closed_at from the row, as it takes last_seq (events.Broker.QueueAppend), and
 // the payload records the stamp that the row keeps.
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {

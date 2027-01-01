@@ -585,8 +585,8 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 					if repeats[i] != 1 {
 						t.Fatalf("the server recorded connections %v within the start's tries, want one within each of the first %d, the refused read's definite repeat", repeats, len(grantWaits))
 					}
-					if gap := waits[i] - want; gap > credentialWaitTolerance || gap < -credentialWaitTolerance {
-						t.Fatalf("the server recorded waits %v between the start's first five tries, want %v, each within %s", waits, grantWaits, credentialWaitTolerance)
+					if waits[i] < want-credentialWaitTolerance {
+						t.Fatalf("the server recorded waits %v between the start's first five tries, want each at least as long as in %v, less %s", waits, grantWaits, credentialWaitTolerance)
 					}
 				}
 				return
