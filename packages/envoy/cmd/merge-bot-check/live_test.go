@@ -142,11 +142,18 @@ func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache
 
 func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	fixture.Run.Path = ".github/workflows/verify-group.yml"
+	for i := range fixture.Jobs {
+		if fixture.Jobs[i].Name == "ci-ok" {
+			fixture.Jobs[i].Name = "Allow the group"
+		}
+	}
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","verdictJob":"Allow the group","singleJob":"Run the checks"}`)
 	server := httptest.NewServer(stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	if code := run(t.Context(), []string{"staging", "--actions-config", config, "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
 	data, err := os.ReadFile(record)
@@ -298,7 +305,7 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			var stdout, stderr bytes.Buffer
-			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
 				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
 			}
@@ -720,7 +727,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("default staging SHA exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
 			}
@@ -772,7 +779,7 @@ func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 	if output := stdout.String() + stderr.String(); code != 0 || !strings.Contains(output, "PASS: staging") {
 		t.Errorf("exit %d, want 0 with PASS: %s", code, output)
 	}

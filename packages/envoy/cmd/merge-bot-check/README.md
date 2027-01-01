@@ -1,16 +1,19 @@
 # merge-bot-check
 
-Run from `packages/envoy`:
+Run from `packages/envoy`.
 
 ```sh
-go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit> [--shared-cache required|none]
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" [--shared-cache required|none]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
   --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
-go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
+go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$cutover" --days 7 \
+  --actions-config actions.json --main-record-workflow .github/workflows/publish-record.yml \
+  --main-cache-workflow trunk-tests.yml --main-cache-job "Verify trunk"
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
-go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339> [--shared-cache required|none]
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
+  --ref-prefix automation/merge-bot/ --since "$window_start" --until "$window_end" [--shared-cache required|none]
 ```
 
 These commands only read. `required-set` requires `--repo owner/name` for a live read.
@@ -21,6 +24,22 @@ They send no refused read again more than 30 minutes after the first refusal sin
 The command then stops every read with exit 3 and names the refusal; run it again once the limit lifts.
 `--github-api` changes the API base URL, including for local process checks.
 Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
+
+Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
+Use the Actions settings in effect for the runs being audited.
+`workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
+The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `skippedJobs`, `setupSteps` and `singleSetupSteps` as arrays of display names.
+`skippedJobs` names the jobs that a run may list beside `singleJob`: all of them, each skipped without steps on the same head. Without it, `singleJob` must be the only job.
+If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
+
+New records keep their selectors.
+For older records, use the same selector flags with `--from-file`.
+In a staging window, `buildStep` supplies the work step. Use `--build-step` for a historical record when neither the record nor the configuration names it.
+For `goal`, `--main-record-workflow` identifies the publisher of the main records.
+`--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed sole staging job.
+Pass the sole job's display name if it publishes `bazel-bep`.
+For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
+Replay reports UNKNOWN when a supplied selector conflicts with the recording or necessary evidence is unreadable.
 
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.

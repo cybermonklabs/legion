@@ -92,6 +92,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
 	runs := append(append(slices.Clone(fixture.Runs), weekBeforeRun), otherRuns...)
+	for i := range runs {
+		runs[i].Path = ".github/workflows/ci.yaml"
+	}
 	jobs := slices.Clone(fixture.Landed[0].Evidence.Jobs)
 	jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 
@@ -334,7 +337,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		defer server.Close()
 		t.Setenv("DISPATCH_URL", server.URL)
 		var stdout, stderr bytes.Buffer
-		args := []string{"goal", "--repo", "acme/widgets", "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
+		args := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
 		previous := requestClock
 		requestClock = clk
 		defer func() { requestClock = previous }()
@@ -419,7 +422,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("recorded job-minutes %s, stdout %s; want the file whole and each week's figure", collected.JobMinutes, g.stdout)
 		}
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
+		if code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", record}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
 			t.Fatalf("replay exit %d: %s%s; want each week's figure from the recorded file", code, &stdout, &stderr)
 		}
 	})
@@ -437,7 +440,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("an unknown main ref: exit %d: %s; want exit 3 naming origin/nothing", g.code, g.report())
 		}
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"goal", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
+		if code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
 			t.Fatalf("its replay: exit %d: %s%s; want the same UNKNOWN", code, &stdout, &stderr)
 		}
 	})

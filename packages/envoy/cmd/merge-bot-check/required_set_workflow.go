@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const stagingBranches = "automation/merge-bot/**"
@@ -91,7 +91,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	partitioned := !jobs.Field(ciPrepareJob).Missing() && !jobs.Field(ciPartJob).Missing()
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
-		if job != mergebot.CICheck && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
+		if job != contracts.CIJob && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
 			out.fail("%s has unexpected job %q; expected ci alone or ci with both prepare-packages and package-part", target.Workflow, job)
 			continue
 		}
@@ -110,7 +110,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				checkCIExecution(fields)
 			}
 		})
-		if job != mergebot.CICheck {
+		if job != contracts.CIJob {
 			continue
 		}
 		draftName, nameRead := partitioned, true
@@ -123,8 +123,8 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
 	}
-	if jobs.Field(mergebot.CICheck).Missing() {
-		out.fail("%s has no job %s", target.Workflow, mergebot.CICheck)
+	if jobs.Field(contracts.CIJob).Missing() {
+		out.fail("%s has no job %s", target.Workflow, contracts.CIJob)
 	}
 }
 
@@ -133,7 +133,7 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 		out.fail("%s job %q must not set continue-on-error", target.Workflow, job)
 	}
 	name, needs, strategy := fields.Field("name"), fields.Field("needs"), fields.Field("strategy")
-	if job != mergebot.CICheck && !name.Missing() {
+	if job != contracts.CIJob && !name.Missing() {
 		out.fail("%s job %q must not set a name", target.Workflow, job)
 	}
 	if job != ciPartJob && !strategy.Missing() {
@@ -154,7 +154,7 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 		if !hasPackagePartMatrix(strategy) {
 			out.fail("%s job %q must have strategy.matrix.part as its only matrix dimension", target.Workflow, job)
 		}
-	case mergebot.CICheck:
+	case contracts.CIJob:
 		wantCondition = ciJoinCondition
 		if name.OptionalText() != ciReadyName {
 			out.fail("%s job %q must use the name %s", target.Workflow, job, ciReadyName)
@@ -215,18 +215,18 @@ func (target requiredSetTarget) checkCIJob(out *result, job string, fields evide
 	text := name.OptionalText()
 	draftName := text == ciReadyName
 	if hasCondition := !condition.Missing(); hasCondition {
-		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && (text == "" || text == mergebot.CICheck) {
-			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
+		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && (text == "" || text == contracts.CIJob) {
+			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, contracts.CIJob, ciReadyName)
 			return draftName
 		}
 	}
 	switch {
 	case draftName:
 		if condition.Missing() || !condition.MatchesText(ciReadyCondition, "is not a readable condition") {
-			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, mergebot.CICheck, ciReadyCondition)
+			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, contracts.CIJob, ciReadyCondition)
 		}
-	case text != "" && text != mergebot.CICheck:
-		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
+	case text != "" && text != contracts.CIJob:
+		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, contracts.CIJob, ciReadyName)
 	case !condition.Missing():
 		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", target.Workflow, job, stagingBranches, ciReadyCondition)
 	}

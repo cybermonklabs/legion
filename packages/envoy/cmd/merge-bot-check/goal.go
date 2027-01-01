@@ -24,9 +24,13 @@ import (
 )
 
 func goalCommand() subcommand {
-	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed ci job that ran alone or with both package jobs skipped, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed work job that ran alone or with every configured skipped job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
 		collectGoal, checkGoal)
 	command.flags = func(fs *flag.FlagSet, o *options) {
+		actionsConfigFlag(fs, o)
+		fs.StringVar(&o.mainRecordWorkflow, "main-record-workflow", "", "repository-relative workflow path that publishes main-record artifacts")
+		fs.StringVar(&o.mainCacheWorkflow, "main-cache-workflow", "", "workflow filename for historical main-branch Bazel evidence")
+		fs.StringVar(&o.mainCacheJob, "main-cache-job", "", "job display name or matrix job name before the part suffix for historical main-branch Bazel evidence")
 		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
 		fs.IntVar(&o.days, "days", 7, "number of days")
 		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
@@ -37,6 +41,12 @@ func goalCommand() subcommand {
 		if o.days < 1 {
 			return errors.New("--days must be positive")
 		}
+		if (o.mainCacheWorkflow == "") != (o.mainCacheJob == "") {
+			return errors.New("--main-cache-workflow and --main-cache-job must be supplied together")
+		}
+		if o.mainCacheWorkflow != "" && !isWorkflowFilename(o.mainCacheWorkflow) {
+			return errors.New("--main-cache-workflow must be a .yml or .yaml filename under .github/workflows")
+		}
 		return nil
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
@@ -44,6 +54,9 @@ func goalCommand() subcommand {
 			return errors.New("--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
 		}
 		return nil
+	}
+	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+		return prepareGoal(data.(*goalRecord), o)
 	}
 	return command
 }
@@ -182,7 +195,7 @@ func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 	case w.Runs == nil || w.JobMinutes == nil:
 		return "UNKNOWN (the job-minutes file gives no runs or job-minutes for " + name + ")"
 	case *w.Runs == 0:
-		return "UNKNOWN (the job-minutes file counts no ci.yaml run)"
+		return "UNKNOWN (the job-minutes file counts no workflow run)"
 	}
 	return fmt.Sprintf("%d over %d runs", *w.JobMinutes, *w.Runs)
 }
@@ -191,6 +204,11 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
+	r.Actions, r.MainRecordWorkflow = o.actions, o.mainRecordWorkflow
+	r.MainCacheWorkflow, r.MainCacheJob = o.mainCacheWorkflow, o.mainCacheJob
+	if err := actionsEvidence(r.Actions); err != nil {
+		return err
+	}
 	from, err := time.Parse(time.RFC3339, o.from)
 	if err != nil {
 		return fmt.Errorf("--from is no RFC 3339 time: %w", err)
@@ -319,7 +337,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			r.FirstGroupAt = g.PassAt
 		}
 	}
-	r.Runs, err = c.goalRuns(ctx, o.repo, r.From, end)
+	r.Runs, err = c.goalRuns(ctx, o.repo, r.Actions.Workflow, r.From, end)
 	if err != nil {
 		return err
 	}
@@ -339,9 +357,9 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, landing.staging)
+			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, *r.Actions, r.MainCacheWorkflow, r.MainCacheJob, landing.staging)
 			if err != nil {
-				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
+				if ctx.Err() != nil || !knownFailedCI(land.Evidence, *r.Actions) {
 					return err
 				}
 				land.Evidence.BazelReadError = err.Error()
@@ -349,21 +367,27 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
 			}
-			if ci, err := goalCIJob(land.Evidence); err != nil || ci != nil {
+			if _, ci, err := goalRunVerdict(land.Evidence, *r.Actions); err != nil || ci != nil {
 				return err
 			}
 			if len(push.BaseRuns) != 0 {
-				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, push.BaseRuns, c.goalBaseFailures)
+				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, r.Actions.Workflow, push.BaseRuns,
+					func(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+						return c.goalBaseFailures(ctx, repo, run, *r.Actions)
+					})
 				if err != nil {
 					return err
 				}
-				legs, err := goalReplayedBase(land.Evidence, push.BaseRuns, land.BaseEvidence)
+				legs, err := goalReplayedBase(land.Evidence, push.BaseRuns, land.BaseEvidence, *r.Actions)
 				if err != nil {
 					return err
 				}
 				if !goalNeedsMainRecord(legs) {
 					return nil
 				}
+			}
+			if r.MainRecordWorkflow == "" {
+				return errors.New("reading main records requires --main-record-workflow")
 			}
 			if !publicationsRead {
 				publications, pubErr = c.recordPublications(ctx, o.repo)
@@ -374,7 +398,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			land.Publications = make([]recordPublication, len(publications))
 			copy(land.Publications, publications)
-			_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+			_, err = selectRecordedMain(ctx, o.repo, r.MainRecordWorkflow, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
 				b, ok := recordBytes[p.ID]
 				var err error
 				if !ok {
@@ -511,59 +535,80 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
-func goalCIJob(e runEvidence) (*job, error) {
-	index := stagingCIIndex(e.Jobs)
-	if index < 0 {
-		if slices.ContainsFunc(e.Jobs, func(entry job) bool { return entry.Name == ciPrepareJob || entry.Name == ciPartJob }) {
-			return nil, fmt.Errorf("staging requires one %s job and both package jobs skipped on the same head", mergebot.CICheck)
-		}
-		if slices.ContainsFunc(e.Jobs, func(entry job) bool { return entry.Name == mergebot.CICheck }) {
-			return nil, fmt.Errorf("job %s is not the only job and has no %s verdict or valid skipped package jobs", mergebot.CICheck, mergebot.CIOKCheck)
-		}
-		return nil, nil
+func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, *job, error) {
+	if e.Run.Path != workflowPath(actions.Workflow) {
+		return "", nil, fmt.Errorf("run %d has workflow path %q, need %s", e.Run.ID, e.Run.Path, workflowPath(actions.Workflow))
 	}
-	ci := &e.Jobs[index]
-	if len(e.Jobs) > 1 && (e.Run.Event != stagingEvent || !stagingRef.MatchString(e.Run.HeadBranch) ||
-		e.Run.Path != ciWorkflowPath || ci.HeadSHA == "") {
-		return nil, fmt.Errorf("job %s with skipped package jobs requires a staging push of %s with a known head", ci.Name, ciWorkflowPath)
+	if len(e.Jobs) == 0 {
+		return "", nil, fmt.Errorf("run %d enumerated no jobs", e.Run.ID)
+	}
+	name, single := runVerdictJob(e.Jobs, actions)
+	if name == "" {
+		return "", nil, fmt.Errorf("run %d does not have %q as its sole job or with every configured job skipped (it is missing or not the only job), or a %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
+	}
+	seen := make(map[string]bool, len(e.Jobs))
+	for _, j := range e.Jobs {
+		if j.Name == "" || seen[j.Name] {
+			return "", nil, fmt.Errorf("run %d has a missing or duplicate job name %q", e.Run.ID, j.Name)
+		}
+		seen[j.Name] = true
+		if j.Name == name && (j.ID <= 0 || j.Status != "completed" || cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassNoResult || j.Conclusion == "") {
+			return "", nil, fmt.Errorf("run %d verdict job %s is not completed with a readable ID and conclusion", e.Run.ID, name)
+		}
+	}
+	if !single && len(e.Jobs) == 1 {
+		return "", nil, fmt.Errorf("run %d has aggregate %q but no work jobs", e.Run.ID, name)
+	}
+	if !single {
+		if index := slices.IndexFunc(e.Jobs, func(j job) bool { return actions.SingleLayoutJob(j.Name) }); index >= 0 {
+			return "", nil, fmt.Errorf("run %d lists job %s with the verdict job %s", e.Run.ID, e.Jobs[index].Name, name)
+		}
+		return name, nil, nil
+	}
+	ci := &e.Jobs[stagingCIIndex(e.Jobs, actions)]
+	if len(e.Jobs) > 1 && (e.Run.Event != stagingEvent || !stagingRef.MatchString(e.Run.HeadBranch) || ci.HeadSHA == "") {
+		return "", nil, fmt.Errorf("job %s with skipped jobs requires a staging push of %s with a known head", ci.Name, e.Run.Path)
 	}
 	if ci.HeadSHA != "" && ci.HeadSHA != e.Run.HeadSHA {
-		return nil, fmt.Errorf("job %s tests %s, not the run head %s", ci.Name, ci.HeadSHA, e.Run.HeadSHA)
+		return "", nil, fmt.Errorf("job %s tests %s, not the run head %s", ci.Name, ci.HeadSHA, e.Run.HeadSHA)
 	}
-	return ci, nil
+	return name, ci, nil
 }
 
-func knownFailedCI(e runEvidence) bool {
-	if e.Run.Path != ciWorkflowPath ||
-		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
+	if e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
 		return false
 	}
-	ci, err := goalCIJob(e)
+	_, ci, err := goalRunVerdict(e, actions)
 	return err == nil && ci != nil && ci.ID > 0 && ci.Status == "completed" && cievidence.Conclusion(ci.Conclusion).IsExactFailure()
 }
 
-const mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
-
-func failedMainCacheParts(e runEvidence) []string {
-	if e.Run.Path != mainCacheWorkflowPath || e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
-		return nil
-	}
-	var parts []string
-	for _, j := range e.Jobs {
-		name, isPart := strings.CutPrefix(j.Name, "main-cache (")
-		part, closed := strings.CutSuffix(name, ")")
-		if isPart && closed && j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure() {
-			parts = append(parts, part)
+func failedMainCacheArtifacts(jobs []job, name string) []string {
+	var artifacts []string
+	for _, j := range jobs {
+		if j.ID <= 0 || j.Status != "completed" || !cievidence.Conclusion(j.Conclusion).IsExactFailure() {
+			continue
+		}
+		if len(jobs) == 1 && j.Name == name {
+			return []string{runner.BazelBEPArtifact}
+		}
+		partName, matches := strings.CutPrefix(j.Name, name+" (")
+		part, closed := strings.CutSuffix(partName, ")")
+		if matches && closed && part != "" {
+			artifacts = append(artifacts, runner.BazelBEPArtifact+"-"+part)
 		}
 	}
-	return parts
+	return artifacts
 }
 
-func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+func (c *apiClient) mainBazelContext(ctx context.Context, repo, workflow, name string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+	if !isWorkflowFilename(workflow) || strings.TrimSpace(name) == "" {
+		return nil, errors.New("supply --main-cache-workflow and --main-cache-job for historical main CI context")
+	}
 	var listing struct {
 		Runs []workflowRun `json:"workflow_runs"`
 	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/main-cache.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+	path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?branch=main&event=push&per_page=10&created=%s", repo, url.PathEscape(workflow),
 		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
 	if err := c.get(ctx, path, &listing); err != nil {
 		return nil, err
@@ -572,7 +617,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
 	for _, run := range listing.Runs {
-		if run.ID <= 0 || run.HeadSHA == "" || run.Path != mainCacheWorkflowPath || run.HeadRepository.FullName != repo ||
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != workflowPath(workflow) || run.HeadRepository.FullName != repo ||
 			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
 			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
@@ -581,20 +626,20 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		if err != nil {
 			return nil, err
 		}
-		parts := failedMainCacheParts(runEvidence{Run: run, Jobs: jobs})
-		if len(parts) == 0 {
+		artifacts := failedMainCacheArtifacts(jobs, name)
+		if len(artifacts) == 0 {
 			continue
 		}
-		match := &mainBazelContext{Run: run.ID}
+		match := &mainBazelContext{Run: run.ID, Workflow: workflow, Job: name}
 		var unread []error
-		for _, part := range parts {
-			file, err := c.goalBazelEvidence(ctx, repo, run, runner.BazelBEPArtifact+"-"+part, stagingRead{})
+		for _, artifact := range artifacts {
+			file, err := c.goalBazelEvidence(ctx, repo, run, artifact, stagingRead{}, "", true)
 			if err != nil {
 				unread = append(unread, err)
 				continue
 			}
 			if file.Infrastructure != "" {
-				unread = append(unread, fmt.Errorf("%s: %s", part, file.Infrastructure))
+				unread = append(unread, fmt.Errorf("%s: %s", artifact, file.Infrastructure))
 			}
 			for _, target := range file.Targets {
 				if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
@@ -607,7 +652,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 	return nil, nil
 }
 
-func goalCIFailure(run workflowRun, j *job) (bool, error) {
+func goalCIFailure(run workflowRun, j *job, buildStep string) (bool, error) {
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
 		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
 	}
@@ -616,18 +661,21 @@ func goalCIFailure(run workflowRun, j *job) (bool, error) {
 	}
 	switch {
 	case cievidence.Conclusion(j.Conclusion).IsExactFailure():
+		if buildStep == "" {
+			return false, errors.New("the failed job needs a work step name from --actions-config")
+		}
 		buildFailed := false
 		for _, step := range j.Steps {
-			if step.Name != runner.BazelBuildStep {
+			if step.Name != buildStep {
 				continue
 			}
 			if buildFailed || step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
-				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, runner.BazelBuildStep)
+				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, buildStep)
 			}
 			buildFailed = true
 		}
 		if !buildFailed {
-			return false, fmt.Errorf("job %s has no %q step", j.Name, runner.BazelBuildStep)
+			return false, fmt.Errorf("job %s has no %q step", j.Name, buildStep)
 		}
 		return true, nil
 	case cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass:
@@ -637,7 +685,7 @@ func goalCIFailure(run workflowRun, j *job) (bool, error) {
 	}
 }
 
-func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun, name string, staging stagingRead) (*mergebot.FailedTargetsFile, error) {
+func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun, name string, staging stagingRead, job string, mainCache bool) (*mergebot.FailedTargetsFile, error) {
 	artifacts, err := c.artifacts(ctx, repo, run.ID)
 	if err != nil {
 		return nil, err
@@ -660,8 +708,6 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
 	}
 	var file *mergebot.FailedTargetsFile
-	job := mergebot.CICheck
-	mainCache := run.Path == mainCacheWorkflowPath
 	if mainCache {
 		part, ok := strings.CutPrefix(name, runner.BazelBEPArtifact+"-")
 		if !ok || part == "" {
@@ -722,7 +768,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	return file, nil
 }
 
-func (c *apiClient) evidence(ctx context.Context, repo string, run int64, staging stagingRead) (runEvidence, error) {
+func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions mergebot.StagingConfig, mainCacheWorkflow, mainCacheJob string, staging stagingRead) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run), &latest); err != nil {
@@ -737,24 +783,21 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, stagin
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", repo, run), &e.Run); err != nil {
 		return e, err
 	}
+	if e.Run.ID != run || e.Run.Path != workflowPath(actions.Workflow) || e.Run.Status != "completed" || e.Run.Attempt != 1 {
+		return e, fmt.Errorf("evidence run %d has no completed attempt 1 of %s", run, workflowPath(actions.Workflow))
+	}
 	var err error
 	e.Jobs, err = c.jobs(ctx, repo, run)
 	if err != nil {
 		return e, err
 	}
-	if len(e.Jobs) == 0 {
-		return e, fmt.Errorf("evidence run %d enumerated no jobs", run)
+	verdict, ci, err := goalRunVerdict(e, actions)
+	if err != nil {
+		return e, err
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
-	ci, err := goalCIJob(e)
-	if err != nil {
-		return e, fmt.Errorf("evidence run %d: %w", run, err)
-	}
 	if ci != nil {
-		if e.Run.ID != run || e.Run.Path != ciWorkflowPath || e.Run.Status != "completed" || e.Run.Attempt != 1 {
-			return e, fmt.Errorf("evidence run %d job %s has no completed attempt 1 of %s", run, ci.Name, ciWorkflowPath)
-		}
-		failed, err := goalCIFailure(e.Run, ci)
+		failed, err := goalCIFailure(e.Run, ci, actions.BuildStep)
 		if err != nil {
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
@@ -763,14 +806,14 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, stagin
 			if staged && (staging.SHA == "" || e.Run.Event != mergebot.StagingRunEvent || e.Run.HeadSHA != staging.SHA) {
 				return e, fmt.Errorf("evidence run %d job %s disagrees with staging head %q", run, ci.Name, staging.SHA)
 			}
-			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact, staging)
+			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact, staging, actions.SingleJob, false)
 			if err != nil {
 				return e, fmt.Errorf("evidence run %d job %s: %w", run, ci.Name, err)
 			}
 			e.FailedTargets[strconv.FormatInt(ci.ID, 10)] = file
 			e.BazelReadError = file.Infrastructure
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
-				e.MainCI, err = c.mainBazelContext(ctx, repo, e.Run, file.Targets)
+				e.MainCI, err = c.mainBazelContext(ctx, repo, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {
 					e.MainCIError = err.Error()
 				}
@@ -781,7 +824,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, stagin
 	var artifacts []artifact
 	for _, j := range e.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == verdict {
 			continue
 		}
 		if artifacts == nil {
@@ -812,7 +855,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, stagin
 	return e, nil
 }
 
-func selectRecordedMain(ctx context.Context, repo string, at time.Time, records []recordPublication, load func(context.Context, mergebotgithub.RecordPublication) ([]byte, error)) (mergebotgithub.MainRecord, error) {
+func selectRecordedMain(ctx context.Context, repo, workflow string, at time.Time, records []recordPublication, load func(context.Context, mergebotgithub.RecordPublication) ([]byte, error)) (mergebotgithub.MainRecord, error) {
 	publications := make([]mergebotgithub.RecordPublication, len(records))
 	for i, r := range records {
 		publications[i] = r.Publication
@@ -827,7 +870,7 @@ func selectRecordedMain(ctx context.Context, repo string, at time.Time, records 
 			return nil, fmt.Errorf("artifact %d has no recorded bytes", p.ID)
 		}
 	}
-	return mergebotgithub.SelectMainRecord(ctx, repo, publications, at, load)
+	return mergebotgithub.SelectMainRecord(ctx, repo, workflow, publications, at, load)
 }
 
 func goalCheckRepeats(numbers []int, search string, out *result) {
@@ -911,8 +954,40 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 	return mergeTimesKnown
 }
 
-func checkGoal(r *goalRecord, _ options) result {
+func prepareGoal(replay *goalRecord, o options) error {
+	var err error
+	replay.Actions, err = actionsForReplay(replay.Actions, o.actions)
+	if err == nil {
+		err = actionsEvidence(replay.Actions)
+	}
+	if err != nil {
+		return err
+	}
+	for _, selector := range []struct {
+		target      *string
+		value, flag string
+	}{
+		{&replay.MainRecordWorkflow, o.mainRecordWorkflow, "--main-record-workflow"},
+		{&replay.MainCacheWorkflow, o.mainCacheWorkflow, "--main-cache-workflow"},
+		{&replay.MainCacheJob, o.mainCacheJob, "--main-cache-job"},
+		{&replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config"},
+	} {
+		*selector.target, err = replaySelector(*selector.target, selector.value, selector.flag)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkGoal(record *goalRecord, o options) result {
+	replay := *record
 	var out result
+	if err := prepareGoal(&replay, o); err != nil {
+		out.unread("%v", err)
+		return out
+	}
+	r := &replay
 	if r.From.IsZero() || r.Days < 1 {
 		out.unread("the record names no window")
 		return out
@@ -972,17 +1047,26 @@ func checkGoal(r *goalRecord, _ options) result {
 		out.unread("window enumerated no group runs")
 	} else {
 		cancelled := 0
-		for _, run := range r.Runs {
-			if cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassCancelled {
-				cancelled++
+		workflow := workflowPath(r.Actions.Workflow)
+		complete := out.judged(func() {
+			for _, run := range r.Runs {
+				if run.Path != workflow {
+					out.unread("group run %d has workflow path %q, need %s", run.ID, run.Path, workflow)
+					continue
+				}
+				if run.Status != "completed" || run.Conclusion == "" {
+					out.unread("group run %d is incomplete", run.ID)
+				}
+				if cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassCancelled {
+					cancelled++
+				}
 			}
-			if run.Status != "completed" {
-				out.unread("group run %d is incomplete", run.ID)
+		})
+		if complete {
+			out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d", cancelled, len(r.Runs)))
+			if cancelled*5 >= len(r.Runs) {
+				out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, len(r.Runs))
 			}
-		}
-		out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d", cancelled, len(r.Runs)))
-		if cancelled*5 >= len(r.Runs) {
-			out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, len(r.Runs))
 		}
 	}
 	goalCheckLandings(r, &out)

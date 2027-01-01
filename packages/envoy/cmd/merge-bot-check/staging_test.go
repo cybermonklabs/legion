@@ -11,7 +11,24 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
+
+func fixtureActions(t *testing.T) *mergebot.StagingConfig {
+	t.Helper()
+	actions := readFixture[mergebot.StagingConfig](t, "staging", "actions")
+	return &actions
+}
+
+func writeAuditActions(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "actions.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func stagingPackageJobs(ci job, head string) []job {
 	ci.HeadSHA = head
@@ -81,7 +98,8 @@ func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 				Caches: map[string]stagingCache{"bazel-bep": cache, "bazel-bep-test-1": cache},
 				Jobs:   entry.Jobs,
 			}
-			for path, out := range map[string]result{"run": checkStaging(&record, options{}), "window": checkStagingWindow(&window)} {
+			o := options{actions: fixtureActions(t)}
+			for path, out := range map[string]result{"run": checkStaging(&record, o), "window": checkStagingWindow(&window, o)} {
 				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil) {
 					t.Errorf("%s: passed=%v, failures=%q, unknown=%q", path, passed, out.failures, out.unknown)
 				}
@@ -155,7 +173,7 @@ func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
 			defer server.Close()
 			path := filepath.Join(t.TempDir(), "staging.json")
 			for _, args := range [][]string{
-				{"staging", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required", "--github-api", server.URL, "--record", path},
+				{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required", "--github-api", server.URL, "--record", path},
 				{"staging", "--from-file", path},
 			} {
 				var output bytes.Buffer
@@ -220,6 +238,18 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
+func TestStagingRejectsExtraJobsWhenOnlyTheSingleJobIsConfigured(t *testing.T) {
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	r.Actions.SingleJob = r.Actions.VerdictJob
+	r.Actions.VerdictJob, r.Actions.SkippedJobs = "", nil
+
+	out := checkStaging(&r, options{})
+	want := "run 101 must contain only the configured job ci-ok"
+	if !slices.Equal(out.failures, []string{want}) || len(out.unknown) != 0 {
+		t.Fatalf("failures %q, unknown %q; want %q and no unknowns", out.failures, out.unknown, want)
+	}
+}
+
 func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	t.Parallel()
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
@@ -247,7 +277,7 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 
 func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
 	want := []string{
 		"FAIL: run 49673787694 completed with failure, not success",
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
@@ -300,7 +330,7 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	defer server.Close()
 	var collected stagingRecord
 	c := &apiClient{http: server.Client(), github: server.URL}
-	if err := collectStaging(t.Context(), c, options{repo: "acme/widgets", run: 101, sha: fixture.ExpectedSHA}, &collected); err != nil {
+	if err := collectStaging(t.Context(), c, options{repo: "acme/widgets", run: 101, sha: fixture.ExpectedSHA, actions: fixtureActions(t)}, &collected); err != nil {
 		t.Fatal(err)
 	}
 	if collected.LatestAttempt != 2 {
@@ -335,7 +365,7 @@ func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInBot), stagingRunJSON(t, 2, standInBot, standInPerson))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 	want := "UNKNOWN: run 101's latest attempt is 2, so its bazel-bep- artifacts may be a later attempt's"
 	if code != 3 || strings.Contains(stdout.String(), "PASS") || strings.TrimSpace(stderr.String()) != want {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)

@@ -223,6 +223,7 @@
     {
       "id": 201,
       "event": "push",
+      "path": ".github/workflows/ci.yaml",
       "head_sha": "staged-c",
       "conclusion": "success",
       "status": "completed",
@@ -232,6 +233,7 @@
     {
       "id": 202,
       "event": "merge_group",
+      "path": ".github/workflows/ci.yaml",
       "head_sha": "landed-c",
       "conclusion": "success",
       "status": "completed",
@@ -397,6 +399,7 @@
         "run": {
           "id": 201,
           "event": "push",
+          "path": ".github/workflows/ci.yaml",
           "head_sha": "staged-c",
           "conclusion": "success",
           "status": "completed",
@@ -408,7 +411,8 @@
             "name": "test-x86_64 (2)",
             "status": "completed",
             "conclusion": "success"
-          }
+          },
+          {"id": 32, "name": "ci-ok", "status": "completed", "conclusion": "success"}
         ],
         "failed_targets": {}
       },
