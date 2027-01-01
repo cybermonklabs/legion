@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	rtmetrics "runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -469,20 +468,13 @@ func registerAgentMetrics(met *metrics.Registry, s *agentSupervisor) {
 }
 
 func registerProcessMetrics(met *metrics.Registry) {
-	read := func(name string) func() int64 {
-		return func() int64 {
-			sample := []rtmetrics.Sample{{Name: name}}
-			rtmetrics.Read(sample)
-			if sample[0].Value.Kind() != rtmetrics.KindUint64 {
-				return 0
-			}
-			return clampedInt64(sample[0].Value.Uint64())
-		}
+	read := func(figure func(agentwire.Health) uint64) func() int64 {
+		return func() int64 { return clampedInt64(figure(agentwire.RuntimeHealth())) }
 	}
-	met.NewGaugeFunc("envoy_dispatch_api_goroutines", "Goroutines in this server process.", read("/sched/goroutines:goroutines"))
-	met.NewGaugeFunc("envoy_dispatch_api_heap_live_bytes", "Bytes of live heap in this server process at its last collection.", read("/gc/heap/live:bytes"))
-	met.NewGaugeFunc("envoy_dispatch_api_memory_total_bytes", "Bytes of memory that this server process's Go runtime holds from the system.", read("/memory/classes/total:bytes"))
-	met.NewGaugeFunc("envoy_dispatch_api_memory_limit_bytes", "This server process's Go memory limit in bytes.", read("/gc/gomemlimit:bytes"))
+	met.NewGaugeFunc("envoy_dispatch_api_goroutines", "Goroutines in this server process.", func() int64 { return int64(agentwire.RuntimeHealth().Goroutines) })
+	met.NewGaugeFunc("envoy_dispatch_api_heap_live_bytes", "Bytes of live heap in this server process at its last collection.", read(func(h agentwire.Health) uint64 { return h.HeapLiveBytes }))
+	met.NewGaugeFunc("envoy_dispatch_api_memory_total_bytes", "Bytes of memory that this server process's Go runtime holds from the system.", read(func(h agentwire.Health) uint64 { return h.TotalBytes }))
+	met.NewGaugeFunc("envoy_dispatch_api_memory_limit_bytes", "This server process's Go memory limit in bytes.", read(func(h agentwire.Health) uint64 { return h.MemoryLimitBytes }))
 	met.NewGaugeFunc("envoy_dispatch_api_start_time_seconds", "Unix time in seconds when this server process started.", func() int64 { return processStarted.Unix() })
 }
 

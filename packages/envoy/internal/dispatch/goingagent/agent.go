@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"runtime/metrics"
 	"sync"
 	"time"
 
@@ -343,31 +342,17 @@ func (a *Agent) pressed() bool {
 	if limit == 0 {
 		return false
 	}
-	return read(totalMemory)*100 >= limit*claimMemory
+	return agentwire.RuntimeHealth().TotalBytes*100 >= limit*claimMemory
 }
 
 func (a *Agent) limit() uint64 {
 	if a.MemoryLimit != 0 {
 		return a.MemoryLimit
 	}
-	if under := read(memoryLimit); under != 0 && under < 1<<62 {
+	if under := agentwire.RuntimeHealth().MemoryLimitBytes; under != 0 && under < 1<<62 {
 		return under
 	}
 	return 0
-}
-
-const (
-	totalMemory = "/memory/classes/total:bytes"
-	memoryLimit = "/gc/gomemlimit:bytes"
-)
-
-func read(name string) uint64 {
-	sample := []metrics.Sample{{Name: name}}
-	metrics.Read(sample)
-	if sample[0].Value.Kind() != metrics.KindUint64 {
-		return 0
-	}
-	return sample[0].Value.Uint64()
 }
 
 func pauseFor(ctx context.Context, wait time.Duration) error {

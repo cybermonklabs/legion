@@ -10,7 +10,7 @@ import (
 
 func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 	t.Parallel()
-	held := read(totalMemory)
+	held := agentwire.RuntimeHealth().TotalBytes
 	if held == 0 {
 		t.Fatal("the Go runtime reports no memory held, so no limit can be near it")
 	}
@@ -35,7 +35,7 @@ func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 				t.Fatalf("Run = %v", err)
 			}
 			if claimed := claims.Load() != 0; claimed != tc.claims {
-				t.Errorf("with %d bytes held under a limit of %d, the agent claimed %d times, want claims %t", read(totalMemory), tc.limit, claims.Load(), tc.claims)
+				t.Errorf("with %d bytes held under a limit of %d, the agent claimed %d times, want claims %t", agentwire.RuntimeHealth().TotalBytes, tc.limit, claims.Load(), tc.claims)
 			}
 			if health := agent.health(); health.MemoryLimitBytes != tc.limit {
 				t.Errorf("the agent's renewal says its limit is %d, want %d", health.MemoryLimitBytes, tc.limit)
