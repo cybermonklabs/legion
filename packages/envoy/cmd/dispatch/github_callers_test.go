@@ -231,9 +231,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),

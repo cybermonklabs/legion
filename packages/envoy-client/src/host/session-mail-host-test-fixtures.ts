@@ -256,6 +256,10 @@ export class ReplyRoute {
 
   async #answer(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
+    if (request.method === "GET") {
+      const deliveries = [{ attempt: 1, session_id: this.#target }];
+      return Response.json({ message: { id: POST, deliveries }, replies: [] });
+    }
     const reply = (await request.json()) as DeliveryReplyArgs & {
       readonly actor: { readonly id: string };
     };

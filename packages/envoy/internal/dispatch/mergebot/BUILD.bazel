@@ -54,7 +54,6 @@ go_library(
         "staging_selection.go",
         "tester.go",
         "testhooks.go",
-        "tree_check_record.go",
         "types.go",
         "window_ci_serving.go",
     ],

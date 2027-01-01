@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -24,18 +23,6 @@ func carryBody(from, to string) map[string]any {
 	return map[string]any{
 		"actor": map[string]string{"kind": "session", "id": apitest.CarrySession},
 		"check": "k1", "commit": to, "carried_from": from, "reason": apitest.CarryReason,
-	}
-}
-
-func requireCarryRefusal(t *testing.T, res *httptest.ResponseRecorder, status int, code string, names ...string) {
-	t.Helper()
-	if res.Code != status || apitest.ResponseCode(t, res) != code {
-		t.Fatalf("carry = HTTP %d %s, want HTTP %d %s", res.Code, res.Body, status, code)
-	}
-	for _, name := range names {
-		if !strings.Contains(res.Body.String(), name) {
-			t.Errorf("carry refusal %s does not name %q: %s", code, name, res.Body)
-		}
 	}
 }
 
@@ -106,7 +93,7 @@ func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
 			for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+suffix, carryBody(apitest.FormerA, apitest.FormerB))
-					requireCarryRefusal(t, res, http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED", "k1", "negative_control")
+					apitest.RequireRefused(t, res, http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED", "k1", "negative_control")
 					r.RequireNoCarryWrite(t)
 				}
 			}
@@ -191,7 +178,7 @@ func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
 				}
 			}
 			res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(source, apitest.FormerB))
-			requireCarryRefusal(t, res, http.StatusConflict, "CARRY_SOURCE_NOT_IN_PULL_REQUEST", source, apitest.FormerB)
+			apitest.RequireRefused(t, res, http.StatusConflict, "CARRY_SOURCE_NOT_IN_PULL_REQUEST", source, apitest.FormerB)
 			r.RequireNoCarryWrite(t)
 		})
 	}
@@ -220,7 +207,7 @@ func TestACarryFromACommitWithoutAPassIsRefused(t *testing.T) {
 			}
 			r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 			res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
-			requireCarryRefusal(t, res, http.StatusConflict, "CARRY_SOURCE_HAS_NO_PASS", apitest.FormerA, row.state)
+			apitest.RequireRefused(t, res, http.StatusConflict, "CARRY_SOURCE_HAS_NO_PASS", apitest.FormerA, row.state)
 			r.RequireNoCarryWrite(t)
 		})
 	}
@@ -249,7 +236,7 @@ func TestACIOrLiveCheckCannotBeCarried(t *testing.T) {
 			}
 			r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 			res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
-			requireCarryRefusal(t, res, http.StatusConflict, row.code, "k1")
+			apitest.RequireRefused(t, res, http.StatusConflict, row.code, "k1")
 			r.RequireNoCarryWrite(t)
 		})
 	}
@@ -274,7 +261,7 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 			for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+suffix, body)
-					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
+					apitest.RequireRefused(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
 				}
 			}
 		})
@@ -362,7 +349,7 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 		done := apitest.StartResultRequest(handler, request)
 		clock.Set(clock.awaitWait(t, done))
-		requireCarryRefusal(t, testwait.Receive(t, "the carry of a check whose index is owed", done),
+		apitest.RequireRefused(t, testwait.Receive(t, "the carry of a check whose index is owed", done),
 			http.StatusConflict, "BLOCK_INDEX_OWED")
 	}
 	_, rendered := testserver.ReadOpenAPI(t, core.ApiV2ForTest)

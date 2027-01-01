@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,6 +16,9 @@ func writeTaggedFile(t *testing.T, path, constraint string, body ...string) {
 		b.WriteString("//go:build " + constraint + "\n\n")
 	}
 	b.WriteString("package main\n\n")
+	if !slices.ContainsFunc(body, func(line string) bool { return strings.HasPrefix(line, "import ") }) {
+		b.WriteString("import \"testing\"\n\n")
+	}
 	for _, line := range body {
 		b.WriteString(line + "\n")
 	}
@@ -22,6 +27,51 @@ func writeTaggedFile(t *testing.T, path, constraint string, body ...string) {
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	otherOS := "windows"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	writeTaggedFile(t, filepath.Join(root, "pkg", "a_test.go"), "twobuild",
+		"func TestActual(t *testing.T) {}",
+		"const text = `",
+		"func TestInARawString(t *testing.T) {}",
+		"`",
+		"/*",
+		"func TestInAComment(t *testing.T) {}",
+		"*/",
+		"type helper struct{}",
+		"func (helper) TestAMethod(t *testing.T) {}",
+		"func TestTwoParameters(t *testing.T, n int) {}",
+		"func TestAResult(t *testing.T) error { return nil }",
+		"func TestAnotherType(m *testing.M) {}",
+		"func FuzzSeeds(f *testing.F) {}",
+		"func FuzzOnT(t *testing.T) {}",
+		"func ExampleOutput() {}",
+		"func ExampleWithAParameter(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "other_"+otherOS+"_test.go"), "twobuild",
+		"func TestOnAnotherSystem(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "_underscore_test.go"), "twobuild",
+		"func TestInAFileGoIgnores(t *testing.T) {}")
+
+	got, err := TaggedFilter(root, "twobuild", []string{"pkg"})
+	if err != nil {
+		t.Fatalf("TaggedFilter failed: %v", err)
+	}
+	if want := "^(ExampleOutput|FuzzSeeds|TestActual)$"; got != want {
+		t.Fatalf("TaggedFilter = %q, want %q", got, want)
+	}
+	sequential, err := SequentialTests(root, "twobuild", "pkg")
+	if err != nil {
+		t.Fatalf("SequentialTests failed: %v", err)
+	}
+	if want := []string{"TestActual"}; !slices.Equal(sequential, want) {
+		t.Fatalf("SequentialTests = %q, want %q", sequential, want)
 	}
 }
 
