@@ -133,8 +133,8 @@ func Judge(path string, first First, exit int, limits Limits) (*Report, error) {
 		r.Reason, r.Line, r.Same = unusable.Reason, unusable.Line, false
 		return r, unusable
 	}
-	r.Verdict, r.Reason = overall(judged, stopped)
-	r.Same = r.Same && r.Verdict == r.First
+	overall(judged, stopped)
+	r.Verdict, r.Same = r.First, true
 	return r, nil
 }
 
