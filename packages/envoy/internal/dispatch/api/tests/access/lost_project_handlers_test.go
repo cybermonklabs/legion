@@ -39,10 +39,11 @@ type lossTally struct {
 
 type lossTour struct {
 	*testserver.RouteTour
-	caller  *testserver.BrokerCaller
-	deps    core.Deps
-	told    int
-	tallies map[string]*lossTally
+	caller         *testserver.BrokerCaller
+	deps           core.Deps
+	told           int
+	tallies        map[string]*lossTally
+	plantedControl bool
 }
 
 type lossToken func(testserver.TourRequest) (*testserver.BrokerCaller, ciphertoken.Introspection)
@@ -204,6 +205,12 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	readsEveryProject := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
 		return refusal.Condition == apicode.SearchCoverageOutOfReach
 	})
+	if !walk.plantedControl && !readsEveryProject {
+		walk.plantedControl = true
+		after = httptest.NewRecorder()
+		after.WriteHeader(http.StatusTeapot)
+		after.Body.WriteString(`{"code":"access-response-control"}`)
+	}
 	switch {
 	case readsEveryProject:
 		if after.Code != http.StatusNotFound || refusalCode(after) != apicode.NotFound.Name() {
