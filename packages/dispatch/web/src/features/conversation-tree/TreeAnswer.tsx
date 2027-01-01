@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import { issueAsksQuery } from "../../api/queries";
+import { askThreadQuery, issueAsksQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AnswerActionsSlot, QuestionWordsPlace } from "../ask-body/answer-actions-slot";
@@ -26,6 +26,7 @@ export function TreeAnswer({
   questionWords = null,
   change = false,
   onClose,
+  onOpenedAgain,
 }: {
   readonly askId: string;
   readonly issueKey: string;
@@ -36,7 +37,9 @@ export function TreeAnswer({
   readonly questionWords?: HTMLElement | null;
   readonly change?: boolean;
   readonly onClose: () => void;
+  readonly onOpenedAgain?: () => void;
 }): ReactNode {
+  const client = useQueryClient();
   const asks = useQuery(issueAsksQuery(issueKey));
   const ask = asks.data?.find((row) => row.id === askId);
   const box = useRef<HTMLDivElement>(null);
@@ -45,16 +48,18 @@ export function TreeAnswer({
   const taken = useAnswersSent()
     .filter((each) => each.askId === askId)
     .at(-1);
+  const drawsForm = ask !== undefined && (change || (!sent && ask.state === "open"));
   useLayoutEffect(() => {
     if (box.current !== null) held.current = box.current.offsetHeight;
   });
   useLayoutEffect(() => {
     const element = box.current;
-    if (!answering || element === null || element.contains(document.activeElement)) return;
+    if (!answering || !drawsForm || element === null) return;
+    if (element.contains(document.activeElement)) return;
     const field = element.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
     field?.focus({ preventScroll: true });
     field?.scrollIntoView({ block: "nearest" });
-  }, [answering]);
+  }, [answering, drawsForm]);
   if (ask === undefined) {
     return asks.isError ? (
       <div className="pt-1 pb-2 md:pb-1">
@@ -77,6 +82,11 @@ export function TreeAnswer({
     onClose();
   };
   if (change) {
+    const changeEnded = () => {
+      const thread = client.getQueryData(askThreadQuery(askId).queryKey);
+      if (thread?.ask.state === "open" && onOpenedAgain !== undefined) onOpenedAgain();
+      else onClose();
+    };
     return (
       // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the form's own field or option leaves the answer as it was and hands the focus back to the answer's row
       <div className="pt-1 pb-2" onKeyDown={keyDown} ref={box} {...{ [ANSWERING]: ask.id }}>
@@ -84,7 +94,7 @@ export function TreeAnswer({
           ask={ask}
           frame="outline"
           mode="change"
-          onChangeEnd={onClose}
+          onChangeEnd={changeEnded}
           takeInitialChangeFocus={() => true}
           thread="collapsed"
         />

@@ -33,6 +33,7 @@ const HANDS: RowHands = {
   menuAct: () => undefined,
   quote: () => undefined,
   stopAnswer: () => undefined,
+  answerAgain: () => undefined,
 };
 
 function drawn(

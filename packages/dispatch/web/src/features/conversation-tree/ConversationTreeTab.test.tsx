@@ -2538,6 +2538,65 @@ test("a refused change of the reader's own answer keeps the form open with what 
   }
 });
 
+test("Take back answer in the tree's change form opens the question again: the answer row goes, and the question's answer box holds the focus and the words taken back", async () => {
+  const back = atWidth(1440);
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  const words = given.page.nodes.find((node) => node.id === IDS.q1)?.answer?.text ?? "";
+  const takeBack = spyOn(api, "takeBackAnswer").mockImplementation((async () => {
+    given.asks = (given.asks ?? []).map((ask) =>
+      ask.id === IDS.q1 ? { ...ask, answer: null, state: "open" as const } : ask
+    );
+    given.page = {
+      ...given.page,
+      nodes: given.page.nodes.map((node) => {
+        if (node.id !== IDS.q1) return node;
+        const { answer: _taken, ...open } = node;
+        return open;
+      }),
+    };
+    return given.asks.find((ask) => ask.id === IDS.q1);
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      await pick(user, row(ANSWER_ROW));
+      await user.keyboard("e");
+      const form = await waitFor(() => {
+        const found = row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]");
+        if (found === null) throw new Error("the answer row opened no change form");
+        return within(found);
+      });
+      await user.click(form.getByRole("button", { name: "Take back answer" }));
+      await waitFor(() => expect(takeBack).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(
+          document.querySelector(`[data-tree-row="${ANSWER_ROW}"]`),
+          "the answer taken back still stands in the tree"
+        ).toBeNull()
+      );
+      const box = await waitFor(() => {
+        const found = row(Q1).querySelector<HTMLElement>("[data-tree-answering]");
+        if (found === null) throw new Error("the question opened again with no answer box");
+        return found;
+      });
+      const field = box.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      await waitFor(() =>
+        expect(document.activeElement, "the focus is in the answer's field").toBe(field)
+      );
+      expect(field?.value, "the words taken back are in the field").toBe(words);
+      expect(
+        within(box)
+          .getAllByRole<HTMLInputElement>("radio")
+          .some((option) => option.checked),
+        "no option is picked"
+      ).toBe(false);
+    });
+  } finally {
+    takeBack.mockRestore();
+    back();
+  }
+});
+
 test("an answer the reader did not give offers no change: no Edit in its menu, and e and a second press open nothing", async () => {
   const back = atWidth(1440);
   const page = samplePage();

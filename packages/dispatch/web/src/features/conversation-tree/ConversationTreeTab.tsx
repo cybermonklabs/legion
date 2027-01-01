@@ -470,6 +470,18 @@ function ReadersTree({
     focusRow(id, false);
   }, [answering, changesAnswer, focusRow, tree.rows]);
 
+  const [openedAgain, setOpenedAgain] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (openedAgain === null) return;
+    const row = tree.rows.get(openedAgain);
+    if (row !== undefined && isOpenQuestion(row)) {
+      setOpenedAgain(null);
+      if (!askedBy(row, reader)) setAnswering(openedAgain);
+      return;
+    }
+    if (row === undefined || !tree.rows.has(answerRowId(openedAgain))) setOpenedAgain(null);
+  }, [openedAgain, reader, tree.rows]);
+
   const anchor = useRef<
     { id: string; top: number; box: HTMLElement | null; scroll: number } | undefined
   >(undefined);
@@ -1005,6 +1017,14 @@ function ReadersTree({
         setSelected(id);
         focusRowSoon(id);
       },
+      answerAgain: (id: string) => {
+        const question = nodeRowOf(id);
+        setAnswering((now) => (now === id ? null : now));
+        setSelected(question);
+        focusRowSoon(question);
+        setOpenedAgain(question);
+        readAgain();
+      },
     }),
     [
       acts,
@@ -1014,6 +1034,7 @@ function ReadersTree({
       moveRow,
       openBeside,
       openUnder,
+      readAgain,
       select,
       startEdit,
       toggleFold,
