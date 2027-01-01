@@ -18,6 +18,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Plain: &apitest.RowDrive{Target: "/api/v2/issues?project=$project&limit=1", Statement: plainIssueList}},
 	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList,
 		Plain: &apitest.RowDrive{Target: "/api/v2/projects/$project/issues?limit=1", Statement: plainIssueList}},
+	"GET /api/v2/issue-templates": {Target: "/api/v2/issue-templates?limit=1", FromMemory: "the templates are a constant list in the handler, and no table holds them"},
 	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
 		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
 	"GET /api/v2/projects/{key}/rank-order": {Target: "/api/v2/projects/$project/rank-order",

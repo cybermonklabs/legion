@@ -68,6 +68,10 @@ func issuesTourSteps() []TourStep {
 	}
 	return []TourStep{
 		{
+			Method: http.MethodGet, Pattern: "/issue-templates", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"project": {tour.ProjectOf(t, tour.Issue(t))}}, As: alice}
