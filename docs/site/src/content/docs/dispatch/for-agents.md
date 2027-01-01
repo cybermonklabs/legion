@@ -232,21 +232,27 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 send that path as the text; the refusal names the twin, such as `--question-file -`.
 `artifact --path /dev/stdin` still uploads what stdin holds.
 
-A `-file` flag reads at most 1,048,576 bytes from a file or from stdin. Two flags read more.
-`artifact --content-file` reads at most 26,214,400 bytes (25 MiB), the most one stored file holds.
-`api --body-file` reads at most 27,262,976 bytes (25 MiB and 1 MiB), the most an upload route
-takes, because `dispatch api` can reach those routes. A longer input, such as
-`--body-file /dev/zero`, exits 2 before any request, and the refusal names the flag and its bound.
-The bound applies to the file before the command trims or re-encodes a value.
-For example, it applies to padded JSON, to whitespace in `plans --since-file`, and to padded values in `issues --project-file` or `requirement --under-file`.
-It also applies to values that Dispatch trims after it receives them, such as an `artifact --name-file` name or an `issues --parent-file` query value.
-`result --project` keeps 2,000 characters from the start and end of observed text after the file read.
-`artifact --summary-file` uses the 1,048,576-byte bound.
+A `-file` flag accepts up to 1,048,576 raw bytes from a file or standard input.
+`artifact --content-file` accepts up to 26,214,400 bytes (25 MiB), the largest stored object.
+`api --body-file` accepts up to 27,262,976 bytes, the largest upload request it can send.
+With longer input, such as `--body-file /dev/zero`, the command stops reading at the first excess byte and exits 2 before any request.
+The refusal names the flag and its limit.
+
+The 1,048,576-byte limit also applies to inputs that can become smaller after the read.
+
+- `artifact --summary-file` uses the ordinary limit even though the multipart upload can carry more.
+- JSON files count their source bytes, including padding, before the command re-encodes the value.
+- Values such as `plans --since-file`, `issues --project-file` and `requirement --under-file` count before the command trims them.
+- `result --project` cuts observed text to 2,000 characters from the start and end after reading it.
+- Values such as an `artifact --name-file` name or an `issues --parent-file` query count before Dispatch trims them on receipt.
+
+Markdown content has a separate 1,048,576-byte cap after a successful read.
 `--help` still prints the help in place of any refusal.
 `artifact --path` and `--image` keep their own bounds.
 
-The command exits 1 before any request when stored text from a file or stdin contains a NUL character or invalid UTF-8.
+The command exits 1 before any request when stored text from a file or standard input contains a raw NUL byte or invalid UTF-8.
 The refusal names the field and the character.
+Dispatch validates values decoded from JSON escapes such as `\u0000` after receipt.
 `result --observed-file` reads each NUL and each invalid UTF-8 sequence as U+FFFD after checking the read bound.
 This preserves the rest of the output that a continuous integration job pipes to the flag.
 `result --project` then keeps the start and end of the text.
