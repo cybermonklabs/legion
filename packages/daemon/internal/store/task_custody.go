@@ -959,6 +959,15 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 	if session == "" {
 		return nil
 	}
+	var stopped bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches l join issues i on i.key = l.issue
+		where l.claim_token = $1 and l.session = $2 and l.execution_ended_at is null
+		and (i.stopped_by <> '' or i.status not in ('in_progress', 'testing', 'needs_review', 'retro')))`, worker, session).Scan(&stopped); err != nil {
+		return err
+	}
+	if stopped {
+		time.Sleep(11 * time.Second)
+	}
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $4
 		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
 		  and l.claim_token = $1 and l.session = $2 and l.process_generation = $3
