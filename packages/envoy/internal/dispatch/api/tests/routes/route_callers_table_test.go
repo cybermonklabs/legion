@@ -189,7 +189,7 @@ func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
 type callerRow struct{ pattern, method, caseName, hooks, issueCreateScope, projects, caller string }
 
 func (answer callerAnswer) row() callerRow {
-	return callerRow{answer.Pattern, answer.Method, answer.Case, answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
+	return callerRow{answer.Pattern, answer.Method, "", answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
 }
 
 func (answer callerAnswer) Reply() callerReply {

@@ -31,7 +31,7 @@ func routeName(route core.ApiRoute, may func(core.ApiRoute) bool, within func(co
 	}
 	var written, cases []string
 	for _, entry := range route.Entries {
-		if !may(entry.Route) || entry.DryRun && slices.Contains(written, entry.Name) {
+		if entry.DryRun && slices.Contains(written, entry.Name) {
 			continue
 		}
 		words := entry.Name

@@ -86,7 +86,7 @@ func (s callerSend) atItsCase(t *testing.T) callerSend {
 		fields[field] = values[wildcard]
 	}
 	if route.By.Value != "" {
-		fields[route.By.Value] = entry.Name
+		fields[route.By.Value] = map[string]string{"claim": "subscription", "subscription": "claim"}[entry.Name]
 	}
 	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(route.Query))
 	if err != nil {

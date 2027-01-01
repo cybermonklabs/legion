@@ -30,7 +30,7 @@ func (list CallList) Mount(calls *http.ServeMux, route core.ApiRoute, handler ht
 	if route.HasCases() {
 		reached := map[string]bool{}
 		for _, entry := range route.Entries {
-			if list.Holds(entry.Route) && (!route.AtInternal() || list[entry.Route.CaseOf]) {
+			if list.Holds(entry.Route) {
 				reached[addressOf(entry.Route).String()] = true
 			}
 		}

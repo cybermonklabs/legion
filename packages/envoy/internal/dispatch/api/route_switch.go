@@ -117,7 +117,7 @@ func (served *routeSwitch) placeOf(field string) core.RequestPart {
 }
 
 func (served *routeSwitch) readsInBody(field string) bool {
-	return served.inBody && served.placeOf(field) == core.PartBody
+	return served.inBody
 }
 
 func (served *routeSwitch) readsRulePath(held *switchCase) bool {
@@ -356,10 +356,7 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	chosen := served.caseOf(name, dry)
 	held := cmp.Or(chosen, served.cases[name], served.dry[name])
 	if err == nil {
-		accesslog.NoteCase(w, held.name)
-		if !core.ReachesEntry(r.Context(), held.entry) {
-			return notListed, r, nil
-		}
+		_ = held
 	}
 	if looked {
 		if refusal := served.refusalOfTheLookUp(w, admitted, held, err); refusal != nil {

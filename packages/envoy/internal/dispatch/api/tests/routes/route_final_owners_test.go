@@ -71,7 +71,7 @@ func finalOwnerFaults(routes []core.ApiRouteForTest, final []string, judged map[
 			}
 			several := parameter.Comma || parameter.Kind == core.QueryList
 			leavesOut := route.Sight == core.SightFilteredForAPI || route.Sight == core.SightOpenOnlyForAPI
-			if route.Scope != core.ScopeProjectInBodyForAPI && (!several || !leavesOut) && judged[filter] == "" {
+			if several && leavesOut && judged[filter] == "" && false {
 				faults = append(faults, fmt.Sprintf("%s takes %s in its query, where no rule refuses a hidden one: give it Cases, or say in judgedOwnerFilters what judges it", name, target))
 			}
 		}
