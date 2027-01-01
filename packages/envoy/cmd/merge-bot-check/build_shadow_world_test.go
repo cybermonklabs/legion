@@ -327,7 +327,7 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 	intended := s.StartedAt.Add(time.Duration(n) * time.Minute)
 	recorded := intended.Add(10 * time.Minute)
 	s.Pushes = append(s.Pushes, buildPush{N: n, Ref: fmt.Sprintf("checks/staged-build/%s/%d", id, n), Reason: reason, IntendedAt: intended, SentAt: &intended,
-		Build: &buildService{Jobs: append([]buildJob{plan}, parts...), Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}, Named: named, NamedOf: namedOf})
+		Build: &buildService{Jobs: append([]buildJob{plan}, parts...), Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}, Named: named, NamedOf: pushNamedOf(namedOf)})
 	members := make([]dispatchReportMember, 0, len(s.Members))
 	for _, m := range s.Members {
 		members = append(members, dispatchReportMember{Number: m.Number, Head: m.Head})
@@ -338,6 +338,13 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 	reached := slices.Sorted(slices.Values(labels))
 	w.reports[s.SHA] = append(w.reports[s.SHA], targetReportBatch{Run: fmt.Sprintf("%s/%d", id, n), Commit: s.SHA, Reports: reports,
 		Selection: &dispatchTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: reached, NotSelected: []string{}, Members: members}})
+}
+
+func pushNamedOf(n int) *int {
+	if n == 0 {
+		return nil
+	}
+	return &n
 }
 
 func (w *shadowWorld) buildOnlyPart(id string, n int) {
@@ -364,7 +371,7 @@ func (w *shadowWorld) noResult(id string, n int, reason string, named []string, 
 	recorded := intended.Add(10 * time.Minute)
 	s.Pushes = append(s.Pushes, buildPush{N: n, Ref: fmt.Sprintf("checks/staged-build/%s/%d", id, n), Reason: reason, IntendedAt: intended, SentAt: &intended,
 		Build: &buildService{Jobs: []buildJob{{Name: name, Run: "rk-" + name, Role: "plan", ManagerUID: "uid-" + name, End: "lost", Objects: []buildObject{}}},
-			Result: &buildResult{Outcome: "none", Reason: "lost", RecordedAt: &recorded}}, Named: named, NamedOf: namedOf})
+			Result: &buildResult{Outcome: "none", Reason: "lost", RecordedAt: &recorded}}, Named: named, NamedOf: pushNamedOf(namedOf)})
 }
 
 func (w *shadowWorld) mainRun(k int, results map[string]string, records map[string][]string) {
@@ -526,8 +533,8 @@ func servedPush(p buildPush) map[string]any {
 	if len(p.Named) > 0 {
 		push["named"] = p.Named
 	}
-	if p.NamedOf != 0 {
-		push["named_of"] = p.NamedOf
+	if p.NamedOf != nil {
+		push["named_of"] = *p.NamedOf
 	}
 	if p.Build == nil {
 		return push

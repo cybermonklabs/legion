@@ -69,7 +69,9 @@ the record does not give is UNKNOWN. `writer` takes the branch, ruleset and App 
 `--ruleset-id` and `--merge-bot-app-id` are not given. `--query-dir` holds, for each
 staging commit, `<commit>.jsonl` from `bazel query --output=streamed_jsonproto //...` at it and
 `<commit>.json` with that query's commit, exit and target count. Without `--ref-prefix`, the
-test-branch prefix comes from the journal's push refs.
+test-branch prefix comes from the journal's push refs. Without `--job-prefix`, `own-jobs` and
+`build-time` take the build service's Job name prefix from the Job names they read, and Job
+names with two prefixes are UNKNOWN.
 One replay rule holds for each setting a command takes from the operator: the record's value
 wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
 before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No

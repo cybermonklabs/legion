@@ -179,8 +179,12 @@
               "ran": true,
               "cached": false,
               "remote": false,
-              "runs": 1,
-              "results": 1
+              "attempts": {
+                "k8": {
+                  "runs": 1,
+                  "positions": 1
+                }
+              }
             }
           },
           "exit": 0
@@ -215,16 +219,24 @@
               "ran": false,
               "cached": true,
               "remote": true,
-              "runs": 1,
-              "results": 1
+              "attempts": {
+                "k8": {
+                  "runs": 1,
+                  "positions": 1
+                }
+              }
             },
             "//c:c_test": {
               "status": "PASSED",
               "ran": false,
               "cached": true,
               "remote": true,
-              "runs": 1,
-              "results": 1
+              "attempts": {
+                "k8": {
+                  "runs": 1,
+                  "positions": 1
+                }
+              }
             }
           },
           "exit": 0
@@ -286,8 +298,12 @@
           "ran": true,
           "cached": false,
           "remote": false,
-          "runs": 1,
-          "results": 1
+          "attempts": {
+            "k8": {
+              "runs": 1,
+              "positions": 1
+            }
+          }
         }
       },
       "exit": 0
@@ -311,8 +327,12 @@
           "ran": false,
           "cached": true,
           "remote": true,
-          "runs": 1,
-          "results": 1
+          "attempts": {
+            "k8": {
+              "runs": 1,
+              "positions": 1
+            }
+          }
         }
       },
       "exit": 0
@@ -479,8 +499,12 @@
                 "ran": true,
                 "cached": false,
                 "remote": false,
-                "runs": 1,
-                "results": 1
+                "attempts": {
+                  "k8": {
+                    "runs": 1,
+                    "positions": 1
+                  }
+                }
               }
             },
             "exit": 0
@@ -514,16 +538,24 @@
                 "ran": false,
                 "cached": true,
                 "remote": true,
-                "runs": 1,
-                "results": 1
+                "attempts": {
+                  "k8": {
+                    "runs": 1,
+                    "positions": 1
+                  }
+                }
               },
               "//c:c_test": {
                 "status": "PASSED",
                 "ran": false,
                 "cached": true,
                 "remote": true,
-                "runs": 1,
-                "results": 1
+                "attempts": {
+                  "k8": {
+                    "runs": 1,
+                    "positions": 1
+                  }
+                }
               }
             },
             "exit": 0

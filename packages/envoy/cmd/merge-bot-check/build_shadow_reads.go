@@ -81,7 +81,7 @@ func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, li
 	for _, s := range listed {
 		seen[s.ID] = true
 	}
-	for _, s := range r.Stagings {
+	for _, s := range r.judgedStagings() {
 		if bases[s.BaseSHA] || !stagingCommit(s.BaseSHA) {
 			continue
 		}
@@ -163,50 +163,56 @@ func shadowGroupDays(s shadowStaging) []string {
 	return []string{start.AddDate(0, 0, -1).Format(time.DateOnly), start.Format(time.DateOnly)}
 }
 
-func (c *apiClient) shadowGroups(ctx context.Context, repo string, stagings []shadowStaging) ([]shadowGroup, error) {
-	days := map[string]bool{}
-	for _, s := range stagings {
-		for _, day := range shadowGroupDays(s) {
-			days[day] = true
-		}
-	}
-	groups, seen := []shadowGroup{}, map[string]bool{}
-	for _, date := range slices.Sorted(maps.Keys(days)) {
-		raw, err := c.dispatchDayRaw(ctx, "groups", repo, date)
+func readShadowDays[T any](ctx context.Context, repo string, days []string, read func(context.Context, string, string) ([]T, error), id func(T) string) ([]T, []string, map[string]string) {
+	rows, readDays, seen := []T{}, []string{}, map[string]bool{}
+	var errs map[string]string
+	for _, day := range days {
+		got, err := read(ctx, repo, day)
 		if err != nil {
-			return nil, err
-		}
-		view, g := decodeStrict[struct {
-			Groups []shadowGroup `json:"groups"`
-		}]("Dispatch groups for "+date, raw, false)
-		if len(g) != 0 {
-			return nil, buildReadError(g)
-		}
-		for _, group := range view.Groups {
-			if !seen[group.ID] {
-				seen[group.ID] = true
-				groups = append(groups, group)
+			if errs == nil {
+				errs = map[string]string{}
 			}
+			errs[day] = err.Error()
+			continue
+		}
+		readDays = append(readDays, day)
+		for _, row := range got {
+			if id != nil && seen[id(row)] {
+				continue
+			}
+			if id != nil {
+				seen[id(row)] = true
+			}
+			rows = append(rows, row)
 		}
 	}
-	return groups, nil
+	return rows, readDays, errs
 }
 
-func (c *apiClient) shadowJournal(ctx context.Context, repo string, from, through time.Time) ([]dispatchJournalEntry, error) {
-	entries := []dispatchJournalEntry{}
-	for d := from; !d.After(through); d = d.AddDate(0, 0, 1) {
-		date := d.Format(time.DateOnly)
-		raw, err := c.dispatchDayRaw(ctx, "journal", repo, date)
-		if err != nil {
-			return nil, err
-		}
-		rows, g := readDispatchJournal("Dispatch merge journal of "+repo+" for "+date, raw)
-		if len(g) != 0 {
-			return nil, buildReadError(g)
-		}
-		entries = append(entries, rows...)
+func (c *apiClient) shadowGroupDay(ctx context.Context, repo, date string) ([]shadowGroup, error) {
+	raw, err := c.dispatchDayRaw(ctx, "groups", repo, date)
+	if err != nil {
+		return nil, err
 	}
-	return entries, nil
+	view, g := decodeStrict[struct {
+		Groups []shadowGroup `json:"groups"`
+	}]("Dispatch groups for "+date, raw, false)
+	if len(g) != 0 {
+		return nil, buildReadError(g)
+	}
+	return view.Groups, nil
+}
+
+func (c *apiClient) shadowJournalDay(ctx context.Context, repo, date string) ([]dispatchJournalEntry, error) {
+	raw, err := c.dispatchDayRaw(ctx, "journal", repo, date)
+	if err != nil {
+		return nil, err
+	}
+	rows, g := readDispatchJournal("Dispatch merge journal of "+repo+" for "+date, raw)
+	if len(g) != 0 {
+		return nil, buildReadError(g)
+	}
+	return rows, nil
 }
 
 func (c *apiClient) mergeBotRuns(ctx context.Context, repo, head string) ([]shadowCheckRun, error) {
@@ -353,7 +359,7 @@ func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o opt
 }
 
 func readShadowParts(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, read *shadowPushRead) error {
-	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{exitAndBase: true, testXML: true}, read.Evidence); err != nil {
+	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{exitAndBase: true, testXML: true, keepGoing: true}, read.Evidence); err != nil {
 		return err
 	}
 	var err error
@@ -460,7 +466,7 @@ func readShadowBases(ctx context.Context, cmd commandRunner, o options, r *build
 		}
 		done[read.Commit+" "+read.Run] = true
 		e := buildEvidence{}
-		err := readBuildEvidence(ctx, cmd, o, s.StartedAt, runs[0].Build, evidenceReads{exitAndBase: true}, &e)
+		err := readBuildEvidence(ctx, cmd, o, s.StartedAt, runs[0].Build, evidenceReads{exitAndBase: true, testXML: true}, &e)
 		read.Parts = e.Parts
 		if err == nil {
 			read.FailedTargets, err = readFailedTargets(ctx, cmd, o.objects, runs[0].Build, e.Parts)

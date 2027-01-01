@@ -774,7 +774,7 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			"UNKNOWN: the train's full run: no read part tested //c:c_test, a test of //...; a --train-run may be missing"},
 		{"base-commit-dated-after-the-read", nil, func(w *shadowWorld) { w.baseDates[shadowBaseCommit] = shadowTime("2026-12-27T00:00:00Z") },
 			"UNKNOWN: the runs of main at the base " + shadowBaseCommit + " were not read: GitHub dates the base commit at 2026-12-27T00:00:00Z, after the read at 2026-12-26T12:00:00Z"},
-		{"named-push-with-no-first-run", newShadowWorldB, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[1].NamedOf = 0 },
+		{"named-push-with-no-first-run", newShadowWorldB, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[1].NamedOf = nil },
 			"UNKNOWN: staging " + shadowGroupStaging + ": push 2 names targets but no first run (named_of)"},
 		{"push-reason-outside-the-producer-values", nil, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[0].Reason = "bogus" },
 			"UNKNOWN: Dispatch's stagings of 2026-12-24 were not read: Dispatch staging for 2026-12-24: stagings[0].pushes[0].reason is not one of first, outside_cancel, runs_again, retry, second_run"},

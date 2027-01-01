@@ -190,7 +190,7 @@ func TestBuildShadowPasses(t *testing.T) {
 				Build: &buildService{Jobs: []buildJob{
 					{Name: "mbb-0001-2-plan", Run: "rk-mbb-0001-2-plan", Role: "plan", ManagerUID: "uid-mbb-0001-2-plan", End: "complete", Objects: []buildObject{}},
 					{Name: name, Run: "rk-" + name, Role: "part", Part: 1, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}},
-				}, Result: &buildResult{Outcome: "passed", RecordedAt: &recorded}}, Named: []string{"//a:lib"}, NamedOf: 1})
+				}, Result: &buildResult{Outcome: "passed", RecordedAt: &recorded}}, Named: []string{"//a:lib"}, NamedOf: new(1)})
 			members := []dispatchReportMember{}
 			for _, m := range s.Members {
 				members = append(members, dispatchReportMember{Number: m.Number, Head: m.Head})

@@ -41,6 +41,7 @@ type options struct {
 	cacheFirst, cacheSecond, cacheTarget                                 string
 	cluster, project, namespace, principal                               string
 	foreignJob, ownJob, ownJobToCancel                                   string
+	jobPrefix                                                            string
 	session                                                              string
 	recordIssue, recordArtifact                                          string
 	queryDir                                                             string

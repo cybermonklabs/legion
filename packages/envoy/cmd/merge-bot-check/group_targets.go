@@ -340,13 +340,20 @@ func checkReportMembers(out *result, label string, members []goalMember, reports
 		if len(report.Members) == 0 {
 			out.fail("a report of %s names no member", label)
 		}
+		times := map[int]int{}
 		for _, m := range report.Members {
+			times[m.Number]++
 			i := slices.IndexFunc(members, func(s goalMember) bool { return s.Number == m.Number })
 			switch {
 			case i < 0:
 				out.fail("a report of %s names #%d, which is not a member of the staging", label, m.Number)
 			case members[i].Head != m.Head:
 				out.fail("a report of %s names #%d at %s, but the staging holds it at %s", label, m.Number, m.Head, members[i].Head)
+			}
+		}
+		for _, number := range slices.Sorted(maps.Keys(times)) {
+			if times[number] > 1 {
+				out.fail("a report of %s names #%d %d times", label, number, times[number])
 			}
 		}
 	}
