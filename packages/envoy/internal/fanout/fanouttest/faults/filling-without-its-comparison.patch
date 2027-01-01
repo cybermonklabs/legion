@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/fill.go b/packages/envoy/internal/fanout/fanouttest/fill.go
 --- a/packages/envoy/internal/fanout/fanouttest/fill.go
 +++ b/packages/envoy/internal/fanout/fanouttest/fill.go
-@@ -402,7 +402,7 @@
+@@ -419,7 +419,7 @@
  	if err != nil {
  		return err
  	}

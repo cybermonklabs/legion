@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch related` sends its check to Dispatch's `/api/v2`, and so does the second check that
+  `dispatch issue`, `dispatch ask` and `dispatch doc-edit` make when the first one's search by
+  meaning ran out of time.
+  They print what they printed before. Only an error line that names the request shows the new
+  address.
+time: 2027-01-01T18:10:00Z
+custom:
+  Issue: INFRA-10465

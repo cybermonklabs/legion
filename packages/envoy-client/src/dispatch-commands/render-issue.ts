@@ -1,5 +1,5 @@
 import type {
-  Agent,
+  Actor,
   ClaimHolderLiveness,
   CommentEventPayload,
   DispatchEvent,
@@ -26,6 +26,7 @@ import {
   POINTER_KINDS,
 } from "@legion/contracts";
 import type {
+  AgentStateRow,
   IssueReachV2,
   ReferenceDirectionV2,
   ReferenceSummaryV2,
@@ -148,10 +149,10 @@ export interface LiveAgents {
 
 export async function liveAgents(
   client: DispatchClient,
-  needed: boolean,
+  sessions: readonly string[],
   cut?: ReadCut
 ): Promise<LiveAgents | undefined> {
-  if (!needed) {
+  if (sessions.length === 0) {
     return undefined;
   }
   if (cut !== undefined) {
@@ -159,7 +160,7 @@ export async function liveAgents(
     return undefined;
   }
   try {
-    const agents = await client.listAgents();
+    const agents = await client.agentStates(sessions);
     return {
       titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
       liveness: new Map(agents.map((agent) => [agent.session_id, agentLiveness(agent)])),
@@ -169,15 +170,15 @@ export async function liveAgents(
   }
 }
 
-function agentLiveness(agent: Agent): ClaimHolderLiveness {
+function agentLiveness(agent: AgentStateRow): ClaimHolderLiveness {
   return {
-    ...(agent.state === undefined ? {} : { holder_state: agent.state }),
-    ...(agent.last_seen > 0 ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
+    holder_state: agent.state,
+    ...(agent.last_seen ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
   };
 }
 
-export function holdsSession(claim: IssueClaim | null | undefined): boolean {
-  return claim?.actor.kind === "session";
+export function sessionsOf(actors: readonly (Actor | null | undefined)[]): readonly string[] {
+  return actors.flatMap((actor) => (actor?.kind === "session" ? [actor.id] : []));
 }
 
 export type RoutedIssue = Pick<Issue, "route"> &
@@ -195,8 +196,14 @@ function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
 }
 
-export function routeHeldBySession(issue: RoutedIssue): boolean {
+function routeHeldBySession(issue: RoutedIssue): boolean {
   return issue.route_status === "live" && issue.route?.startsWith("role:") === true;
+}
+
+export function sessionsNamedBy(issue: RoutedIssue & Pick<Issue, "claim">): readonly string[] {
+  const holders = sessionsOf([issue.claim?.actor]);
+  if (holders.length === 0 && !routeHeldBySession(issue)) return [];
+  return issue.route_holder == null ? holders : [...holders, issue.route_holder];
 }
 
 export function routeText(

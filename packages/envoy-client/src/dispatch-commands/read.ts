@@ -68,14 +68,14 @@ import {
 import {
   childrenSummary,
   edgesSetOnPurposeIn,
-  holdsSession,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
   readIssueReferences,
-  routeHeldBySession,
   routeOf,
+  sessionsNamedBy,
+  sessionsOf,
 } from "./render-issue";
 import {
   askSummary,
@@ -473,7 +473,7 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
   if (read.issue.route !== null) cut?.absent(ROUTE_REACH);
-  if (holdsSession(read.issue.claim)) cut?.absent(HOLDER_REACH);
+  if (sessionsOf([read.issue.claim?.actor]).length > 0) cut?.absent(HOLDER_REACH);
   const issueRef = dispatchIssueRef(read.issue.key);
   const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage] =
     await Promise.all([
@@ -483,7 +483,7 @@ export async function readCommand(
       graphReferences(client, { from: issueRef }, cut),
       liveAgents(
         client,
-        holdsSession(read.issue.claim) || routeHeldBySession(routeOf(read.issue)),
+        sessionsNamedBy({ ...routeOf(read.issue), claim: read.issue.claim }),
         cut
       ),
       picturesOf([
