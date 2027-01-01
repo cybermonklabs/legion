@@ -380,6 +380,7 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 			}
 		}
 		j.checkCaches(out, what, g.Evidence.Parts)
+		j.checkReportsBesideAnUnreadObject(out, what, run, s, p, g)
 		return
 	}
 	if !stagingCommit(s.BaseSHA) {
@@ -413,10 +414,7 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 	if !queried || !whole {
 		return
 	}
-	tests := queryTests(g.Query)
-	if len(p.Named) > 0 {
-		tests = slices.DeleteFunc(tests, func(t queryTarget) bool { return !slices.Contains(p.Named, t.Label) })
-	}
+	tests := pushTests(g.Query, p.Named)
 	if len(tests) == 0 {
 		return
 	}
@@ -433,6 +431,26 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 	batches := slices.DeleteFunc(slices.Clone(g.Batches), func(b targetReportBatch) bool { return b.Run != run && strings.HasPrefix(b.Run, s.ID+"/") })
 	checkTargetBatches(&sub, run, &s.buildStaging, tests, g.Evidence.Parts, batches)
 	checkReportsHaveResults(&sub, run, tests, batches)
+}
+
+func (j *shadowRunJudge) checkReportsBesideAnUnreadObject(out *result, what, run string, s shadowStaging, p buildPush, g shadowPushRead) {
+	if g.BatchesError != "" || !slices.ContainsFunc(g.Batches, func(b targetReportBatch) bool { return b.Run == run }) {
+		return
+	}
+	if !j.queries.usable(out, s.SHA, g.Query, g.QueryRun, g.QueryError) {
+		return
+	}
+	var sub result
+	checkReportsHaveResults(&sub, run, pushTests(g.Query, p.Named), g.Batches)
+	underRun(out, what, sub)
+}
+
+func pushTests(query []queryTarget, named []string) []queryTarget {
+	tests := queryTests(query)
+	if len(named) > 0 {
+		tests = slices.DeleteFunc(tests, func(t queryTarget) bool { return !slices.Contains(named, t.Label) })
+	}
+	return tests
 }
 
 func pushRun(staging string, n int) string { return staging + "/" + strconv.Itoa(n) }
