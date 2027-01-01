@@ -72,9 +72,7 @@
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_4	-	-	moved from //packages/envoy/loadtest:loadtest_pg_wire_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/api/tests/plain:no_database_test
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5	-	-	moved from //packages/envoy/internal/dispatch/legion/statetoken:statetoken_test
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6	-	-	moved from //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_23
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7

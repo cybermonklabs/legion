@@ -695,10 +695,10 @@
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	medium	moderate	150	//packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_10
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:no_database_test
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5	medium	moderate	300	//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test
-//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6	medium	moderate	300	//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:plain_test
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/projects:projects_test
