@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -2078,18 +2079,12 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := t.TempDir()
+	fixture := fixturegit.Isolated(t, t.TempDir())
 	run := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fileMode=false", "-c", "user.name=test", "-c", "user.email=test@example.com",
-			"-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Dir = dir
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %s: %v: %s", args[0], err, output)
-		}
-		return string(output)
+		return fixture.Run(dir, append([]string{"git", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fileMode=false", "-c", "commit.gpgsign=false"}, args...)...)
 	}
-	run("init", "-q")
+	fixture.Run(dir, fixturegit.InitWorkTree(dir, "main")...)
 	for i, files := range commits {
 		for name, file := range files {
 			path := filepath.Join(dir, name)
@@ -2530,14 +2525,10 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 	}
 	dir := gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
 	const release = "refs/tags/legion-v1.0.0"
-	tag := exec.Command("git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "tag.gpgSign=false",
-		"tag", "-a", "-m", "release", "legion-v1.0.0", "HEAD~1")
-	tag.Dir = dir
-	if out, err := tag.CombinedOutput(); err != nil {
-		t.Fatalf("git tag -a legion-v1.0.0 HEAD~1: %v\n%s", err, out)
-	}
-	if kind, err := git("cat-file", "-t", release); err != nil || strings.TrimSpace(string(kind)) != "tag" {
-		t.Fatalf("git cat-file -t %s = %q (%v), want an annotated tag object", release, kind, err)
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	fixture.Run(dir, "git", "-c", "tag.gpgSign=false", "tag", "-a", "-m", "release", "legion-v1.0.0", "HEAD~1")
+	if kind := fixture.Run(dir, "git", "cat-file", "-t", release); kind != "tag" {
+		t.Fatalf("git cat-file -t %s = %q, want an annotated tag object", release, kind)
 	}
 	self, err := os.Executable()
 	if err != nil {
