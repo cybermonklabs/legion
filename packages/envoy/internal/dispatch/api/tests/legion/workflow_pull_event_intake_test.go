@@ -476,8 +476,8 @@ func checkOlderDaemonRenameLaunch(t *testing.T, f testserver.TaskSettlementFixtu
 	}
 	failed := f.ReportFor(t, check, testBinding.BindingID, tester, report.Facts{Summary: "Return second implementation", FailedTasks: []string{"work"}, Body: "{}"})
 	f.RequireStoredDecision(t, failed.ID, "fail")
+	third := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", receipt, []string{failed.ID})
 	view := f.Workflow(t)
-	third := apitest.TaskSlotIn(t, view, "work").Attempt
 	if next := apitest.TaskAttemptIn(t, view, third); next.Previous != attempt || next.BoundPull == nil || *next.BoundPull != renamed {
 		t.Fatalf("third implementation = %+v, want the renamed pull after %s", next, attempt)
 	}
