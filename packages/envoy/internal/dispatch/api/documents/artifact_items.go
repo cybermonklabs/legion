@@ -39,12 +39,12 @@ func (s *Server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	issuekit.Of(s.Server).AnswerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
-func (s *Server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createArtifactComment(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted)
 	if !ok {
 		return
 	}
-	conversationkit.Of(s.Server).CreateCommentFor(w, r, owner)
+	conversationkit.Of(s.Server).CreateCommentFor(w, r, owner, recovery)
 }
 
 func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
