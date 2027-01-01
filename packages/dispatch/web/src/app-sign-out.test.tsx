@@ -1278,7 +1278,8 @@ for (const when of [
       expect(base).toHaveBeenCalledTimes(1);
       if (signsOut) {
         signIn(noAnswer());
-        await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+        const user = userEvent.setup();
+        await user.click(await signOutItem(user));
         await waitFor(() => expect(signedInLogin(alices)).toBeUndefined());
       } else {
         if (when.startsWith("the session")) {
@@ -1386,7 +1387,7 @@ test("a sign-out that still waits for another tab asks the next person nothing, 
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     await onRealTurns(() => told("here", true), "the page to know of the other tab");
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await onRealTurns(() => told("unsentOf", "alice"), "the page to ask what the other tab holds");
     signIn("bob");
     await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
@@ -1426,8 +1427,9 @@ test("a sign-out that still cleans up this browser's notifications does not sign
   const { app, end, signIn } = renderAppForAlice({ reloads: false });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
-    await screen.findByRole("button", { name: "Signing out…" });
+    const user = userEvent.setup();
+    await user.click(await signOutItem(user));
+    await screen.findByRole("menuitem", { name: "Signing out…" });
     signIn("bob");
     await waitFor(() => expect(app.reload).toHaveBeenCalledTimes(1));
     await act(async () => cleaned.resolve());
@@ -1633,7 +1635,7 @@ test("the references opened in the same client after a sign-out show nothing tha
       ).toBe(0)
     );
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await screen.findByRole("link", { name: "Sign in with Google" });
     view.rerender(lists(false));
     login = "bob";

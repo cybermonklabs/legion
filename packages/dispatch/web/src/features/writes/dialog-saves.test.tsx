@@ -175,6 +175,7 @@ const DIALOGS: Record<string, DialogRow> = {
         offered={[ACT_AS_YOU]}
         onCancel={close}
         onSave={save}
+        person={undefined}
         refusal={null}
         saving={saving}
         token={{
@@ -185,6 +186,7 @@ const DIALOGS: Record<string, DialogRow> = {
           name: "Build machine",
           projects: [],
           revoked_at: null,
+          revoked_by: null,
           scopes: [],
           prefix: "AbCdEf12",
         }}

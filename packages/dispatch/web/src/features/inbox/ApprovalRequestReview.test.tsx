@@ -875,10 +875,14 @@ for (const moved of [true, false]) {
   });
 }
 
-const readingDocuments: readonly RequestDocument[] = waitingDocuments.map(({ document }) => ({
-  document,
-  state: "pending",
-}));
+const readingDocuments: readonly RequestDocument[] = waitingDocuments.map(
+  ({ document, textRefused }) => ({
+    document,
+    read: { ...currentRead, fetchStatus: "fetching", kind: "loading" },
+    state: "pending",
+    textRefused,
+  })
+);
 
 async function pointAt(clientX: number, target: Element = document.body): Promise<void> {
   await userOnFakeClock().pointer([
