@@ -331,7 +331,7 @@ function commentOnPersonPage(row: CommentRow): "on" | "off" | "either" {
     row.comment.note === true ||
     (row.comment.moved === true &&
       row.comment.author.kind === "session" &&
-      row.comment.mentions.every((mention) => mention.added_at !== undefined))
+      (row.comment.mentions ?? []).every((mention) => mention.added_at !== undefined))
   ) {
     return "on";
   }
