@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -296,6 +297,7 @@ end $$`,
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.retainedRelistAfter = 3 * time.Second
+	o.readRetry = &bootprobe.Retry{Initial: 500 * time.Millisecond, Max: 2 * time.Second}
 	logs := &syncBuffer{}
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
 	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved.Key}
@@ -447,7 +449,8 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 // no task that names it, which Dispatch moved to backlog at 3 and to todo at 4. The test database refuses its
 // readmission until admission drops its retained listing. The relist 3 s after the drop reads the issue, and
 // Dispatch refuses that read of the child's event log once. The issue worker hands admission no such child, so only
-// admission's own read of the issue admits it again; no further listing of the project comes.
+// admission's own read of the issue admits it again, on the daemon's paced read retry (30 s, shortened to 500 ms
+// here); no further listing of the project comes.
 func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T) {
 	t.Parallel()
 	r := newRelistChildRig(t)
@@ -481,7 +484,7 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 	if readmitted() {
 		t.Fatalf("%s was admitted again before the relist's read failed: the case's premise", r.moved)
 	}
-	r.await(t, "the child admitted again after the relist whose read failed", time.Minute, readmitted)
+	r.await(t, "the child admitted again after the relist whose read failed", 20*time.Second, readmitted)
 	r.state(t)
 	got := readIssue(t, r.st.Pool(), r.moved)
 	if got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 4 {
