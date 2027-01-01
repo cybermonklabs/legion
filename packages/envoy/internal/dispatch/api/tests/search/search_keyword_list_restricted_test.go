@@ -3,12 +3,16 @@
 package search_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -29,6 +33,42 @@ type settingWorld struct {
 	deps     core.Deps
 	served   *api.ServerForTest
 	recorder *storetest.StatementRecorder
+	change   *accessChange
+}
+
+type accessChange struct {
+	*storetest.StatementRecorder
+	mu    sync.Mutex
+	left  int
+	write func()
+}
+
+func (c *accessChange) arm(at int, write func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.left, c.write = at, write
+}
+
+func (c *accessChange) disarm() (armed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	armed, c.write = c.write != nil, nil
+	return armed
+}
+
+func (c *accessChange) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.mu.Lock()
+	var write func()
+	if c.write != nil {
+		if c.left--; c.left == 0 {
+			write, c.write = c.write, nil
+		}
+	}
+	c.mu.Unlock()
+	if write != nil {
+		write()
+	}
+	return c.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type settingAnswer struct {
@@ -39,8 +79,9 @@ type settingAnswer struct {
 func newSettingWorld(t *testing.T) *settingWorld {
 	t.Helper()
 	w := &settingWorld{recorder: &storetest.StatementRecorder{}}
+	w.change = &accessChange{StatementRecorder: w.recorder}
 	w.handler, w.database, w.deps, w.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Tracer: w.recorder, SearchTestOptions: apitest.SearchTestOptions{Embedder: &apitest.FakeEmbedder{}}})
+		Tracer: w.change, SearchTestOptions: apitest.SearchTestOptions{Embedder: &apitest.FakeEmbedder{}}})
 	for _, project := range []string{"HOME", "SIDE", "OPEN"} {
 		w.fill(t, project)
 	}
@@ -216,4 +257,100 @@ func TestAProjectThatIsHiddenChangesNoReadersListOrAnswer(t *testing.T) {
 	if _, answer := read("alice", queries[0]); answer == before["alice"+queries[0]][1] {
 		t.Error("control: the owner of the private project finds none of its items")
 	}
+}
+
+// TestAPersonWhoseAccessChangesDuringASearchGetsTheListsOfOneAccess makes a person a restricted member,
+// and a restricted member a full one, just before each statement of a search that names no project, with
+// DISPATCH_SEARCH_KEYWORD_LIST=one and the default for restricted members. Whenever the change falls, the
+// search sends the statements of a full member or those of a restricted one.
+//
+// Control: the change falls early enough for the later access and late enough for the earlier one.
+func TestAPersonWhoseAccessChangesDuringASearchGetsTheListsOfOneAccess(t *testing.T) {
+	t.Parallel()
+	w := newSettingWorld(t)
+	const query = "q=aurora&keywords_only=true"
+	become := func(kind string) error {
+		_, err := w.database.Pool.Exec(context.Background(), `update people set member_kind = $2 where email = $1`, settingRestrictedReader, kind)
+		return err
+	}
+	of := map[string]settingAnswer{}
+	for _, kind := range []string{"full", "restricted"} {
+		if err := become(kind); err != nil {
+			t.Fatal(err)
+		}
+		of[kind] = w.search(t, true, false, settingRestrictedReader, query)
+	}
+	if of["full"].path == of["restricted"].path {
+		t.Fatalf("a full and a restricted member both read on %s, so this compares nothing", of["full"].path)
+	}
+	for _, change := range [][2]string{{"full", "restricted"}, {"restricted", "full"}} {
+		found := map[string]int{}
+		for at := 1; ; at++ {
+			if err := become(change[0]); err != nil {
+				t.Fatal(err)
+			}
+			var failed error
+			w.change.arm(at, func() { failed = become(change[1]) })
+			got := w.search(t, true, false, settingRestrictedReader, query)
+			if w.change.disarm() {
+				break
+			}
+			if failed != nil {
+				t.Fatal(failed)
+			}
+			kind := ""
+			for name, answer := range of {
+				if got.path == answer.path && slices.Equal(got.sent, answer.sent) {
+					kind = name
+				}
+			}
+			if found[kind]++; kind == "" {
+				t.Errorf("a %s member who becomes %s before statement %d reads on %s with %d statements, want all of %s or all of %s",
+					change[0], change[1], at, got.path, len(got.sent), of["full"].path, of["restricted"].path)
+			}
+		}
+		if found["full"] == 0 || found["restricted"] == 0 {
+			t.Errorf("control: from %s to %s the searches got the lists %v, want some of each access", change[0], change[1], found)
+		}
+	}
+}
+
+// TestHiddenRowsAtTheLimitOfTheLookupChangeNoStatementOfASearch searches for a quote. The read looks up
+// the rows of every project that hold its words, and gives that up past a limit. A row that the reader
+// may not read takes the number of those rows from the limit to one more. The search of a restricted
+// member, and of another person beside a private project, sends the same statements before and after it.
+//
+// Control: a reader from whom nothing is hidden gets the total from the read up to the limit, and past
+// it from a count, so the row does cross the limit.
+func TestHiddenRowsAtTheLimitOfTheLookupChangeNoStatementOfASearch(t *testing.T) {
+	t.Parallel()
+	w := newSettingWorld(t)
+	const words, quote = "The aurora stands over the harbour once more.", "q=%22aurora+stands%22&keywords_only=true"
+	cross := func(hidden string, readers map[string]bool) {
+		t.Helper()
+		var rows int
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ to_tsquery('english', 'aurora & stands')`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		w.served.KeywordListLookedRows = rows
+		type search struct{ reader, query string }
+		before := map[search]settingAnswer{}
+		for reader := range readers {
+			for _, query := range []string{quote, quote + "&project=HOME"} {
+				before[search{reader, query}] = w.search(t, true, true, reader, query)
+			}
+		}
+		apitest.SearchComment(t, w.handler, hidden+"-1", "alice", words)
+		apitest.DrainSearchItems(t, t.Context(), w.database)
+		for of, was := range before {
+			got := w.search(t, true, true, of.reader, of.query)
+			if same := slices.Equal(got.sent, was.sent); same != readers[of.reader] {
+				t.Errorf("%s for %s: with %d rows that hold the words the search sends %d statements, and %d with one more of %s; the same: %t, want %t",
+					of.query, of.reader, rows, len(was.sent), len(got.sent), hidden, same, readers[of.reader])
+			}
+		}
+	}
+	cross("OPEN", map[string]bool{settingRestrictedReader: true, settingFullReader: false})
+	w.hide(t, "VAULT")
+	cross("VAULT", map[string]bool{settingRestrictedReader: true, settingFullReader: true})
 }

@@ -1583,7 +1583,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
-		parameters.lists, parameters.wideRows = s.searchKeywordLists(ctx, read, parameters), s.KeywordListWideRows
+		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
@@ -1849,7 +1849,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
+	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
@@ -1934,7 +1934,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
+	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {

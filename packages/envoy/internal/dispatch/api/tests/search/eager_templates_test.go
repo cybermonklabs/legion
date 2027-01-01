@@ -53,6 +53,7 @@ var (
 		"TestFilteredSearchAdmissionCoversBothKindsAndReleases",
 		"TestFilteredSliceUsesRemainingDeadlineShare",
 		"TestFilteredSlicesShareOnePreparationPass",
+		"TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList",
 		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",

@@ -207,7 +207,7 @@ func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchW
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
-	return searchKeywordListDepths{rows: d.Rows, scan: d.Scan, kindRows: d.KindRows, kindScan: d.KindScan, again: d.Again}
+	return searchKeywordListDepths{rows: d.Rows, scan: d.Scan, kindRows: d.KindRows, kindScan: d.KindScan, looked: searchBM25ConditionCandidateLimit, again: d.Again}
 }
 
 var SearchKeywordListScoreForTest = searchKeywordListScore
