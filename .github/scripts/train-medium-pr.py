@@ -424,12 +424,12 @@ def compare_main(runner, base, work, labels, pending):
 def squash_output_base(bazel, checkout):
     """Return the real path of the output base that Bazel names for the checkout, or None if Bazel cannot say."""
     try:
-        info = subprocess.run([bazel, 'info', 'output_base'], cwd=checkout, stdout=subprocess.PIPE, text=True,
+        info = subprocess.run([bazel, 'info', 'output_base'], cwd=checkout, stdout=subprocess.PIPE,
                               timeout=CLEAN_SECONDS)
     except (OSError, subprocess.SubprocessError) as error:
         print(f'Bazel cannot name the squash output base: {error}', file=sys.stderr)
         return None
-    named = info.stdout.strip()
+    named = os.fsdecode(info.stdout.removesuffix(b'\n'))
     if info.returncode or not os.path.isabs(named) or not os.path.isdir(named):
         print(f'Bazel cannot name the squash output base (exit {info.returncode}, {named!r})', file=sys.stderr)
         return None

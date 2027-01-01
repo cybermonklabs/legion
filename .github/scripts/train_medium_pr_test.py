@@ -41,7 +41,8 @@ present = ({name: os.path.lexists(path) for name, path in json.loads(squash_path
 with calls.open('a') as log:
     log.write(json.dumps(['runner', mode, os.getcwd(), present]) + chr(10))
 workspace = hashlib.md5(os.getcwd().encode()).hexdigest()
-output_base = output / ('real' if variant == 'expunge-fails-linked' else 'user-root') / workspace
+output_base = (output / ('real' if variant == 'expunge-fails-linked' else 'user-root')
+               / (workspace + ' ' if variant == 'expunge-fails-spaced' else workspace))
 named_base = output / 'link' / workspace if variant == 'expunge-fails-linked' else output_base
 logs_base = output / 'elsewhere' / workspace if variant == 'expunge-fails-elsewhere' else output_base
 paths = dict(base=output_base, keep=output_base.parent / 'keep')
@@ -52,6 +53,9 @@ if variant == 'expunge-fails-linked':
     named_base.parent.symlink_to(output_base.parent)
 if variant == 'expunge-fails-elsewhere':
     paths['elsewhere'] = logs_base
+if variant == 'expunge-fails-spaced':
+    paths['trimmed'] = output_base.with_name(workspace)
+    paths['trimmed'].mkdir()
 (output / 'fixture-paths').write_text(json.dumps({name: str(path) for name, path in paths.items()}))
 fake_bazel = output / 'bazel'
 fake_bazel.write_text(chr(10).join([
@@ -545,7 +549,8 @@ class TrainMediumPRTest(unittest.TestCase):
         return [call[2:] for call in calls[1:-1]], replay[3]
 
     def test_the_squash_output_base_is_removed_before_the_main_replay(self):
-        for variant in ('regression', 'expunge-fails', 'expunge-fails-elsewhere', 'expunge-fails-linked'):
+        for variant in ('regression', 'expunge-fails', 'expunge-fails-elsewhere', 'expunge-fails-linked',
+                        'expunge-fails-spaced'):
             with self.subTest(variant=variant):
                 commands, present = self.squash_disk_at_replay(variant)
                 self.assertEqual(commands, [['info', 'output_base'], ['clean', '--expunge']])
