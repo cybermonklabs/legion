@@ -22,7 +22,7 @@ var (
 )
 
 func stepFact(id, attribute, value string) Tuple {
-	return Tuple{FromKind: KindStep, FromID: id, Kind: attribute, ToKind: KindValue, ToID: value, At: recordTime, Who: recordMaker, Asserted: true}
+	return Tuple{FromKind: KindStep, FromID: id, Attribute: attribute, ToKind: KindValue, ToID: value, At: recordTime, Who: recordMaker, Asserted: true}
 }
 
 func changeNode(t *testing.T, database *store.Store, target NodeTarget, judge func(HeldNode) (NodeChange, error)) (held HeldNode, newest int64, err error) {
@@ -54,7 +54,7 @@ func nodeFacts(t *testing.T, database *store.Store, id string) []string {
 func TestAChangeOfANodeWritesItsFieldsAndExactlyTheFactsItStates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	target := NodeTarget{Kind: KindStep, ID: "s1", Make: &NewNode{Project: "CORE", At: recordTime, By: recordMaker}}
+	target := NodeTarget{Type: TypeStep, ID: "s1", Make: &NewNode{Project: "CORE", At: recordTime, By: recordMaker}}
 
 	made, newest, err := changeNode(t, database, target, func(held HeldNode) (NodeChange, error) {
 		if !held.Made || string(held.Attributes) != "{}" || held.State != StateLive || held.MadeBy != recordMaker || !held.MadeAt.Equal(recordTime) {
@@ -62,7 +62,7 @@ func TestAChangeOfANodeWritesItsFieldsAndExactlyTheFactsItStates(t *testing.T) {
 		}
 		return NodeChange{Attributes: []byte(`{"issue":"CORE-1","generation":2}`), Tuples: []Tuple{
 			stepFact("s1", "issue", "CORE-1"), stepFact("s1", "generation", "2"),
-			{FromKind: KindStep, FromID: "s1", Kind: TuplePartOf, ToKind: KindIssue, ToID: "CORE-1", At: recordTime, Who: recordMaker, Asserted: true},
+			{FromKind: KindStep, FromID: "s1", Kind: LinkPartOf, ToKind: KindIssue, ToID: "CORE-1", At: recordTime, Who: recordMaker, Asserted: true},
 		}}, nil
 	})
 	if err != nil {
@@ -115,25 +115,26 @@ func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 	database := storetest.Open(t)
 	maker := &NewNode{At: recordTime, By: recordMaker}
 	one := NodeChange{Attributes: []byte(`{"issue":"CORE-1"}`), Tuples: []Tuple{stepFact("held", "issue", "CORE-1")}}
-	if _, _, err := changeNode(t, database, NodeTarget{Kind: KindStep, ID: "held", Make: maker}, answering(one)); err != nil {
+	if _, _, err := changeNode(t, database, NodeTarget{Type: TypeStep, ID: "held", Make: maker}, answering(one)); err != nil {
 		t.Fatal(err)
 	}
 	own := errors.New("the caller's own refusal")
-	held := NodeTarget{Kind: KindStep, ID: "held"}
+	held := NodeTarget{Type: TypeStep, ID: "held"}
 	for name, refused := range map[string]struct {
 		target NodeTarget
 		judge  func(HeldNode) (NodeChange, error)
 		is     error
 		says   string
 	}{
-		"a new node that stands":          {target: NodeTarget{Kind: KindStep, ID: "held", Make: maker, New: true}, judge: answering(one), is: ErrNodeExists},
-		"a node that is not there":        {target: NodeTarget{Kind: KindStep, ID: "missing"}, judge: answering(one), is: ErrNoNode},
-		"the judge's refusal":             {target: NodeTarget{Kind: KindStep, ID: "fresh", Make: maker}, judge: func(HeldNode) (NodeChange, error) { return NodeChange{}, own }, is: own},
-		"a kind that Write writes":        {target: NodeTarget{Kind: KindIssue, ID: "CORE-1", Make: maker}, judge: answering(NodeChange{}), says: "Write writes every other"},
+		"a new node that stands":          {target: NodeTarget{Type: TypeStep, ID: "held", Make: maker, New: true}, judge: answering(one), is: ErrNodeExists},
+		"a node that is not there":        {target: NodeTarget{Type: TypeStep, ID: "missing"}, judge: answering(one), is: ErrNoNode},
+		"the judge's refusal":             {target: NodeTarget{Type: TypeStep, ID: "fresh", Make: maker}, judge: func(HeldNode) (NodeChange, error) { return NodeChange{}, own }, is: own},
+		"a kind that Write writes":        {target: NodeTarget{Type: TypeIssue, ID: "CORE-1", Make: maker}, judge: answering(NodeChange{}), says: "Write writes every other"},
 		"a field without its fact":        {target: held, judge: answering(NodeChange{Attributes: []byte(`{"task":"t"}`)}), says: "sets task and states no fact of it"},
 		"a state without its fact":        {target: held, judge: answering(NodeChange{State: StateGone}), says: "sets state and states no fact of it"},
 		"a state that no node has":        {target: held, judge: answering(NodeChange{State: "lost", Tuples: []Tuple{stepFact("held", "state", "lost")}}), is: ErrInvalidAttributeValue},
 		"a field that the type lacks":     {target: held, judge: answering(NodeChange{Attributes: []byte(`{"colour":"red"}`), Tuples: []Tuple{stepFact("held", "colour", "red")}}), says: "colour"},
+		"a link of no declared kind":      {target: held, judge: answering(NodeChange{Tuples: []Tuple{{FromKind: KindStep, FromID: "held", ToKind: KindIssue, ToID: "CORE-1", At: recordTime, Who: recordMaker, Asserted: true}}}), says: "has no declared kind"},
 		"a fact of another node":          {target: held, judge: answering(NodeChange{Tuples: []Tuple{stepFact("other", "task", "t")}}), says: "facts of its own node alone"},
 		"a value of another kind of JSON": {target: held, judge: answering(NodeChange{Attributes: []byte(`{"generation":"two"}`), Tuples: []Tuple{stepFact("held", "generation", "two")}}), says: "generation"},
 	} {
@@ -155,7 +156,7 @@ func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update graph_nodes set state = 'gone' where kind = 'supertag' and id = 'step'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := changeNode(t, database, NodeTarget{Kind: KindStep, ID: "fresh", Make: maker}, answering(NodeChange{})); !errors.Is(err, ErrSupertagNotHeld) {
+	if _, _, err := changeNode(t, database, NodeTarget{Type: TypeStep, ID: "fresh", Make: maker}, answering(NodeChange{})); !errors.Is(err, ErrSupertagNotHeld) {
 		t.Errorf("a step is made without the type step: %v", err)
 	}
 }
@@ -164,7 +165,7 @@ func TestTheSecondChangeOfANodeReadsWhatTheFirstWrote(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
-	target := NodeTarget{Kind: KindStep, ID: "s1", Make: &NewNode{At: recordTime, By: recordMaker}}
+	target := NodeTarget{Type: TypeStep, ID: "s1", Make: &NewNode{At: recordTime, By: recordMaker}}
 	first, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

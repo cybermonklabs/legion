@@ -17,8 +17,8 @@ const (
 	KindPullRequestAttestation = "pull_request_attestation"
 )
 
-var workRecordKinds = [...]string{
-	KindPriority, KindStep, KindPlan, KindAttestation, KindAttestationRun, KindPullRequestAttestation,
+var workRecordTypes = [...]NodeType{
+	TypePriority, TypeStep, TypePlan, TypeAttestation, TypeAttestationRun, TypePullRequestAttestation,
 }
 
 // PriorityAttributes is what a priority's row carries.

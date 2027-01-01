@@ -23,13 +23,14 @@ var (
 	ErrNoNode = errors.New("the store holds no such node")
 )
 
-// NodeTarget is the node that ChangeNode changes, one of a work record (workRecordKinds). Make is what
+// NodeTarget is the node that ChangeNode changes, one of a work record (workRecordTypes). Make is what
 // a node that the store does not hold is made with. Without it, such a node is refused (ErrNoNode). New
 // needs Make, and refuses a node that the store holds (ErrNodeExists).
 type NodeTarget struct {
-	Kind, ID string
-	Make     *NewNode
-	New      bool
+	Type NodeType
+	ID   string
+	Make *NewNode
+	New  bool
 }
 
 // NewNode is who makes a node, when, and the project whose people may read it, empty for a node of
@@ -70,9 +71,9 @@ type NodeChange struct {
 // Tuples does not state too, since the row shows what the facts say. An error of judge ends the change
 // and comes back as it is; the caller then rolls tx back, as it does for any other error.
 func ChangeNode(ctx context.Context, tx pgx.Tx, target NodeTarget, judge func(HeldNode) (NodeChange, error)) (HeldNode, int64, error) {
-	named := target.Kind + " " + target.ID
-	if !slices.Contains(workRecordKinds[:], target.Kind) {
-		return HeldNode{}, 0, fmt.Errorf("change %s: only the kinds %v are changed this way, and Write writes every other", named, workRecordKinds)
+	named := target.Type.Kind() + " " + target.ID
+	if !slices.Contains(workRecordTypes[:], target.Type) {
+		return HeldNode{}, 0, fmt.Errorf("change %s: only the nodes of a work record are changed this way, and Write writes every other", named)
 	}
 	held, err := lockNode(ctx, tx, target)
 	if err != nil {
@@ -98,7 +99,7 @@ func lockNode(ctx context.Context, tx pgx.Tx, target NodeTarget) (HeldNode, erro
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if target.Make != nil {
 			node := Node{
-				Kind: target.Kind, ID: target.ID, Supertag: target.Kind, Visibility: VisibilityProject, State: StateLive,
+				Type: target.Type, ID: target.ID, Visibility: VisibilityProject, State: StateLive,
 				Project: target.Make.Project, MadeAt: target.Make.At, MadeBy: target.Make.By, SourceEvent: NoEvent,
 			}
 			queueSupertagCheck(b, []Node{node})
@@ -119,7 +120,7 @@ func lockNode(ctx context.Context, tx pgx.Tx, target NodeTarget) (HeldNode, erro
 		}
 		b.QueueLockRows("lock the node", `
 			select attributes, state, made_by, made_at from graph_nodes where kind = $1 and id = $2 for no key update`,
-			target.Kind, target.ID).QueryRow(func(row pgx.Row) error {
+			target.Type.Kind(), target.ID).QueryRow(func(row pgx.Row) error {
 			err := row.Scan(&held.Attributes, &held.State, &held.MadeBy, &held.MadeAt)
 			if errors.Is(err, pgx.ErrNoRows) {
 				stands = false
@@ -137,17 +138,21 @@ func lockNode(ctx context.Context, tx pgx.Tx, target NodeTarget) (HeldNode, erro
 
 func checkNodeChange(target NodeTarget, change NodeChange) error {
 	stated := map[string]bool{}
-	for _, tuple := range change.Tuples {
-		if tuple.FromKind != target.Kind || tuple.FromID != target.ID {
-			return fmt.Errorf("the fact %s is from %s %s, and a change holds facts of its own node alone", tuple.Kind, tuple.FromKind, tuple.FromID)
+	for index := range change.Tuples {
+		tuple := &change.Tuples[index]
+		if tuple.FromKind != target.Type.Kind() || tuple.FromID != target.ID {
+			return fmt.Errorf("the fact %s is from %s %s, and a change holds facts of its own node alone", tuple.Name(), tuple.FromKind, tuple.FromID)
+		}
+		if err := tuple.checkName(); err != nil {
+			return err
 		}
 		if tuple.ToKind == KindValue {
-			stated[tuple.Kind] = true
+			stated[tuple.Attribute] = true
 		}
 	}
 	var names []string
 	if len(change.Attributes) > 0 {
-		shape, err := pickStoreShape(target.Kind)
+		shape, err := pickStoreShape(target.Type.Supertag())
 		if err != nil {
 			return err
 		}
@@ -185,7 +190,7 @@ func writeNodeChange(ctx context.Context, tx pgx.Tx, target NodeTarget, change N
 			b.Queue("write the node", `
 				update graph_nodes set attributes = attributes || $3::jsonb, state = coalesce(nullif($4, ''), state)
 				where kind = $1 and id = $2
-				returning attributes, state`, target.Kind, target.ID, attributes, change.State).QueryRow(func(row pgx.Row) error {
+				returning attributes, state`, target.Type.Kind(), target.ID, attributes, change.State).QueryRow(func(row pgx.Row) error {
 				return row.Scan(&held.Attributes, &held.State)
 			})
 		}
@@ -193,7 +198,7 @@ func writeNodeChange(ctx context.Context, tx pgx.Tx, target NodeTarget, change N
 		if len(change.Tuples) == 0 {
 			b.Queue("read the node's newest fact", `
 				select coalesce(max(seq), 0) from graph_tuples where from_kind = $1 and from_id = $2`,
-				target.Kind, target.ID).QueryRow(number)
+				target.Type.Kind(), target.ID).QueryRow(number)
 			return nil
 		}
 		b.QueueBuilt("state the node's facts", `
