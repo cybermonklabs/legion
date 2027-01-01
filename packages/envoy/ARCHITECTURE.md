@@ -516,7 +516,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So an install fails no request by itself, and no install waits for one.
   A repeat that finds the room past the write's read point rebuilds its copy of the document from the stored history, the room's updates that the write stored ahead of its own, and its own updates, so a browser's edit between two operations of a write refuses nothing.
   A version that an install overtakes reads its document again, because a tree that was read under one schema holds that schema's defaults as values of its own, and a text made from it under another would hold the defaults of two.
-  So each version's text, its token and the schema version it declares come from one read under one schema.
+  So each version's text, its token and the schema version it declares are of one tree, read or edited under one schema.
+  A token goes with the tree it was made of: a version stores its edit's token only where the document reads back as the edit's tree, and whatever replaces that tree drops the token.
   The version names that schema by its digest, which is the same in every process that serves it, and a text read serves a stored version that names the served schema without a build of the room's document.
   A version that leaves out something of the room's document, such as what an old ask holds of its answer, names its schema too, and no text read serves it.
   A version that names another schema, or none because an earlier release or a copy stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree, or where the served schema cannot read the room's document.
@@ -1437,10 +1438,11 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base and a new subscription owe a read.
-  A push uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
+  The work after the answer uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
   The listener copies the selected pull requests, applied sequence, and count of all watched subjects before asking the leader.
   When the leader confirms the sequence, each stored subject also appears in the watch, and the bucket holds one message per subject, including delete markers.
-  Equal counts prove that the watch holds the same subjects, so an ordinary push needs one leader reply.
+  Equal counts prove that the watch holds the same subjects, so a push needs one leader reply once the watch has applied the push's own note.
+  Where the watch has not applied the note yet, the listener waits for it and asks the leader again.
   A physical purge sends no watch entry and can leave an extra subject in the watch.
   Once a full watch read finishes, it can credit the stream sequence at the start of that read, including a purged tail.
   A purge can leave that sequence beyond the last entry JetStream delivers during the full read.
@@ -1455,6 +1457,17 @@ The four share one module, which pins their dependency versions, and one image; 
   One Dispatch process reads at a time and paces each installation of the App, so no number of pushes or subscribed pull requests raises its GraphQL queries past a fixed limit; a second reader beside it would double that limit.
   Its hold runs on the shared connection pool, because a pool that stalls may lose the hold: one of the processes then takes it again.
 
+- The listener answers a push to a branch once it has stored one note of that push in the `envoy_merge_state` bucket, so GitHub's answer waits for no list of the bucket, no index and no write to a pull request's record.
+  A push that arrives before the pod has opened its merge-state store is answered at once and leaves no note: the pod marks every subscribed pull request once the store is open, and a pod that ends before that leaves the push unmarked.
+  The process that answered then marks each open pull request on the branch, whether it holds the delivery lease or not, and takes the note out after the last mark.
+  At its stop it works the notes off once more after its web server has closed: a listing then ends after 5 seconds, and the stop waits for this work only within the 10 seconds that it gives its web server and its loops.
+  The lease holder's scan works off a note whose process ended before that, so no change may take a note out before each of its pull requests is marked.
+  A record that is too large to store counts as marked, with one ERROR line that names it, since no answer could be stored in it either.
+  The notes live under 64 fixed keys (`merge_push.00` to `merge_push.63`), each the list of the pushes whose branch falls to it, and no listener removes a key.
+  A key for each push would need a purge at its end, and each purge makes the next push list the keys of the bucket.
+  A listener overwrites a value under these keys that it cannot read, so a build that changes the form of the notes must use a new key prefix.
+  Dispatch and a listener that does not know the notes pass over them.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
@@ -1465,7 +1478,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
-  Its statement also resolves what the asker sees, so a start about a project or an issue costs none of its own while every project is public.
+  Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   The snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
 
@@ -1549,13 +1562,23 @@ The four share one module, which pins their dependency versions, and one image; 
   The person's own sign-in reaches every token, so that they can revoke one that lists a project they have lost.
 
 - A run of the command bar reads with the rights of the credential that started it, and nothing holds it to the project that it was asked in.
-  So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names.
-  The reply can hold a private project's words whatever the run names, so the token also loses its runs while its own list names a project that its person does not see.
+  So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names or was given something of.
+  A limited member is held to this and to the rest of this rule while every project is public too.
+  `goingrun.NoteSources` notes the projects of each answer of Dispatch on the run, under the run's lease, before the worker gets the answer, and an answer whose projects cannot be noted stays with the server.
+  These are the projects whose keys the request and the answer name, as far as the run's caller sees them.
+  An answer that does not say which, as the roster's and the priorities' do not, notes each project that the caller sees.
+  So does an answer that shows where an agent works, since its session's title can hold another project's words, and a refused change, which can quote a document that the request names by its id alone (`goingSources`, `internal/dispatch/api/going/going_run_sources.go`).
+  The worker in the server decodes no agent's title, so its answers note the keys alone (`changeWork.answer`).
+  Public projects are noted as well, since one can turn private later.
+  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then, and what it names and has noted since holds it.
+  Its reply can hold a private project's words all the same, so the token also loses its runs while its own list names a project that its person does not see, and a limited member gets no such run and none that continues one.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
+  A repeated approval or undo asks it before its kept answer goes out, a refusal as well, since a refusal can quote a document (`authorizeGoingPlanKey`).
   A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`requireSeen`), and so is a question of the older bar about such a project.
   A run recorded about a hidden project would be missing for its own asker, and one about a made-up project would not, so the two would tell which of them exists.
   `goingplan.PlanOf` takes a login, so for a caller it is called only behind such a read.
-  The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
+  The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `PlanOf`), because what the worker writes is held to whoever reads the run.
+  The earlier turns of a conversation are the exception: `EarlierTurns` gives the worker none once the run's caller may not read the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
 
 - The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
@@ -1797,6 +1820,24 @@ The four share one module, which pins their dependency versions, and one image; 
   While publishes fail, nothing would count otherwise, and `ci_repair_outbox` would grow by a hundred requests' answers in each pass.
   `bus.Client.StoredEnvelopeBytes` gives the size of a message that is not yet published by the same rule as `StoredAck.Bytes`, with the storage id that the client gives it.
 
+- The repair reads the view `ci_repair_needs` by changed commits (`internal/dispatch/cievents/repair_looks.go`), because the whole view takes more than a minute once the record is full.
+  Whatever gives a commit a need raises its `generation` in the same transaction, and time alone only makes a need due, so a commit without a need stays without one until its generation, its repository's id, its place or the rules change.
+  A renamed repository has a generation for each of its names and one for its id, and a message raises that of its own name and that of the id.
+  `ci_evidence_repository_id` therefore looks for the id in the suites too: the first object under a new name can be a suite, and the commit keeps the former name in the scope.
+  The place also decides which needs can stand at a commit, and a pull request that opens or closes moves no generation, so a look keeps the place in two columns.
+  The needs 1 to 8 stand at the heads of pull requests alone (`askable`).
+  Need 9 (an object of a quiet head) also stands at merge queue groups and at pushes to the default branch, and not at a commit that an open pull request has left behind (`quiet`).
+  At merge queue groups and at pushes to the default branch, need 9 has one reader beside this search: `WorkflowRunsAt` (`internal/dispatch/cievents/workflow_runs_at.go`) asks whether one gave up, and reads the view at its own commit.
+  These commits stay in the scope for three days, longer than the 24 hours after which a need that was read gives up.
+  The look reads the generation and the needs in one statement, so a write that comes in between leads to another look.
+  Need 10 can stand at a commit outside the repair's scope and need 12 comes from a gap of the lane, so no commit's generation shows them, and a pass reads both for all commits.
+  The hash of the rules follows the functions by name, because PostgreSQL records what a view calls and not what a function calls.
+  It is read with a fixed `search_path`, because PostgreSQL leaves out the schemas in that path from the text of a view.
+  The comparison is made whole in each pass: a search from the time of the last change would need a margin for transactions that commit late and a second source for commits that come into the scope without a write.
+  A group whose read fails goes behind the others, or it would take the time of each pass.
+  The first two groups are commits that no pass looked at, so that these wait neither for all changed commits nor for each other.
+  A look by older rules counts as none there if nothing else asks for a new one: a change of the rules makes every look old, and by their times the commits that changed last would come last.
+
 - The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
   The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
   The stream of the copies gives a read its boundary, and the answers go to the notification stream.
@@ -1846,8 +1887,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where every due mark of an issue is such a mark and none of its `before_merge` checks rests on CI, the settler deletes the marks and settles nothing, since no state of the issue can have changed; one statement does that for all such issues of a pass.
   It drops them before it lists the issues it settles, because a pass settles a limited number of issues, and the dropped ones must not take those places.
   It knows that no check rests on CI from its own last settle of the issue, and only while the same version of the same document stands, approved or not as before, so a new version, an approval, another document and a restart each bring a whole settle first.
-  Where no approval applies, an edit that is stored does too.
+  Where no approved version stands, an edit that is stored does too.
   There a settle reads the live text, so the settler remembers this only if the stored version names no CI check either: when somebody takes an edit back, the text is the stored version again and no mark follows.
+  If that version can't be read, the settle still stands, and the settler only remembers nothing.
   An issue with a task workflow is always settled whole, because its joined merges and its reviews read CI whatever its checks rest on.
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
@@ -3025,7 +3067,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
   A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
   The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
-  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that holds none of these views read for them.
+  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that was never answered from one of these views.
   A subscriber whose sight is not known at the moment of a `freshness` frame is treated as such a reader, and gets the whole verdict with its next answer.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
@@ -3036,8 +3078,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
   The limit of three seconds also covers the wait for another view of the socket that is reading the same reader.
-  While the database answers slowly, the check itself can take five seconds more, so the bound is then 13 seconds, also if the check gets no answer.
-  The check keeps that limit, because a shorter one would never get an answer from a database that needs four seconds, and the view would stay open.
+  Where the check before found something restricted, the check closes the epoch before it asks, so the bound also holds while the database answers slowly or not at all.
+  The check waits five seconds for its answer, because with a shorter limit it would never get one from a database that needs four, and a first restriction would go unseen.
   Only the first restriction has no such bound: if its notice is lost while each check fails, no earlier answer says that anything is restricted, and the view waits for the next check that gets an answer.
   A view that has ended asks nothing more, so however it ends, it first keeps back its frames that still wait for the socket's writer, and the page's next view gives the new answer.
 
@@ -3079,6 +3121,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An event that says what became of a delivery to a role goes by the projects that the role's name gives in the way of a `role.undelivered` (`frameprojects.Text.UndeliveredProjects`).
   An edge listener passes it by the project of its event alone, and leaves each delivery in an event as it stands, since it does not know which projects its reader sees beyond those of the frame.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
+
+- The copy of an item for one session or one role names in `protected_projects` the private projects, and those being prepared, that protect the item, and has no such member where none does.
+  A session gets such a copy only if it may see each project listed, also a person's direct message, which is itself of no project; an edge listener asks for each one, private or not.
+  A copy whose list cannot be read goes to nobody, also while no project is private, so a service that does not know a later form of the list hands out no copy that has it.
+  No session is shown the list: the last step before the session takes it out too (`frameprojects.WithoutListenerFields`).
 
 - The layer that shapes the agents of an answer (`hideAgentOrigins`) asks by the reader that the gate read and by each one that the request keeps (`access.KeepReader`).
   Code that reads rows keeps the reader of their statement once.
@@ -3129,6 +3176,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The outbox asks once for a whole batch, and once for each role copy that it sends again, and a question that fails, or that takes longer than `outboxQuestionWait`, takes the `origin` from every agent it asked for, because a batch that waits holds up each notice behind it.
   The outbox's read of its events says whether any project is private, and while none is, it asks nothing.
   The relay cuts a mention, a direct message and each copy of a broadcast by the same rule (`agentFrame`, `internal/dispatch/api/conversations/session_audience_frame.go`): it asks before each send, after the claim of the attempt is committed, and the read of the attempt says whether any project is private.
+
+- While a project is private or being prepared to be private (`store.HiddenProjectSQL`), each copy of an item that Dispatch sends to one agent or one role names the hidden projects that protect the item, in the event's member `protected_projects` (`contracts.ProtectedProjectsField`, `access.ProtectedProjectsSQL`).
+  The list is sorted and holds the event's own project too where that one is hidden; an item that no hidden project protects has no such member.
+  The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, of the `messages` row for a message, without what its attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
+  A mention in a comment that has no stored `comment.created` event goes by the comment's own project alone.
+  A row for readers of every project (`store.EveryProjectTarget`), such as a reply that quotes Dispatch's own note about an undelivered event, names each hidden project.
+  A row whose projects are not all decided goes out with those that are known.
+  The list is of the moment of the send, so a retry and a role copy that is kept again read it anew: the outbox reads it with its events, the relay with the claim of the attempt (`agentFrame`), and a Define with the claim of its question (`ClaimSideQuestion`).
+  A copy on the topic of an issue, a document or a project has no such member.
 
 - While a project is private, Rewrite and Define give their model no word that the reader asked about in it, unless the text is of that project itself, because other people read what Rewrite writes, and Define builds the same record (`store.ReaderWords`).
   A word whose project is not known stays out while any project is private.
@@ -3544,6 +3600,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
   It also defines the bodies of the writes of a run's step, plan and attestation: the daemon sends them, and Dispatch's handlers decode into them.
   Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
+  `workflowstore` holds no server setting: a rule there that depends on one reads it from the context (`workflowstore.WithForwardMergeManualResults`).
+  The API's outermost handler and each background loop that reads a task workflow put it there from `core.Deps` (`core.Deps.WorkflowContext`), so every reader of a workflow decides alike.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
@@ -4327,6 +4385,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
+  The reads of a token and of a person's hold and kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).
+  So does the read of a token's path in a copy that serves no hub, which has no pool of the login's own.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
 - These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, and a token, a credential, a person's sign-in or an agent's binding that is revoked, a machine login that a new one replaces included.

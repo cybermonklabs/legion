@@ -265,7 +265,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
-			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts,
+			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts, &facts.unprovedReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &policyFenceCurrent, &latestIdentity,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest); err != nil {
 			return err
@@ -532,6 +532,13 @@ const taskPullUnownedJoin = `proof.own and exists (
 	      where observed.number = terminal.number and observed.pull_repository_id = terminal.pull_repository_id
 	        and observed.pull_request_id = terminal.pull_request_id and observed.issue_key is not null))`
 
+const taskPullApprovalHeldAtMerge = `h.state = 'merged' and exists (
+	select from jsonb_to_recordset(c.joined_approvals)
+	  as a(verification uuid[], confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
+	where joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = h.merge_commit_sha)
+	  and not exists (select from check_result_retractions retracted
+	    where retracted.result_id = any(a.verification) and retracted.created_at < h.merged_at))`
+
 // taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
 // reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
 // ids then reach the issue's attributed observations under another name (a rename). Each stored row
@@ -574,7 +581,7 @@ const taskPullEvidenceQuery = `
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and (h.state = 'merged' and (not c.joined_withdrawn or c.landed_sha = h.merge_commit_sha)
-	                 or h.state = 'open' and (not c.joined_withdrawn or c.carry_kept) and ` + store.RepositoryDefaultBranch + ` = h.base_ref and c.base_sha = r.base_sha
+	                 or h.state = 'open' and not c.joined_withdrawn and ` + store.RepositoryDefaultBranch + ` = h.base_ref and c.base_sha = r.base_sha
 	                   and not exists (
 	                     select from workflow_task_carried_heads pending
 	                     where (pending.issue_key, pending.repository, pending.pull_request, pending.base_ref, pending.head_sha, pending.base_sha) =
@@ -583,15 +590,30 @@ const taskPullEvidenceQuery = `
 	                       and pending.joined_approvals -> -1 ->> 'confirmed_at' is null))),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
+	               and (c.joined_scopes is not null or ` + taskPullApprovalHeldAtMerge + `)),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and c.landed_sha = h.merge_commit_sha),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.carry_kept
 	               and h.state = 'open' and c.base_sha = r.base_sha),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and proof.own and h.state = 'merged' and c.base_ref = h.base_ref and c.head_sha = h.head_sha
+	               and not c.joined_withdrawn
+	               and not exists (
+	                 select from workflow_task_carried_heads proved
+	                 where (proved.issue_key, proved.repository, proved.pull_request, proved.base_ref, proved.head_sha, proved.receipt_id) =
+	                       (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id)
+	                   and (not proved.joined_withdrawn or proved.landed_sha = h.merge_commit_sha)
+	                   and (proved.base_sha = h.merge_commit_sha or proved.landed_sha = h.merge_commit_sha or exists (
+	                     select from workflow_task_carried_heads approved
+	                     where (approved.issue_key, approved.repository, approved.pull_request, approved.base_ref, approved.head_sha, approved.base_sha) =
+	                           (proved.issue_key, proved.repository, proved.pull_request, proved.base_ref, proved.head_sha, proved.base_sha)
+	                       and approved.joined_scopes is not null)))),
 	       w.github_readiness, w.github_readiness_invalidated_at, watched.repo is not null,
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
@@ -648,10 +670,11 @@ const taskPullOtherObservationsQuery = `
 	       ` + taskPullUnownedJoin + `,
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
+	               and (c.joined_scopes is not null or ` + taskPullApprovalHeldAtMerge + `)),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and c.landed_sha = h.merge_commit_sha),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
@@ -668,8 +691,16 @@ const taskPullOtherObservationsQuery = `
 	               where held.repository_id = h.pull_repository_id and held.pull_id = h.pull_request_id))
 	order by h.repo, h.number`
 
-// HasJoinedApproval reports whether the pull request's joined delivery holds an
-// approval for the receipt. A nil pull request holds none.
+// HasJoinedApproval reports whether the pull request's joined delivery holds an approval for the
+// receipt: a carried row of the receipt with joined scopes, also one the gate withdrew, or, once
+// the pull request merged, an approval of the receipt that held at the merge (joined_approval_holds_at)
+// and none of whose Verification results was retracted before the recorded merge time, also where
+// the gate or a plan change ended it before Dispatch recorded the merge. A retraction in the merge's
+// recorded interval (GitHub records a merge to the second) leaves the approval held: the order is
+// not known, and landing refuses an approval with a result retracted before the interval's end, so
+// the delivery stays owed. Such an approval makes the delivery owed (JoinedDeliveryOwed); it
+// delivers only once the landing of the approval verifies the merge's tree and Verification. A nil
+// pull request holds none.
 func (w *TaskWorkflow) HasJoinedApproval(pull *TaskPull, receipt string) bool {
 	return pull != nil && slices.Contains(w.pullFacts(pull).joinedReceipts, receipt)
 }

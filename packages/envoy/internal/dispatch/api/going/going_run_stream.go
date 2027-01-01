@@ -292,7 +292,7 @@ func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor)
 }
 
 // RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
-// read resolves what the caller sees itself, and leaves out nothing while every project is public.
+// read resolves what the caller sees itself, and leaves out nothing for a full member while every project is public.
 func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
 	var started goingrun.Run
 	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {

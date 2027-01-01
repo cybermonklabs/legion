@@ -733,6 +733,19 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 	return 0, 0, false
 }
 
+// WithProtectedProjects is frame, a delivery that holds an event, with the keys of protected in that event
+// (access.ProtectedProjects.AddTo). A frame of an item that no hidden project protects stays as it is.
+func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]byte, error) {
+	if len(protected.Keys) == 0 {
+		return frame, nil
+	}
+	start, end, found := TopLevelMember(frame, "event")
+	if !found {
+		return nil, errors.New("name the projects that protect a delivery: its frame holds no event")
+	}
+	return slices.Concat(frame[:start], []byte(protected.AddTo(string(frame[start:end]))), frame[end:]), nil
+}
+
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
