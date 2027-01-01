@@ -1174,7 +1174,7 @@ func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.Dis
 		return false, err
 	}
 	root, err := q.readTaskIssue(ctx, "read the closed root of a child's todo", child.Tree)
-	if err != nil || root == nil || root.Project != q.work.dispatchProject || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
+	if err != nil || root == nil || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
 		return false, err
 	}
 	shown, err := q.work.dispatch.IssueRow(ctx, root.Key)
