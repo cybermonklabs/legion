@@ -436,6 +436,47 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
 
+    def test_a_route_that_an_api_document_gains_or_loses_selects_the_tests_that_hold_the_documents(self):
+        contracts = 'packages/contracts'
+        readers = {
+            'packages/envoy/cmd/dispatch': ['openapi_check', 'openapi_hooks_check'],
+            'packages/envoy/cmd/merge-bot-check': ['merge-bot-check_test'],
+            'packages/pi-legion': ['bun_test_controller_p0_api_fields'],
+            'scripts/search-measure': ['unittest_measure_test'],
+        }
+        routes = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F'
+        for package in (contracts, *readers):
+            self.write(package + '/BUILD.bazel')
+        self.write(routes + 'old.json')
+        self.base = self.commit()
+        self.write(routes + 'new.json')
+        gained = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        (self.root / (routes + 'old.json')).unlink()
+        lost = self.commit()
+        tests = [f'//{package}:{name}' for package, names in readers.items() for name in names]
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (contracts, *readers))
+        rows += ''.join(f'sh_test rule {label}\n' for label in (*tests, '//packages/pi-legion:other_test'))
+        self.comparison(rows)
+        for change, head in (('gained', gained), ('lost', lost)):
+            with self.subTest(change=change):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
+
+    def test_a_change_of_an_api_handler_alone_selects_no_test_that_holds_the_documents(self):
+        handlers = 'packages/envoy/internal/dispatch/api/checks'
+        for package in (handlers, 'packages/envoy/cmd/dispatch', 'packages/envoy/cmd/merge-bot-check',
+                        'packages/pi-legion', 'scripts/search-measure'):
+            self.write(package + '/BUILD.bazel')
+        self.write(handlers + '/route.go')
+        self.base = self.commit()
+        self.write(handlers + '/route.go', 'changed')
+        head = self.commit()
+        rows = f'source file //{handlers}:BUILD.bazel\n'
+        self.comparison(rows)
+        self.assertEqual(['//:gazelle_test', '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         self.select(head, rows).stdout.splitlines())
+
 
 class DispatchGraphTest(RequiredFixture):
     WEB = 'packages/dispatch'
