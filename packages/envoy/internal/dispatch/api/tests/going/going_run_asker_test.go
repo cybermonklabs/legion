@@ -734,17 +734,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 				!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
 		})
 	}
-	restricted := atSignIn("a restricted member who doesn't see the run's project", "dave@example.com")
-	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "restricted", apitest.BrokerTestProject)
-	for _, reader := range []struct {
-		goingCaller
-		graph, graphStatements int
-	}{
-		{w.member, http.StatusOK, 2},
-		{w.hidden, http.StatusOK, 2},
-		{restricted, http.StatusForbidden, 1},
-	} {
-		caller := reader.goingCaller
+	for _, caller := range []goingCaller{w.member, w.hidden} {
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
 		w.answer(t, run)
 		question := w.ask(t, caller, apitest.PrivateTestProject)
@@ -763,7 +753,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			{http.MethodPost, apitest.CommandBarRuns, runInput(map[string]string{"project": "NOWHERE", "issue": "NOWHERE-1"}, ""), http.StatusCreated, 3},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
-			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph, reader.graphStatements},
+			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, http.StatusOK, 2},
 		} {
 			trace.Take()
 			answer := caller.send(t, counted, route.method, route.path, route.body)

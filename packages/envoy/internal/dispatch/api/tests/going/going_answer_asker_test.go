@@ -236,3 +236,20 @@ func TestAnOpenStreamOfAnAnswerEndsOnceItsReaderMayNotReadIt(t *testing.T) {
 		t.Errorf("a token that did not ask is sent %q after a project turned private, want nothing more", sent)
 	}
 }
+
+func TestAnOpenStreamOfAnAnswerEndsOnceALimitedMemberLeftItsProject(t *testing.T) {
+	t.Parallel()
+	goOn := make(chan struct{})
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: pausingAnswerer{goOn}})
+	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, apitest.ListedPerson, "restricted", apitest.BrokerTestProject)
+	asked := w.member.send(t, w.rig.Handler, http.MethodPost, goingQuestions, map[string]any{"words": "What is due?", "project": apitest.PrivateTestProject})
+	apitest.RequireTaken(t, "ask", asked, http.StatusCreated)
+	stream, ended := w.stream(t, w.member, questionPath(apitest.DecodeBody[struct{ ID string }](t, asked).ID)+"/stream")
+	apitest.WaitUntil(t, "the first frame", func() bool { return strings.Contains(stream.Text(), "While every project is public") })
+	w.takeTheMemberOff(t)
+	close(goOn)
+	testwait.Receive(t, "the end of the stream", ended)
+	if sent := stream.Text(); strings.Contains(sent, privateWords) || strings.Contains(sent, "event: end") {
+		t.Errorf("a limited member who left the question's project is sent %q, want nothing more", sent)
+	}
+}
