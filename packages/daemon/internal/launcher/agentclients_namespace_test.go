@@ -98,6 +98,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 				r.cover.FixedRoot, r.cover.RolesDir, state,
 				settings.Clients,
 				fmt.Sprintf("/proc/%d/root%s", os.Getpid(), settings.Clients),
+				fmt.Sprintf("/proc/%d/fd", os.Getpid()),
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
 			defer cancel()
@@ -121,7 +122,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused"}
+			want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused", "fd refused"}
 			select {
 			case text := <-said:
 				if got := strings.Split(strings.Trim(text, "\n\x00"), "\n"); !slices.Equal(got, want) {

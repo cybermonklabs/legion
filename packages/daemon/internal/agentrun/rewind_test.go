@@ -299,7 +299,7 @@ func TestATakeBackOfAMessageThatMayNotBeInStopsNoOtherTurn(t *testing.T) {
 						return holdsOn("m-3")(turn)
 					case completes:
 						time.AfterFunc(499*time.Millisecond, turn.Show)
-						return agentruntest.Outcome{}
+						return agentruntest.Outcome{}.WithoutRow()
 					default:
 						return turn.Hold().WithoutRow()
 					}

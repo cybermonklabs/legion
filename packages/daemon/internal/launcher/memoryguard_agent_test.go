@@ -208,21 +208,6 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 	}
 }
 
-func TestControllerClassifierMarksNoAgent(t *testing.T) {
-	t.Parallel()
-	pod := controllerTree(t, nil)
-	m := &manager{role: "controller", child: &child{pid: ctlShim, agent: controllerOmp}}
-	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}, guardSelf).classify(scanTable(t, pod))
-	if !classes[ctlOmp].Protected {
-		t.Fatalf("the controller's Oh My Pi is %+v, want it protected", classes[ctlOmp])
-	}
-	for pid, class := range classes {
-		if class.Agent {
-			t.Errorf("pid %d is %+v, want no agent in the controller's pod", pid, class)
-		}
-	}
-}
-
 func agentKillReport(sequence uint64, pid int) shimwire.LauncherMemoryKill {
 	r := guardKillReport(sequence, pid)
 	r.Cause = shimwire.MemoryKillCauseGuardAgent
@@ -562,38 +547,6 @@ func TestPodClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
 	} {
 		if got := classes[tc.pid]; got != tc.want {
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
-		}
-	}
-}
-
-func TestControllerClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
-	t.Parallel()
-	pod := agentRunTree(t, nil, true)
-	m := &manager{role: "controller", child: agentRunOf(runAdapter)}
-	pids := &pidGuard{pids: map[int]bool{runDispatch: true, runHeldJJ: true}}
-	classes := newControllerClassifier(m, pids, guardSelf).classify(scanTable(t, pod))
-	for _, tc := range []struct {
-		pid                int
-		protected, session bool
-		what               string
-	}{
-		{runAdapter, true, true, "the adapter, the launcher's own child"},
-		{runClaude, true, false, "Claude Code, the adapter's child"},
-		{runToolServer, true, false, "Claude Code's tool server"},
-		{runCommand, false, false, "a command that Claude Code started"},
-		{runBuild, false, false, "the build under that command"},
-		{runClaudeUnderCommand, false, false, "a second Claude Code that the command started"},
-		{runFakeToolServer, false, false, "a lookalike of the tool server under the command"},
-		{runOrphan, false, false, "an orphan the launcher took over, with the adapter's own command line"},
-		{runOrphanChild, false, false, "that orphan's Claude Code"},
-		{runDispatch, true, false, "a command beside the program"},
-		{runDispatchChild, true, false, "what that command started"},
-		{runHeldJJ, true, false, "a jj of the launcher's own"},
-		{guardSelf, true, false, "the launcher"},
-	} {
-		want := memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session}
-		if got := classes[tc.pid]; got != want {
-			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, want)
 		}
 	}
 }

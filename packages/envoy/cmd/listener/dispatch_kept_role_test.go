@@ -75,7 +75,7 @@ func TestDispatchReadsAndIsWokenByAControllerClaimMadeOnTheRoleRoute(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test", storeWords), natsgrant.FamilyGrantListener)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test", storeWords), natsgrant.FamilyGrantDispatch)
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 				Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},

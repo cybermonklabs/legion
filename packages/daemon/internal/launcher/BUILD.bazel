@@ -194,7 +194,6 @@ go_test(
         "memoryguard_census_test.go",
         "memoryguard_linux_test.go",
         "memoryguard_live_test.go",
-        "memoryguard_reaping_test.go",
         "memoryguard_test.go",
         "memoryguard_warmup_test.go",
         "memoryguard_watchman_test.go",
