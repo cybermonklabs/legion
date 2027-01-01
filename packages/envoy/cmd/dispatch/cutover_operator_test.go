@@ -226,7 +226,9 @@ func TestTheCutoverOperatorExitCodes(t *testing.T) {
 		{"the census digest differs from the membership digest", two(fakeHeldWorker{census: "census"}), cutoverArgs("verify", 2), cutoverRefused, "verify on held-b failed: census digest census, membership digest digest"},
 		{"a claim change is pending", two(fakeHeldWorker{pending: 1}), cutoverArgs("verify", 2), cutoverRefused, "1 pending claim changes"},
 		{"the held workers report two states of the holder", two(fakeHeldWorker{witness: &other}), cutoverArgs("release", 2), cutoverRefused, "do not report one state"},
-		{"the named controller role has no holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("release", 2), cutoverRefused, "legion-acme-controller has no holder"},
+		{"the named controller role has no holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("release", 2), cutoverRefused, "verify on held-b failed: the controller role legion-acme-controller of project ACME has no holder"},
+		{"verify: the named controller role has no holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("verify", 2), cutoverRefused, "verify on held-b failed: the controller role legion-acme-controller of project ACME has no holder"},
+		{"install: the named controller role has no holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("install", 2), cutoverSucceeded, "no witness: legion-acme-controller has no holder"},
 		{"a worker answers for another project", two(fakeHeldWorker{otherProject: true}), cutoverArgs("install", 2), cutoverUnreached, "install on held-b: the answer does not name that process and its request"},
 		{"N is 0", two(fakeHeldWorker{}), cutoverArgs("install", 0), cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
 		{"N is missing", two(fakeHeldWorker{}), []string{"install", "--find-window", "1s", "--controller-project", cutoverProject}, cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
@@ -315,11 +317,27 @@ func TestTheCutoverOperatorReleasesNothingWhenTheNamedControllerRoleHasNoHolder(
 	second := rig.startWorker(t, "cutover-noholder-second", true)
 	code, output := runCutover(t, rig.url, cutoverProjectionArgs("release", "NOHOLDER")...)
 	require.Equal(t, cutoverRefused, code, output)
-	require.Contains(t, output, "legion-noholder-controller has no holder")
+	require.Contains(t, output, "cutover-operator: verify on cutover-noholder-second failed: the controller role legion-noholder-controller of project NOHOLDER has no holder\n")
 	requireOutboxHeld(t, first)
 	requireOutboxHeld(t, second)
 	recorded, _, _ := readRecordedOutboxRelease(t, rig)
 	require.False(t, recorded)
+}
+
+func TestTheCutoverOperatorVerifyFailsWhenTheNamedControllerRoleHasNoHolder(t *testing.T) {
+	t.Parallel()
+	rig := startProjectionRig(t, "ses_cutover_projection")
+	workers := []string{"cutover-noholder-verify-first", "cutover-noholder-verify-second"}
+	first := rig.startWorker(t, workers[0], true)
+	second := rig.startWorker(t, workers[1], true)
+	code, output := runCutover(t, rig.url, cutoverProjectionArgs("verify", "NOHOLDER")...)
+	require.Equal(t, cutoverRefused, code, output)
+	for _, worker := range workers {
+		require.Contains(t, output, "cutover-operator: verify on "+worker+" failed: the controller role legion-noholder-controller of project NOHOLDER has no holder\n", output)
+		require.NotContains(t, output, "verified through "+worker, output)
+	}
+	requireOutboxHeld(t, first)
+	requireOutboxHeld(t, second)
 }
 
 func TestTheCutoverOperatorNeedsNoRightBeyondTheCutoverOperatorGrant(t *testing.T) {
