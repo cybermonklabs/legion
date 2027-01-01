@@ -89,6 +89,11 @@ func TestATaskStartAskedOnAPausedProjectWaitsForThePauseToEnd(t *testing.T) {
 			}
 
 			if tc.paused {
+				// waiting is the tester before the pass: an answer that records only that the start waits leaves it so.
+				waiting := rig.claim()
+				if wake := rig.machine.View().WakeWaiting; wake != nil {
+					t.Fatalf("the premise: before the pass the tester's machine waits with %+v; want no wake", wake)
+				}
 				operator := store.PauseActor{Kind: store.PauseByOperator}
 				held, err := service.Pause(ctx, operator, "hold every start")
 				if err != nil {
@@ -108,10 +113,14 @@ func TestATaskStartAskedOnAPausedProjectWaitsForThePauseToEnd(t *testing.T) {
 					t.Fatalf("the premise: while the project is paused the pass took %v in Dispatch; want no take, as the pause holds "+
 						"the roster's launch (taskLaunchAllowed)", takes)
 				}
-				if !slices.Equal(kept, []claim.Token{rig.token}) || rig.machine.View().WakeWaiting != nil {
-					t.Fatalf("while the project is paused the roster keeps the asks of %v and the tester's machine waits with %+v; want the "+
-						"tester's ask kept for a later pass and no launch of the answer's: the answer may record only that the start waits\n%s",
-						kept, rig.machine.View().WakeWaiting, asks.log())
+				if c.State != waiting.State || c.Generation != waiting.Generation || rig.machine.View().WakeWaiting != nil {
+					t.Fatalf("while the project is paused the tester is %s at generation %d, and its machine waits with %+v; before the pass it "+
+						"was %s at generation %d with no wake: the answer made a launch, which the pause then held\n%s", c.State, c.Generation,
+						rig.machine.View().WakeWaiting, waiting.State, waiting.Generation, asks.log())
+				}
+				if !slices.Equal(kept, []claim.Token{rig.token}) {
+					t.Fatalf("while the project is paused the roster keeps the asks of %v; want the tester's ask kept for a later pass: "+
+						"the answer may record only that the start waits\n%s", kept, asks.log())
 				}
 				if got, want := pauseListedTaskStarts(t, rig, held.ID), []store.PauseTaskStart{{Task: readySlot}}; !slices.Equal(got, want) {
 					t.Fatalf("while the project is paused the pause lists the task starts %+v of %s; want %+v, the list that main's pass "+
