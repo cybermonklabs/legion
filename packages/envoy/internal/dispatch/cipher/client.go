@@ -98,14 +98,18 @@ func (c *Client) exchange(ctx context.Context, method, path string, body json.Ra
 	if browser {
 		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
+	return c.answer(request, path)
+}
+
+func (c *Client) answer(request *http.Request, path string) (status int, body json.RawMessage, err error) {
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", request.Method, path, err)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", request.Method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
@@ -299,7 +303,11 @@ func (d *brokerMetadata) keep(served Capabilities) {
 }
 
 func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
-	body, err := c.do(ctx, http.MethodGet, metadataPath, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+metadataPath, nil)
+	if err != nil {
+		return Capabilities{}, fmt.Errorf("agent-secrets: build %s %s request: %w", http.MethodGet, metadataPath, err)
+	}
+	_, body, err := c.answer(request, metadataPath)
 	if err != nil {
 		return Capabilities{}, err
 	}

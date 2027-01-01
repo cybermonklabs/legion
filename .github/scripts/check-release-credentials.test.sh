@@ -360,9 +360,11 @@ jobs:
   envoy_image_build:
     needs: [plan_and_reserve, image_source]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.image_source.result == 'success'
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/release-envoy-image.yaml
+    cache-mode: write
     permissions: *read_only
-    steps: *plain_build
+    with:
+      commit: ${{ needs.image_source.outputs.commit }}
   merge_window_docker:
     needs: [plan_and_reserve, image_source]
     if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
@@ -414,17 +416,18 @@ jobs:
   envoy_image_test:
     if: github.event_name == 'workflow_dispatch'
     needs: image_source
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/release-envoy-image.yaml
+    cache-mode: read
     permissions: *read_only
-    env: &selected_image_source
-      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
-    steps: *plain_build
+    with:
+      commit: ${{ needs.image_source.outputs.commit }}
   postgres_fixture_test:
     if: github.event_name == 'workflow_dispatch'
     needs: image_source
     runs-on: ubuntu-24.04
     permissions: *read_only
-    env: *selected_image_source
+    env:
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
     steps: *plain_build
   image_source:
     runs-on: ubuntu-24.04
@@ -436,6 +439,31 @@ jobs:
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+YAML
+  cat > "$dir/release-envoy-image.yaml" <<'YAML'
+name: Build the Envoy Listener image
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+permissions: {}
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the Listener archive
+        run: go build ./cmd/listener
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -1002,6 +1030,196 @@ refuses "$PROVIDER" provider-no-tripwire "$provider_tripwire" '' \
   "job 'prepare' runs dependency code (.*), so its last step must be the tripwire" 2
 refuses "$PROVIDER" provider-tripwire-if "$provider_tripwire" $'      - if: always()\n        run: .github/scripts/release-push.sh no-credential\n' \
   "job 'targets' runs dependency code (.*), so its tripwire step must carry no 'if:'" 1
+
+echo "case: a release build that calls a local workflow is read through the call (rule 10)"
+IMAGE=.github/workflows/release-envoy-image.yaml
+image_build=$'    uses: ./.github/workflows/release-envoy-image.yaml\n    cache-mode: write\n    permissions: *read_only\n'
+image_test=$'    uses: ./.github/workflows/release-envoy-image.yaml\n    cache-mode: read\n    permissions: *read_only\n'
+image_tripwire=$'      - name: Check this job holds no credential (tripwire)\n        run: .github/scripts/release-push.sh no-credential\n'
+image_permissions=$'    permissions:\n      contents: read\n'
+refuses "$RELEASE" image-caller-inherit "$image_build" "$image_build"$'    secrets: inherit\n' \
+  "job 'envoy_image_build' must not set secrets"
+check "image-caller-inherit: names every secret handed to the called job, at the caller's secrets line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    secrets: inherit$'): job 'envoy_image_build / image' runs dependency code (step 'Build the Listener archive' runs 'go'), but its caller's 'secrets: inherit' hands it every secret; a build job holds no secret but GITHUB_TOKEN$")"
+check "image-caller-inherit: names the deploy key among them" \
+  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'envoy_image_build / image' is handed every secret, secrets.DEPLOY_KEY among them, by its caller's 'secrets: inherit'")"
+refuses "$RELEASE" image-caller-secret "$image_test" "$image_test"$'    secrets:\n      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n' \
+  "job 'envoy_image_test' must not set secrets"
+check "image-caller-secret: names the secret the caller passes, at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      NPM_TOKEN:'): job 'envoy_image_test / image' runs dependency code (.*), but its caller's secrets.NPM_TOKEN names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN$")"
+refuses "$RELEASE" image-caller-deploy-key "$image_test" "$image_test"$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' \
+  "job 'envoy_image_test / image' names secrets.DEPLOY_KEY at its caller's secrets.DEPLOY_KEY; the deploy key may appear only"
+refuses "$RELEASE" image-caller-with-secret "$image_build"$'    with:\n      commit: ${{ needs.image_source.outputs.commit }}\n' \
+  "$image_build"$'    with:\n      commit: ${{ secrets.NPM_TOKEN }}\n' \
+  "job 'envoy_image_build / image' runs dependency code (.*), but its caller's with.commit names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN$"
+refuses "$RELEASE" image-caller-packages "$image_build" "${image_build/permissions: \*read_only/permissions:
+      contents: read
+      packages: write}" \
+  "job 'envoy_image_build' must grant contents: read only$"
+refuses "$RELEASE" image-caller-remote "$image_build" "${image_build/.\/.github\/workflows\/release-envoy-image.yaml/some-org/workflows/.github/workflows/image.yaml@$SHA}" \
+  "job 'envoy_image_build' may call only a local workflow that this check reads through the call"
+refuses "$RELEASE" image-caller-missing "$image_build" "${image_build/release-envoy-image.yaml/release-envoy-imag.yaml}" \
+  "job 'envoy_image_build' calls .github/workflows/release-envoy-imag.yaml, which this check cannot read$"
+refuses "$IMAGE" image-called-no-tripwire "$image_tripwire" '' \
+  "job 'envoy_image_build / image' runs dependency code (.*), so its last step must be the tripwire"
+check "image-called-no-tripwire: names the job under each caller" \
+  "$(contains "$out" "^::error::$IMAGE:[0-9]*: job 'envoy_image_test / image' runs dependency code (.*), so its last step must be the tripwire")"
+refuses "$IMAGE" image-called-secret $'        run: go build ./cmd/listener\n' \
+  $'        env:\n          TOKEN: ${{ secrets.NPM_TOKEN }}\n        run: go build ./cmd/listener\n' \
+  "job 'envoy_image_build / image' runs dependency code (.*), but its text names secrets.NPM_TOKEN"
+
+root=$(fixture image-called-scope-from-caller)
+mutate "$root/$RELEASE" "$image_build" "${image_build/permissions: \*read_only/permissions:
+      contents: read
+      packages: write}"
+mutate "$root/$IMAGE" "$image_permissions" ''
+mutate "$root/$IMAGE" $'permissions: {}\n' ''
+run_check "$root"
+check "a called job with no permissions of its own under a widened caller: exits 1" "$(is "$status" 1)"
+check "names the scope at the caller's permissions line" \
+  "$(contains "$out" "^::error::$RELEASE:$(($(line_of "$root/$RELEASE" '^    uses: ./.github/workflows/release-envoy-image.yaml$') + 2)): job 'envoy_image_build / image' runs dependency code (.*), but holds 'packages: write' through its caller's permissions, its job and workflow declaring none$")"
+root=$(fixture image-called-scope-capped)
+mutate "$root/$IMAGE" "$image_permissions" ''
+mutate "$root/$IMAGE" $'permissions: {}\n' ''
+run_check "$root"
+check "the same called job under the contents: read callers: exits 0" "$(is "$status" 0)"
+
+image_head=$'name: Build the Envoy Listener image\non:\n  workflow_call:\n    inputs:\n      commit:\n        required: true\n        type: string\n'
+root=$(fixture image-called-nested)
+printf '%s' "$image_head" > "$root/$IMAGE"
+cat >> "$root/$IMAGE" <<'YAML'
+permissions: {}
+jobs:
+  image:
+    uses: ./.github/workflows/release-envoy-image-inner.yaml
+    permissions:
+      contents: read
+    secrets: inherit
+    with:
+      commit: ${{ inputs.commit }}
+YAML
+printf '%s' "$image_head" > "$root/.github/workflows/release-envoy-image-inner.yaml"
+cat >> "$root/.github/workflows/release-envoy-image-inner.yaml" <<'YAML'
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the Listener archive
+        run: go build ./cmd/listener
+YAML
+run_check "$root"
+check "a job two calls down with no tripwire: exits 1" "$(is "$status" 1)"
+check "names it under each outer caller" \
+  "$(is "$(contains "$out" "^::error::.github/workflows/release-envoy-image-inner.yaml:[0-9]*: job 'envoy_image_build / image / image' runs dependency code (.*), so its last step must be the tripwire")|$(contains "$out" "job 'envoy_image_test / image / image' runs dependency code")" 'true|true')"
+check "an inner 'secrets: inherit' hands on only what the outer call passed, here no secret" \
+  "$(is "$(contains "$out" "secret")" false)"
+check "the inner workflow, which only the outer one calls, has a caller this check reads" \
+  "$(is "$(contains "$out" "must not call")" false)"
+
+root=$(fixture image-called-loop)
+printf '%s' "$image_head" > "$root/$IMAGE"
+cat >> "$root/$IMAGE" <<'YAML'
+permissions: {}
+jobs:
+  image:
+    uses: ./.github/workflows/release-envoy-image.yaml
+    with:
+      commit: ${{ inputs.commit }}
+YAML
+run_check "$root"
+check "a workflow that calls itself: exits 1" "$(is "$status" 1)"
+check "names the loop at its uses line" \
+  "$(contains "$out" "^::error::$IMAGE:$(line_of "$root/$IMAGE" '^    uses:'): job 'envoy_image_build / image' calls $IMAGE in a loop")"
+
+echo "case: the called workflow runs only through its callers and keeps their guards (rule 10)"
+real_image="$script_dir/../workflows/release-envoy-image.yaml"
+image_fixture() {
+  root=$(fixture "$1")
+  cp -- "$real_image" "$root/$IMAGE"
+}
+image_refused() {
+  local line
+  line=$(line_of "$root/$IMAGE" "$3")
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: names the file, the job and the guard at its line, under each caller" \
+    "$(is "$(contains "$out" "^::error::$IMAGE:$line: ${2//CALLER/envoy_image_build}$")|$(contains "$out" "^::error::$IMAGE:$line: ${2//CALLER/envoy_image_test}$")" 'true|true')"
+}
+refuses_image() {
+  image_fixture "$1"
+  mutate "$root/$IMAGE" "$2" "$3"
+  run_check "$root"
+  image_refused "$1" "$4" "$5"
+}
+image_fixture image-real
+run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
+check "the real called workflow under the green callers: exits 0" "$(is "$status" 0)"
+image_on=$'on:\n  workflow_call:\n'
+image_trigger="a workflow called by job 'CALLER' may only declare the trigger workflow_call, so it runs only through its callers (found: "
+refuses_image image-on-dispatch "$image_on" $'on:\n  workflow_dispatch:\n  workflow_call:\n' "${image_trigger}workflow_dispatch, workflow_call)" '^on:$'
+refuses_image image-on-push "$image_on" $'on:\n  push:\n    branches: [main]\n  workflow_call:\n' "${image_trigger}push, workflow_call)" '^on:$'
+refuses_image image-on-pull-request "$image_on" $'on:\n  pull_request:\n  workflow_call:\n' "${image_trigger}pull_request, workflow_call)" '^on:$'
+refuses_image image-on-schedule "$image_on" $'on:\n  schedule:\n    - cron: \'0 3 * * *\'\n  workflow_call:\n' "${image_trigger}schedule, workflow_call)" '^on:$'
+image_fixture image-on-missing
+text=$(<"$root/$IMAGE")
+printf '%s\n%s\n' "${text%%$'\non:\n'*}" "permissions:${text#*$'\npermissions:'}" >"$root/$IMAGE"
+run_check "$root"
+image_refused image-on-missing "${image_trigger}no on:)" '^name:'
+image_timeout=$'    timeout-minutes: 80\n'
+refuses_image image-job-environment "$image_timeout" "$image_timeout"$'    environment: release\n' \
+  "job 'CALLER / image' must not set environment" '^    environment:'
+refuses_image image-job-concurrency "$image_timeout" \
+  "$image_timeout"$'    concurrency:\n      group: envoy-image-${{ inputs.name }}\n      cancel-in-progress: true\n' \
+  "job 'CALLER / image' must not hold a concurrency slot" '^    concurrency:'
+refuses_image image-workflow-concurrency $'permissions: {}\n' $'permissions: {}\nconcurrency:\n  group: envoy-image\n  cancel-in-progress: true\n' \
+  "a workflow called by job 'CALLER' must not hold a concurrency slot" '^concurrency:'
+for row in "remote some-org/workflows/.github/workflows/image.yaml@$SHA" "on-workflows ./.github/workflows/dispatch-ci-inputs.yaml" \
+  "release ./.github/workflows/release.yaml"; do
+  read -r case uses <<<"$row"
+  image_fixture "image-calls-$case"
+  printf '  other:\n    uses: %s\n' "$uses" >>"$root/$IMAGE"
+  run_check "$root"
+  image_refused "image-calls-$case" "job 'CALLER / other' may call only a local workflow that this check reads through the call, not $uses" '^    uses:'
+done
+outside_caller() {
+  image_fixture "image-outside-caller-$1"
+  printf 'name: Manual image\non:\n  workflow_dispatch:\npermissions: write-all\njobs:\n  image:\n    uses: %s\n' \
+    "$2" >"$root/.github/workflows/manual-image.yaml"
+  run_check "$root"
+}
+outside_caller local "./$IMAGE"
+check "image-outside-caller-local: exits 1" "$(is "$status" 1)"
+check "image-outside-caller-local: names the calling file and job at its uses line" \
+  "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' must not call $IMAGE: only the release workflows this check reads, and the workflows they call, may call it, as ./$IMAGE, so it runs under their guards$")"
+image_spelling="must call a workflow of this repository as ./$IMAGE, with no '.', '..' or empty segment and no @ref, or one of another repository as <owner>/<repo>/.github/workflows/<file>@<ref>, not "
+for row in "dot ./.github/workflows/./release-envoy-image.yaml" "double ./.github/workflows//release-envoy-image.yaml" \
+  "bare $IMAGE" "ref ./$IMAGE@main" "dollar \$/$IMAGE" "same-repository CyberMonkLabs/Legion/$IMAGE@main"; do
+  read -r case uses <<<"$row"
+  outside_caller "$case" "$uses"
+  check "image-outside-caller-$case: exits 1" "$(is "$status" 1)"
+  check "image-outside-caller-$case: names the calling file, the job and the spelling to use, at its uses line" \
+    "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' $image_spelling$uses$")"
+done
+outside_caller foreign "example/project/$IMAGE@main"
+check "a call into another repository whose file has the same name: exits 0" "$(is "$status" 0)"
+image_fixture image-release-dollar
+mutate "$root/$RELEASE" $'\n  image_source:\n' \
+  $'\n  second_image:\n    uses: $/.github/workflows/release-envoy-image.yaml\n    permissions: *read_only\n    with:\n      commit: ${{ needs.image_source.outputs.commit }}\n  image_source:\n'
+run_check "$root"
+check "image-release-dollar: exits 1" "$(is "$status" 1)"
+check "image-release-dollar: names the release job and the spelling to use, at its uses line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    uses: \$/'): job 'second_image' ${image_spelling}\$/$IMAGE$")"
+image_fixture image-call-declarations
+mutate "$root/$IMAGE" "$image_on" "$image_on"$'    secrets:\n      EXTRA:\n        required: false\n'
+run_check "$root"
+check "a workflow_call that declares inputs and secrets: exits 0" "$(is "$status" 0)"
+image_fixture image-job-narrower
+mutate "$root/$IMAGE" $'    permissions:\n      contents: read\n' $'    permissions: {}\n'
+run_check "$root"
+check "a called job whose permissions are narrower than its callers': exits 0" "$(is "$status" 0)"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
