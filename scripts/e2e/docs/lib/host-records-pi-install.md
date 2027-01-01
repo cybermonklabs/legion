@@ -11,7 +11,7 @@ The helper requires Linux x64 and a `.omp-pin` in `github:<owner>/<repo>@<versio
 It reads `OMP_SHA256` from the worker Dockerfile and checks the release archive before extraction, whether downloaded or supplied through `HOST_RECORDS_PI_OMP_ARCHIVE`.
 The executable's reported version is retained under `WORK`; each host start also checks the requested pin.
 
-Candidate pi-envoy is built and packed through the repository's pack-plugin helper.
+Candidate pi-envoy is built and packed through the repository's [pack-plugin helper](pack-plugin.md).
 An optional base tree must already have its dependencies installed and is packed through the same path.
 Each unpacked plugin must contain `dist/envoy.js`, and the tarball digest is retained.
 The atomically written `pi-rig.json` names executable, natives, version, archive digest, candidate plugin and optional base plugin.

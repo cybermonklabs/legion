@@ -55,5 +55,9 @@ export async function reconnectLosses(scenarios: PiScenarios, dir: string): Prom
     await scenarios.restart(host);
     await Bun.sleep(5_000);
     await scenarios.gapsShown(host, loss);
+    const next = piTag(`after-reconnect-loss-${loss}`);
+    const nextDelivery = await scenarios.send(host, next);
+    await scenarios.shown(host, next);
+    await relay.done(nextDelivery);
   }
 }
