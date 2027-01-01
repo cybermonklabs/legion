@@ -53,7 +53,6 @@ export function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 export interface IssueHeaderWrites {
   readonly drafts: IssueDrafts;
   readonly updateIssue: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
-  readonly statusWrite: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
   readonly labels: KeyedWriteResult<Issue, IssueLabelsSave, unknown>;
   readonly pin: KeyedWriteResult<UserIssueState, IssuePinSave, PinRollback>;
   readonly pinGuard: SubmitGuard;
@@ -61,6 +60,7 @@ export interface IssueHeaderWrites {
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
+  readonly pickStatus: (next: string) => void;
   readonly requestStatus: (next: string) => void;
   readonly statusMove: Pick<IssueStatusMove, "question" | "refusal">;
   readonly parentSaveFailed: boolean;
@@ -188,10 +188,13 @@ export function useIssueHeaderWrites(
       return press?.variables.input.status;
     },
   });
-  const requestStatus = (next: string) => {
+  const pickStatus = (next: string) => {
     statusMove.move(next, () =>
       statusWrite.mutate({ input: { status: next }, issueKey: issue.key })
     );
+  };
+  const requestStatus = (next: string) => {
+    statusMove.move(next, () => drafts.requestStatusSubmit(next));
   };
   const pendingStatus =
     statusMove.pending ?? pendingStatuses.filter((status) => status !== undefined).at(-1);
@@ -207,11 +210,11 @@ export function useIssueHeaderWrites(
         : apiErrorMessage(updateIssue.error, "Could not save parent."),
     parentSaveFailed: updateIssue.isError && updateIssue.variables?.input.parent !== undefined,
     pendingStatus,
+    pickStatus,
     pin,
     pinGuard,
     releaseClaim,
     requestStatus,
-    statusWrite,
     statusMove,
     statusSaving,
     togglePin: () =>

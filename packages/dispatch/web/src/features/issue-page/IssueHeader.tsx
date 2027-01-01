@@ -69,7 +69,7 @@ export function IssueHeader({
   state: UserIssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const { drafts, pendingStatus, statusWrite, updateIssue } = writes;
+  const { drafts, pendingStatus, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
   const titleBox = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
@@ -92,8 +92,8 @@ export function IssueHeader({
   });
 
   const status = pendingStatus ?? issue.status;
-  const closing = pendingStatus === "done" && statusWrite.isPending;
-  const reopening = pendingStatus === "backlog" && statusWrite.isPending;
+  const closing = pendingStatus === "done";
+  const reopening = pendingStatus === "backlog";
 
   const actions: IssueAction[] = [
     {
@@ -138,7 +138,7 @@ export function IssueHeader({
     <HeaderStateLine
       isClosed={isClosed}
       issue={issue}
-      onPickStatus={writes.requestStatus}
+      onPickStatus={writes.pickStatus}
       part={part}
       priorityWrite={priorityWrite}
       status={status}
@@ -170,6 +170,7 @@ export function IssueHeader({
           acts={
             <HeaderActs
               closing={closing}
+              held={updateIssue.isPending}
               isClosed={isClosed}
               onClose={() => writes.requestStatus("done")}
               onPin={writes.togglePin}
@@ -216,7 +217,7 @@ export function IssueHeader({
               <Button
                 data-issue-action="reopen"
                 onClick={() => writes.requestStatus("backlog")}
-                pending={reopening}
+                pending={updateIssue.isPending}
                 size="compact"
                 variant="ghost"
                 {...pageChrome}

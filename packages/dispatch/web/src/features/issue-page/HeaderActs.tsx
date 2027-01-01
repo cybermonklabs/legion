@@ -12,6 +12,7 @@ export const CLOSE_CONTROL = '[data-issue-action="close"]';
 
 export function HeaderActs({
   closing,
+  held,
   isClosed,
   onClose,
   onPin,
@@ -19,6 +20,7 @@ export function HeaderActs({
   pinning,
 }: {
   readonly closing: boolean;
+  readonly held: boolean;
   readonly isClosed: boolean;
   readonly onClose: () => void;
   readonly onPin: () => void;
@@ -59,14 +61,14 @@ export function HeaderActs({
             icon="close-issue"
             label={closeWords}
             onClick={onClose}
-            pending={closing}
+            pending={held}
             {...pageChrome}
           />
         ) : (
           <Button
             data-issue-action="close"
             onClick={onClose}
-            pending={closing}
+            pending={held}
             size="compact"
             variant="ghost"
             {...pageChrome}
