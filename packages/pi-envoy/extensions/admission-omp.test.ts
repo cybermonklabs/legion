@@ -136,8 +136,10 @@ test.skipIf(skip || !reportsWork)(
     const { session, socket } = await bootActor();
     await session.settled();
     await attached(session, socket);
-    expect(await admissionAnswer(socket, "close")).toBe(
-      '{"turn_running":false,"background_jobs":0,"earliest_wakeup":null,"mailbox_attached":true,"input_since_close":false}\n'
+    // Envoy's heartbeat may or may not be a timer the host manages, so the deadline is a time or
+    // null; every other field is fixed.
+    expect(await admissionAnswer(socket, "close")).toMatch(
+      /^\{"turn_running":false,"background_jobs":0,"earliest_wakeup":(null|[1-9]\d*),"mailbox_attached":true,"input_since_close":false\}\n$/
     );
     const card = await session.card("held");
     await span(
@@ -205,13 +207,16 @@ test.skipIf(skip || !reportsWork)(
     );
     const { before, after } = await armedAt(session, armed);
     child.reply([text("Done.")]);
-    const reading = await session.nextTurn(
-      "the parent reads the helper's answer",
-      (turn) => conversation(turn).includes(prompt) && conversation(turn).includes("Done.")
-    );
-    reading.reply([text("The helper is done.")]);
-    await session.settled();
+    // Oh My Pi may answer the task call at once and bring the helper's answer in a later turn, so
+    // the row answers every later model request, the parent's and the helper's, until the actor
+    // is idle. The helper then stays live and idle with its timer.
+    const answered = new Set([first.index, child.index]);
     const idle = await session.until("the actor to be idle", async () => {
+      for (const turn of session.turns) {
+        if (answered.has(turn.index)) continue;
+        answered.add(turn.index);
+        turn.reply([text(conversation(turn).includes(prompt) ? "The helper is done." : "Done.")]);
+      }
       const status = await admissionRequest(socket, "status");
       return status.turn_running || status.background_jobs > 0 ? undefined : status;
     });
