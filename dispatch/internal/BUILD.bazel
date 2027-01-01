@@ -21,6 +21,11 @@ workspace_sources(
     kind = "imports",
 )
 
+workspace_sources(
+    name = "squawk_migrations_files",
+    kind = "migrations",
+)
+
 # keep
 exports_files(
     [
