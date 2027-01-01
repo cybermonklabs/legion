@@ -410,12 +410,6 @@
 ["TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt"]	300
 ["TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart"]	300
 ["TestTheClaimStartWorksWayBackLeavesTheStoreAsBeforeTheMigration"]	300
-["TestTheClaimsIndexCheckMeasuresAgainARunThatAVacuumMadePlanAgain"]	300
-["TestTheClaimsIndexCheckMeasuresAgainAWriteThatPlannedAgainOnTheRowsItFirstFound"]	300
-["TestTheClaimsIndexCheckMeasuresAgainOnANewCopyAWriteOfClaimsThatPlannedAgain"]	300
-["TestTheClaimsIndexCheckRefusesAStatementPlannedAgainInEachOfItsRuns"]	300
-["TestTheClaimsIndexCheckRefusesAWriteOfClaimsPlannedAgainOnEachOfItsCopies"]	300
-["TestTheClaimsIndexCheckRefusesAtOnceASearchOutsideThePlan"]	300
 ["TestTheClaimsOfATreeAreIndexedFrom20261125212800"]	300
 ["TestTheClaimsOfNamedIssuesAreThoseIssuesClaims"]	300
 ["TestTheClaimsPodEndArrivesWith20261111091500"]	300
