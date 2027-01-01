@@ -93,9 +93,9 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	ctx := testwait.Context(t)
 	consumers := l.rig.deps.consumers.consumers
 	l.awaitConnections(t, ctx)
-	l.relays.setOwned(false)
+	l.relays.clearOwned(nil)
 	if !l.relays.runs.wait(ctx) {
-		t.Fatal("the session relays still ran at the test's deadline after they gave the durable binding up")
+		t.Fatal("the session relays still ran at the test's deadline after their receive term ended")
 	}
 
 	stream := l.hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
@@ -109,7 +109,7 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	testwait.Receive(t, "the hold to withhold a stream-info reply", stream.Withheld())
 	testwait.Receive(t, "the hold to forward the answer to a flush after a held stream-info request", stream.Flushed())
 	interest := l.hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "." + held)
-	l.relays.setOwned(true)
+	l.relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the hold to withhold the reply to the relay restart's read of "+held+"'s interests", interest.Withheld())
 	if users := lockUsers(&l.rig.deps.consumers.locks, held); users != 1 {
 		t.Fatalf("%d callers hold or wait for %s's lock while its relay restart waits for its read's reply, want the restart alone", users, held)

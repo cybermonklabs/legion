@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The pass that gives each project its partition of the meaning vectors waits for a busy project for at most 5 s, and behind writes of its own process without a database connection. It ends a vacuum of these tables before it takes the project, so a write of the project waits for a vacuum only if that one started in the meantime, for about half a second.
+time: 2026-12-30T15:20:00Z
+custom:
+  Issue: INFRA-7423
