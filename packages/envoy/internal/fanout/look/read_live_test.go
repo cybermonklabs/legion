@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -46,6 +47,32 @@ func (s liveStore) answering(t *testing.T, wrong string, times int) *StreamLeade
 		t.Fatal(err)
 	}
 	return NewStreamLeader(js, s.name)
+}
+
+func TestAReadWithoutAnAnswerEndsAtTheClientsOwnLimit(t *testing.T) {
+	conn := newRig(t).js.Conn()
+	prefix := "silent-" + rand.Text()
+	silent, err := conn.Subscribe(prefix+".>", func(*nats.Msg) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Unsubscribe() })
+	js, err := jetstream.NewWithAPIPrefix(conn, prefix, jetstream.WithDefaultTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ctx := NewStreamLeader(js, "READS"), testwait.Context(t)
+	for name, read := range map[string]func() error{
+		"of the state":  func() error { _, err := s.Info(ctx); return err },
+		"by number":     func() error { _, err := s.Get(ctx, 1); return err },
+		"by time":       func() error { _, err := s.Since(ctx, time.Now()); return err },
+		"of the newest": func() error { _, err := s.Newest(ctx, "reads.>"); return err },
+		"of the next":   func() error { _, err := s.Next(ctx, "reads.>", 1); return err },
+	} {
+		if err := read(); !errors.Is(err, unanswered.ErrLimit) {
+			t.Errorf("a read %s that nobody answers gave %v, want %v", name, err, unanswered.ErrLimit)
+		}
+	}
 }
 
 func TestASingleReadBelievesNoWrongAnswer(t *testing.T) {

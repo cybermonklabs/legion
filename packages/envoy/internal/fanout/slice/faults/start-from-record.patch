@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -38,8 +38,6 @@
+@@ -39,8 +39,6 @@
  	st := &starting{list: list, work: work}
  	change := list.Entry.Change
  	switch {
@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/i
  	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
  		return
  	case slices.ContainsFunc(s.starts, func(before *starting) bool { return before.list.Entry.Change == change }):
-@@ -89,9 +87,9 @@
+@@ -90,9 +88,9 @@
  	entry := st.list.Entry
  	b := s.behind
  	switch {

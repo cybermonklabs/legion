@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
 --- a/packages/envoy/internal/fanout/slice/place.go
 +++ b/packages/envoy/internal/fanout/slice/place.go
-@@ -69,7 +69,7 @@
+@@ -68,7 +68,7 @@
  		p.Stopped = c.placed.Stopped
  	}
  	switch {

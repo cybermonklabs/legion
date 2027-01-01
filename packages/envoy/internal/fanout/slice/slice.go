@@ -80,7 +80,7 @@ func (c Config) withDefaults() Config {
 		c.RetryEvery = time.Second
 	}
 	if c.LossMargin <= 0 {
-		c.LossMargin = 10 * time.Minute
+		c.LossMargin = look.LossMargin
 	}
 	return c
 }
@@ -193,8 +193,16 @@ type Start struct {
 	// NotReadable are the sessions of the slice for which Lists lacks an entry that could not be read.
 	NotReadable []string
 
-	placed bool
-	bucket string
+	placed     bool
+	bucket     string
+	entries    *entries
+	copies     []readMessage
+	missing    []uint64
+	copiesRead uint64
+	right      int
+	limit      *look.Known
+	compared   []readMessage
+	logLast    uint64
 }
 
 // Counts are what a Runner has done since New.
@@ -207,11 +215,14 @@ type Counts struct {
 	Looks int64
 	// HeldBack are the messages that the copy writer held back; each holds its session and the slice's place.
 	HeldBack int64
+	// MissingCopies are the numbers between the mailboxes' first and last at which their leader gave out no
+	// entry in twenty tries.
+	MissingCopies int64
 }
 
 type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded atomic.Int64
-	rowReads, rowsLost, passedNewer, looks, heldBack                  atomic.Int64
+	rowReads, rowsLost, passedNewer, looks, heldBack, missing         atomic.Int64
 }
 
 // Runner runs one slice for one claim.
@@ -245,7 +256,7 @@ func (r *Runner) Counts() Counts {
 		Rows: r.count.rows.Load(), OlderRows: r.count.olderRows.Load(), Places: r.count.places.Load(),
 		Marks: r.count.marks.Load(), MarksEnded: r.count.marksEnded.Load(),
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
-		HeldBack: r.count.heldBack.Load(),
+		HeldBack: r.count.heldBack.Load(), MissingCopies: r.count.missing.Load(),
 	}
 }
 
@@ -256,6 +267,14 @@ func (r *Runner) Counts() Counts {
 // be called.
 func (r *Runner) Owed(session string, turn uint64, m route.Message, copies []route.Copy, done func(error)) {
 	r.queue.put(func() { r.core.owed(session, turn, m, copies, done) })
+}
+
+// Read takes each message that the old-log pass reads, before any copy of it, so that the look at the log
+// compares it too. It does not block.
+func (r *Runner) Read(m route.Message) {
+	known := look.Known{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt}
+	digest := digestAt(known, &m)
+	r.queue.put(func() { r.core.reads.add(readMessage{Known: known, digest: digest}) })
 }
 
 // CaughtUp says that the pass gave a session everything it is owed through log number through. Where that

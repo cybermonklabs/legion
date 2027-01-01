@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
+--- a/packages/envoy/internal/fanout/slice/compare.go
++++ b/packages/envoy/internal/fanout/slice/compare.go
+@@ -198,11 +198,6 @@
+ 			}
+ 		}
+ 	}
+-	for _, mark := range s.Behind {
+-		if mark.LogAt > 0 {
+-			addAbove(readMessage{Known: look.Known{LogID: mark.LogID, Seq: mark.LogSeq, StoredAt: mark.LogAt}})
+-		}
+-	}
+ 	for _, list := range s.Lists {
+ 		if list.Entry.StoredAt > 0 {
+ 			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.Entry.Seq, StoredAt: list.Entry.StoredAt}, write: list.Entry.WriteID})

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -363,9 +363,6 @@
+@@ -368,9 +368,6 @@
  		work.open++
  		c.rowOwed(s, due{work: work})
  	}

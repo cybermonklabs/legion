@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/internal/fanout/oldlog/pass.go
 --- a/packages/envoy/internal/fanout/oldlog/pass.go
 +++ b/packages/envoy/internal/fanout/oldlog/pass.go
-@@ -352,9 +352,6 @@
+@@ -357,9 +357,6 @@
  	p.mu.Lock()
  	defer p.mu.Unlock()
  	for _, s := range p.sessions {

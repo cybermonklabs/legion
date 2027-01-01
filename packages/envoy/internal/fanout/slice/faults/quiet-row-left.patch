@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -167,7 +167,7 @@
+@@ -171,7 +171,7 @@
  	}
  	for name, row := range start.Rows {
  		if s := c.sessions[name]; row.Row.LogID != "" && compareRow(&row.Row, s.row, c.mailboxID) != standingOwn {

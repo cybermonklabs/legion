@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -466,6 +466,15 @@
+ 	if err := s.readCopies(ctx, cfg.Slice, d); err != nil {
+ 		return nil, err
+ 	}
++	oldest := s.Place.LogSeq
++	for _, m := range s.copies {
++		oldest = min(oldest, m.Seq)
++	}
++	for seq := oldest; seq < s.Place.LogSeq; seq++ {
++		if _, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, seq); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
++			return nil, err
++		}
++	}
+ 	named := s.named()
+ 	found, sign, err := compareAtStart(ctx, judge, named)
+ 	if err == nil && sign == nil {

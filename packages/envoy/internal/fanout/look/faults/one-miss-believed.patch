@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/read.go b/packages/envoy/internal/fanout/look/read.go
 --- a/packages/envoy/internal/fanout/look/read.go
 +++ b/packages/envoy/internal/fanout/look/read.go
-@@ -74,7 +74,7 @@
+@@ -76,7 +76,7 @@
  		switch {
  		case err != nil:
  			return none, err

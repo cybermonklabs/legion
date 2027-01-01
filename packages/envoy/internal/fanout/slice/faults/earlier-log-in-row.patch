@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -223,10 +223,6 @@
+@@ -224,10 +224,6 @@
  	}
  	switch r.Answer.Outcome {
  	case copywrite.Stored:
