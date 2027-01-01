@@ -314,7 +314,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GraphDeps:                core.GraphDeps(input.GraphDepsInput),
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
-		CheckInClock:             apicheckins.ClockOf(input.Clock),
+		CheckInClockHook:         apicheckins.ClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
 	}
