@@ -1773,7 +1773,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Its first settlement can take an address and a later one show a key, and a write of a stored delivery holds the lock of the delivery change log before it settles, so without that rule a new issue with a link could wait in a circle with it.
   It names the words that it is about to store, which no row holds yet, and the keys that the claims leave out while the head counts as read whole, because its write can end that.
   It also takes the locks on the keys among those words that the item stores already, because the write of a head can take a key away with the title and bring it back with the body, after an address.
-  It takes these locks after those of its pull requests and event owners, and after it ended the holds of their head commits (`commit_pull_reads`), which two pull requests can share.
+  It takes these locks after those of its pull requests and event owners.
+  A write that stores a head first ends the holds of the head's commits (`commit_pull_reads`), which two pull requests can share.
   The insert of links takes its locks once every row of the statement is in, so the order in which a server stores them makes no difference.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
