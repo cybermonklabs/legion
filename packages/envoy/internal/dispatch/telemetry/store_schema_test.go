@@ -762,7 +762,9 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 // and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
 // written_at, though PV's rows were written later. An event of PB's issue whose reason was given on
 // an issue of PV is left out, also when the event was stored without that reason because it was too
-// large to send, and one whose reason was given on an issue of PB is not.
+// large to send, and one whose reason was given on an issue of PB is not. A result.superseded that
+// repeats a commit, as an earlier build stored it, is left out; one without a commit is not, and
+// neither is the result.recorded of an issue of PB.
 // legion_reader's own condition runs on no row left out: a cast that fails on the private reason
 // alone fails on nothing. Controls: with the view's rule in WHERE that cast prints the reason in its
 // error; and dispatch_events_public rewritten without its visibility filter shows legion_reader PV's
@@ -790,6 +792,9 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		dispatchEvent(t, 9106, "PB", "PB-1", "issue.updated", reasoned("own words", "", "")),
 		dispatchEvent(t, 9107, "PB", "PB-1", "issue.updated", reasoned("", "rank", "PV-1")),
 		dispatchEvent(t, 9108, "PB", "PB-1", "issue.closed", reasoned("", "status", "PV-1")),
+		dispatchEvent(t, 9109, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
+		dispatchEvent(t, 9110, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close"}),
+		dispatchEvent(t, 9111, "PB", "PB-1", "result.recorded", map[string]any{"result_id": "r-3", "issue": "PB-1", "check_issue": "PB-1", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
 	} {
 		telemetrytest.Direct(t, store, publish)
 	}
@@ -830,6 +835,13 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(moves, "dispatch_events_public")); seen != "9105,9106,9107" {
 		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103, 9104 and 9108 name private PV-1, whose reason they carry or left out", seen)
 	}
+	const results = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9109 AND 9111"
+	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(results, "dispatch_events")); stored != "9109,9110,9111" {
+		t.Fatalf("events.dispatch_events holds %s of the three result events of PB-1, want each", stored)
+	}
+	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(results, "dispatch_events_public")); seen != "9110,9111" {
+		t.Errorf("legion_reader reads result events %s of PB-1, want 9110,9111: 9109 is a result.superseded that repeats a commit", seen)
+	}
 	castPrivateReason := func() error {
 		_, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_public WHERE toUInt32(if(position(JSONExtractString(payload, 'reason'), 'private') > 0, JSONExtractString(payload, 'reason'), '0')) = 1")
 		return err
@@ -844,9 +856,9 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	restore()
 
 	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone, without
-	// the three whose reason was given on PV-1.
+	// the three whose reason was given on PV-1 and the result.superseded that repeats a commit.
 	freshness := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count), toString(max(newest_written_at)) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = 'dispatch'")
-	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' AND event_id NOT IN (9103, 9104, 9108) UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
+	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' AND event_id NOT IN (9103, 9104, 9108, 9109) UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
 	if freshness != public || strings.HasPrefix(freshness, "0\t") {
 		t.Errorf("events.bus_freshness gives the dispatch lane %q (rows, newest written_at), want PB's rows that legion_reader may see alone, %q", freshness, public)
 	}
