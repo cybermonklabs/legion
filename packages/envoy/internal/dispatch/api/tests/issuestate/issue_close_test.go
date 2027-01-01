@@ -2018,10 +2018,11 @@ func TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite(t *testing.
 
 // TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt refuses a daemon's verified close for
 // a live after_merge check with no result, then turns the criteria gate on with no approved
-// Verification, so no check counts. The project write leaves the issue's revision as it was, so the
-// daemon's next pass sends the same request again. The repeat is judged again and closes the issue
-// once. While the check still counts, the repeat returns the first refusal; after the close, it
-// returns the close.
+// Verification, so no check counts. The test runs no check-states settler, so the project write
+// leaves the issue's revision as it was until the settler appends issue.close_inputs_changed, and a
+// pass of the daemon in that window sends the same request again. The repeat is judged again and
+// closes the issue once. While the check still counts, the repeat returns the first refusal; after
+// the close, it returns the close.
 func TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLGL")

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The issue event `issue.close_inputs_changed` says that a write changed a stored input of the
+  issue's refused close check. Its payload names the issue, the inputs, and the refused request and
+  its code.
+time: 2027-01-01T03:07:28Z
+custom:
+  Issue: SAMI-1

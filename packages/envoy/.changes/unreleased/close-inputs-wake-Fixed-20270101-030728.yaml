@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch wakes an issue whose verified close it refused with `CLOSE_CHECK_PENDING`,
+  `CLOSE_CHECK_FAILED` or `CLOSE_DELIVERY_MISSING` when a write changes a stored input of that
+  close's check: the project's gated steps or default repository, CI evidence at a head of the
+  issue (a merged head too), a stored answer on whether a branch carries a commit, or on whether a
+  commit holds a merge. The write records a mark in its own transaction, and the check-states
+  settler then appends `issue.close_inputs_changed` to the issue under its lock, while the close
+  still stands refused. The event moves the issue's revision, so the Legion daemon sends the close
+  again. Before, such a write appended no event on the issue, and the daemon, which asks again only
+  at a new revision, left the issue open.
+time: 2027-01-01T03:07:28Z
+custom:
+    Issue: SAMI-1

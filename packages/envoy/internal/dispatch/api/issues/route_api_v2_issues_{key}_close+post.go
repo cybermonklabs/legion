@@ -20,9 +20,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A person or the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
 			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. " +
-			"A repeat of a CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal is judged again, because a change to the project's gated steps changes which checks count " +
-			"without a new revision: when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
-			"it returns the stored record. Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
+			"A repeat of a CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal at the issue's current revision is judged again: " +
+			"when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
+			"it returns the stored record. While a close stands refused with CLOSE_CHECK_PENDING, CLOSE_CHECK_FAILED or CLOSE_DELIVERY_MISSING, " +
+			"a write that changes a stored input of its check (the project's gated steps or default repository, CI evidence at a head of the issue, " +
+			"or a stored answer on whether a branch or a merge holds a commit) appends issue.close_inputs_changed to the issue, which moves its revision, " +
+			"so the daemon asks again under a new request. Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock, and again under the project's lock before it writes. Repeated changes, or check answers that Dispatch cannot confirm against stored state, give 503 ISSUE_CHECKS_CHANGED. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +

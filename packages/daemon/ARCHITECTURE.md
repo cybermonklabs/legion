@@ -487,6 +487,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed and no merger still at work; it reads no check or pull request for that decision, from GitHub or from the snapshot.
   Dispatch refuses a close it cannot verify, as with `CLOSE_CHECK_PENDING` until each required check passes; the daemon leaves the refusal standing and asks again at a later revision of the snapshot, as when a check result arrives.
+  While a close stands refused with `CLOSE_CHECK_PENDING`, `CLOSE_CHECK_FAILED` or `CLOSE_DELIVERY_MISSING`, Dispatch appends `issue.close_inputs_changed` to the issue when a write changes a stored input of its check, such as the project's gated steps, so such a write also moves the revision.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
 
