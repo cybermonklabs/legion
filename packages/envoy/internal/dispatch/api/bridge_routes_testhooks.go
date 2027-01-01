@@ -126,7 +126,7 @@ var ServeAtCutForTest = serveAtCut
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
@@ -165,7 +165,9 @@ var ServerReadV2BodyForTest = (*server).readV2Body
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 

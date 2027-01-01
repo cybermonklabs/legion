@@ -169,7 +169,7 @@ func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
 	if err := boundStatement(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
+	if _, err := pgxConnOf(tx).Prepare(ctx, statement, statement); err != nil {
 		return err
 	}
 	return boundStatement(ctx, tx)
@@ -475,6 +475,11 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		classes.holdDependents(held)
 		log.Error("dispatch: the key fill goes on without a table that it could not finish and the tables that take keys from it",
 			"error", err, "table", fill.table, "left_out", slices.Sorted(maps.Keys(held)))
+		if unfinished, passed := errors.AsType[*unfinishedRowError](err); passed && fill.turn != "" {
+			if err := s.waitForRow(ctx, unfinished, fill.table); err != nil {
+				failed = append(failed, err)
+			}
+		}
 	}
 	return errors.Join(failed...)
 }
@@ -614,6 +619,9 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		},
 		unsourced: unsourced,
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
+			if len(placing.waiting) != 0 {
+				guard.walked = walkedBlocks{}
+			}
 			var counted *int64
 			if unsourced != nil {
 				counted = &reached.unsourced
@@ -803,6 +811,7 @@ type blockWalk struct {
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
 	for {
+		step.first = ""
 		done, err := s.walkAttempt(ctx, walk, &step)
 		if err == nil && walk.after != nil {
 			if err := walk.after(ctx); err != nil {
@@ -920,6 +929,12 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 				return false, err
 			}
 			place.unsourced += found
+		}
+	}
+	if walk.guard != nil && span.row == 0 {
+		walk.guard.walked = walkedBlocks{table: walk.over, first: fmt.Sprintf("(%d,0)", place.next), past: span.past}
+		if span.next >= blocks {
+			walk.guard.walked.past = pastRowPlaces
 		}
 	}
 	place.next = span.next

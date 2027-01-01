@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -128,27 +128,13 @@ func TestIssueRepoResolvesToNoneWithoutADefault(t *testing.T) {
 	}
 }
 
-func createChain(t *testing.T, handler http.Handler, project, parent string, length int) []string {
-	t.Helper()
-	keys := make([]string, 0, length)
-	for index := range length {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": fmt.Sprintf("%s link %d", parent, index+1), "parent": parent, "force": true}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create link %d under %s: status=%d body=%s", index+1, parent, response.Code, response.Body.String())
-		}
-		parent = apitest.DecodeBody[model.Issue](t, response).Key
-		keys = append(keys, parent)
-	}
-	return keys
-}
-
 func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
 	root := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Root", "repo": "acme/gadgets"}, "alice"))
-	keys := append([]string{root.Key}, createChain(t, handler, "CORE", root.Key, core.ParentDepthCapForTest)...)
+	keys := append([]string{root.Key}, issuestest.CreateChain(t, handler, "CORE", root.Key, core.ParentDepthCapForTest)...)
 	listed := map[string]displaymodel.IssueSummary{}
 	for _, issue := range apitest.DecodeBody[[]displaymodel.IssueSummary](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice")) {
 		listed[issue.Key] = issue
@@ -177,9 +163,9 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
 	top := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Top"}, "alice"))
-	upper := append([]string{top.Key}, createChain(t, handler, "CORE", top.Key, 20)...)
+	upper := append([]string{top.Key}, issuestest.CreateChain(t, handler, "CORE", top.Key, 20)...)
 	moved := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice"))
-	createChain(t, handler, "CORE", moved.Key, 12)
+	issuestest.CreateChain(t, handler, "CORE", moved.Key, 12)
 	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved.Key, map[string]any{"parent": upper[20]}, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), "at most 32 links") {
 		t.Fatalf("move a 12-deep subtree 21 links below Top: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", refused.Code, refused.Body.String())

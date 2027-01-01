@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -59,6 +60,19 @@ func (unreachableError) Is(target error) bool { return target == ErrUnreachable 
 func (e unreachableError) Unwrap() error { return e.error }
 
 func unreachable(err error) error { return unreachableError{err} }
+
+type canceledError struct{ error }
+
+func (canceledError) Is(target error) bool { return target == context.Canceled }
+
+func (e canceledError) Unwrap() error { return e.error }
+
+func keepCanceled(failure, cause error) error {
+	if errors.Is(cause, context.Canceled) {
+		return canceledError{failure}
+	}
+	return failure
+}
 
 func unavailableStatus(code int, err error) error {
 	if listenerwire.Outage(code) {
@@ -362,7 +376,7 @@ func (e windowNamed) Unwrap() error { return e.error }
 func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
 func undecoded(what string, err error) error {
-	failure := fmt.Errorf("%w: decode %s: %v", ErrUnavailable, what, err)
+	failure := keepCanceled(fmt.Errorf("%w: decode %s: %v", ErrUnavailable, what, err), err)
 	var ended callWindowError
 	if errors.As(err, &ended) {
 		return windowNamed{error: failure, window: ended.window}
@@ -557,7 +571,7 @@ func (c *Client) newCall(method, path string) *listenerCall {
 	return &listenerCall{
 		client: c, method: method, path: path, answers: route + " response",
 		transport: func(err error) error {
-			return unreachable(fmt.Errorf("%w: %s: %v", ErrUnavailable, route, err))
+			return unreachable(keepCanceled(fmt.Errorf("%w: %s: %v", ErrUnavailable, route, err), err))
 		},
 	}
 }
@@ -582,7 +596,7 @@ func (call *listenerCall) outcome(err error) (*listenerclient.Refusal, error) {
 		return nil, undecoded(call.answers, unread.Err)
 	}
 	if err != nil && !call.sent {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, keepCanceled(fmt.Errorf("%w: %v", ErrUnavailable, err), err)
 	}
 	return nil, err
 }
@@ -697,7 +711,7 @@ func (c *Client) transportCause(err error) error {
 }
 
 func identityNotTaken(response *http.Response, err error) bool {
-	return errors.Is(err, ErrAccountToken) || (err == nil && response.StatusCode == http.StatusUnauthorized)
+	return errors.Is(err, ErrAccountToken) && !errors.Is(err, context.Canceled) || (err == nil && response.StatusCode == http.StatusUnauthorized)
 }
 
 func identityRefusal(response *http.Response, err error) string {
@@ -771,7 +785,7 @@ func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire
 	case err != nil:
 		return nil, err
 	case refusal != nil:
-		return nil, listFailure(refusal)
+		return nil, keepCanceled(listFailure(refusal), ctx.Err())
 	}
 	return rows, nil
 }
@@ -788,7 +802,7 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 	case err != nil:
 		return nil, err
 	case refusal != nil:
-		return nil, listFailure(refusal)
+		return nil, keepCanceled(listFailure(refusal), ctx.Err())
 	}
 	for index := range interests {
 		if interests[index].Topics == nil {
@@ -1015,6 +1029,23 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
 	return owner, nil
+}
+
+func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
+	var registration listenerwire.StoppedMoveRegistration
+	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveRegistrationView, "stopped move registration", &registration)
+	switch {
+	case err != nil:
+		return listenerwire.StoppedMoveRegistration{}, err
+	case refusal != nil && refusal.Status == http.StatusNotFound:
+		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
+	case refusal != nil:
+		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(refusal)
+	}
+	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
+		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
+	}
+	return registration, nil
 }
 
 func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {

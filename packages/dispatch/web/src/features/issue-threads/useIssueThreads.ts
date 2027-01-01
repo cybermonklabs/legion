@@ -147,6 +147,7 @@ export interface IssueThreadList {
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
+  readonly handoffsWaiting: boolean;
   readonly pending: boolean;
   readonly refreshFailed: boolean;
   readonly retry: () => Promise<unknown>;
@@ -488,7 +489,8 @@ export function useIssueThreads(
       (olderUnread || drawnLeft > 0) && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
-    pending: (merged === undefined || (handoffsWaiting && paged.rows.length === 0)) && !failed,
+    handoffsWaiting,
+    pending: merged === undefined && !failed,
     retry: () =>
       Promise.all(
         [
