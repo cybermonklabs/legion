@@ -31,6 +31,9 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	inline := code || isInlineDocument(replacement)
 	if inline {
 		anchors, spans := pmdoc.MarksCovering(tree, match)
+		if id != "" {
+			anchors = pmdoc.AnchorsOnTextOf(tree, match, pmdoc.MarkRef{Type: string(MarkSuggestion), ID: id})
+		}
 		pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
 			markID, held := mark.Attrs.ID().Get()
 			return mark.Type == string(MarkSuggestion) && held && markID == id
