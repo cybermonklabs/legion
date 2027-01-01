@@ -82,10 +82,14 @@ var (
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList",
 	}
 	cutReadsCorpusUsers = []string{
+		"TestASearchAtACutByTheCopiesAnswersAsByEveryFullVector",
 		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
+		"TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft",
 		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
+		"TestASearchAtACutTellsTheOrderThatTheCopiesCannot",
 		"TestASearchAtACutWalksNoVectorIndex",
 		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
+		"TestTheComparisonByTheCopiesHoldsNoVectorInItsHash",
 		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
 		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
 	}
