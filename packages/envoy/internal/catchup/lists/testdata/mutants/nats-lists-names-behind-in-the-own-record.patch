@@ -1,0 +1,26 @@
+# nats-lists-names-behind-in-the-own-record: the names behind a lost handover go into the record of its own session, not into the reader's
+# package: ./internal/catchup/lists/
+# must fail: TestALostHandoverOpensTheMailboxesBehindIt
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -192,7 +192,7 @@
+ 	}
+ 	back := r.handoverBack()
+ 	var names []string
+-	if back == nil {
++	if back == nil || back != nil {
+ 		var err error
+ 		if names, err = behind(ctx, c.store, r.Session); err != nil {
+ 			return k.failed(r.Session, "the names of the replaced sessions were not read", err)
+@@ -203,11 +203,6 @@
+ 		return nil
+ 	}, len(names) != 0); err != nil {
+ 		return err
+-	}
+-	if back != nil {
+-		if err := k.noteBehind(ctx, c, r); err != nil {
+-			return err
+-		}
+ 	}
+ 	r.owes = nil
+ 	next, writing := r.Copy, *r.Copy.Writing

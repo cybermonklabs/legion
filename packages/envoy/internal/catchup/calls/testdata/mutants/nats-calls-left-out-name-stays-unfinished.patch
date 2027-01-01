@@ -1,0 +1,15 @@
+# nats-calls-left-out-name-stays-unfinished: a session that was left out stays among the unfinished ones, so its mail is asked for again.
+# package: ./internal/catchup/calls/
+# must fail: TestTheAgentHearsHowManyWereLeftOut
+# must fail: TestAnOpenedValueCountsTheNamesThatCameMeanwhile
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -451,7 +451,7 @@
+ 		}
+ 		ended = append(ended, one.session)
+ 	}
+-	if len(ended) == 0 {
++	if len(ended) >= 0 {
+ 		return
+ 	}
+ 	if err := c.settings.Keeper.DropAt(ctx, store, beside, reader, ended); err != nil {

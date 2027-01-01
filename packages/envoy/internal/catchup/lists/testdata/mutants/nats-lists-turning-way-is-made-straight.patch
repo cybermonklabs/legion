@@ -1,0 +1,14 @@
+# nats-lists-turning-way-is-made-straight: a handover goes past a session whose own new list is on its way, so that one loses its mail for good.
+# package: ./internal/catchup/lists/
+# must fail: TestABrokenWayIsMadeStraight/one_that_is_being_turned_stays
+--- a/packages/envoy/internal/catchup/lists/handover.go
++++ b/packages/envoy/internal/catchup/lists/handover.go
+@@ -175,7 +175,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if slices.ContainsFunc(way, func(link Link) bool { return link.Turning || link.To != "" && link.Entry.LogID != r.Log.Name }) {
++	if slices.ContainsFunc(way, func(link Link) bool { return link.To != "" && link.Entry.LogID != r.Log.Name }) {
+ 		return nil
+ 	}
+ 	end := mailrules.BrokenWay(r.Session, nodes(way))

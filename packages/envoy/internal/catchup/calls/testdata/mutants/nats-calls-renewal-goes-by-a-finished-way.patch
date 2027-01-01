@@ -1,0 +1,14 @@
+# nats-calls-renewal-goes-by-a-finished-way: a handover ends by the finished lists on its way, although one of them is being written over and leads elsewhere.
+# package: ./internal/catchup/calls/
+# must fail: TestAHandoverStandsWhileItsWayIsBeingTurned
+--- a/packages/envoy/internal/catchup/lists/chain.go
++++ b/packages/envoy/internal/catchup/lists/chain.go
+@@ -61,7 +61,7 @@
+ 	}
+ 	logs, links := make(map[string]bool), make(map[string]Link, len(way))
+ 	for _, link := range way {
+-		if link.Turning {
++		if link.Turning && link.Session == "" {
+ 			return nil, mailrules.ChainEnd{}, &TryAgain{Why: "a handover on the session's way is being turned", Err: ErrChanged}
+ 		}
+ 		if links[link.Session] = link; link.To != "" {

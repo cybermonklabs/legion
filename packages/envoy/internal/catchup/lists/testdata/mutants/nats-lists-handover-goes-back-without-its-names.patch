@@ -1,0 +1,17 @@
+# nats-lists-handover-goes-back-without-its-names: a lost handover goes back, and the mailboxes behind it stay finished
+# package: ./internal/catchup/lists/
+# must fail: TestALostHandoverOpensTheMailboxesBehindIt
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -203,11 +203,6 @@
+ 		return nil
+ 	}, len(names) != 0); err != nil {
+ 		return err
+-	}
+-	if back != nil {
+-		if err := k.noteBehind(ctx, c, r); err != nil {
+-			return err
+-		}
+ 	}
+ 	r.owes = nil
+ 	next, writing := r.Copy, *r.Copy.Writing

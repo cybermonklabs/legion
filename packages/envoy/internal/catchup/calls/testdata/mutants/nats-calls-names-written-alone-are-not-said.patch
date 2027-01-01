@@ -1,0 +1,12 @@
+# nats-calls-names-written-alone-are-not-said: a renewal does not say that it wrote the names alone, so nobody looks at the names of a session whose list changes too often to be renewed.
+# package: ./internal/catchup/calls/
+# must fail: TestAHandoverThatBothStoresLostIsFoundWithinADay
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -149,5 +149,5 @@
+ 	case err != nil:
+ 		return "", err
+ 	}
+-	return NamesKept, nil
++	return "", nil
+ }

@@ -1,0 +1,14 @@
+# nats-duties-finished-entry-hides-its-names: a pass that has only finished an entry of a handover looks at no name.
+# package: ./internal/catchup/duties/
+# must fail: TestARenewalLooksAtTheNames
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -54,7 +54,7 @@
+ 
+ func (k withNames) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error) {
+ 	got, err := k.renewer.Renew(ctx, store, session, seen, replaced)
+-	if wrote := got.LogTook || got.Did != ""; err == nil && wrote && (replaced || got.Did != lists.Renewed) {
++	if wrote := got.Did != ""; err == nil && wrote && (replaced || got.Did != lists.Renewed) {
+ 		err = k.names(ctx, store, session)
+ 	}
+ 	return got, err

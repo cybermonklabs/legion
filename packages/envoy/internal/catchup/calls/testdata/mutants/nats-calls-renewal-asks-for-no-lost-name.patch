@@ -1,0 +1,14 @@
+# nats-calls-renewal-asks-for-no-lost-name: a renewal passes over a name whose way leads nowhere.
+# package: ./internal/catchup/calls/
+# must fail: TestAHandoverThatBothStoresLost
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -160,7 +160,7 @@
+ 		}
+ 		read = append(read, name.replaced)
+ 	}
+-	_, err = c.judgeLost(ctx, store, own.State, read, len(read))
++	_, err = c.judgeLost(ctx, store, own.State, read[:0], 0)
+ 	return errors.Join(append(failed, err)...)
+ }
+ 

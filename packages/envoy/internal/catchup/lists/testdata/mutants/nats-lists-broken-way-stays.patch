@@ -1,0 +1,17 @@
+# nats-lists-broken-way-stays: a handover that went back above the next one on its way leads nowhere
+# package: ./internal/catchup/lists/
+# must fail: TestABrokenWayIsMadeStraight
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -156,11 +156,7 @@
+ 		if err := k.olderFirst(ctx, c, r); err != nil {
+ 			return err
+ 		}
+-		back := r.handoverBack()
+ 		done, err := k.send(ctx, c, r, again)
+-		if err == nil && done && back != nil {
+-			err = k.straighten(ctx, c, r)
+-		}
+ 		if err != nil || done {
+ 			return err
+ 		}

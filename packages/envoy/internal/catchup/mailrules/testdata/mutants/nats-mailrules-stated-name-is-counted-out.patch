@@ -1,0 +1,14 @@
+# nats-mailrules-stated-name-is-counted-out: a name of the request itself counts as left out when the names open, and once more when it is taken.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOpenedNamesCountWhatCameMeanwhile
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -60,7 +60,7 @@
+ 		switch {
+ 		case len(next.Sessions) < NamesMax:
+ 			next.Sessions = append(next.Sessions, Name{Session: session, Since: oldest})
+-		case !slices.Contains(stated, session):
++		default:
+ 			out = append(out, session)
+ 			next.LeftOut++
+ 			next.LeftOutSince = max(next.LeftOutSince, oldest)

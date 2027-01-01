@@ -1,0 +1,15 @@
+# nats-lists-newer-handover-goes-back-first: a lost handover goes back before an older one to its session
+# package: ./internal/catchup/lists/
+# must fail: TestAnOlderHandoverGoesBackFirst
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -151,9 +151,6 @@
+ 	}
+ 	for range sendRounds {
+ 		if err := k.noteLoss(ctx, c, r); err != nil {
+-			return err
+-		}
+-		if err := k.olderFirst(ctx, c, r); err != nil {
+ 			return err
+ 		}
+ 		back := r.handoverBack()

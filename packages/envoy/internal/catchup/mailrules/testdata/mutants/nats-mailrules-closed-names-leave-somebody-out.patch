@@ -1,0 +1,14 @@
+# nats-mailrules-closed-names-leave-somebody-out: a session that came while the names were closed counts as left out, and its handover ends.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOnlyFullNamesHaveLeftSomebodyOut
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -189,7 +189,7 @@
+ // LeftOutOf is which of sessions a full n lacks. It has counted each of them in LeftOut, so a handover of theirs to the
+ // session that n belongs to has to end. While n is closed or has room, a session that it lacks was not left out.
+ func LeftOutOf(n Names, sessions []string) (out []string) {
+-	if n.ClosedAt != 0 || len(n.Sessions) < NamesMax {
++	if len(n.Sessions) < NamesMax {
+ 		return nil
+ 	}
+ 	named := make(map[string]bool, len(n.Sessions))

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -56,6 +57,12 @@ func (s *Service) KeepDutiesBy(keep func(ctx context.Context, settings duties.Se
 func (s *Service) Seen(ctx context.Context, sid string) (lists.Attendance, error) {
 	return s.seen(ctx, sid)
 }
+
+func (s *Service) SeenOf(ctx context.Context, sid string) (mailrules.PresenceFacts, time.Time) {
+	return s.seenOf(ctx, sid)
+}
+
+var PresenceFacts = presenceFacts
 
 func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 

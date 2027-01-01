@@ -1,0 +1,15 @@
+# nats-calls-closed-value-stays-closed: a closed value stays closed after the session's own list.
+# package: ./internal/catchup/calls/
+# must fail: TestAClosedValueTakesNoNames
+# must fail: TestAClosedValueOpensOnlyOnTheSessionsOwnList
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -254,7 +254,7 @@
+ 	if err := c.changeNames(ctx, store, at.Session, func(names mailrules.Names) (_ mailrules.Names, write bool) {
+ 		held = names
+ 		next, out, write = mailrules.OpenNames(at.Session, names, at.Record.Unfinished, stated, c.settings.Clock.Now().UnixMilli())
+-		return next, write
++		return names, false
+ 	}); err != nil {
+ 		return held, err
+ 	}

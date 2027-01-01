@@ -1,0 +1,14 @@
+# nats-forms-way-of-a-name-is-dropped: nobody reads any more that the handovers of a replaced session led to the one that replaced it.
+# package: ./internal/catchup/forms/
+# must fail: TestStoredNamesKeepWhatTheyDoNotKnow
+--- a/packages/envoy/internal/catchup/forms/replaced.go
++++ b/packages/envoy/internal/catchup/forms/replaced.go
+@@ -14,7 +14,7 @@
+ 		names.LeftOutSince = *stored.LeftOutSince
+ 	}
+ 	for i, name := range stored.Sessions {
+-		names.Sessions[i] = mailrules.Name{Session: name.Session, Since: name.Since, BackBy: name.BackBy, Led: name.Led}
++		names.Sessions[i] = mailrules.Name{Session: name.Session, Since: name.Since, BackBy: name.BackBy}
+ 	}
+ 	return names
+ }

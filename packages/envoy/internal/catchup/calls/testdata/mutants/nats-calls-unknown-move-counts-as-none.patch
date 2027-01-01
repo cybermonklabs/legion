@@ -1,0 +1,14 @@
+# nats-calls-unknown-move-counts-as-none: a session whose move nobody knows counts as one on the new path, so its mail is given away.
+# package: ./internal/catchup/calls/
+# must fail: TestEachNameGetsItsWord
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -148,7 +148,7 @@
+ 
+ func sideOf(record moveRecord, at lists.State) string {
+ 	switch {
+-	case record.state == moveUnread || record.state == moveUnknown:
++	case record.state == moveUnread:
+ 		return moveUnread
+ 	case record.state == moveOpen:
+ 		return moveOpen

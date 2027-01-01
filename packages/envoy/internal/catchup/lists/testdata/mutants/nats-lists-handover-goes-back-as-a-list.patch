@@ -1,0 +1,16 @@
+# nats-lists-handover-goes-back-as-a-list: the service writes a lost handover back as a list
+# package: ./internal/catchup/lists/
+# must fail: TestALostHandoverGoesBackAsWhatItWas
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -368,7 +368,9 @@
+ 	if entry.WriteID == finished.WriteID {
+ 		from = finished.LogID
+ 	}
+-	next, err := begin(d.Writing, forms.Again(r.bodies[entry.WriteID], entry, from), Lost, c.now)
++	again := forms.Again(r.bodies[entry.WriteID], entry, from)
++	again.Handover = nil
++	next, err := begin(d.Writing, again, Lost, c.now)
+ 	if err != nil {
+ 		return false, k.failed(r.Session, "the list does not fit into the copy", err)
+ 	}

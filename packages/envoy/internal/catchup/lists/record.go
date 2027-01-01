@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Note changes the record in one conditional write. A session without a record gets one with all four identities, so
@@ -25,9 +26,32 @@ func (k *Keeper) NoteAnew(ctx context.Context, store *stores.Store, at State, ed
 }
 
 // NoteGap is Note with a gap in the same write. It draws the gap's id. It joins a loss with an open one of the same
-// mailbox, and a loss goes in also where the record is full. Any other gap needs room there.
+// mailbox, and a loss goes in also where the record is full. Any other gap needs room there, but for that of NoteWentBack.
 func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap mailrules.Gap, edit func(*stores.Session) error) (State, error) {
 	return k.note(ctx, store, at, &gap, edit, false)
+}
+
+// NoteWentBack notes in at's record that back, whose mail the session has read, is on the old path again since the time
+// since. The gap has room also in a full record. The same write takes back out of the unfinished ones, so that the record
+// has one of the two for each replaced session and not both. Where a gap of back is still open and back is not among the
+// unfinished ones, this is a repeat, and nothing is written. Where back has come and gone once more since that gap, the
+// two are joined.
+func (k *Keeper) NoteWentBack(ctx context.Context, store *stores.Store, at State, back string, since int64) (State, error) {
+	open, err := stores.DecodeGaps(at.Record.Gaps)
+	if err != nil {
+		return State{}, k.failed(at.Session, "the session's record is not readable", err)
+	}
+	noted := slices.ContainsFunc(open, func(gap stores.StoredGap) bool {
+		return gap.Kind == native.SessionMailGapKindWentBack && gap.Session == back
+	})
+	if noted && !slices.Contains(at.Record.Unfinished, back) {
+		return at, nil
+	}
+	gap := mailrules.Gap{Kind: native.SessionMailGapKindWentBack, Session: back, MailboxID: at.Mailboxes.Name, Since: since}
+	return k.NoteGap(ctx, store, at, gap, func(record *stores.Session) error {
+		forms.DropUnfinished(record, []string{back})
+		return nil
+	})
 }
 
 // EndGaps takes the gaps that saved names out of the session's record, by their ids alone, and gives back the record as
@@ -101,12 +125,17 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 		}
 		next, joined := *gap, newID()
 		next.ID = newID()
-		if next.Kind == "lost" {
+		switch next.Kind {
+		case native.SessionMailGapKindLost:
 			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
-		} else if added := mailrules.AddGap(numbers.Gaps, next, joined); added.Write {
+		case native.SessionMailGapKindWentBack:
+			numbers.Gaps = mailrules.AddWentBack(numbers.Gaps, next, joined)
+		default:
+			added := mailrules.AddGap(numbers.Gaps, next, joined)
+			if !added.Write {
+				return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
+			}
 			numbers.Gaps = added.Gaps
-		} else {
-			return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
 		}
 		if err := forms.PutNumbers(&record, numbers); err != nil {
 			return k.failed(r.Session, "the session's record was not changed", err)

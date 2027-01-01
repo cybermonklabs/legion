@@ -1,0 +1,14 @@
+# nats-mailrules-look-over-by-its-own-number: a renewal of the handover after the sign-in over it ends the look, and the former reader never gets the mail back.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWakingSessionKeepsItsLookFiveMinutes
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -178,7 +178,7 @@
+ 		return end(WayGap{Kind: "went_back"})
+ 	}
+ 	goneForLong := f.Where == "gone" && f.Now-f.GoneSince >= lookWakingMS
+-	if f.Last != nil && f.Last.Kind == "handover" && firstNumber(*f.Last) == f.Look.Over && !goneForLong {
++	if f.Last != nil && f.Last.Kind == "handover" && f.Last.Number == f.Look.Over && !goneForLong {
+ 		return wait
+ 	}
+ 	if f.Way.End != "" {

@@ -1,0 +1,14 @@
+# nats-mailrules-look-waits-for-the-first-alone: a session that asked first and has gone keeps the mail from one that asked later and is there.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstOneThatIsThereGetsTheMail/the_first_one_is_gone
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -190,7 +190,7 @@
+ 	if f.Last == nil {
+ 		return end(WayGap{Kind: "lost", Since: f.Look.Since})
+ 	}
+-	for i, each := range f.Askers {
++	for i, each := range f.Askers[:1] {
+ 		if f.Look.Former && i == len(f.Askers)-1 && !goneForLong {
+ 			break
+ 		}

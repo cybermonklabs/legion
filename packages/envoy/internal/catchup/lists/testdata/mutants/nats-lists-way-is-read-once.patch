@@ -1,0 +1,15 @@
+# nats-lists-way-is-read-once: handovers that never stood together make a way, since none of them is read again.
+# package: ./internal/catchup/lists/
+# must fail: TestAWayCountsOnlyWhereItsHandoversStoodTogether
+--- a/packages/envoy/internal/catchup/lists/chain.go
++++ b/packages/envoy/internal/catchup/lists/chain.go
+@@ -71,9 +71,6 @@
+ 	if len(logs) > 1 {
+ 		return nil, mailrules.ChainEnd{}, &TryAgain{Why: "the handovers on the session's way count in two logs"}
+ 	}
+-	if err := k.StoodTogether(ctx, store, links); err != nil {
+-		return nil, mailrules.ChainEnd{}, err
+-	}
+ 	return way, mailrules.FollowHandovers(from.Session, nodes(way)), nil
+ }
+ 

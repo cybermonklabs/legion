@@ -1,0 +1,14 @@
+# nats-duties-one-look-stops-the-pass: one look that cannot be gone through ends the pass, and it begins again five seconds later.
+# package: ./internal/catchup/duties/
+# must fail: TestLooksAreGoneThroughOnceAMinute
+--- a/packages/envoy/internal/catchup/duties/looks.go
++++ b/packages/envoy/internal/catchup/duties/looks.go
+@@ -42,7 +42,7 @@
+ 		return nil
+ 	}
+ 	if failed, first := failures.all(); failed > 0 {
+-		held.settings.Logger.Warn("catch-up could not go through some looks and tries again in the next pass", "looks", len(sessions), "failed", failed, "error", first)
++		return first
+ 	}
+ 	held.ran()
+ 	return nil

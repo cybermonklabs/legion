@@ -1,0 +1,15 @@
+# nats-calls-handover-before-the-look: the handover is written before the look for the mail.
+# package: ./internal/catchup/calls/
+# must fail: TestAHandoverComesAfterAllThatKeepsIt
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -65,7 +65,8 @@
+ 			names = append(names, name)
+ 		}
+ 	}
+-	judged, kept := c.handOver(ctx, store, by, c.askLooks(ctx, store, by, c.judgeNames(ctx, store, by, names)))
++	judged, kept := c.handOver(ctx, store, by, c.judgeNames(ctx, store, by, names))
++	judged = c.askLooks(ctx, store, by, judged)
+ 	var anew []string
+ 	for _, name := range judged {
+ 		if name.word.Status == native.SessionReplacedStatusLater && errors.Is(name.err, lists.ErrChanged) {

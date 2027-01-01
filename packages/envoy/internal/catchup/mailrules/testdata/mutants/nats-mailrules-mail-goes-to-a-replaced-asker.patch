@@ -1,0 +1,14 @@
+# nats-mailrules-mail-goes-to-a-replaced-asker: the handover names a session that was replaced itself, and not the one that reads for it.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstOneThatIsThereGetsTheMail/the_first_one_was_replaced
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -119,7 +119,7 @@
+ 	if !a.Way.Known || a.Way.Nowhere {
+ 		return ""
+ 	}
+-	return cmp.Or(a.Way.End, a.Session)
++	return a.Session
+ }
+ 
+ // LookFacts describes the replaced session and the askers of its look, in the order of Look.Sessions.

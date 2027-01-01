@@ -1,0 +1,14 @@
+# nats-calls-unread-names-refuse-a-plain-list: a session cannot change its topics while the names of those that it replaced are unread.
+# package: ./internal/catchup/calls/
+# must fail: TestEachAnswerCountsTheNamesBehindATakenSession
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -179,7 +179,7 @@
+ 		c.present = true
+ 	}
+ 	kept, err := c.stateNames(ctx, at)
+-	if err != nil && (c.request.Start || len(c.names) != 0) {
++	if err != nil {
+ 		return native.SessionListResult{}, err
+ 	}
+ 	behind := c.names

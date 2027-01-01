@@ -1,0 +1,14 @@
+# nats-calls-handover-ends-before-its-readers-list: a handover is written only while its reader is there, so it ends before that one's last entry, and the reader hears of no gap.
+# package: ./internal/catchup/calls/
+# must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -30,7 +30,7 @@
+ // long as that entry stands, a reader that comes back gets its mail and hears of no gap, so the handover has to stand
+ // too. After that it ends by its age.
+ func RenewHandover(f HandoverRenewalFacts) HandoverRenewal {
+-	if !f.Leads || f.Reader == "gone" && !f.ReaderStands {
++	if !f.Leads || f.Reader == "gone" {
+ 		return HandoverRenewal{}
+ 	}
+ 	write := IsDayOld(f.Now, f.LastWritten)

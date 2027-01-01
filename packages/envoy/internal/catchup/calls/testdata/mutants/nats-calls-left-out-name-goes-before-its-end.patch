@@ -1,0 +1,13 @@
+# nats-calls-left-out-name-goes-before-its-end: a session that was left out is no longer unfinished though its handover still leads here, so nobody reads its mail.
+# package: ./internal/catchup/calls/
+# must fail: TestALeftOutSessionWhoseEndFailsIsStillRead
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -447,7 +447,6 @@
+ 	}) {
+ 		if one.err != nil {
+ 			c.settings.Found(LeftOutStays, one.session)
+-			continue
+ 		}
+ 		ended = append(ended, one.session)
+ 	}

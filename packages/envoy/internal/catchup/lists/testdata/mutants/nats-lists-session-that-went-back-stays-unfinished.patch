@@ -1,0 +1,13 @@
+# nats-lists-session-that-went-back-stays-unfinished: the record names a session that went back among the unfinished ones too, beside its gap.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionThatWentBackLeavesTheUnfinishedOnes
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -49,7 +49,6 @@
+ 	}
+ 	gap := mailrules.Gap{Kind: native.SessionMailGapKindWentBack, Session: back, MailboxID: at.Mailboxes.Name, Since: since}
+ 	return k.NoteGap(ctx, store, at, gap, func(record *stores.Session) error {
+-		forms.DropUnfinished(record, []string{back})
+ 		return nil
+ 	})
+ }

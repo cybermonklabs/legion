@@ -1,0 +1,15 @@
+# nats-lists-names-end-before-their-handover: the names behind a handover are not written again, and end before it.
+# package: ./internal/catchup/lists/
+# must fail: TestAHandoverLivesWhileItsReaderDoes
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -42,7 +42,8 @@
+ 	}
+ 	var kept Did
+ 	var unkept error
+-	if replaced {
++	last, _ := forms.Finished(held.Newest, held.LogID)
++	if replaced && (last == nil || last.Kind != "handover") {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
+ 	}
+ 	if unread != nil {

@@ -1,0 +1,15 @@
+# nats-calls-plain-list-tells-an-older-count: a list without names tells the number that the entry before it has.
+# package: ./internal/catchup/calls/
+# must fail: TestEachAnswerCountsTheNamesBehindATakenSession
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -224,6 +224,9 @@
+ }
+ 
+ func (c *listCall) stateNames(ctx context.Context, at lists.State) (mailrules.Names, error) {
++	if len(c.names) == 0 && !c.request.Start {
++		return mailrules.Names{}, nil
++	}
+ 	if len(c.names) == 0 {
+ 		return c.namesOf(ctx, c.store, at.Session)
+ 	}

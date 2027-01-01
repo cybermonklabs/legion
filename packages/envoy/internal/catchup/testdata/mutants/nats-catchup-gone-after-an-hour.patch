@@ -1,0 +1,14 @@
+# nats-catchup-gone-after-an-hour: a session that crashed counts as there for an hour.
+# package: ./internal/catchup/
+# must fail: TestASessionIsGoneOnlyByAPresenceThatCounts
+--- a/packages/envoy/internal/catchup/duties.go
++++ b/packages/envoy/internal/catchup/duties.go
+@@ -80,7 +80,7 @@
+ }
+ 
+ func presenceFacts(heard presence.Seen, absenceKnown bool, now time.Time) mailrules.PresenceFacts {
+-	live := heard.StateAt(now) == session.Live
++	live := heard.StateAt(now) != session.Gone
+ 	return mailrules.PresenceFacts{Live: live, Unread: !live && !absenceKnown}
+ }
+ 

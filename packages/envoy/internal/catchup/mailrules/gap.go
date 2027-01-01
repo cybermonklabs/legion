@@ -133,6 +133,21 @@ func AddLoss(open []Gap, next Gap, joinedID string) []Gap {
 	return append(slices.Clone(open), next)
 }
 
+// AddWentBack is AddGap for a session that is on the old path again, and it always has room. An open gap that says so of
+// the same session is joined with next: it gets the earlier Since and joinedID. One with the same Since stays as it is,
+// since a repeat says nothing new.
+func AddWentBack(open []Gap, next Gap, joinedID string) []Gap {
+	at := slices.IndexFunc(open, func(gap Gap) bool { return gap.Kind == next.Kind && gap.Session == next.Session })
+	if at >= 0 && open[at].Since == next.Since {
+		return open
+	}
+	if at >= 0 {
+		next.ID, next.Since = joinedID, min(open[at].Since, next.Since)
+		return append(slices.Delete(slices.Clone(open), at, at+1), next)
+	}
+	return AddLoss(open, next, joinedID)
+}
+
 // AddGap inserts next in noted order, using the fresh joinedID if overflow joins two losses.
 func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 	out := make([]Gap, len(open)+1)

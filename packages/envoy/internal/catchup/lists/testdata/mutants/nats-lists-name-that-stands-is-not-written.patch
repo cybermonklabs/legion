@@ -1,0 +1,15 @@
+# nats-lists-name-that-stands-is-not-written: a name that stands among the unfinished ones is not written again
+# package: ./internal/catchup/lists/
+# must fail: TestANameIsWrittenAlsoWhereItStands
+# must fail: TestAHeartbeatFromBeforeALostHandoverIsRefused
+--- a/packages/envoy/internal/catchup/lists/handover.go
++++ b/packages/envoy/internal/catchup/lists/handover.go
+@@ -46,7 +46,7 @@
+ // session of at itself never goes in.
+ func (k *Keeper) Reopen(ctx context.Context, store *stores.Store, at State, names []string) (State, error) {
+ 	others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == at.Session })
+-	return k.NoteAnew(ctx, store, at, func(record *stores.Session) error {
++	return k.Note(ctx, store, at, func(record *stores.Session) error {
+ 		forms.PutUnfinished(record, others)
+ 		return nil
+ 	})

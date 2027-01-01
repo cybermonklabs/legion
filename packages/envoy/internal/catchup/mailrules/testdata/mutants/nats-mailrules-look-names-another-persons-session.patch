@@ -1,0 +1,14 @@
+# nats-mailrules-look-names-another-persons-session: a session that has asked hears where the mail went, although the replaced session belongs to another person now.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALookNeverNamesAnotherPersonsSession
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -208,7 +208,7 @@
+ func lookGaps(askers []LookAsker, way WayGap, since int64) (gaps []WayGap) {
+ 	for _, each := range askers {
+ 		gap := way
+-		if each.Other {
++		if false {
+ 			gap = WayGap{Kind: "lost", Since: since}
+ 		}
+ 		gap.Session = cmp.Or(each.reader(), each.Session)

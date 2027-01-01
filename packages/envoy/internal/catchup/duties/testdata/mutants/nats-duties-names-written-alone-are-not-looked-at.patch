@@ -1,0 +1,14 @@
+# nats-duties-names-written-alone-are-not-looked-at: the names of a session are looked at only after its list was renewed, so one whose list changes too often is never looked at.
+# package: ./internal/catchup/duties/
+# must fail: TestARenewalLooksAtTheNames
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -54,7 +54,7 @@
+ 
+ func (k withNames) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error) {
+ 	got, err := k.renewer.Renew(ctx, store, session, seen, replaced)
+-	if wrote := got.LogTook || got.Did != ""; err == nil && wrote && (replaced || got.Did != lists.Renewed) {
++	if wrote := got.LogTook; err == nil && wrote && (replaced || got.Did != lists.Renewed) {
+ 		err = k.names(ctx, store, session)
+ 	}
+ 	return got, err

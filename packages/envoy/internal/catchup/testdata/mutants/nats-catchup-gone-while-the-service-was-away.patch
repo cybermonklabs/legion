@@ -1,0 +1,14 @@
+# nats-catchup-gone-while-the-service-was-away: a session counts as gone although the service was away and heard nobody.
+# package: ./internal/catchup/
+# must fail: TestASessionIsGoneOnlyByAPresenceThatCounts
+--- a/packages/envoy/internal/catchup/duties.go
++++ b/packages/envoy/internal/catchup/duties.go
+@@ -81,7 +81,7 @@
+ 
+ func presenceFacts(heard presence.Seen, absenceKnown bool, now time.Time) mailrules.PresenceFacts {
+ 	live := heard.StateAt(now) == session.Live
+-	return mailrules.PresenceFacts{Live: live, Unread: !live && !absenceKnown}
++	return mailrules.PresenceFacts{Live: live, Unread: false}
+ }
+ 
+ func (s *Service) heard(ctx context.Context, sid string) (heard presence.Seen, absenceKnown bool, err error) {

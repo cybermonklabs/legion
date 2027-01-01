@@ -1,0 +1,13 @@
+# nats-calls-handover-without-its-names: nothing puts the names into the unfinished ones once the handover stands.
+# package: ./internal/catchup/calls/
+# must fail: TestAHeartbeatThatReadBeforeTheHandover
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -349,7 +349,6 @@
+ 		}
+ 		return name
+ 	})
+-	names = c.reopen(ctx, store, by, names)
+ 	names = each(ctx, names, func(ctx context.Context, name judgedName) judgedName {
+ 		if given[name.Session] && name.word.Status == native.SessionReplacedStatusTaken {
+ 			_ = c.closesLook(ctx, store, name.At.State, reader)

@@ -3,7 +3,7 @@
 # must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -25,7 +25,7 @@
+@@ -24,7 +24,7 @@
  	}
  	var at lists.State
  	unread := false
@@ -12,7 +12,7 @@
  		unread = false
  		if at, err = c.takeOff(ctx, conn, store, session); err != nil {
  			return got, err
-@@ -33,7 +33,7 @@
+@@ -32,7 +32,7 @@
  		got, err = c.inherited(ctx, store, at)
  		unread = err != nil
  		return got, err
@@ -20,4 +20,4 @@
 +	}()
  	if unread {
  		c.settings.Found(ReplacedUnread, session)
- 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
+ 		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "a replaced session is unread", Err: err}

@@ -1,0 +1,14 @@
+# nats-lists-late-handover-is-not-found: a handover that has to stand and was not renewed for two days raises no alarm.
+# package: ./internal/catchup/lists/
+# must fail: TestALateHandoverIsFoundWhereItHasToStand
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -149,7 +149,7 @@
+ 		facts.LastWritten = loggedAt
+ 		renewal := mailrules.RenewHandover(facts)
+ 		due := dueness{write: renewal.Write, topicsGone: renewal.DropTopics}
+-		if renewal.Old {
++		if renewal.Old && !renewal.Write {
+ 			due.old = HandoverOld
+ 		}
+ 		return due

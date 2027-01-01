@@ -1,0 +1,14 @@
+# nats-calls-waking-without-its-gap: a waking session is not told who has read its mail.
+# package: ./internal/catchup/calls/
+# must fail: TestAReplacedSessionWakes
+--- a/packages/envoy/internal/catchup/calls/waking.go
++++ b/packages/envoy/internal/catchup/calls/waking.go
+@@ -27,7 +27,7 @@
+ 	}
+ 	gap := mailrules.WayGap{Session: at.Session, Kind: native.SessionMailGapKindWentTo, To: end.End}
+ 	var next lists.State
+-	if end.End == "" || mailrules.WayGapNoted(numbers.Gaps, gap, at.Session) {
++	if end.End == "" || gap.Kind != "" || mailrules.WayGapNoted(numbers.Gaps, gap, at.Session) {
+ 		next, err = c.settings.Keeper.Note(ctx, c.store, at, edit)
+ 	} else {
+ 		next, err = c.settings.Keeper.NoteGap(ctx, c.store, at, mailrules.Gap{

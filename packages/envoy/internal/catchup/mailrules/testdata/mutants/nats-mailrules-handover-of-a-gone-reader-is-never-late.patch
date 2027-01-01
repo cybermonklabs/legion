@@ -1,0 +1,14 @@
+# nats-mailrules-handover-of-a-gone-reader-is-never-late: a handover that was not renewed for two days raises no alarm where its reader is gone and can still come back.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverIsRenewedOnceADay
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -37,7 +37,7 @@
+ 	return HandoverRenewal{
+ 		Write:      write,
+ 		DropTopics: write && f.Now-f.Since >= handoverTopicsMS,
+-		Old:        f.Now-f.LastWritten > handoverOldMS,
++		Old:        f.Reader != "gone" && f.Now-f.LastWritten > handoverOldMS,
+ 	}
+ }
+ 

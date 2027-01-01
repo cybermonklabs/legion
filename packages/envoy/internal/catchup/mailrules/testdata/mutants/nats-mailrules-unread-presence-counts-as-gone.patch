@@ -1,0 +1,14 @@
+# nats-mailrules-unread-presence-counts-as-gone: a session whose presence cannot be read loses its mail to another one.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAGoneSessionIsOneOfWhichEverythingIsRead
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -26,8 +26,6 @@
+ 	switch {
+ 	case f.Live:
+ 		return "there"
+-	case f.Unread:
+-		return "unread"
+ 	}
+ 	return "gone"
+ }

@@ -1,0 +1,14 @@
+# nats-duties-looks-go-on-with-a-refused-build: the mail of replaced sessions is handed over although the build of the NATS server is refused.
+# package: ./internal/catchup/duties/
+# must fail: TestLooksRestWhileTheServiceMayNotServe
+--- a/packages/envoy/internal/catchup/duties/looks.go
++++ b/packages/envoy/internal/catchup/duties/looks.go
+@@ -21,7 +21,7 @@
+ 			if err != nil {
+ 				return err
+ 			}
+-			if err := within(ctx, c, serving); err != nil {
++			if err := within(ctx, c, serving); false {
+ 				held.settings.Logger.Info("catch-up waits before it goes through the looks", "error", err)
+ 			} else if err := passLooks(ctx, c, goThrough, store, held); err != nil {
+ 				return err

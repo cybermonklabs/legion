@@ -1,0 +1,15 @@
+# nats-lists-names-end-before-an-end: the names of the replaced sessions are not written again after an own end.
+# package: ./internal/catchup/lists/
+# must fail: TestTheReplacedNamesAreWrittenOnceADay
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -42,7 +42,8 @@
+ 	}
+ 	var kept Did
+ 	var unkept error
+-	if replaced {
++	last, _ := forms.Finished(held.Newest, held.LogID)
++	if replaced && (last == nil || last.Kind != "session_end") {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
+ 	}
+ 	if unread != nil {
