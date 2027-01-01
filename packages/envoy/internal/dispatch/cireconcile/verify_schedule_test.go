@@ -767,6 +767,9 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 			}, nil
 		}
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
+		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
+			t.Fatalf("mint the installation token process %d's answers share: %v", i, err)
+		}
 		r.VerifyLeases, r.Limits = leases, nil
 		r.passClock, r.now, r.VerifyPace = sim, sim.Now, VerifyRequestPace
 		setBeforeAnswerWait(t, r, sim.answersWait)
@@ -1212,9 +1215,6 @@ func TestAReadBurstBesideYoungerVerifiesIsAnsweredWithinTenMinutesWithHealthyPre
 	s := newVerifySim(t, 1)
 	s.clock.preparation = true
 	s.readListingDelay, s.placementDelay = listingCall, placementGet
-	if _, _, err := s.processes[0].GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-		t.Fatalf("mint the installation token and cache its status permission: %v", err)
-	}
 	s.pass()
 	if len(s.answers.listings) != 1 {
 		t.Fatalf("the first pass listed the read requests %d times, want one empty snapshot", len(s.answers.listings))
@@ -1285,11 +1285,6 @@ func TestAReadBurstBesideYoungerVerifiesIsAnsweredWithinTenMinutesWithHealthyPre
 
 func (s *verifySim) answerAReadBurstJustAfterAnEmptyListing() {
 	s.t.Helper()
-	for process, r := range s.processes {
-		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-			s.t.Fatalf("mint the installation token process %d's answers share: %v", process, err)
-		}
-	}
 	s.pass()
 	if len(s.answers.listings) != 1 {
 		s.t.Fatalf("the first pass listed the read requests %d times, want one empty listing", len(s.answers.listings))
@@ -1614,11 +1609,6 @@ func TestEveryRequestIsAnsweredWithinTheBoundAfterAThreeMinuteQuickOutage(t *tes
 	t.Parallel()
 	s := newVerifySim(t, 2)
 	s.recordFirst = true
-	for process, r := range s.processes {
-		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-			t.Fatalf("mint the installation token process %d's answers share: %v", process, err)
-		}
-	}
 	outage := s.start.Add(3 * time.Minute)
 	s.sends.fault = func(_ string, at time.Time) simFault {
 		if at.Before(outage) {
