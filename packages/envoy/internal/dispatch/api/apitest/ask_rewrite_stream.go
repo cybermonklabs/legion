@@ -27,7 +27,7 @@ func (w draftWatcher) Write(p []byte) (int, error) {
 func StreamUntilDrafted(t *testing.T, handler http.Handler, target, login string, drafted func()) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(draftWatcher{response, drafted}, NewDispatchRequest(t, http.MethodGet, target, nil, login))
+	handler.ServeHTTP(draftWatcher{response, drafted}, Accepting(EventStream, NewDispatchRequest(t, http.MethodGet, target, nil, login)))
 	return response
 }
 

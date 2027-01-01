@@ -223,8 +223,16 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
-	defer core.AuthTimeOf(r.Context()).Span()()
-	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
+	stop := core.AuthTimeOf(r.Context()).Span()
+	held, err := conversationkit.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
+	stop()
+	if err == nil && !held {
+		err = missing
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -641,7 +649,7 @@ var markProjects = `
 		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
-		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
+		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[]) and ` + store.ProjectThreadPartSQL("user_threads") + `
 	) named
 	where project_key is not null`
 
@@ -951,7 +959,7 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
-		from: `from user_threads where login = $1`,
+		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
 	"ask": {
