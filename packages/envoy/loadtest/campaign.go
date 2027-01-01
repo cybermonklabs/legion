@@ -752,7 +752,7 @@ type campaignDump struct {
 	SeedManifest string           `json:"seed_manifest,omitempty"`
 	SeedIssue    string           `json:"seed_issue,omitempty"`
 	SeedSHA256   string           `json:"seed_dump_sha256,omitempty"`
-	SeedStep     string           `json:"seed_step,omitempty"`
+	SeedSteps    []string         `json:"seed_steps,omitempty"`
 	Snapshot     time.Time        `json:"snapshot"`
 	RulesChecked *time.Time       `json:"rules_checked"`
 	Copies       []*campaignCopy  `json:"copies"`
@@ -2901,8 +2901,8 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		}
 		served = append(served, c.table.ladderNames()...)
 	}
-	if d.SeedStep != "" {
-		args = append(args, "--before-multiply-sql", d.SeedStep)
+	for _, step := range d.SeedSteps {
+		args = append(args, "--before-multiply-sql", step)
 	}
 	if cp.Key == tableCopyAPrime {
 		args = append(args, "--before-multiply-sql", cfg.APrimeSQL)
@@ -9391,9 +9391,12 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if dump.SeedManifest, err = keep(in.seedManifest, filepath.Join("seed", filepath.Base(in.seedManifest))); err != nil {
 			return err
 		}
-		dump.SeedStep = filepath.Join(filepath.Dir(dump.SeedManifest), "seed-live-checks.sql")
-		if err := os.WriteFile(dump.SeedStep, []byte(seedLiveChecksSQL), 0o644); err != nil {
-			return err
+		for _, step := range []struct{ name, sql string }{{"seed-live-checks.sql", seedLiveChecksSQL}, {"seed-derived-rows.sql", seedDerivedRowsSQL}} {
+			path := filepath.Join(filepath.Dir(dump.SeedManifest), step.name)
+			if err := os.WriteFile(path, []byte(step.sql), 0o644); err != nil {
+				return err
+			}
+			dump.SeedSteps = append(dump.SeedSteps, path)
 		}
 	}
 	var version *campaignRecallVersion

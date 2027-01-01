@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -951,6 +952,9 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot
+	}
+	if rec.Source.Kind == copySourceSeed {
+		facts.SeedName = cmp.Or(rec.Source.SeedName, strings.TrimSuffix(rec.Source.SeedManifest, ".json"))
 	}
 	if !rec.Source.BuildStartedAt.IsZero() {
 		built := rec.Source.BuildStartedAt
