@@ -72,11 +72,8 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
-	// jobs counts the background tasks that Claude Code's last list of them named, without the ambient ones.
-	jobs int
-	// owed says that Claude Code told of the end of a task (task_notification), and has not gone idle since: it
-	// owes the turn in which the model reads that end, or has not finished it.
-	owed bool
+	jobs     int
+	owed     bool
 
 	reading sync.Mutex
 	kept    conversation
@@ -163,8 +160,6 @@ func (c *Claude) Command() agentrun.Command {
 
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
-	// Claude Code sends no list of its background tasks when it starts, so the one of the program before is gone,
-	// and so is a turn that it owed.
 	c.mu.Lock()
 	c.jobs, c.owed = 0, false
 	c.mu.Unlock()
