@@ -117,6 +117,7 @@ If the file drops a table or a column, also delete the row of each later migrati
 Such a migration can run again, and while its row stays, the next deploy makes the table or the column without that grant or revoke: the role cannot read what it should, or can read what it should not.
 Run `grep -lw '<table>' internal/dispatch/store/migrations/*_dispatch_reader_*.up.sql` from `packages/envoy` to find these migrations.
 Never delete the row of the cutover, `20261224052013`, which that command can name too: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
+Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
