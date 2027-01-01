@@ -14,26 +14,26 @@ import (
 
 // WebhookIntakeArgs supplies the webhook receiver configuration, workload identities and alert channels.
 type WebhookIntakeArgs struct {
-	Project                     string                  `pulumi:"project"`
-	Location                    string                  `pulumi:"location"`
-	ReceiverImage               pulumi.StringInput      `pulumi:"receiverImage,optional"`
-	BacklogImage                pulumi.StringInput      `pulumi:"backlogImage"`
-	BacklogServiceAccount       pulumi.StringInput      `pulumi:"backlogServiceAccount,optional"`
-	BacklogRelayServiceAccount  pulumi.StringInput      `pulumi:"backlogRelayServiceAccount,optional"`
-	ReceiverServiceAccount      pulumi.StringInput      `pulumi:"receiverServiceAccount,optional"`
+	Project                     string                               `pulumi:"project"`
+	Location                    string                               `pulumi:"location"`
+	ReceiverImage               pulumi.StringInput                   `pulumi:"receiverImage,optional"`
+	BacklogImage                pulumi.StringInput                   `pulumi:"backlogImage"`
+	BacklogServiceAccount       pulumi.StringInput                   `pulumi:"backlogServiceAccount,optional"`
+	BacklogRelayServiceAccount  pulumi.StringInput                   `pulumi:"backlogRelayServiceAccount,optional"`
+	ReceiverServiceAccount      pulumi.StringInput                   `pulumi:"receiverServiceAccount,optional"`
 	KubernetesReceiver          *WebhookIntakeKubernetesReceiverArgs `pulumi:"kubernetesReceiver,optional"`
-	GitHubSecret                pulumi.StringInput      `pulumi:"githubSecret,optional"`
-	SlackSecret                 pulumi.StringInput      `pulumi:"slackSecret,optional"`
-	ListenerMember              pulumi.StringInput      `pulumi:"listenerMember"`
-	ResendMember                pulumi.StringInput      `pulumi:"resendMember"`
-	PageNotificationChannels    pulumi.StringArrayInput `pulumi:"pageNotificationChannels"`
-	PageUserLabels              pulumi.StringMapInput   `pulumi:"pageUserLabels,optional"`
-	WarningNotificationChannels pulumi.StringArrayInput `pulumi:"warningNotificationChannels"`
-	FailedNotificationChannels  pulumi.StringArrayInput `pulumi:"failedNotificationChannels"`
-	ListenerCluster             string                  `pulumi:"listenerCluster"`
-	ListenerLocation            string                  `pulumi:"listenerLocation"`
-	ListenerNamespace           string                  `pulumi:"listenerNamespace"`
-	ListenerContainer           string                  `pulumi:"listenerContainer"`
+	GitHubSecret                pulumi.StringInput                   `pulumi:"githubSecret,optional"`
+	SlackSecret                 pulumi.StringInput                   `pulumi:"slackSecret,optional"`
+	ListenerMember              pulumi.StringInput                   `pulumi:"listenerMember"`
+	ResendMember                pulumi.StringInput                   `pulumi:"resendMember"`
+	PageNotificationChannels    pulumi.StringArrayInput              `pulumi:"pageNotificationChannels"`
+	PageUserLabels              pulumi.StringMapInput                `pulumi:"pageUserLabels,optional"`
+	WarningNotificationChannels pulumi.StringArrayInput              `pulumi:"warningNotificationChannels"`
+	FailedNotificationChannels  pulumi.StringArrayInput              `pulumi:"failedNotificationChannels"`
+	ListenerCluster             string                               `pulumi:"listenerCluster"`
+	ListenerLocation            string                               `pulumi:"listenerLocation"`
+	ListenerNamespace           string                               `pulumi:"listenerNamespace"`
+	ListenerContainer           string                               `pulumi:"listenerContainer"`
 }
 
 // WebhookIntakeKubernetesReceiverArgs identifies a receiver that the caller runs alongside the listener.
