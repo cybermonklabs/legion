@@ -252,8 +252,22 @@ func TestACopyFromSlackIsOfNoProject(t *testing.T) {
 	}
 }
 
+func TestACopyIsHiddenFromWhoDoesNotSeeAProjectThatProtectsIt(t *testing.T) {
+	t.Parallel()
+	for project, want := range map[string]string{"OWN": "copy", "PRIV": "hidden"} {
+		entry := message(t, ownName, "agent")
+		entry.Body.ProtectedProjects = []string{project}
+		require.Equal(t, want, Judge(viewer("OWN"), entry).Disposition, project)
+	}
+}
+
 func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
 	t.Parallel()
+	protected := func(project string, projects ...string) Entry {
+		entry := tooLarge(t, ownName, project)
+		entry.Body.ProtectedProjects = projects
+		return entry
+	}
 	for _, row := range []struct {
 		name  string
 		v     Viewer
@@ -264,6 +278,9 @@ func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
 		{"another project", viewer("OWN"), tooLarge(t, ownName, "PRIV"), "hidden"},
 		{"another project, full member", ofFullMember(viewer("OWN")), tooLarge(t, teamLane, "PRIV"), "hidden"},
 		{"none", viewer("OWN"), tooLarge(t, ownName, ""), "copy"},
+		{"none, protected by an own project", viewer("OWN"), protected("", "OWN"), "copy"},
+		{"none, protected by another project", viewer("OWN"), protected("", "OWN", "PRIV"), "hidden"},
+		{"an own project, protected by another", viewer("OWN"), protected("OWN", "PRIV"), "hidden"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

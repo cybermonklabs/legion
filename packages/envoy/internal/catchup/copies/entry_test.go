@@ -37,7 +37,7 @@ func headerOf(kind string) native.CopyHeader {
 func bodyOf(subject, text string) native.CopyBody {
 	return native.CopyBody{
 		FirstAt: firstAt, PublicationDigest: strings.Repeat("b", 64), Publisher: native.CopyPublisherAgent,
-		MentionDedupeKeys: map[string]string{own: "mention-1"}, OriginSubject: subject, Body: text,
+		MentionDedupeKeys: map[string]string{own: "mention-1"}, OriginSubject: subject, ProtectedProjects: []string{}, Body: text,
 	}
 }
 

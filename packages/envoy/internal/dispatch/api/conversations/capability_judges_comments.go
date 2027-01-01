@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -74,7 +75,7 @@ func (s *Server) judgeComment(ctx context.Context, q core.Queryer, caller core.R
 	if input, err = conversationkit.CommentRespondsTo(ctx, q, reader, owner, input); err != nil {
 		return nil, err
 	}
-	_, parties, err := conversationkit.ValidateCommentMentions(input, pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins))
+	_, parties, err := conversationkit.ValidateCommentMentions(input, pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins))
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func (s *Server) judgeComment(ctx context.Context, q core.Queryer, caller core.R
 		return nil, err
 	}
 	if input.Anchor != nil {
-		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
+		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, owner, input.Anchor, core.CommentMarkKind(input))
 	}
 	if _, err := conversationkit.TreePlaceKey(ctx, q, core.Deref(owner.IssueKey), core.Deref(input.Under), input.After, responds,
 		graphstore.KindComment, conversationkit.CommentRowID(), time.Now()); err != nil {

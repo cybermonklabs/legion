@@ -43,25 +43,27 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
-  The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
-  A saved report goes to the daemon as its file has it, again and again until it has a final answer.
+  Only the ID of a message proves that the conversation shows it.
+  The launcher sends a saved report to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
+  The daemon has no part in that, so a report also arrives while no daemon is up, or when no agent starts any more.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
-  The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
-  After ten minutes without Dispatch's confirmation of the pull request identity, the daemon queues one architect notice for the saved report, unless Dispatch has retired that launch or holds a standing receipt for it.
-  The notice has the kind `message-refused`, because [`record.DecodeOutboxPayload`](internal/record/outbox.go) of an older daemon refuses a row of a kind that it does not know.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
-- The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A report without an answer goes to the daemon in the middle of the turn too, one to two minutes after it was saved.
+- The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, or an answer of Dispatch that can still change, and later ends wait behind it.
+  A report without an answer goes to Dispatch in the middle of the turn too, one to two minutes after it was saved.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits.
-  A saved file that cannot be read holds an end back until the daemon has refused the file.
-  When no agent runs, the launcher itself sends the saved reports and the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+  When no agent runs, the launcher goes on with the saved reports and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+  When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
+  In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
+  That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
+  In a pod each start makes a new key, which ends the login of the run before, so a start waits until Dispatch has answered the reports of that run.
+  After 20 seconds the launcher says what the start waits for (`waitsFor`), and the daemon orders it again and charges no failure.
   The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts ([The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, unless another report of that attempt counts by then, and the agent hears of a refusal that its command did not get in a turn of its own.
+  The agent hears of a refusal that its command did not get in a turn of its own, unless another report of that attempt counts by then.
   Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
@@ -104,7 +106,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
   The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
-  A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
   When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
   After a stopped or failed turn it can also go into a turn that runs.
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
@@ -117,25 +118,31 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Only a message that the launcher found in the conversation after that turn began gets one of its own.
   After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
+  When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
-  When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
-  So its one turn says both: that something is unread, and that the result may be lost.
+  When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
+  Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
+  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for its own note on a job that a stop ended, once a turn that had the note ended well.
 
-- A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
+- No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
-  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
-  A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
-  When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
-  When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+
+- The launcher gives each try of a message an ID of its own in the `_meta` of the request (`dev.theorem.legion/messageId`), and the journal has that ID before the program gets the message.
+  The program saves the message under that ID, so the launcher looks for the IDs of all tries and never compares words (`proof.go`): the same words from two people stay two messages.
+  Claude Code can write several waiting messages into one row, and that row then has the ID of each one, in their order.
+  No released adapter keeps the ID, so the build of the image changes the adapter (`docker/change-acp-adapter.sh`), and the changed adapter says so in its answer to `initialize`.
+  No program promises to keep it, so `scripts/e2e/agent-view.sh --case message-ids` must pass for each new version of a program or an adapter.
+  The launcher does not start an agent whose adapter does not say so: without the ID, a new launcher could not tell whether the program has a message, and could give it a second time.
+
+- When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
-  Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
-  So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
+  Where that file does not tell, the clients see no writer, and never a guessed one.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -444,6 +451,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The task, attempt and launch identify delivery to the worker and the report it sends.
   A lost answer can be retried with the same identity.
   Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.
+  Dispatch takes the end of a launch as a checkout mismatch only where the launch has no session and its placement names a revision or is an imported worktree, so the daemon asks for that end first for a launch that no process served, and retires the launch in the ordinary way where Dispatch answers `RUN_REPORT_CONFLICT`.
   The worker can report to Dispatch during a daemon outage.
 
 - Conversion stages durable identities before the daemon takes its leader epoch and imports each issue's records into Dispatch as one write.
@@ -609,6 +617,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
+  The authenticated role launcher advertises whether it can open a task's assigned worktree before it starts the worker.
+  Role initialization opens that worktree at the confirmed revision when it is new, keeps an existing copy and its edits, and uses the issue's working copy for the default placement.
+  A role that cannot open its assigned checkout reports the mismatch for its own generation.
 
 - A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
   Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
@@ -702,6 +713,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
   A terminal or terminating pod can still have a bound scratch disk.
   An unread pod status or a failed report write keeps the round open.
+  A pod status from a Sandbox or pod store whose list or watch has failed is unread.
+  While the sweep cannot read the pod, the disk block that the Sandbox stores still holds the round, so the sweep records and tries no replacement over that disk.
   The first scoped role launch fixes ownership of the retained volume.
   An incompatible storage class or size blocks recovery while that disk remains retained.
   If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
@@ -737,7 +750,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
   An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
   The daemon keeps that owed end in its process.
-  After a restart, such an agent holds the pod as a turn does until its launcher says its state, and a report the launcher sends again with no final answer holds it until the end of its turn comes.
+  After a restart, such an agent holds the pod as a turn does until its launcher says its state, which says whether the launcher still holds such an end.
   While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
   A round that ends with no replacement wakes that task at once.
 
@@ -818,7 +831,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
   The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
-- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
+- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`, a `410` from the listener), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
   The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
   The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.

@@ -106,9 +106,9 @@ func (v Viewer) closes(subject string) bool {
 
 func projectsOf(e Entry) []string {
 	if e.Header.Kind != native.SessionMailCopyKindTooLarge || e.Body.OriginProject == "" {
-		return nil
+		return e.Body.ProtectedProjects
 	}
-	return []string{e.Body.OriginProject}
+	return append(slices.Clone(e.Body.ProtectedProjects), e.Body.OriginProject)
 }
 
 func without(text []byte, field string) []byte {

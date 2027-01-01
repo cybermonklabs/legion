@@ -240,6 +240,7 @@ func TestAResultOrANoticeOfAnotherProjectWaitsForTheList(t *testing.T) {
 	}{
 		{"result-of-another-project", "check.state_changed", `{"state":"yes","roles":["tester"],"results":["r-one"],"result_sources":[{"project":"PUB","role":"tester"}]}`, Cut, nil},
 		{"undelivered-event-of-another-project", "role.undelivered", `{"event_id":7,"event_projects":["INFRA","PUB"]}`, Withheld, frameprojects.ErrDispatchProjectUnread},
+		{"delivery-to-a-role-of-another-project", "message.delivery", `{"target":"role:legion-pub-tester","session_id":"` + other + `"}`, Withheld, frameprojects.ErrDispatchProjectUnread},
 		{"undelivered-event-of-another-and-an-untold-project", "role.undelivered", `{"event_id":7,"event_projects":["PUB",""]}`, Withheld, frameprojects.ErrDispatchProjectUnread},
 	} {
 		published := issueCopy(t, "INFRA", row.kind, row.payload)
@@ -271,6 +272,15 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 	}
 	undelivered := func(members string) Copy {
 		return issueCopy(t, "INFRA", "role.undelivered", `{"event_id":7`+members+`}`)
+	}
+	receipt := func(project string) Copy {
+		return issueCopy(t, "INFRA", "message.delivery", `{"target":"role:legion-`+project+`-tester","state":"failed"}`)
+	}
+	receiptOfPriv := func(session string) Copy {
+		return issueCopy(t, "INFRA", "message.delivery", `{"target":"role:legion-priv-tester","state":"sent","session_id":"`+session+`"}`)
+	}
+	sentToRoleOfPriv := func(session string) Copy {
+		return comment(`"deliveries":[{"comment_id":"c1","target":"role:legion-priv-tester","attempt":1,"state":"sent","session_id":"` + session + `","envelope_id":"env-7"}]`)
 	}
 	written := directMessageEvent(reads)
 	message := encoded(t, written)
@@ -352,6 +362,16 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 		{"check-decided-by-a-public-project-without-a-token", withoutToken(), privListed, decidedBy("PUB"), Cut, nil, []string{`"results":["r-one","r-two"]`}, []string{"result_sources"}},
 		{"check-decided-by-a-private-project-without-a-token", withoutToken(), privListed, decidedBy("PRIV"), Cut, nil, []string{`"results":["r-one"]`}, []string{"r-two", "PRIV"}},
 		{"check-decided-by-an-untold-project-without-a-token", withoutToken(), privListed, state(""), Cut, nil, []string{`"results":[]`}, []string{"r-one", "r-two"}},
+
+		{"receipt-of-a-role-of-the-event's-own-project", full("INFRA"), privListed, receipt("infra"), Whole, nil, []string{"failed"}, nil},
+		{"receipt-of-a-role-of-a-hidden-project", full("INFRA"), privListed, receipt("priv"), Withheld, unread, nil, nil},
+		{"receipt-of-a-role-of-a-hidden-project-that-reached-another", full("INFRA"), privListed, receiptOfPriv(other), Withheld, unread, nil, nil},
+		{"receipt-of-a-role-of-a-hidden-project-that-reached-the-reader", full("INFRA"), privListed, receiptOfPriv(reads), Whole, nil, []string{reads, `"state":"sent"`}, nil},
+		{"receipt-of-a-role-of-a-project-in-the-rights", full("INFRA", "PRIV"), privListed, receipt("priv"), Whole, nil, []string{"failed"}, nil},
+		{"receipt-of-a-role-of-another-project-no-project-private", full("INFRA"), noneListed, receipt("pub"), Whole, nil, []string{"failed"}, nil},
+		{"delivery-to-a-role-of-a-hidden-project", full("INFRA"), privListed, sentToRoleOfPriv(other), Cut, nil,
+			[]string{"a plain reply", "role:legion-priv-tester", `"state":"queued"`, `"session_id":null`, `"envelope_id":null`}, []string{other, "env-7", "sent"}},
+		{"delivery-to-a-role-of-a-hidden-project-that-reached-the-reader", full("INFRA"), privListed, sentToRoleOfPriv(reads), Whole, nil, []string{reads, "env-7", `"state":"sent"`}, nil},
 
 		{"undelivered-event-of-a-public-project-that-the-token-names", tokenNaming("PUB"), privListed, undelivered(`,"event_projects":["PUB"]`), Cut, nil, []string{refused}, []string{"event_projects"}},
 		{"undelivered-event-of-a-public-project-check-too-old", checkTooOld("INFRA"), privListed, undelivered(`,"event_projects":["PUB"]`), Withheld, unread, nil, nil},
