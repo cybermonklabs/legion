@@ -54,6 +54,14 @@ func (subject EventSubject) everyEvent() string { return subject(">") }
 
 func (subject EventSubject) anyEvent() string { return subject("marker") }
 
+func anyEvents(subjects []EventSubject) []string {
+	topics := make([]string, len(subjects))
+	for index, subject := range subjects {
+		topics[index] = subject.anyEvent()
+	}
+	return topics
+}
+
 func mergedTopics(topics, more []string) []string {
 	for _, topic := range more {
 		if !slices.Contains(topics, topic) {
@@ -134,7 +142,7 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		return nil, false, false
 	}
 	interests := make(map[string]listenerwire.InterestRow)
-	answers, err := s.besideFanout(r.Context(), subjects, func() error {
+	answers, err := s.BesideFanout(r.Context(), anyEvents(subjects), func() error {
 		for _, subject := range subjects {
 			rows, err := s.Deps.Envoy.ListInterests(r.Context(), subject.anyEvent())
 			if err != nil {
@@ -158,12 +166,12 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		return nil, false, false
 	}
 	for _, answer := range answers {
-		if answer.silent != nil {
-			s.WriteHandlerError(w, r, answer.silent)
+		if answer.Silent != nil {
+			s.WriteHandlerError(w, r, answer.Silent)
 			return nil, false, false
 		}
-		incomplete = incomplete || answer.incomplete
-		for id, topics := range answer.topics {
+		incomplete = incomplete || answer.Incomplete
+		for id, topics := range answer.Topics {
 			interest := interests[id]
 			interest.Topics = mergedTopics(interest.Topics, topics)
 			interests[id] = interest
@@ -269,7 +277,7 @@ func (s *Server) followsOf(ctx context.Context, sessionID string, subjects ...Ev
 		return sessionFollows{unnamed: refusal}, refusal
 	}
 	var recorded []string
-	answers, err := s.besideFanout(ctx, subjects, func() error {
+	answers, err := s.BesideFanout(ctx, anyEvents(subjects), func() error {
 		for _, subject := range subjects {
 			interest, err := s.Deps.Envoy.Interest(ctx, sessionID, subject.anyEvent())
 			if errors.Is(err, envoy.ErrNotFound) {
@@ -289,8 +297,8 @@ func (s *Server) followsOf(ctx context.Context, sessionID string, subjects ...Ev
 	matched, named := slices.Clone(recorded), false
 	var gap error
 	for _, answer := range answers {
-		topics, found := answer.topics[sessionID]
-		matched, named, gap = mergedTopics(matched, topics), named || found, cmp.Or(gap, answer.gap())
+		topics, found := answer.Topics[sessionID]
+		matched, named, gap = mergedTopics(matched, topics), named || found, cmp.Or(gap, answer.Gap())
 	}
 	slices.Sort(recorded)
 	slices.Sort(matched)
@@ -458,7 +466,7 @@ func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, 
 func (s *Server) WholeSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
 	subscribers, incomplete, ok := s.OwnerSubscribersForAPI(w, r, own, subjects...)
 	if ok && incomplete {
-		s.WriteHandlerError(w, r, errFollowersIncomplete())
+		s.WriteHandlerError(w, r, core.ErrFollowersIncomplete())
 		return nil, false
 	}
 	return subscribers, ok
