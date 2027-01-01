@@ -27,7 +27,7 @@ func Vocabulary() []Fact {
 		ProjectResumed{}, ProjectUpdated{},
 		RankDecisionRead{}, RankExpired{}, RankOrder{}, ReparentRead{},
 		RestartPhase{}, RetroReport{}, SessionLost{}, SessionStoreFault{}, SignOff{},
-		SignalDeadline{}, StopReached{}, TaskConfirmed{}, TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
+		SignalDeadline{}, StopReached{}, TaskConfirmed{}, TaskStopped{}, TreeLeave{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
 		WaitNews{},
 	}
 }
@@ -45,6 +45,7 @@ var owned = []engine.Owned{
 	engine.Own[PendingBasisRead](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[RetroReport](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[SignOff](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[StopReached](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[TaskStopped](OwnerWorkflow, engine.RetryUnspent),
 
 	engine.Own[ChildAdoption](OwnerAdmission, engine.Final),
@@ -61,6 +62,7 @@ var owned = []engine.Owned{
 	engine.Own[RankOrder](OwnerAdmission, engine.Final),
 	engine.Own[SignalDeadline](OwnerAdmission, engine.Final),
 	engine.Own[TaskConfirmed](OwnerAdmission, engine.Final),
+	engine.Own[TreeLeave](OwnerAdmission, engine.Final),
 
 	engine.Own[DispatchClaim](OwnerMirror, engine.Final),
 
@@ -99,7 +101,6 @@ var owned = []engine.Owned{
 	engine.Own[RestartPhase](OwnerWorkflow, engine.Final),
 	engine.Own[SessionLost](OwnerWorkflow, engine.Final),
 	engine.Own[SessionStoreFault](OwnerWorkflow, engine.Final),
-	engine.Own[StopReached](OwnerWorkflow, engine.Final),
 	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDeclared](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDue](OwnerWorkflow, engine.Final),

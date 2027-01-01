@@ -149,7 +149,16 @@ func authorizeRootDisplayStatus(ctx context.Context, q Queryer, writer IssueWrit
 		if tasks, err := RunsTaskWorkflow(ctx, q, step.Key); err != nil || !tasks {
 			return err
 		}
-	} else if writer.Actor.Proven && CredentialProvesSession(writer.Actor) && session == writer.Actor.ID {
+		return displayStatusRefusal(step, status)
+	}
+	return authorizeIssueArchitectDisplay(ctx, q, writer, step, session, status)
+}
+
+// authorizeIssueArchitectDisplay takes a move to testing or needs_review from the issue's own
+// architect alone: the writer's proven session holds the architect role on this issue, published by
+// its daemon. The architect of an ancestor, of another tree or of no tree is refused, as a worker is.
+func authorizeIssueArchitectDisplay(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep, session, status string) error {
+	if writer.Actor.Proven && CredentialProvesSession(writer.Actor) && session == writer.Actor.ID {
 		holder, err := ReadIssueActorRole(ctx, q, step.Key, writer.Actor)
 		if err != nil {
 			return err
@@ -158,12 +167,17 @@ func authorizeRootDisplayStatus(ctx context.Context, q Queryer, writer IssueWrit
 			return nil
 		}
 	}
+	return displayStatusRefusal(step, status)
+}
+
+func displayStatusRefusal(step IssueWriteStep, status string) error {
 	return statusWriteRefusal(fmt.Sprintf("%s stays %s: only the issue architect's proven session can move it to %s.", step.Key, step.StatusBefore, status))
 }
 
 // AuthorizeManagementWrite decides whether writer may change the status or the parent of an issue. A
-// session whose token lost the issue's project keeps the refusals that its role brings and none of the
-// role's rights: its write has to be open to the role's holder, and to a session that holds no role.
+// session whose token is bound to another project, or lost the issue's project, keeps the refusals that
+// its role brings and none of the role's rights: its write has to be open to the role's holder, and to
+// a session that holds no role.
 func (s *Server) AuthorizeManagementWrite(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
 	if step.fold {
 		return authorizeChildFold(ctx, q, writer, step)
@@ -181,13 +195,13 @@ func (s *Server) AuthorizeManagementWrite(ctx context.Context, q Queryer, writer
 
 func (s *Server) authorizeManagementWriteAs(ctx context.Context, q Queryer, session string, writer IssueWriter, step IssueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
 	changesStatus, changesParent := step.ChangesStatus(), step.ChangesParent()
-	rootDisplay := changesStatus && (*step.StatusAfter == "testing" || *step.StatusAfter == "needs_review") &&
-		(step.ParentBefore == nil || changesParent && step.ParentAfter == nil)
+	display := changesStatus && (*step.StatusAfter == "testing" || *step.StatusAfter == "needs_review")
+	rootDisplay := display && (step.ParentBefore == nil || changesParent && step.ParentAfter == nil)
 	listedProject := s.Deps.ParentStatusRule.Holds(step.Project)
 	listed := changesStatus && listedProject
 	proven := provenSessions && (changesStatus || changesParent)
 	repeatsBacklog := step.StatusAfter != nil && *step.StatusAfter == "backlog" && step.StatusBefore == "backlog"
-	if !listed && !proven && !rootDisplay && !(repeatsBacklog && (listedProject || provenSessions)) {
+	if !listed && !proven && !display && !(repeatsBacklog && (listedProject || provenSessions)) {
 		return statusAuthorization{}, nil
 	}
 	var authorization statusAuthorization
@@ -219,6 +233,30 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q Queryer, sess
 			return authorization, err
 		}
 	}
+	// A Legion child's display stages are its own architect's, as a root's are. The write is a child's
+	// display move when the issue is a Legion child before it or after it, so a write that also
+	// attaches or detaches the issue is one. A person, the status repair, the project's controller
+	// and the project's daemon keep the rights the rules below give them; the controller's grant is
+	// recorded so the recheck reads it again. Any other writer needs the child's own architect
+	// session. That architect's move of its active child under the same parent is not the
+	// listed-project move the rules below keep for a person or the controller; every other rule below
+	// still applies to it.
+	var ownDisplay bool
+	if display && (step.ParentBefore != nil && before.managed || parent != nil && after.managed) &&
+		!personOrStatusRepair(writer) && !writer.ProvesProjectDaemon(step.Project) {
+		controller, err := readStatusController(ctx, q, writer, step.Project)
+		if err != nil {
+			return authorization, err
+		}
+		if controller {
+			authorization.controller, authorization.controllerGranted = true, true
+		} else {
+			if err := authorizeIssueArchitectDisplay(ctx, q, writer, step, session, status); err != nil {
+				return authorization, err
+			}
+			ownDisplay = !changesParent && slices.Contains(model.IssueStatusesInFlight, step.StatusBefore)
+		}
+	}
 	childBefore := step.ParentBefore != nil && before.managed
 	child := childBefore || (parent != nil && after.managed)
 	managed := before.managed || after.managed
@@ -241,7 +279,7 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q Queryer, sess
 	checkRecordedStart := provenSessions && managingArchitect && changesStatus &&
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 	repeatPark := repeatsBacklog && childBefore
-	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark
+	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark && !ownDisplay
 	statusProtected := listedProtected || resume || repeatPark ||
 		(proven && changesStatus && managed && defersOrCloses(status) && !managingPark)
 	parentProtected := proven && changesParent && before.managed

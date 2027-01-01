@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,20 +50,20 @@ func TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld(
 	released := time.Now()
 
 	pipe.resume(t, p)
-	type finishedPass struct {
-		Level   string    `json:"level"`
-		PassAt  time.Time `json:"pass_at"`
-		Sources *int      `json:"sources"`
-	}
-	var finished finishedPass
-	testwait.Until(t, "the JSON line of a pass that ran while standard error was held", func() ([]string, bool) {
-		lines := p.logLines(`"msg":"dispatch architecture: scheduled pass finished"`)
-		return lines, slices.ContainsFunc(lines, func(line string) bool {
-			finished = finishedPass{}
-			return json.Unmarshal([]byte(line), &finished) == nil && finished.PassAt.After(held) && finished.PassAt.Before(released)
+	var finished dispatchlog.Line
+	testwait.Until(t, "the line of a pass that ran while standard error was held", func() (string, bool) {
+		lines := p.linesMatching(logLine("dispatch architecture: scheduled pass finished"))
+		at := slices.IndexFunc(lines, func(line dispatchlog.Line) bool {
+			value, _ := line.Field("pass_at")
+			passAt, err := time.Parse(time.RFC3339Nano, value)
+			return err == nil && passAt.After(held) && passAt.Before(released)
 		})
+		if at >= 0 {
+			finished = lines[at]
+		}
+		return rawLines(lines), at >= 0
 	})
-	if finished.Level != "INFO" || finished.Sources == nil || *finished.Sources != 0 {
-		t.Errorf("the held pass logged %+v, want level INFO and sources 0", finished)
+	if sources, found := finished.Field("sources"); finished.Level != "INFO" || !found || sources != "0" {
+		t.Errorf("the held pass logged %s, want severity INFO and sources 0", finished.Raw)
 	}
 }

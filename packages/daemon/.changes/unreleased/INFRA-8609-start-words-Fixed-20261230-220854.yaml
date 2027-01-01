@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An agent that takes its tasks by command (a role in `acp_roles`) now hears what only the text of its
+  start says: a person's answer to its wait, the start of its tree, a change of the approved design, a
+  retro after a close, a look of a production check, the time of a wait, and why it was woken. Before,
+  the daemon wrote the warning `outbox start words were not sent because the task comes from Dispatch`
+  and dropped the text. The daemon now stores it as one message for the agent's session, once per
+  start, also when the daemon restarts between the start and the send. The warning is gone. An
+  architect that works a task of another role also gets the approval kept for it when it was not
+  running at the approval. Before, the daemon queued that notice again and again and never sent it.
+time: 2026-12-30T22:08:54Z
+custom:
+  Issue: INFRA-8609

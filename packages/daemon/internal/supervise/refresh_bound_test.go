@@ -1364,8 +1364,8 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			r.advanceToTurn(u)
 			r.h.rt.OnResume = nil
 
-			if u.View().State != StateFailed {
-				t.Fatalf("setup: G8 budget_spent state = %s, want %s", u.View().State, StateFailed)
+			if u.View().State != StateExhausted {
+				t.Fatalf("setup: G8 budget_spent state = %s, want %s", u.View().State, StateExhausted)
 			}
 			if timerArmed(u, TimerRelaunch) || readWake(u).held {
 				t.Fatal("setup: G8 budget_spent still holds a retry or wake")

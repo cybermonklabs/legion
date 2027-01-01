@@ -1,7 +1,6 @@
 # nats-hub-file-second-read-before-the-pods: the StatefulSet is read again before its pods, so a change while they are read is passed over.
 # package: ./infra/hubfile/
-# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver/a_server_is_made_while_one_outside_the_range_ends
-# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver/the_range_changes
+# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver
 # must fail: TestAHubThatCannotBeReadAgainIsNotPassedOver
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go

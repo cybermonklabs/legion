@@ -636,19 +636,37 @@ func (s *cutStand) requireServiceOut(t *testing.T, token, whose string) {
 	t.Helper()
 	for _, hub := range s.hubs {
 		for _, url := range []string{hub.URL(), hub.WebSocketURL()} {
-			testwait.WithinPolling(t, soon, pathAskEvery, fmt.Sprintf("the refusal of %s at %s", whose, hub.Name()), func() bool {
-				conn, err := serviceAt(url, token)
-				closedBeforeTheClientRead := errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
-				if err == nil {
-					conn.Close()
-					t.Errorf("the hub's server %s let %s in", hub.Name(), whose)
-				} else if !closedBeforeTheClientRead && !errors.Is(err, nats.ErrAuthorization) {
-					t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", whose, hub.Name(), err)
-				}
-				return !closedBeforeTheClientRead
-			})
+			if conn, err := serviceAt(url, token); err == nil {
+				conn.Close()
+				t.Errorf("the hub's server %s let %s in", hub.Name(), whose)
+			} else if !s.wasRefused(err) {
+				t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", whose, hub.Name(), err)
+			}
 		}
 	}
+}
+
+// wasRefused reports whether a sign-in at one of the hub's servers ended with err because that server refused
+// it. The server closes the connection right after its refusal. A WebSocket client that is still writing its
+// sign-in then ends with the failed write and never reads the refusal. It ends the same way when the server
+// closes for another reason, so the server's log decides.
+func (s *cutStand) wasRefused(err error) bool {
+	if errors.Is(err, nats.ErrAuthorization) {
+		return true
+	}
+	var closed *net.OpError
+	brokenOff := errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+	if !brokenOff || !errors.As(err, &closed) {
+		return false
+	}
+	client := fmt.Sprintf(" %v - wid:", closed.Source)
+	return slices.ContainsFunc(s.hubs, func(hub *testnats.HubProcess) bool {
+		return hub.WebSocketURL() == "ws://"+closed.Addr.String() && testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+			return slices.ContainsFunc(strings.Split(hub.Log(), "\n"), func(line string) bool {
+				return strings.Contains(line, client) && strings.Contains(line, " - authentication error")
+			})
+		})
+	})
 }
 
 func (s *cutStand) overdue(t *testing.T) []map[string]float64 {

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -66,7 +65,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	}
 	callerProject := caller.CallerProject
 	if ProjectKeyPattern.MatchString(input.Project) {
-		if err := requireCreateProject(ctx, q, caller.Caller, callerProject, input.Project); err != nil {
+		if err := requireCreateProject(ctx, q, caller, input.Project); err != nil {
 			return issueCreate{}, err
 		}
 	}
@@ -133,20 +132,20 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	return create, nil
 }
 
-func requireCreateProject(ctx context.Context, q Queryer, caller model.Actor, tie ProjectTie, project string) error {
+func requireCreateProject(ctx context.Context, q Queryer, caller IssueWriter, project string) error {
 	viewer, carried := ViewerFrom(ctx)
 	if !carried {
 		var err error
-		if viewer, err = access.Resolve(ctx, q, caller); err != nil {
+		if viewer, err = access.Resolve(ctx, q, caller.Caller); err != nil {
 			return err
 		}
 	}
-	if tie.Tied() {
+	if tie := caller.CallerProject; tie.Tied() {
 		private, found, err := ProjectVisibility(ctx, q, project)
 		if err != nil {
 			return err
 		}
-		if !found || !access.CredentialCovers(tie.Credential(viewer.Restricted), project, private) {
+		if !found || !access.CredentialCovers(tie.Credential(viewer, caller.Credential), project, private) {
 			return pgx.ErrNoRows
 		}
 	}
@@ -163,16 +162,13 @@ func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, st
 	var issue struct {
 		Project string `json:"project"`
 	}
-	caller, _, admitted := AdmittedCallerOf(r)
-	tie, err := s.CallerProject(r)
-	switch {
-	case err != nil:
-	case !admitted:
-		err = ErrNoAdmittedCaller
-	default:
-		if err = json.Unmarshal(stored, &issue); err == nil {
-			err = requireCreateProject(r.Context(), s.Database(), caller, tie, issue.Project)
-		}
+	caller, _, _ := AdmittedCallerOf(r)
+	writer, err := s.issueWriterAs(r, caller, caller)
+	if err == nil {
+		err = json.Unmarshal(stored, &issue)
+	}
+	if err == nil {
+		err = requireCreateProject(r.Context(), s.Database(), writer, issue.Project)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -498,7 +498,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -562,7 +562,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
-	event, err := s.QueueStampedEvent(ledger, model.IssueCreated.New(IssueOwner(key).Event("", actor, nil), actor, payload), "artifact", artifactID)
+	event, err := s.QueueStampedEvent(ledger, model.IssueCreated.New(IssueOwner(key).Event(actor), actor, payload), "artifact", artifactID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -772,9 +772,7 @@ type nearCopyOutcome struct {
 func (s *Server) runNearCopyGate(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	if s.NearCopyGateRun != nil {
-		s.NearCopyGateRun()
-	}
+	s.Hooks.beforeNearCopyGate()
 	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
@@ -900,7 +898,7 @@ func (s *Server) respondWithExistingExternalIssue(
 				return
 			}
 			payload.OpeningGitHubReference = opening
-			verified, err = s.AppendEvent(r.Context(), adviceReadTx, model.IssueUpdated.New(IssueOwner(existingKey).Event("", actor, nil), actor, payload))
+			verified, err = s.AppendEvent(r.Context(), adviceReadTx, model.IssueUpdated.New(IssueOwner(existingKey).Event(actor), actor, payload))
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

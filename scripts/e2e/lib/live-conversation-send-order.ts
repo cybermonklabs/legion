@@ -2,12 +2,12 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_STREAM_LIMITS, DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts";
+import type { DeliveryMode } from "./delivery-mode";
 import type {
   ConversationPage,
   HeldAnswer,
   Row,
   SendBinding,
-  SendMode,
   SendWatch,
   StoredSend,
 } from "./live-conversation-browser";
@@ -294,7 +294,7 @@ async function press(
   view: ConversationPage,
   runner: Runner,
   body: string,
-  mode: SendMode,
+  mode: DeliveryMode,
   baseline: boolean,
   held?: HeldAnswer
 ): Promise<Pressed> {

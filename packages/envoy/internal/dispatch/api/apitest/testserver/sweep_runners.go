@@ -12,10 +12,10 @@ import (
 
 var SweepRunnerSchedule = *api.NewSuggestionScheduleForTest(api.SuggestionScheduleFieldsForTest{MinGap: api.SuggestionScheduleMinGapForTest(&api.SuggestionOutcomeScheduleForTest), Page: api.SuggestionOutcomePageForTest})
 
-func RecordSweepWaits(schedule *api.SuggestionScheduleForTest, pages func() int) *testwait.Stream[apitest.SweepWait] {
+func RecordSweepWaits(schedule *api.SuggestionScheduleForTest, count func() int) *testwait.Stream[apitest.SweepWait] {
 	waits := &testwait.Stream[apitest.SweepWait]{}
 	(*api.SuggestionScheduleWaitingForTest(schedule)) = func(at time.Time, ok bool) {
-		waits.Add(apitest.SweepWait{At: at, Armed: ok, Pages: pages()})
+		waits.Add(apitest.SweepWait{At: at, Armed: ok, Count: count()})
 	}
 	return waits
 }

@@ -7,28 +7,38 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"reflect"
 )
 
 func isDispatchJudge(actor model.Actor) bool {
-	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+	return actor.Kind == "session" && actor.Service != nil && *actor.Service == cipheroauth.DispatchJudge
+}
+
+// JudgeCalls says whether the Dispatch judge makes the request of ctx. The /api/v2 reads that admit
+// the judge ask it, and leave out what the judge's /api/v1 reads do not show, because its admission
+// to /api/v2 is to grant it no more than those.
+func JudgeCalls(ctx context.Context) bool {
+	actor, _ := resolvedActor(ctx)
+	return isDispatchJudge(actor)
 }
 
 func hasDispatchJudgeShape(credential *model.Credential) bool {
 	return credential != nil && credential.ReadOnly &&
-		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
+		credential.ProjectScope == cipheroauth.ProjectScopeNone && len(credential.Projects) == 0
 }
 
 func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
@@ -36,6 +46,33 @@ func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool
 		return false
 	}
 	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
+}
+
+func judgeRefusal() *apicode.Refused {
+	return Errorf(apicode.Unauthorized, "invalid bearer token")
+}
+
+// HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
+// Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
+// is judged as the handler reads it.
+func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !JudgeCalls(r.Context()) {
+			next(w, r)
+			return
+		}
+		timed := AuthTimeOf(r.Context())
+		timed.Start()
+		decoded, err := decode(r)
+		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
+		timed.Stop()
+		if !admitted {
+			noteLimitedCaller(r)
+			s.WriteHandlerError(w, r, judgeRefusal())
+			return
+		}
+		next(w, r)
+	}
 }
 
 type BrokerSocketKeptKey struct{}
@@ -74,6 +111,7 @@ func (s *Server) CallerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.BrokerTokenCheck(r)
 	}
+	defer accesslog.KeepCaller(r.Context())()
 	_, _, err := s.OptionalActor(WithoutResolvedCaller(r))
 	return err
 }
@@ -133,8 +171,25 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = ServiceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
+	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session, notedSession(caller.Session, actor.Credential))
 	return actor, false, nil
+}
+
+// BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
+// session is still assigned to its caller, on q under ctx. It spends no proof, so a request can ask
+// again. The broker's kept answer stands here too, and can run out while q is read.
+func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *http.Request) error {
+	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r)
+	if err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	if err := CheckBrokerSessionAssignment(ctx, q, caller); err != nil {
+		return err
+	}
+	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r); err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	return nil
 }
 
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
@@ -153,7 +208,7 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 }
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
+	// refuseLimitedToken holds an approve-only token to the routes whose RouteRow.ApproveOnly is set.
 	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {
@@ -161,9 +216,9 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		scopes = brokerApproveOnlyScopes
 	case caller.Approve:
 		scopes = brokerSignInApproveScopes
-	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
+	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson && caller.Consented != nil:
 		scopes = caller.Consented
-	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
+	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
 	case caller.LegionStatus && oneProject:
 		scopes = daemonTokenScopes
@@ -185,7 +240,7 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
 			Projects:      append([]string(nil), caller.Projects...),
-			LostProjects:  lostEveryProject(caller),
+			LostProjects:  caller.RefusedProjects(),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
@@ -352,4 +407,11 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
+}
+
+func RequireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	if !reflect.DeepEqual(BrokerSessionActor(caller), admitted) {
+		return Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return nil
 }

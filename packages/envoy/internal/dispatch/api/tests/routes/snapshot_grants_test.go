@@ -8,18 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -48,9 +52,9 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			path string
 			body func(blocked string) any
 		}{
-			{"across", "/delivery-rank", func(blocked string) any { return api.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
+			{"across", "/delivery-rank", func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
 			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", func(blocked string) any {
-				return api.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{blocked}}
+				return issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
 			}},
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
@@ -140,11 +144,110 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 }
 
+// The summary of an issue's links and the pages of its mentions hold the issue and their rows to
+// the grants of their own snapshot: the reader loses PRIV between the sight gate's read of what it
+// sees and that snapshot. An issue of PRIV that mentions the asked one is written after, and is no
+// row and no count. An asked issue of PRIV answers what an issue that does not exist answers to a
+// reader who loses PRIV at the same moment, and the threads of its asks, its comments and its
+// messages, which judge their issue the same way, do too. The owner, who still reads PRIV, is
+// answered both by the same requests: the control that they are there.
+func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	lose := func(t *testing.T, project string, after func(rig *testserver.PrivateProjectRig, asked string)) (rig *testserver.PrivateProjectRig, hook *apitest.AfterTheViewerRead, asked string) {
+		t.Helper()
+		hook = &apitest.AfterTheViewerRead{}
+		rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+		apitest.SeedSnapshotReader(t, rig.Database)
+		asked = rig.Issue(t, project, "Asked for beside the revoke", nil)
+		hook.Act = func() {
+			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+			after(rig, asked)
+		}
+		hook.Armed.Store(true)
+		return rig, hook, asked
+	}
+	send := func(t *testing.T, rig *testserver.PrivateProjectRig, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	}
+	requireRevoked := func(t *testing.T, hook *apitest.AfterTheViewerRead, path string) {
+		t.Helper()
+		if !hook.Ran.Load() {
+			t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", path)
+		}
+	}
+	mentionsIn := func(t *testing.T, answer *httptest.ResponseRecorder) int {
+		t.Helper()
+		counted := apitest.DecodeBody[struct {
+			Total      int `json:"total"`
+			LinkedFrom struct {
+				Mentions struct {
+					Total int `json:"total"`
+				} `json:"mentions"`
+			} `json:"linked_from"`
+		}](t, answer)
+		return counted.Total + counted.LinkedFrom.Mentions.Total
+	}
+	for _, read := range []string{"/reference-summary", "/references?relation=mentions_in"} {
+		t.Run("a row of the lost project"+read, func(t *testing.T) {
+			t.Parallel()
+			var source string
+			rig, hook, asked := lose(t, apitest.BrokerTestProject, func(rig *testserver.PrivateProjectRig, asked string) {
+				source = rig.Issue(t, apitest.PrivateTestProject, "Written after the revoke", map[string]any{"spec": "It mentions dispatch://" + asked + ".\n"})
+			})
+			path := "/api/v2/issues/" + asked + read
+			answer := send(t, rig, path)
+			requireRevoked(t, hook, path)
+			apitest.RequireTaken(t, "read "+path, answer, http.StatusOK)
+			if count := mentionsIn(t, answer); strings.Contains(answer.Body.String(), source) || count != 0 {
+				t.Errorf("%s as %s, who lost %s before its snapshot, counts %d mentions in and answers %s, want no row and no count of %s, written after",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, count, answer.Body, source)
+			}
+			owner := rig.AsPerson(t, http.MethodGet, path, nil)
+			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), source) || mentionsIn(t, owner) != 1 {
+				t.Fatalf("control: %s as %s, who reads %s: %d %s, want %s in the answer, counted once",
+					path, apitest.BrokerTestPerson, apitest.PrivateTestProject, owner.Code, owner.Body, source)
+			}
+			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
+				return rig.AsPerson(t, http.MethodGet, path, nil).Code
+			})
+		})
+	}
+	for read, mentions := range map[string]int{
+		"/reference-summary": 1, "/references?relation=mentions_in": 1, "/references?relation=mentions_out": 0, "/ask-threads": 0,
+		"/comment-threads": 0, "/message-threads": 0,
+	} {
+		t.Run("an asked issue of the lost project"+read, func(t *testing.T) {
+			t.Parallel()
+			rig, hook, asked := lose(t, apitest.PrivateTestProject, func(rig *testserver.PrivateProjectRig, asked string) {
+				rig.Issue(t, apitest.BrokerTestProject, "Mentions the asked issue after the revoke", map[string]any{"spec": "It mentions dispatch://" + asked + ".\n"})
+			})
+			path := "/api/v2/issues/" + asked + read
+			answer := send(t, rig, path)
+			requireRevoked(t, hook, path)
+			absent := apitest.PrivateTestProject + "-999999"
+			bare, bareHook, _ := lose(t, apitest.PrivateTestProject, func(*testserver.PrivateProjectRig, string) {})
+			missing := send(t, bare, "/api/v2/issues/"+absent+read)
+			requireRevoked(t, bareHook, "/api/v2/issues/"+absent+read)
+			if want := strings.ReplaceAll(missing.Body.String(), absent, asked); answer.Code != http.StatusNotFound || missing.Code != http.StatusNotFound ||
+				!strings.Contains(want, "ISSUE_NOT_FOUND") || answer.Body.String() != want {
+				t.Errorf("%s as %s, who lost %s before its snapshot: %d %s, want what an issue that does not exist answers: %d %s",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, answer.Code, answer.Body, missing.Code, missing.Body)
+			}
+			if owner := rig.AsPerson(t, http.MethodGet, path, nil); owner.Code != http.StatusOK || mentionsIn(t, owner) != mentions {
+				t.Fatalf("control: %s as %s, who reads %s: %d %s, want 200 and %d mentions in",
+					path, apitest.BrokerTestPerson, apitest.PrivateTestProject, owner.Code, owner.Body, mentions)
+			}
+		})
+	}
+}
+
 // TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
 // caller sees again, on the snapshot it is given, and answers that person's own read, which no
-// project the caller lost since the gate's read is in. A project-scoped credential's write keeps
-// the project its token lists on the context (holdListedProject, R-35), so the holds behind it
-// (viewerFrom) read that project as the gate's read held it; a request with no hold holds none. A
+// project the caller lost since the gate's read is in. A write by a token that writes by its list
+// alone keeps the project the token lists on the context (holdListedProject), so the holds behind
+// it (viewerFrom) read that project as the gate's read held it, and so does a limited member's
+// token; every other caller holds none. A
 // viewer held for no credential is answered as it stands, with no read; a context that carries no
 // read, and a carried read that failed, fail closed.
 func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
@@ -153,16 +256,16 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	apitest.SeedSnapshotReader(t, rig.Database)
 	apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
 	reader := model.BrowserActor(apitest.SnapshotReader)
-	read := func(hold bool) (model.Viewer, model.Viewer) {
+	results := reader
+	results.Credential = &model.Credential{ResultsOnly: true}
+	read := func(caller model.Actor) (model.Viewer, model.Viewer) {
 		t.Helper()
-		ctx := core.WithRequestViewerForTest(context.Background(), reader)
+		ctx := core.WithRequestViewerForTest(context.Background(), caller)
 		gate, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 		if err != nil {
 			t.Fatalf("the gate's read of %s: %v", apitest.SnapshotReader, err)
 		}
-		if hold {
-			api.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
-		}
+		apiMoveAccess.HoldListedProjectForTest(ctx, caller.Credential, gate, apitest.PrivateTestProject)
 		ctx, own, err := core.SnapshotViewerOfForTest(ctx, rig.Database.Pool)
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", apitest.SnapshotReader, err)
@@ -173,15 +276,15 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		}
 		return own, held
 	}
-	own, held := read(true)
+	own, held := read(results)
 	if slices.Contains(own.Sees, apitest.PrivateTestProject) || !slices.Contains(own.Sees, apitest.BrokerTestProject) {
 		t.Errorf("the snapshot's read answers %v, want %s's own read: %s and not %s", own.Sees, apitest.SnapshotReader, apitest.BrokerTestProject, apitest.PrivateTestProject)
 	}
 	if !slices.Contains(held.Sees, apitest.PrivateTestProject) {
-		t.Errorf("the holds behind a token's write read %v after the snapshot's read, want the listed %s kept (R-35)", held.Sees, apitest.PrivateTestProject)
+		t.Errorf("the holds behind a results token's write read %v after the snapshot's read, want the listed %s kept", held.Sees, apitest.PrivateTestProject)
 	}
-	if _, unheld := read(false); slices.Contains(unheld.Sees, apitest.PrivateTestProject) {
-		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, apitest.PrivateTestProject)
+	if _, unheld := read(reader); slices.Contains(unheld.Sees, apitest.PrivateTestProject) {
+		t.Errorf("the holds behind a person's write read %v after the snapshot's read, want no %s", unheld.Sees, apitest.PrivateTestProject)
 	}
 	stands := model.Viewer{Sees: []string{apitest.BrokerTestProject}, AnyPrivate: true}
 	if _, viewer, err := core.SnapshotViewerOfForTest(core.WithHeldViewerForTest(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {
@@ -252,13 +355,17 @@ func requireStatusComments(t *testing.T, path, answer, hidden string, want ...st
 
 func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"/api/v1/inbox", "/api/v2/asks?include=thread"} {
+	for path, priority := range map[string]string{"/api/v1/inbox": `"resolved_priority":1`, "/api/v2/asks?include=thread": ""} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			parent, hidden := seedTheIssuesOfAStatusChange(t, rig)
 			want := seedAStatusComment(t, rig, parent, hidden, "open", "ask_id", askTheReader(t, rig, parent))
+			for issue, change := range map[string]map[string]any{hidden: {"priority": 1}, parent: {"parent": hidden}} {
+				apitest.RequireTaken(t, "give the asked issue its priority from the other one",
+					rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, change), http.StatusOK)
+			}
 			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			before := hook.Reads.Load()
@@ -268,7 +375,7 @@ func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T
 			if !hook.Ran.Load() {
 				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", path)
 			}
-			requireStatusComments(t, path, answer, hidden, want)
+			requireStatusComments(t, path, answer, hidden, want, priority)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			if reads := hook.Reads.Load() - before; reads != 1 {
 				t.Errorf("%s read what its caller sees in %d statements of their own, want 1", path, reads)

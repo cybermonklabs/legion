@@ -17,7 +17,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -63,6 +62,7 @@ type Config struct {
 	ConfigFile              string
 	StateDir                string
 	Runtime                 Runtime
+	CallerRecords           *CallerRecordsConfig
 	AdmissionCap            int
 	AdmissionP0Bound        *int
 	FactScope               string
@@ -134,8 +134,8 @@ type Config struct {
 	RepositoryRenames           ghrepo.Renames
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
-	ConsumerNames               consumernames.Mode
 	ScopedNATSIntake            bool
+	RoleService                 bool
 	Hooks                       []Hook
 	Warnings                    []string
 }
@@ -179,7 +179,7 @@ var warnedKeys = map[string]string{
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
 	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
-	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 
 	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
@@ -211,6 +211,7 @@ type fileConfig struct {
 	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
+	CallerRecords    *CallerRecordsConfig
 	DaemonURL        *string
 	TLSCertFile      *string
 	TLSKeyFile       *string
@@ -252,6 +253,7 @@ type fileConfig struct {
 	Controller                  *string
 	ConsumerNames               *string
 	ScopedNATSIntake            *bool
+	RoleService                 *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -624,11 +626,6 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 			urls = append(urls, raw)
 		}
 	}
-	for index := 1; index < len(read); index++ {
-		if websocketURL(read[index]) != websocketURL(read[0]) {
-			return nil, fmt.Errorf("%s entry %d cannot be read: the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind", key, index+1)
-		}
-	}
 	if _, position, why := natsurl.Check(read); why != "" {
 		return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, position, why)
 	}
@@ -648,11 +645,6 @@ func dialableAuthority(parsed *url.URL) bool {
 	}
 	number, err := strconv.Atoi(port)
 	return err == nil && number >= 1 && number <= 65535
-}
-
-func websocketURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	return err == nil && (strings.EqualFold(parsed.Scheme, "ws") || strings.EqualFold(parsed.Scheme, "wss"))
 }
 
 func dispatchBase(value, key string) (string, error) {
@@ -1025,6 +1017,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
 		return Config{}, err
 	}
+	cfg.CallerRecords = resolveCallerRecords(file.CallerRecords, configDir)
 	if err := checkProviderKeyFiles(file); err != nil {
 		return Config{}, err
 	}
@@ -1106,11 +1099,19 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := resolveConsumerNames(file, &cfg); err != nil {
+	if err := resolveConsumerNames(file); err != nil {
 		return Config{}, err
 	}
 	if file.ScopedNATSIntake != nil {
 		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
+	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService {
+		if cfg.DispatchURL == "" {
+			return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
+		}
+		if !cfg.ScopedNATSIntake {
+			return Config{}, errors.New("role_service: true needs scoped_nats_intake: true: only a daemon/-/- entry of the auth service gives a daemon its rights to the role service, and such a daemon reads its consumers by that setting")
+		}
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
@@ -1164,18 +1165,15 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	return nil
 }
 
-func resolveConsumerNames(file fileConfig, cfg *Config) error {
-	if file.ConsumerNames == nil {
-		cfg.ConsumerNames = consumernames.ModeFixed
+func resolveConsumerNames(file fileConfig) error {
+	if file.ConsumerNames == nil || *file.ConsumerNames == "fixed" {
 		return nil
 	}
 	raw := *file.ConsumerNames
-	mode, err := consumernames.ParseMode(raw)
-	if raw == "" || err != nil {
-		return fmt.Errorf("consumer_names must be 'fixed' or 'fresh' (got %q)", raw)
+	if raw == "fresh" {
+		return errors.New("consumer_names: fresh is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write consumer_names: fixed, or remove the key")
 	}
-	cfg.ConsumerNames = mode
-	return nil
+	return fmt.Errorf("consumer_names must be 'fixed' (got %q)", raw)
 }
 
 const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"
