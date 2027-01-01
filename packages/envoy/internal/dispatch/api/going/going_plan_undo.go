@@ -22,11 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+	if _, ok := s.SignedRunGrant(w, r, routing.Caller{Kind: routing.CallerSignInPerson}); !ok {
 		return false
 	}
 	if _, ok := parseGoingRunID(w, r); !ok {
@@ -226,7 +227,7 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, undone)
+		routing.WriteJSON(w, http.StatusOK, undone)
 	}
 }
 
