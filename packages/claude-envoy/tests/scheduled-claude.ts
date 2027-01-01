@@ -65,6 +65,10 @@ type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid">> & {
   readonly notifier?: FakeNotifier
 }
 
+export type ReadFault = (
+  sessionID: string,
+) => Promise<Awaited<ReturnType<DeliveryRecords["read"]>> | undefined>
+
 export interface ClaudeProcess {
   readonly process: ScheduledProcess
   readonly pid: number
@@ -105,7 +109,11 @@ interface SessionStore {
 }
 
 const openRecords =
-  ({ saved, cards }: SessionStore, shown: readonly string[]): OpenHostRecords =>
+  (
+    { saved, cards }: SessionStore,
+    shown: readonly string[],
+    readFault: ReadFault | undefined,
+  ): OpenHostRecords =>
   async ({ binding }) => {
     const read = () => projectRecords(binding, saved)
     const view = read()
@@ -131,7 +139,7 @@ const openRecords =
     }
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: async () => read(),
+      read: async () => (await readFault?.(binding.sessionId)) ?? read(),
       findRow,
       findRepeat: findRow,
       confirmRow: async (_binding, row) => ({
@@ -345,7 +353,11 @@ class ScheduledNats extends FakeNats {
 
 export function useScheduledClaude(): (
   listener: ListenerModel,
-  options: { readonly seed: number; readonly product: ClaudeProduct },
+  options: {
+    readonly seed: number
+    readonly product: ClaudeProduct
+    readonly readFault?: ReadFault
+  },
 ) => ScheduledClaude {
   let current: Scheduler | undefined
   const realKill = globalThis.process.kill
@@ -356,7 +368,7 @@ export function useScheduledClaude(): (
     simulated.clear()
     globalThis.process.kill = realKill
   })
-  return (listener, { seed, product }) => {
+  return (listener, { seed, product, readFault }) => {
     const scheduler = createScheduler({ seed, listener })
     const stores = new Map<string, SessionStore>()
     const mail = createRelayedMail<SentFrame>()
@@ -423,7 +435,7 @@ export function useScheduledClaude(): (
                   ...own,
                   hostRecords: {
                     open: (opening) =>
-                      openRecords(storeOf(opening.binding.sessionId), shown)(opening),
+                      openRecords(storeOf(opening.binding.sessionId), shown, readFault)(opening),
                     file: (session) => `the records of ${session}`,
                   },
                 })

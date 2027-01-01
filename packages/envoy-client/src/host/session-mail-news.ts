@@ -107,13 +107,16 @@ function followStep(
 
 export function changeOfNames(
   view: RecordView,
-  asked: readonly string[]
+  asked: readonly string[],
+  askedBefore: readonly string[]
 ): FollowPayload | undefined {
   const saved = savedFollows(view);
+  const isKept = (topic: string) => asked.includes(topic) || !askedBefore.includes(topic);
+  const names = [...new Set([...saved.asked.filter(isKept), ...asked])];
   const topics = new Set(saved.state?.topics ?? unlistedWishes(view).follow);
   return followChange(
     { topics: [], asked: [...saved.asked] },
-    { topics: [], asked: asked.filter((topic) => topics.has(topic)) }
+    { topics: [], asked: names.filter((topic) => topics.has(topic)) }
   );
 }
 
@@ -310,7 +313,12 @@ export function stepOfNews(
   const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
   const ended = new Set([...news.refused, ...news.takenOff].map(({ topic }) => topic));
   for (const { topic } of unanswered) ended.delete(topic);
-  const base = list?.topics ?? (news.followsGone === true ? [] : saved?.topics);
+  const base =
+    list === undefined
+      ? news.followsGone === true
+        ? []
+        : saved?.topics
+      : [...list.topics, ...notAtEnvoy(view)];
   const next =
     base === undefined
       ? undefined
@@ -386,6 +394,19 @@ export function stepOfWishes(
 
 const normalized = (topics: Iterable<string>): ReadonlySet<string> =>
   new Set([...topics].map(normalizeSubscriptionTopic));
+
+export function notAtEnvoy(view: RecordView): readonly string[] {
+  const { list } = view.native;
+  if (list === undefined) return [];
+  const { sessionId } = view.binding;
+  const known = normalized([...list.topics, ...newestChanges(view).keys()]);
+  return (savedFollows(view).state?.topics ?? []).filter(
+    (topic) =>
+      !known.has(normalizeSubscriptionTopic(topic)) &&
+      !isOwnSubject(sessionId, topic) &&
+      !isOwnSubagent(sessionId, topic)
+  );
+}
 
 export function answeredByListener(
   { native }: RecordView,

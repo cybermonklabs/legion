@@ -632,6 +632,54 @@ test("a topic that was left keeps its follow time until a position says when tha
   expect(later.position?.follows).toEqual({});
 });
 
+describe("the time of a follow, where more than one process saves it", () => {
+  const T = "notifications.team.deploys";
+  const followed = { operation: "change", added: { topics: [T] }, removed: {} };
+  const left = { operation: "change", added: {}, removed: { topics: [T] } };
+  const at = (since?: number) => ({
+    consumer: "mail",
+    sequence: 1,
+    follows: since === undefined ? {} : { [T]: since },
+  });
+
+  test.each([
+    ["the other process follows the topic too", [followed, at(10), followed, at(30)], 10],
+    ["the other process saves a later time with its position", [followed, at(10), at(30)], 10],
+    ["the other process saves a position without the topic", [followed, at(10), at()], 10],
+    ["the topic was left and followed again", [followed, at(10), left, followed, at(50)], 50],
+    [
+      "the other process saves the earlier time after that of the new follow",
+      [followed, at(10), left, followed, at(50), at(10)],
+      50,
+    ],
+    [
+      "the other process saves the earlier time before that of the new follow",
+      [followed, at(10), left, followed, at(10), at(50)],
+      50,
+    ],
+    [
+      "the topic was left twice",
+      [followed, at(10), left, followed, left, followed, at(10), at(70), at(90)],
+      70,
+    ],
+    ["the topic was left for good", [followed, at(10), left, at()], undefined],
+  ] as const)("where %s", (_what, payloads, since) => {
+    const lines = payloads.map((payload, index) =>
+      JSON.stringify({
+        format: 1,
+        required: true,
+        ...BINDING,
+        recordedAt: T0,
+        id: `record-${index}`,
+        kind: "operation" in payload ? "follow-change" : "relay-position",
+        payload,
+      })
+    );
+    const { position } = savedFollows(found(projectRecords(BINDING, lines)));
+    expect(position?.follows).toEqual(since === undefined ? {} : { [T]: since });
+  });
+});
+
 describe("the names that the agent asked for", () => {
   const TOPIC = "notifications.team.deploys";
   const WIDE = `${TOPIC}.>`;

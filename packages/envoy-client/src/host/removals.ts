@@ -26,6 +26,7 @@ import { endedTopics, type FollowedTopics, noLongerFollowed } from "./followed-t
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type Binding,
+  type FollowLists,
   type FollowPayload,
   type HostRecord,
   type HostRecordPayloads,
@@ -33,7 +34,13 @@ import {
   type MayWrite,
   type RecordView,
 } from "./records";
-import { followChange, followsAfter, savedFollows, unfollowChange } from "./saved-follows";
+import {
+  followChange,
+  followsAfter,
+  type SavedFollows,
+  savedFollows,
+  unfollowChange,
+} from "./saved-follows";
 
 export type Removal = HostRecordPayloads["removal"];
 
@@ -512,14 +519,20 @@ export interface FollowRecords {
   readonly now: () => number;
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(known: LedgerState | undefined): Promise<LedgerState | undefined>;
-  current(): Promise<LedgerState | undefined>;
+  current(): Promise<SavedFollows>;
   append(change: FollowPayload): Promise<unknown>;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
+export type TakeFollows = (
+  added: FollowLists,
+  left: readonly string[],
+  since: Readonly<Record<string, number>>
+) => LedgerState;
+
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
-  followAgain(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
+  takeChanges(take: TakeFollows): Promise<void>;
   followAlways(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
   claim(request: RemovalRequest, isKept?: (topic: string) => boolean): Promise<Removal>;
   newest(): LedgerState | undefined;
@@ -576,6 +589,11 @@ async function claimIn(
   }
 }
 
+const followsIn = (state: LedgerState | undefined): LedgerState => ({
+  topics: state?.topics ?? [],
+  asked: state?.asked,
+});
+
 export function createFollowWriter(records: FollowRecords): FollowWriter {
   let follows: LedgerState | undefined;
   let asked: AskedList | undefined;
@@ -606,14 +624,19 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         return next === list ? undefined : next;
       });
     },
-    followAgain: (topics, named) =>
+    takeChanges: (take) =>
       records.inOrder(async () => {
-        const held = new Set((await records.current())?.topics.map(normalizeSubscriptionTopic));
-        const left = rememberedTopics(topics.map(normalizeSubscriptionTopic)).filter(
-          (topic) => !held.has(topic)
-        );
-        if (left.length > 0) await append(left, named);
-        return left;
+        const { state, position } = await records.current();
+        follows = await records.saved(follows);
+        const change = followChange(followsIn(follows), followsIn(state));
+        if (change?.operation !== "change") return;
+        const again = take(change.added, change.removed.topics ?? [], position?.follows ?? {});
+        const back = followChange(undefined, again);
+        for (const each of back === undefined ? [change] : [change, back]) {
+          unfollows.push(each);
+          follows = followsAfter(follows, each);
+        }
+        if (back !== undefined) await records.append(back);
       }),
     followAlways: (topics, named) =>
       records.inOrder(async () => {

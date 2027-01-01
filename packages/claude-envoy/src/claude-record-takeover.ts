@@ -497,13 +497,13 @@ export function claudeRecordStateWriter(
     now: runtime.now,
     inOrder: write,
     saved: async (known) => known ?? restored.state,
-    current: async () => savedFollows(await runtime.read()).state,
+    current: async () => savedFollows(await runtime.read()),
     append: (change) => runtime.append([runtime.record("follow-change", change)]),
     appendIf: runtime.appendIf,
   })
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
-    followAgain: follows.followAgain,
+    takeChanges: follows.takeChanges,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot

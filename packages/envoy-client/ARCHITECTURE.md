@@ -270,15 +270,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
-  Claude Code saves it with the time of that ask, and only where the records no longer hold its topic (`followAgain`).
+  Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   A running host takes such a topic out too, at a heartbeat.
-  Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
-  For the same reason an unsubscribe from `X.>` in one of its processes also ends an `X` that only another one asked for by name.
+  Claude Code takes out each topic that the saved list does not hold, and none where it cannot read that list, so a topic that only another process of the session was asked for stays (`packages/claude-envoy/ARCHITECTURE.md`).
   Oh My Pi takes out only a topic that it removed itself, and only where a late call can have put it back (`expectLateCall`).
   That is so where a try of a registration that named the topic got no answer, a 5xx or a 408, and where a start took the topic off the row, since a killed process can have left a call on its way.
   It looks once, at its first registration at least 20 seconds after that try or start, when no such call can still arrive.
@@ -399,6 +398,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
+  A topic that those fields have, and neither that list nor an open change, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
   The place of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).
   Nothing here compares it, since only the library can judge by it whether the list still counts; the host reads `untold` there, the topics of the list of which the agent has not heard yet.
@@ -407,8 +408,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
   On the relay, a follow or an end saves only what changed since its process last read or saved the follows (`followChange`).
-  A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
+  A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position names it with a later time or not at all, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
   In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
+  Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
+  From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.
@@ -1741,7 +1744,7 @@ So a call that a host sends again for a removal it took before excuses nothing, 
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
 Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
 A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.
-Claude Code's search leaves out one known loss by its calls and not by its steps: each call that took the topic off came from a heartbeat of another process, which ran before the follow, still runs at the end and does not follow the topic itself, and the process that followed the topic has ended or names it in its last registration.
+Claude Code's search leaves out no loss, and new seeds can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

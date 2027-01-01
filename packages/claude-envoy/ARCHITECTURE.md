@@ -521,6 +521,20 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The opening does not wait for that save: until it lands, the next start finds the topic in the row again.
   The listener registers a controller's notice topic only for the holder of its role, so a session without the role keeps that topic in its consumer's filter, or the notices that it is owed are lost.
 
+- One session can have two live processes, as after a resume in a second terminal, and one Codex thread can have two programs.
+  What such a session follows is its saved list and not what one process has in memory, so each process reads the list and takes over what the other one changed (`takeSavedFollows` in `src/envoy-channel-server.ts`).
+  It does so before each registration, at a follow, at an unsubscribe of a topic that it does not hold under that name, and before it answers `done` for a message on a topic that it does not follow.
+  A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
+  While the list cannot be read, a process registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
+  A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
+  While the native path stands, the process makes none of these reads, since each registration there reads the saved list itself (`register` in `src/native-channel.ts`).
+  It reads the list once and decides everything by that one read, since a topic that the other process leaves between two reads would be followed again.
+  A follow that the agent asks for after that read keeps its mark for the next registration, or an end from before it would count as the later word.
+  Both processes follow each topic, so the one that saves a message first shows it, and where both save it at the same moment it can show in both terminals.
+  A message whose line the first process had written before it ended, with nothing after that line, shows in the other one only after its own next request.
+  A session without host records has no such list: each process writes its whole replay file, so the last one to write decides what the next start follows.
+  One loss is still open: an unsubscribe of one process that is on its way while the other one follows the same topic takes the topic off the row until that one's next heartbeat, and a message from that gap is mostly lost.
+
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
 
