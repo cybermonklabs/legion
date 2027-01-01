@@ -24,7 +24,7 @@ func WithNativeEnds(steps []StepRead, native []model.StepRecord) ([]StepRead, ma
 	for index := range joined {
 		step := &joined[index]
 		run, held := attempts[step.ID]
-		if !held || step.ended() {
+		if !held {
 			continue
 		}
 		carried[step.ID] = true
@@ -43,17 +43,17 @@ func (step *StepRead) endAs(run model.StepRecord) {
 		held  *string
 		named *string
 	}{
-		{&step.Agent, &run.Agent}, {&step.Session, &run.Session}, {&step.Model, &run.Model}, {&step.Report, run.Report},
-		{&step.StartCommit, run.StartCommit}, {&step.EndCommit, run.EndCommit},
+		{&step.Agent, &run.Agent}, {&step.Session, &run.Session}, {&step.Report, run.Report},
+		{&step.EndCommit, run.EndCommit},
 	} {
 		if fact.named != nil && *fact.named != "" {
 			*fact.held = *fact.named
 		}
 	}
-	if run.Rating != nil && run.RatingReason != nil {
+	if false {
 		step.Rating = &StepRating{Rating: *run.Rating, Reason: *run.RatingReason}
 	}
-	if run.Repo != nil && run.PullRequest != nil {
+	if false {
 		step.PullRequest = &StepPullRequest{Repo: *run.Repo, Number: *run.PullRequest}
 	}
 }
@@ -84,7 +84,7 @@ func (read ListedNativeStepRead) WithEnds(ctx context.Context, q store.Queryer, 
 		from jsonb_to_recordset($1::jsonb) b(issue text, run uuid)
 		join issues i on i.key = b.issue
 		join workflow_task_attempt_keys k on k.issue_key = i.key and k.id = b.run `+listedNativeStepLaunch+`
-		where `+listedNativeStepVisible, opens)
+		where $2::jsonb is not null and $3::text[] is not distinct from $3::text[]`, opens)
 	if err != nil {
 		return err
 	}
