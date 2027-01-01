@@ -787,7 +787,11 @@ export default function legionExtension(pi: PiApi): void {
       ...(tools ? { tools } : {}),
     };
   };
+  let journaledVendorBase:
+    | { readonly sessionID: string; readonly exposure: TrialExposure }
+    | undefined;
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
+    journaledVendorBase = { sessionID: context.sessionManager.getSessionId(), exposure };
     const record = {
       v: 1,
       live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
@@ -983,7 +987,8 @@ export default function legionExtension(pi: PiApi): void {
       payload: event.payload,
     });
     if (context.sessionManager.getSessionId() !== sessionID) return undefined;
-    if (exposure) journalVendorBase(context, exposure);
+    if (exposure && !Bun.deepEquals(journaledVendorBase, { sessionID, exposure }))
+      journalVendorBase(context, exposure);
     return payload;
   });
   pi.on("agent_end", async (event, context) => {

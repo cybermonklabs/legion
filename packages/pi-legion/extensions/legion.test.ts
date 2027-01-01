@@ -9142,7 +9142,7 @@ describe("the vendor base trial", () => {
         childContext
       );
     }
-    expect(reads).toBe(0);
+    expect(reads).toBe(1);
     expect(vendorRecords(child.entries)).toHaveLength(1);
   });
 
@@ -9175,20 +9175,22 @@ describe("the vendor base trial", () => {
     await writeFile(path.join(dir, "trial.json"), trialConfig(dir));
     return dir;
   };
+  const trialRegistry = (sessionID: string) => {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const global = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(registry);
+    onTestFinished(() => {
+      trialLineageFor(registry).forget(sessionID);
+      global.mockRestore();
+    });
+    return { roster, registry };
+  };
 
   test("a session that ran on the vendor base replaces it when the trial ends and after a restart", async () => {
     const trialPath = path.join(await trialDir(), "trial.json");
     process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const { registry } = trialRegistry("ses_vendor_ended");
     trialLineageFor(registry).registerAssignee("REPO-43", "person@example.com");
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_vendor_ended");
-      globalRegistry.mockRestore();
-    });
     const worker = await claimPane({
       role: "implementer",
       issue: "REPO-43",
@@ -9220,11 +9222,7 @@ describe("the vendor base trial", () => {
 
   test("after a restart, a silent Dispatch leaves a session that ran on the vendor base on it, and a new subagent with it, until the assignee is read", async () => {
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(await trialDir(), "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const { roster, registry } = trialRegistry("ses_vendor_outage");
     const limits: { readonly ms: number; readonly end: AbortController }[] = [];
     const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const end = new AbortController();
@@ -9232,8 +9230,6 @@ describe("the vendor base trial", () => {
       return end.signal;
     });
     onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_vendor_outage");
-      globalRegistry.mockRestore();
       timeout.mockRestore();
       setSystemTime();
     });
@@ -9313,17 +9309,12 @@ describe("the vendor base trial", () => {
     expect(await start(child.handlers, childContext)).toBeUndefined();
   });
 
-  test("a trial applied only at the request is recorded, so its end gives the host's prompt back", async () => {
+  test("what a request decides is recorded once, so the end of a trial applied only there gives the host's prompt back", async () => {
     const trialPath = path.join(await trialDir(), "trial.json");
     process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const { registry } = trialRegistry("ses_vendor_late");
     onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_vendor_late");
-      globalRegistry.mockRestore();
+      setSystemTime();
     });
     const worker = await claimPane({
       role: "implementer",
@@ -9331,22 +9322,36 @@ describe("the vendor base trial", () => {
       sessionId: "ses_vendor_late",
     });
     await worker.start();
+    let branchReads = 0;
+    const getBranch = () => {
+      branchReads += 1;
+      return worker.entries;
+    };
     const context: SessionContext = {
       ...worker.context,
-      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
+      sessionManager: { ...worker.context.sessionManager, getBranch },
     };
     const systemPrompt = ["base", "context"];
+    const request = () =>
+      hook(worker.handlers, "before_provider_request")(
+        { payload: { system: "base", messages: [] } },
+        context
+      );
     const start = () =>
       hook(worker.handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
     expect(await start()).toBeUndefined();
     trialLineageFor(registry).registerAssignee("REPO-55", "person@example.com");
-    expect(
-      await hook(worker.handlers, "before_provider_request")(
-        { payload: { system: "base", messages: [] } },
-        context
-      )
-    ).toEqual({ system: "VENDOR", messages: [] });
+    expect(await request()).toEqual({ system: "VENDOR", messages: [] });
     expect(vendorRecords(worker.entries).at(-1)).toMatchObject({ status: "applied" });
+
+    trialLineageFor(registry).registerAssignee("REPO-55", "other@example.com");
+    setSystemTime(Date.now() + 11 * 60_000);
+    expect(await request()).toBeUndefined();
+    expect(vendorRecords(worker.entries).at(-1)).toMatchObject({ detail: "another assignee" });
+    const reads = branchReads;
+    expect(await request()).toBeUndefined();
+    expect(branchReads).toBe(reads);
+
     const config = await readFile(trialPath, "utf8");
     await writeFile(trialPath, config.replace("2099-01-01", "2026-01-02"));
     expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });

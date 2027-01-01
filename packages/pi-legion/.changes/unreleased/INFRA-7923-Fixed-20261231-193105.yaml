@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A session on the vendor base prompt trial keeps the trial's prompt when Dispatch cannot be read after a restart, and its subagents get the same: the session's own record says that it took part. The read of the issue ends after 5 seconds, so a Dispatch that never answers no longer costs the session its prompt. A trial that is applied only at the request is recorded too, so the end of the trial gives the session Oh My Pi's own prompt back. A trial whose file is deleted counts as ended.
+  A session on the vendor base prompt trial keeps the trial's prompt when Dispatch cannot be read after a restart, and its subagents get the same: the session's own record says that it took part. Likewise, an issue that has gone to another assignee stays out of the trial. The read of the issue ends after 5 seconds, so a Dispatch that never answers no longer costs the session its prompt. A trial that is applied only at the request is recorded too, so the end of the trial gives the session Oh My Pi's own prompt back. A trial whose file is deleted counts as ended.
 time: 2026-12-31T19:31:05Z
 custom:
   Issue: INFRA-7923

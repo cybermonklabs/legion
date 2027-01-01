@@ -360,7 +360,10 @@ export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
   )?.data;
 }
 
-export function tookPartInVendorBase(entries: readonly unknown[], seat: TrialSeat): boolean {
+export function tookPartInVendorBase(
+  entries: readonly unknown[],
+  seat: TrialSeat
+): boolean | undefined {
   const decided = trialJournal(entries)
     .map((row) => recordOf(recordOf(row.data)?.live))
     .findLast(
@@ -370,7 +373,8 @@ export function tookPartInVendorBase(entries: readonly unknown[], seat: TrialSea
         live.issueKey === seat.issueKey &&
         (typeof live.arm === "string" || live.detail === ANOTHER_ASSIGNEE)
     );
-  return decided?.arm === seat.arm;
+  if (decided?.detail === ANOTHER_ASSIGNEE) return false;
+  return decided?.arm === seat.arm ? true : undefined;
 }
 
 export function readLaunchTrialPrompt(

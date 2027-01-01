@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rootSessionOf, TrialPromptLineage, tookPartInVendorBase } from "./arm-prompt-exposure";
 import {
-  ANOTHER_ASSIGNEE,
   assignArm,
   createVendorBaseTrial,
   parseTrialConfig,
@@ -46,12 +45,12 @@ const vendor: VendorBaseModule = {
   vendorBase: (blocks) => ["VENDOR", ...blocks.slice(1)],
   vendorBasePayload: <T>(payload: T) => ({ ...(payload as object), replaced: true }) as T,
 };
-const trial = (assignee = "person@example.com", now = Date.parse("2026-01-15T00:00:00Z")) =>
+const trial = () =>
   createVendorBaseTrial({
     assignees: new Map(),
     configPath,
-    now: () => now,
-    assigneeOf: async () => assignee,
+    now: () => Date.parse("2026-01-15T00:00:00Z"),
+    assigneeOf: async () => "person@example.com",
     importModule: async () => vendor,
   });
 
@@ -195,6 +194,7 @@ describe("createVendorBaseTrial", () => {
     customType: "experiments",
     data: { v: 1, live: { transform: "vendor-base", ...live } },
   });
+  const movedAway = row({ ...seat, arm: null, status: "excluded", detail: "another assignee" });
   const undecidedRows = [
     row({ ...seat, arm: null, status: "excluded", detail: "assignee unknown: Error: down" }),
     row({ experiment: null, arm: null, issueKey: issue, status: "failed", detail: "unreadable" }),
@@ -223,10 +223,36 @@ describe("createVendorBaseTrial", () => {
     expect((await outage.blocks({ ...run, subagent: true })).blocks).toEqual(["VENDOR"]);
     for (let request = 0; request < 5; request += 1)
       await outage.payload({ payload: {}, model, subagent: true, issueKey: issue });
-    expect({ reads, told }).toEqual({ reads: 1, told: [declared.assignee] });
+    expect({ reads, told: told.splice(0).at(-1) }).toEqual({ reads: 1, told: declared.assignee });
     now += 11 * 60_000;
     expect((await outage.blocks({ ...run, subagent: true })).blocks).toEqual(["VENDOR"]);
-    expect(reads).toBe(2);
+    expect({ reads, told }).toEqual({ reads: 2, told: [declared.assignee] });
+  });
+
+  test("in an outage the root's newer record of another assignee wins over a subagent's older record of the trial", async () => {
+    const told: (string | undefined)[] = [];
+    const outage = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: failing,
+      onAssigned: (_key, assignee) => told.push(assignee),
+      importModule: async () => vendor,
+    });
+    const applied = row({ ...seat, status: "applied" });
+    const run = { blocks: ["base"], model, issueKey: issue };
+    const root = {
+      ...run,
+      subagent: false,
+      tookPart: () => tookPartInVendorBase([applied, movedAway], seat),
+    };
+    const child = { ...run, subagent: true, tookPart: () => tookPartInVendorBase([applied], seat) };
+    for (const input of [root, child, root])
+      expect(await outage.blocks(input)).toMatchObject({
+        undecided: false,
+        exposure: { arm: null, detail: "another assignee" },
+      });
+    expect(new Set(told)).toEqual(new Set([undefined]));
   });
 
   test("the assignee that Dispatch names wins over the record", async () => {
@@ -241,25 +267,29 @@ describe("createVendorBaseTrial", () => {
     });
     const input = { blocks: ["base"], model, subagent: false, issueKey: issue };
     const result = await moved.blocks({ ...input, tookPart: () => true });
-    expect(result).toMatchObject({ undecided: false, exposure: { detail: ANOTHER_ASSIGNEE } });
-    expect(result.blocks).toBeUndefined();
+    const exposure = {
+      experiment: declared.experiment,
+      issueKey: issue,
+      arm: null,
+      status: "excluded",
+      detail: "another assignee",
+    } as const;
+    expect(result).toEqual({ undecided: false, exposure });
     expect(told.at(-1)).toBe("other@example.com");
+    expect(await moved.payload({ ...input, payload: {} })).toEqual({ exposure });
   });
 
   test.each([
-    ["no record", [], false],
+    ["no record", [], undefined],
     ["an applied turn", [row({ ...seat, status: "applied" })], true],
     ["a module that failed", [row({ ...seat, status: "failed" })], true],
     ["runs that could not tell, after it", [row(seat), ...undecidedRows], true],
-    [
-      "another assignee, after it",
-      [row(seat), row({ ...seat, arm: null, detail: ANOTHER_ASSIGNEE })],
-      false,
-    ],
-    ["the other arm", [row({ ...seat, arm: "current" })], false],
-    ["another trial", [row({ ...seat, experiment: "another-trial" })], false],
-    ["another issue", [row({ ...seat, issueKey: "EXAMPLE-0" })], false],
-    ["an instruction trial", [row({ ...seat, transform: "instructions" })], false],
+    ["another assignee, after it", [row(seat), movedAway, ...undecidedRows], false],
+    ["the trial again, after another assignee", [movedAway, row(seat)], true],
+    ["the other arm", [row({ ...seat, arm: "current" })], undefined],
+    ["another trial", [row({ ...seat, experiment: "another-trial" })], undefined],
+    ["another issue", [row({ ...seat, issueKey: "EXAMPLE-0" })], undefined],
+    ["an instruction trial", [row({ ...seat, transform: "instructions" })], undefined],
   ] as const)("a session with %s took part: %p", (_name, entries, tookPart) => {
     expect(tookPartInVendorBase(entries, seat)).toBe(tookPart);
   });
@@ -267,16 +297,15 @@ describe("createVendorBaseTrial", () => {
   const at = (time: string) => ({ now: () => Date.parse(time) });
   const ownedBy = (assignee: string | undefined) => ({ assigneeOf: async () => assignee });
   const noBase = { importModule: async () => ({ ...vendor, vendorBase: () => undefined }) };
-  const drawn = keyIn("vendor");
   test.each<[string, TrialStatus, boolean, Partial<TrialDependencies>, string | undefined]>([
-    ["an assignee it cannot read", "excluded", true, { assigneeOf: failing }, drawn],
-    ["a trial file that is gone", "inactive", false, { configPath: join(dir, "gone.json") }, drawn],
-    ["a trial file it cannot read", "failed", true, { configPath: dir }, drawn],
-    ["a trial file half written", "failed", true, { configPath: broken }, drawn],
-    ["a module that does not load", "failed", true, { importModule: failing }, drawn],
+    ["an assignee it cannot read", "excluded", true, { assigneeOf: failing }, issue],
+    ["a trial file that is gone", "inactive", false, { configPath: join(dir, "gone.json") }, issue],
+    ["a trial file it cannot read", "failed", true, { configPath: dir }, issue],
+    ["a trial file half written", "failed", true, { configPath: broken }, issue],
+    ["a module that does not load", "failed", true, { importModule: failing }, issue],
     ["a session whose issue is not known", "excluded", true, {}, undefined],
-    ["another person's issue", "excluded", false, ownedBy("other@example.com"), drawn],
-    ["an issue with no assignee", "excluded", false, ownedBy(undefined), drawn],
+    ["another person's issue", "excluded", false, ownedBy("other@example.com"), issue],
+    ["an issue with no assignee", "excluded", false, ownedBy(undefined), issue],
     ["the control arm", "control", false, {}, keyIn("current")],
     [
       "the control arm with an assignee it cannot read",
@@ -285,8 +314,8 @@ describe("createVendorBaseTrial", () => {
       { assigneeOf: failing },
       keyIn("current"),
     ],
-    ["an ended trial", "inactive", false, at("2026-03-01T00:00:00Z"), drawn],
-    ["a model without a vendor base", "not_applicable", false, noBase, drawn],
+    ["an ended trial", "inactive", false, at("2026-03-01T00:00:00Z"), issue],
+    ["a model without a vendor base", "not_applicable", false, noBase, issue],
   ])(
     "gives no blocks for %s: %s, undecided %p",
     async (_name, status, undecided, deps, issueKey) => {

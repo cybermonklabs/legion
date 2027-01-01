@@ -159,7 +159,7 @@ interface TrialInput {
   readonly model?: TrialModel;
   readonly subagent: boolean;
   readonly issueKey?: string;
-  readonly tookPart?: (seat: TrialSeat) => boolean;
+  readonly tookPart?: (seat: TrialSeat) => boolean | undefined;
   readonly tools?: readonly string[];
 }
 
@@ -204,6 +204,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     return loaded.module;
   };
   const lookupGenerations = generationsFor(assignees);
+  const remember = (issueKey: string, value: string | undefined, at: number): void => {
+    assignees.set(issueKey, { value, at });
+    deps.onAssigned?.(issueKey, value);
+  };
   const assignee = async (issueKey: string): Promise<string | undefined> => {
     const hit = assignees.get(issueKey);
     if (hit && deps.now() - hit.at < ASSIGNEE_TTL_MS) return hit.value;
@@ -212,8 +216,7 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     try {
       const value = await deps.assigneeOf(issueKey);
       if (lookupGenerations.get(issueKey) === gen) {
-        assignees.set(issueKey, { value, at: deps.now() });
-        deps.onAssigned?.(issueKey, value);
+        remember(issueKey, value, deps.now());
       }
       const current = assignees.get(issueKey);
       return current && deps.now() - current.at < ASSIGNEE_TTL_MS ? current.value : value;
@@ -224,7 +227,7 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
         throw error;
       }
       if (lookupGenerations.get(issueKey) === gen) {
-        assignees.set(issueKey, { value: hit.value, at: deps.now() });
+        remember(issueKey, hit.value, deps.now());
         return hit.value;
       }
       const current = assignees.get(issueKey);
@@ -262,12 +265,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
         exposure: { ...base, arm: null, status: "excluded", detail: "no issue key" },
       };
     const arm = assignArm(trial, issueKey);
-    if (
-      !assignees.has(issueKey) &&
-      tookPart?.({ experiment: trial.experiment, issueKey, arm }) === true
-    ) {
-      assignees.set(issueKey, { value: trial.assignee, at: Number.NEGATIVE_INFINITY });
-      deps.onAssigned?.(issueKey, trial.assignee);
+    if (!assignees.has(issueKey)) {
+      const recorded = tookPart?.({ experiment: trial.experiment, issueKey, arm });
+      if (recorded !== undefined)
+        remember(issueKey, recorded ? trial.assignee : undefined, Number.NEGATIVE_INFINITY);
     }
     let owner: string | undefined;
     try {
@@ -326,6 +327,7 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       input: TrialInput & { readonly payload: T }
     ): Promise<{ payload?: T; exposure?: TrialExposure }> {
       const { exposure, config: trial } = await decide(input);
+      if (exposure.detail === ANOTHER_ASSIGNEE) return { exposure };
       if (!trial || exposure.status !== "applied") return {};
       try {
         const vendor = await module(trial.module);
