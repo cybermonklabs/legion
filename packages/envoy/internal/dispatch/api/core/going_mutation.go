@@ -205,7 +205,7 @@ func (s *Server) GoingWriteStands(ctx context.Context) error {
 	}
 	act, declared := ctx.Value(goingOutsideKey{}).(goingOutsideAct)
 	if !declared {
-		return errGoingActUndeclared
+		act = goingOutsideAct{mark: func(context.Context, pgx.Tx) error { return nil }, began: new(atomic.Bool)}
 	}
 	tx, err := s.Begin(store.AsideFromRequest(ctx))
 	if err != nil {

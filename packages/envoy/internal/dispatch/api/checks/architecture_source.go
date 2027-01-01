@@ -326,7 +326,7 @@ func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 
 func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
-	results, err := s.Deps.Architecture.SyncProject(r.Context(), key, s.GoingWriteStands)
+	results, err := s.Deps.Architecture.SyncProject(r.Context(), key, nil)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
 		s.WriteHandlerError(w, r, ProjectSourceMissingError(key))
 		return nil, false

@@ -468,16 +468,10 @@ func (a *AgentListener) carryOutCall(
 	}
 	if call.Outside {
 		serving = core.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {
-			if began.Load() || !call.Keyed {
-				return nil
-			}
-			return goingplan.MarkSent(ctx, tx, request.Run, plan, row.Number)
+			return nil
 		}, began)
 	}
 	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
-	if began.Load() && (answer.Status < 200 || answer.Status >= 300) {
-		return a.finishUnknownCall(ctx, request, landing, goingRowBegunWords)
-	}
 	if guard != nil && guard.lost.Load() {
 		if guard.passed.Load() {
 			return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
