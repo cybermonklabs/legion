@@ -10,7 +10,7 @@ After each of these errors the slice needs a new claim and a new `Start`.
 
 `Take` writes only the loss values, the place after a recovery, a note of a loss sign and why it waits.
 `Start` names everything that it read.
-The package needs two inputs of the session records, `Entries` and `ListOrigin`, and has stand-ins for them only in its tests.
+The package needs inputs of the session records, `Entries`, `ListOrigin` and, for wakes, `Wakes.Records` and `Wakes.Project`, and has stand-ins for them only in its tests.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
@@ -188,6 +188,34 @@ The mark ends only after the last owed copy and its row are stored, and after th
 A `stood_still` gap that the mailbox refuses stays owed in `owes_since` of the session's mark; each later write of the mark keeps it, and the session gets it before its next copy.
 A mark write or end without an answer is repeated only after the claim is renewed.
 `Runner.Standing` gives the stored marks and the end of the completed prefix to a caller on another goroutine.
+
+## Wakes
+
+`Dependencies.Wakes` lets the slice wake absent sessions through `notice`, which has the rules for when and on which lane.
+The slice tells it each newest copy of a mailbox whose row is stored, and at the start the newest copy of each mailbox that is younger than the mailboxes' 72 hours.
+Mail is unread while an entry stands above what the session or its successors have handled, by the session records at their leader.
+A gap wakes nobody, and a daemon's instruction wakes only a session that no other one has replaced.
+The session to wake is the end of the chain by the newest records, since the slice's own lists can be behind.
+From the first try of a wake until its lanes have accepted it, the message of its copy holds the log place, if the place has not passed it yet.
+A new owner takes up every unread copy, so a wake is never lost with the place above it.
+A session whose presence, record or project is not known is not woken, and holds nothing.
+The first list of a session puts `ready_owed` into its row, which goes once `delivery_ready` is accepted or the session has moved back.
+
+## Who follows a topic
+
+`Runner.Listed` and `Runner.Followers` answer from another goroutine at once, from the lists that decide copies.
+`Followers` names the slice's own sessions, each with the topics of its list that match, as the index of `route` names them: so an answer costs nothing for the rest of a long list.
+The lists stand from the moment that the slice has loaded them, and `Listed` is true once they stand at the place that the slice took over.
+A session whose list could not be read at the start, or is still to be found in the log, is not named, and the reading says that it is unresolved.
+It is settled by the session's next entry.
+
+## What the slice owes
+
+`Runner.Owing` gives the last message read, the oldest one owed and the oldest one that is late, for `metrics` to make ages of.
+A message at or below the written place is owed by a mark alone, also while the slice reads it again after a takeover.
+Late are copies in the queue and copies that wait for the private list, by an open copy or by the reason of a mark.
+A session that a new list or a move starts, a gap and an owed wake hold the place, and do not count as late.
+Before a Runner runs, `Takeover.Waits` hears the same from `Take`, with the cause for which it waits.
 
 ## Gaps for a loss that nobody saw
 

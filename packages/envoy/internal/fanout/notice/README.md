@@ -1,26 +1,27 @@
 # Wakes and `delivery_ready`
 
-`Notices` holds what one owner of a slice owes to projects' daemons: a wake for each session with unread copies that runs nowhere, and one `delivery_ready` for each session that came to the new path.
+`Notices` holds what one owner of a slice owes to projects' daemons: a wake for each mailbox with unread mail whose session runs nowhere, and one `delivery_ready` for each session that came to the new path.
 A new owner makes new `Notices`, and ends `Run` of the old ones before it gives the slice up.
 
 ## Boundaries
 
-It writes no row and no place, and it reads neither the log nor a mailbox: the slice says what it copied and passed, and stores what `OweReady` returns.
+It writes no row and no place, and it reads neither the log nor a mailbox: the slice says what it copied and passed, whom a mailbox's unread mail waits for, and stores what `OweReady` returns.
 It asks the slice for a session's project and its privacy at each send, so a project that turns private is never named on a public lane by a later try.
 It logs nothing: `Slice.Failed` gets each failure.
 
 ## Wakes
 
-- The first look at a session is 60 seconds after its first unread copy, and the next ones follow every 60 seconds until `NothingWaits`.
+- The first look at a mailbox is 60 seconds after its first unread copy, and the next ones follow every 60 seconds until nothing unread is left.
+- A look asks `Slice.End` for the session at the end of the mailbox's chain, and wakes that one, never a replaced one.
+- Only where that session is absent and not woken yet, or is present, the look asks `Slice.Unread` at the leaders, which can name a later end; so a woken session costs one read of its presence a minute.
 - A session is absent only if its newest presence is over 300 seconds old and the record of the presences' writer proves that a presence would be there.
 - That record proves it only if it is at most 90 seconds old and its writer has gone on without a break for 300 seconds; without that proof, or after a failed read, nobody is woken.
-- An absence gives one wake, and a look that does not find the session absent ends the absence.
+- An absence gives one wake for each mailbox, and a look that does not find the session absent ends the absence.
+- A wake of one end of a chain does not count for the next end.
 - A public project's wake is two messages with ids of their own: first on `notifications.legion.wake`, which every release of Legion's daemon reads, then on the project's own lane.
 - A private project's wake goes to its private lane alone, and the wake of a session without a project to `notifications.legion.wake` alone.
 - Where one lane refuses, only that one is tried again, and the wake is done once each lane has accepted it.
 - A takeover starts with no memory of the wakes sent, so it can wake a session a second time for one absence.
-- A copy for a replaced session is daemon input, which wakes neither that session nor its successor.
-- When another session replaces one, the slice calls `NothingWaits` for the replaced one and `Copied` or `TakeUp` for the last one of the chain if inherited mail is unread.
 - `WakeOwed` comes before the first try and `WakeDone` once the wake is accepted or nothing waits any more, so a caller can hold its place between the two.
 
 ## `delivery_ready`

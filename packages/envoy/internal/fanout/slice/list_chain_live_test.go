@@ -370,22 +370,6 @@ func TestALostPlaceStillTellsWhatALostListAndEarlySubagentMailMean(t *testing.T)
 	}
 }
 
-type unreadLists struct {
-	*rig
-	sessions []string
-}
-
-func (r unreadLists) Entries(ctx context.Context, slice int, logID string, place uint64) ([]StoredList, error) {
-	lists, err := r.rig.Entries(ctx, slice, logID, place)
-	return lists, errors.Join(err, notRead(r.sessions))
-}
-
-type notRead []string
-
-func (n notRead) Error() string { return "an earlier list is not readable" }
-
-func (n notRead) Unread() []string { return n }
-
 func TestAChainThatCannotBeReadIsToldAtTheStart(t *testing.T) {
 	rig := newRig(t)
 	rig.begun()
