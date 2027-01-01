@@ -4254,9 +4254,9 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
 test("IssuePage updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on_person: "alice" }],
   };
-  const restore = stubIssuePage(waitingIssue);
+  const restore = stubIssuePage(waitingIssue, waitingIssue.open_asks);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -4272,19 +4272,16 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
       ])
     );
     act(() => {
+      const answered = {
+        ...openIssueAsk,
+        last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-11T01:00:00Z" },
+        waiting_on: "agent" as const,
+      };
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
-        open_asks: [
-          {
-            ...openIssueAsk,
-            last_reply: {
-              author: { id: "alice", kind: "user" },
-              created_at: "2026-09-11T01:00:00Z",
-            },
-            waiting_on: "agent",
-          },
-        ],
+        open_asks: [answered],
       });
+      queryClient.setQueryData(["asks", "CORE-1", "open"], [answered]);
     });
     expect(await screen.findByText("Waiting on agents (1)")).not.toBeNull();
   } finally {

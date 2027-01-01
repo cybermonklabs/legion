@@ -97,7 +97,7 @@ test("today's header counts as waiting on you only what waits on its reader", as
   );
 });
 
-test("today's header says nothing waits on its reader when an ask waits on another person", async () => {
+test("today's header says nothing waits on its reader when a question waits on another person", async () => {
   const client = renderHeader([askOf("ask-bob", "bob")]);
   await screen.findByRole("heading", { level: 1, name: details.title });
   await waitFor(() => expect(client.isFetching()).toBe(0));

@@ -28,7 +28,7 @@ import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
-import { issueQuery, userStateQuery } from "../../api/queries";
+import { issueOpenAsksQuery, issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   GraphEdge,
@@ -695,6 +695,7 @@ function renderHeldPatch(shown = issue) {
   const view = renderHeader(client, <Header shown={shown} state={unpinnedState} />);
   return {
     ...view,
+    client,
     patch,
     finish: async () => {
       try {
@@ -755,11 +756,15 @@ const askOfYou: NonNullable<IssueDetails["open_asks"]>[number] = {
 };
 
 test("the whose-turn pill that goes keeps its room as an invisible pill that is not read, until another issue is drawn; an issue drawn without it keeps none", async () => {
-  const asked = { ...issue, open_asks: [askOfYou] };
+  const yours = { ...askOfYou, waiting_on_person: "alice" };
+  const asked = { ...issue, open_asks: [yours] };
   const view = renderHeldPatch(asked);
+  const asks = issueOpenAsksQuery(issue.key).queryKey;
   const kept = () => view.q.getByTestId("issue-attention").querySelector("[data-kept]");
   try {
-    const shown = view.q.getByTestId("issue-whose-turn");
+    await waitFor(() => expect(view.client.isFetching()).toBe(0));
+    act(() => view.client.setQueryData(asks, [yours]));
+    const shown = await view.q.findByTestId("issue-whose-turn");
     const shape = [
       "inline-flex",
       "rounded-full",
@@ -772,6 +777,7 @@ test("the whose-turn pill that goes keeps its room as an invisible pill that is 
     expect(shown.textContent).toBe("Waiting on you (1)");
     expect([...shown.classList]).toEqual(expect.arrayContaining(shape));
     expect(kept()).toBeNull();
+    act(() => view.client.setQueryData(asks, []));
     view.rerender(<Header shown={{ ...asked, open_asks: [] }} state={unpinnedState} />);
     expect(view.q.queryByTestId("issue-whose-turn")).toBeNull();
     expect(view.q.getByTestId("issue-header").textContent).not.toContain("Waiting on");
