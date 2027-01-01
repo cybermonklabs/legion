@@ -77,6 +77,7 @@ export const choiceLabel = (page: Page, name: string) =>
 export const CONTROL_ROWS = [
   "actions",
   "decision",
+  "compact",
   "held",
   "icons",
   "icons-more",
