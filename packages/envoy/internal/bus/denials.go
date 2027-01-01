@@ -716,6 +716,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		flushed := make(chan error, 1)
 		go func(verdict chan<- error) { verdict <- flushedRefusal(ctx, owner, nc) }(flushed)
 		for calls != nil || flushed != nil {
+			owner.beforeDefiniteRefusedSelectForTest(ctx, func() bool { return len(flushed) > 0 })
 			select {
 			case got := <-calls:
 				calls = nil
