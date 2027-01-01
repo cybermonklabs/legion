@@ -1602,22 +1602,16 @@ func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow
 	if from < 1 || from >= read.LastSeq {
 		return 0, nil
 	}
-	// The first event that shows the status settles the answer, so the read stops there and asks
-	// Dispatch for no later page of the range: a later page that Dispatch cannot answer cannot hold
-	// back a write that already landed.
-	var reached int64
+	var events []json.RawMessage
 	if err := dispatch.EachEventBetween(ctx, r.dispatch, row.Issue, from, read.LastSeq, func(_ int64, event json.RawMessage) (bool, error) {
-		seq, err := intake.StatusReachedBetween([]json.RawMessage{event}, from, read.LastSeq, status)
-		if err != nil {
-			return false, err
-		}
-		reached = seq
-		return reached == 0, nil
+		events = append(events, event)
+		return true, nil
 	}); err != nil {
 		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt, up to %d: %v", row.Issue, from, read.LastSeq, err)
 	}
-	if reached == 0 {
-		return 0, nil
+	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
+	if err != nil || reached == 0 {
+		return 0, err
 	}
 	return reached, r.landEarlierReadings(ctx, row, status, reached)
 }
