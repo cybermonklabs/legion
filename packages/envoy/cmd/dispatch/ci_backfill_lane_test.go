@@ -187,6 +187,10 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 		}
 		return on
 	}
+	// The test database comes from a shared template, whose migrations ran at a time of their own, so
+	// the migration is placed one minute before the activation's publication.
+	rig.exec(`update schema_migrations set applied_at = (select published_at from ci_lane_controls where generation = 3) - interval '1 minute'
+		where version = 20261228151437`)
 	serve("with the activation published just after the migration", "more than 5 minutes after the migration")
 	rig.exec(`update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20261228151437`)
 	serve("without any stored receipt", "UNKNOWN: ENVOY_CI_RECEIPTS retains no receipt")
