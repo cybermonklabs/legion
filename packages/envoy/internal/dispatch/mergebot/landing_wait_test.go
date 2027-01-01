@@ -411,6 +411,45 @@ func TestALandingWaitsForEachMemberWhileGitHubAnswersNone(t *testing.T) {
 	}
 }
 
+func TestALandingKeepsItsMembersDuringAGitHubOutageEvenWithANextGroup(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	clear(w.g.pulls)
+	w.step(t)
+	w.nextGroup(t, 2, 3)
+	w.stepAfter(t, 10*time.Minute)
+	w.requireOpen(t, "when the next group omits #1 but GitHub answers nobody")
+	if got := w.warnings("GitHub does not answer the merge bot's read of #1"); got != 1 {
+		t.Fatalf("warned %d times, want one warning", got)
+	}
+}
+
+func TestALandingTimesOutASilentLayerAndItsUpperLayers(t *testing.T) {
+	w := newWaitingLanding(t, 3, 1, 2)
+	delete(w.g.pulls, 1)
+	w.step(t)
+	w.stepAfter(t, 10*time.Minute)
+	left := departures(t, w.stagingRig, w.staging)
+	if len(left) != 2 || left[1].reason != mergebot.LeftNotReady || left[2].reason != mergebot.LeftLayerBelow {
+		t.Fatalf("departures = %+v, want #1 to time out and #2 to leave with it", left)
+	}
+	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{3}) || len(w.all(t)) != 1 {
+		t.Fatalf("#3 did not land on its original staging: merged %v", w.g.applied)
+	}
+}
+
+func TestALandingsLastMemberTimesOutWhenAFormerMemberAnswers(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.step(t)
+	w.pull(2).GitHubReadiness = nil
+	w.readiness.Snapshot.PullRequests = slices.DeleteFunc(w.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })
+	w.landSteps(t, w.g, 1)
+	w.stepAfter(t, 10*time.Minute)
+	left := departures(t, w.stagingRig, w.staging)
+	if !landed(t, w.stagingRig) || len(left) != 1 || left[2].reason != mergebot.LeftNotReady || !slices.Equal(w.g.applied, []int{1}) {
+		t.Fatalf("after #1 merged, last member did not time out: departures=%+v merges=%v\n%s", left, w.g.applied, w.logs.String())
+	}
+}
+
 // GitHub can answer each read of a pull request and still not give one fact of it. A member that lacks a fact
 // which GitHub gives for another member leaves at the limit. While GitHub gives that fact for no member,
 // nobody leaves.
