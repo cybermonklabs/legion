@@ -219,7 +219,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			instance:       class.instance,
 		}}
 		started := time.Now()
-		err = a.service.failNextAppend(room)
+		err = a.service.safeDeleteHooks.BeforeAppend(room)
 		if err == nil {
 			_, err = a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates)
 		}
@@ -250,7 +250,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
 	started := time.Now()
-	err = a.service.failNextAppend(room)
+	err = a.service.safeDeleteHooks.BeforeAppend(room)
 	if err == nil {
 		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
 	}
@@ -561,7 +561,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		if repair, identityRepair := origin.(*identityClosureOrigin); identityRepair {
 			s.recordSuppressedCommit(repair.slot, update)
 		} else {
-			s.delayObserver()
+			s.safeDeleteHooks.DelayObserver()
 			s.serviceSeams.runBeforeObserveUpdate(room)
 		}
 		s.observeRoomUpdates(room, rendering)

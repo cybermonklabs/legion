@@ -100,6 +100,7 @@ func newRoomReread(service *Service) *roomReread {
 func (r *roomReread) start() (run func(ctx context.Context)) {
 	r.started.Store(true)
 	ticker := clock.NewTicker(r.service.clock, roomRereadInterval, false)
+	pass := r.service.roomFaults.AroundReread(r.pass)
 	return func(ctx context.Context) {
 		defer ticker.Stop()
 		var working sync.WaitGroup
@@ -111,10 +112,10 @@ func (r *roomReread) start() (run func(ctx context.Context)) {
 			case <-ctx.Done():
 				return
 			case <-r.asked:
-				r.pass(ctx)
+				pass(ctx)
 			case <-ticker.C():
 				ticker.Took()
-				r.pass(ctx)
+				pass(ctx)
 				ticker.Next()
 			}
 		}
@@ -144,9 +145,6 @@ func (r *roomReread) put(key roomWorkKey, work roomWork) {
 
 func (r *roomReread) pass(ctx context.Context) {
 	service := r.service
-	if service.roomFaults.RereadOff() {
-		return
-	}
 	started := time.Now()
 	rooms, err := service.readCurrentRooms(ctx, service.store.Pool, service.currentRoomNames())
 	if err != nil {

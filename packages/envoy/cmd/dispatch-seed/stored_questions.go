@@ -22,7 +22,7 @@ type storedQuestion struct {
 
 // StoreQuestions stores each question r names, one storedQuestion a line, as an ask written before
 // Dispatch capped a create's question holds it: in the ask's row, its ask.opened event, the keyword
-// version of that event (RewriteAskOpenedVersion) and revision 1 of its parts, the
+// version of that event (rewriteAskOpenedVersion) and revision 1 of its parts, the
 // revision the create indexed, so a reference pinned to that revision and a search at a cut read
 // the whole question. Production still serves such questions. Each ask is one transaction under the
 // ask's owner lock, as every writer of an ask takes it, and it answers how many it stored.
@@ -112,7 +112,7 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt); err != nil {
 		return err
 	}
-	if err := RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
+	if err := rewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -128,7 +128,7 @@ const rewriteAskOpenedVersionQuery = `
 	         where e.type = 'ask.opened' and e.payload->>'id' = $1::text) r
 	 where v.kind = 'ask' and v.id = $1::text and v.event_id = r.id`
 
-// RewriteAskOpenedVersion keeps the keyword version of ask askID's ask.opened event to the event's
+// rewriteAskOpenedVersion keeps the keyword version of ask askID's ask.opened event to the event's
 // payload as tx has just changed it. It takes the fill's cursor table first (lockFillTableQuery),
 // whether or not the fill has made its cursor row: a batch that read the event before the change
 // has then committed its version, which the rewrite finds, and a batch that has not read it waits
@@ -137,7 +137,7 @@ const rewriteAskOpenedVersionQuery = `
 // fill's batches are: under repeatable read the rewrite would read the snapshot taken before the
 // lock, without the version a batch committed while tx waited. It writes no cursor row, so the
 // fill's holder and rules are the fill's alone.
-func RewriteAskOpenedVersion(ctx context.Context, tx pgx.Tx, askID string) error {
+func rewriteAskOpenedVersion(ctx context.Context, tx pgx.Tx, askID string) error {
 	if err := store.ExecLockWait(ctx, tx, lockFillTableQuery); err != nil {
 		return fmt.Errorf("lock the keyword fill's cursor: %w", err)
 	}

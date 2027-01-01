@@ -2,6 +2,7 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_of", "parts_suite")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -1360,6 +1361,7 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/startup",
@@ -1545,7 +1547,7 @@ with_tools_test(
         ISSUE_CREATE_SCRIPT = "$(rlocationpath :issue_create_receiver_bundle)/issue-create-receiver.js",
     ) | _ISSUE_CREATE_RECEIVER_CAP.env,
     services = ["postgres"],
-    tags = ["go-case-cap"],
+    tags = ["go-case-cap"] + part_of("dispatch_test"),
     test = ":issue-create.sh",
     tools = ["bun"],
 )
@@ -1576,7 +1578,7 @@ with_tools_test(
     tags = [
         "go-case-cap",
         "x86_64",
-    ],
+    ] + part_of("dispatch_test"),
     test = ":issue-create.sh",
     tools = [
         "bun",
@@ -1656,7 +1658,7 @@ _MEMORY_SMALL_PARTS = {
         "postgres_large",
         ["TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_other_test": (
+    "dispatch_full_margin_memory_other_test_shard_1": (
         "postgres_large",
         ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
     ),
@@ -1668,7 +1670,7 @@ _MEMORY_SMALL_PARTS = {
         "postgres_dispatch",
         ["TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_tables_links_test": (
+    "dispatch_full_margin_memory_tables_links_test_shard_1": (
         "postgres_dispatch",
         ["TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
     ),
@@ -1754,6 +1756,18 @@ go_tagged_test(
         ],
     )
     for name, (service, cases) in _MEMORY_SMALL_PARTS.items()
+]
+
+# keep
+[
+    parts_suite(
+        name,
+        len([part for part in _MEMORY_SMALL_PARTS if part.startswith(name + "_shard_")]),
+    )
+    for name in [
+        "dispatch_full_margin_memory_other_test",
+        "dispatch_full_margin_memory_tables_links_test",
+    ]
 ]
 
 # keep
