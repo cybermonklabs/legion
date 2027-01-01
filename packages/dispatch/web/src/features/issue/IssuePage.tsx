@@ -86,7 +86,8 @@ const ActivityTab = React.lazy(() =>
   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
 );
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
-const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
+const loadThreadsTab = () => import("../issue-threads/ThreadsTab");
+const ThreadsTab = React.lazy(loadThreadsTab);
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 
@@ -330,6 +331,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issue,
     state,
   } = useIssueDetail(route);
+  useEffect(() => {
+    if (route.kind === "threads" && issue.isPending) {
+      void loadThreadsTab().catch(() => undefined);
+    }
+  }, [issue.isPending, route.kind]);
   const landing = useItemLanding(route, issue.data);
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
