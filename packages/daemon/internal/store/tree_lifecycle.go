@@ -421,7 +421,8 @@ func (s *Store) ExpectPlanRoles(source string, roles []PlannedRole) {
 
 // PlannedRoleOf is the role of an agent of the issue that the issue's own plan defines, or else the plan of another
 // issue whose task the agent does. The type of a role decides its permissions, so it finds none where two of these
-// definitions have different types.
+// definitions have different types. A definition without a prompt is the type of an agent that runs and has its role
+// from elsewhere: it is never the answer, and it counts as a type.
 func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool) {
 	var chosen PlannedRole
 	var from string
@@ -432,14 +433,14 @@ func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool)
 			if planned.Issue != issue || planned.Role != role {
 				continue
 			}
-			if len(types) == 0 || from != issue && (source == issue || source < from) {
+			types[planned.Type] = true
+			if planned.Prompt != "" && (from == "" || from != issue && (source == issue || source < from)) {
 				chosen, from = planned, source
 			}
-			types[planned.Type] = true
 		}
 		return true
 	})
-	return chosen, len(types) == 1
+	return chosen, from != "" && len(types) == 1
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {

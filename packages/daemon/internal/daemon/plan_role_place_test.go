@@ -140,4 +140,20 @@ func TestAPlansRoleGivesNoAgentAnotherRolesPermissions(t *testing.T) {
 	snapshot.Plan = nil
 	w.expectPlanAgents(snapshot)
 	want("no plan and no running agent has the role", team, "looker", "")
+
+	fromFile := dispatch.WorkflowTask{ID: "audit", Role: "auditor"}
+	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: "attempt-2", TaskKey: "audit", Definition: fromFile,
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-2", RoleType: string(stepplan.TypeReview)}}}}
+	w.expectPlanAgents(snapshot)
+	want("the file of a running agent's role is gone", team, "auditor", "")
+	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{defined("auditor", stepplan.TypeImplementation)}}
+	w.expectPlanAgents(snapshot)
+	want("the plan gives another type to the role of an agent that started from a file", team, "auditor", "")
+	snapshot.Plan.Tasks[0] = defined("auditor", stepplan.TypeReview)
+	w.expectPlanAgents(snapshot)
+	want("the plan gives the same type to the role of an agent that started from a file", team, "auditor", appauth.Review)
+	snapshot.Plan.Tasks[0] = defined("auditor", stepplan.TypeImplementation)
+	snapshot.Attempts[0].Launches[0].EndedAt = &ended
+	w.expectPlanAgents(snapshot)
+	want("the agent that started from a file has ended", team, "auditor", appauth.Implement)
 }
