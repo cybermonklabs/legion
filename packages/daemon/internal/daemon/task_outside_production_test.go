@@ -903,7 +903,7 @@ func TestAPodRoundEndsAnOutsideTaskScopeAgainstTheRecordedPodBeforeItReplacesThe
 	}}
 	rig.drifts(podUpdateDrift)
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.awaitReplacement(1, "once the implementer answered")
 	if want := []string{fmt.Sprintf("%s generation 1 after 0 replacements", implementer.Locator.Incarnation)}; !reflect.DeepEqual(proved, want) {
@@ -961,7 +961,7 @@ func TestAnOutsideTaskScopeTheRoundEndsDisplacesItsHeldWorkerAndChargesNothing(t
 	}}
 	rig.drifts(podUpdateDrift)
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.awaitReplacement(1, "once the implementer answered")
 	if len(held) != 1 || !held[0].Matches(implementer.Locator) {
@@ -973,7 +973,9 @@ func TestAnOutsideTaskScopeTheRoundEndsDisplacesItsHeldWorkerAndChargesNothing(t
 	}
 }
 
-func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *testing.T) {
+const outsideScopeHeldLine = "supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open"
+
+func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAlsoPastTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	ctx := rig.ctx
@@ -997,7 +999,7 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *
 	rig.s.runtime = &outsideScopeFixture{Runtime: rig.s.runtime, prove: func(context.Context, runtime.Locator, uint64) error { return refused }}
 	rig.drifts(podUpdateDrift)
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	testwait.Eventually(t, "the round to try its replacement and find the outside scope not ended", func() bool {
 		rig.tick()
@@ -1007,7 +1009,7 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *
 		return c.PodReplacement == (supervise.PodReplacementHold{})
 	})
 	if notices := rig.stallNotices(); len(notices) != 0 {
-		t.Fatalf("before the bound the architect was told %q, want nothing", notices)
+		t.Fatalf("before the bound a role was told %q, want nothing", notices)
 	}
 
 	rig.clockAt(podUpdateBound)
@@ -1015,10 +1017,11 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *
 	if replaced := rig.replacements(); len(replaced) != 0 {
 		t.Fatalf("the pod was replaced %+v while the outside task's scope in it had not ended", replaced)
 	}
-	notices := rig.stallNotices()
-	if len(notices) != 1 || !strings.Contains(notices[0], "until the scope of each task run for another team in it has ended") ||
-		!strings.Contains(notices[0], refused.Error()) {
-		t.Fatalf("at the bound the architect was told %q, want one update-stalled notice that names the outside scope and %q", notices, refused)
+	if lines := loggedLines(t, rig.logs.String(), outsideScopeHeldLine); len(lines) == 0 {
+		t.Fatal("no log line says that the round keeps its pod until the outside scope is ended against it")
+	}
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("past the bound a role was told %q, want nothing: a round asks no role", notices)
 	}
 }
 
@@ -1067,8 +1070,8 @@ func TestAnOutsideTaskOfAWorkerRelaunchedIntoThePodAsTheRoundReplacesItIsEndedFi
 	})
 	rig.drifts(podUpdateDrift)
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.wantPodKept("the tester's answer or the round's bound")
 	rig.clockAt(podUpdateBound)
@@ -1118,7 +1121,7 @@ func TestAnOutsideTaskScopeTheRoundEndedChargesNothingWhenTheRoundThenKeepsThePo
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitRound(role, podUpdateRound)
 		rig.signal(role, "a1b2c3d")
 	}
 	testwait.Eventually(t, "the round to stop the implementer's outside scope and keep the pod for the tester's", func() bool {
