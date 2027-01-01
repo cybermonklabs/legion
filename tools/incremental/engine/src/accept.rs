@@ -58,6 +58,10 @@ pub fn takes(accepted: &[String], what: &str) -> bool {
 /// Each comes once in a process, which can do many runs.
 pub fn unfit() -> Vec<(String, String)> {
     let mut tally = TALLY.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg_attr(
+        not(all(target_os = "linux", target_arch = "x86_64")),
+        expect(unused_mut, reason = "the recorder adds its own")
+    )]
     let (mut took, mut began) = (tally.took.clone(), tally.began.clone());
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {

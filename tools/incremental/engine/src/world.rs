@@ -847,6 +847,16 @@ fn right_bit(what: &str) -> Option<u8> {
 }
 
 impl Stamp {
+    /// Whether it is of a file. The numbers are POSIX's; in `libc` their type is another one on each system.
+    pub(crate) const fn is_file(&self) -> bool {
+        self.mode & 0o170_000 == 0o100_000
+    }
+
+    /// Whether it is of a directory.
+    pub(crate) const fn is_dir(&self) -> bool {
+        self.mode & 0o170_000 == 0o040_000
+    }
+
     pub(crate) fn of(there: &Metadata) -> Self {
         Self {
             file: (there.dev(), there.ino()),
@@ -891,7 +901,7 @@ impl Stamp {
 
 /// Whether each file that this look found has a content that was read under its stamp.
 fn all_known(seen: &HashMap<PathBuf, Known>, at: &Path, look: &away::Look) -> bool {
-    let is_file = look.stamp.mode & libc::S_IFMT == libc::S_IFREG;
+    let is_file = look.stamp.is_file();
     let is_known = |known: &Known| known.content.is_some() && known.stamp == look.stamp;
     (!is_file || seen.get(at).is_some_and(is_known))
         && look.below.iter().all(|(name, look)| all_known(seen, &at.join(name), look))
@@ -1801,7 +1811,7 @@ impl World {
                 return Err(format!("{}: {:?} is no content of a file as the engine writes it", one.path, one.content));
             }
             let (before, after) = (Stamp::given(&one.before), Stamp::given(&one.after));
-            if before.mode & libc::S_IFMT != libc::S_IFREG {
+            if !before.is_file() {
                 return Err(format!("{}: its stamp is of no file, with the mode {:o}", one.path, before.mode));
             }
             if (before.mode & 0o100 != 0) != (digest.len() < one.content.len()) {
@@ -3708,6 +3718,7 @@ fn lease(file: &File, there: &Metadata) -> bool {
 /// the store writes, so a writer who waits for it is nobody's work. False where the file system gives no true lease
 /// ([`has_true_leases`]), or somebody has the file open for writing or mapped so: the store itself too, as the lease is no
 /// lease then.
+#[cfg(target_os = "linux")]
 pub(crate) fn lease_own(file: &File) -> bool {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: libc::c_int = 10;
@@ -3721,9 +3732,16 @@ pub(crate) fn lease_own(file: &File) -> bool {
     }
 }
 
+/// No other system has such a lease.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn lease_own(_: &File) -> bool {
+    false
+}
+
 /// Whether the file system of this open file sees each writer of it in a lease: one of the machine's own disks, or its
 /// memory. On an overlay the kernel gives the lease to whoever asks, as a writer has the file below open, and a file system
 /// of another machine never hears of a writer there.
+#[cfg(target_os = "linux")]
 fn has_true_leases(file: &File) -> bool {
     /// ext2, 3 and 4; XFS; Btrfs; tmpfs.
     const TRUE_LEASES: [i64; 4] = [0xEF53, 0x5846_5342, 0x9123_683E, 0x0102_1994];
@@ -3743,8 +3761,14 @@ fn has_true_leases(file: &File) -> bool {
 }
 
 /// Whether the lease of [`lease`] still holds: nobody waits to open the file for writing or to cut it.
+#[cfg(target_os = "linux")]
 pub(crate) fn is_still_leased(file: &File) -> bool {
     unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) == libc::c_int::from(libc::F_RDLCK) }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_still_leased(_: &File) -> bool {
+    false
 }
 
 fn copy_from(from: impl Read, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
