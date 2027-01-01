@@ -24,25 +24,32 @@ function holdTheRead(match: (path: string, read: string) => boolean, go: Promise
   const reached = Promise.withResolvers<string>();
   let armed = false;
   let held = false;
-  const hold = async (path: string, read: string) => {
-    if (armed && !held && match(path, read)) {
+  const hold = async (path: string, read: unknown) => {
+    if (armed && !held && typeof read === "string" && match(path, read)) {
       held = true;
       reached.resolve(read);
       await go;
     }
   };
+  const realRead = fs.readFile;
+  const reads = spyOn(fs, "readFile").mockImplementation((async (
+    ...args: Parameters<typeof fs.readFile>
+  ) => {
+    const read = await realRead(...args);
+    await hold(String(args[0]), read);
+    return read;
+  }) as typeof fs.readFile);
   const realOpen = fs.open;
   const opens = spyOn(fs, "open").mockImplementation((async (
     ...args: Parameters<typeof fs.open>
   ) => {
     const handle = await realOpen(...args);
-    const readHandle = handle.read.bind(handle);
-    handle.read = (async (...options: Parameters<typeof handle.read>) => {
-      const result = await readHandle(...options);
-      const [buffer, offset] = options as unknown as [Buffer, number];
-      if (result.bytesRead === 0) await hold(String(args[0]), buffer.toString("utf8", 0, offset));
-      return result;
-    }) as typeof handle.read;
+    const readHandle = handle.readFile.bind(handle);
+    handle.readFile = (async (...options: Parameters<typeof handle.readFile>) => {
+      const read = await readHandle(...options);
+      await hold(String(args[0]), read);
+      return read;
+    }) as typeof handle.readFile;
     return handle;
   }) as typeof fs.open);
   return {
@@ -51,6 +58,7 @@ function holdTheRead(match: (path: string, read: string) => boolean, go: Promise
       armed = true;
     },
     restore: () => {
+      reads.mockRestore();
       opens.mockRestore();
     },
   };
@@ -775,14 +783,12 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
   ) => {
     const handle = await realOpen(...args);
     if (String(args[0]).startsWith(lock)) {
-      const readHandle = handle.read.bind(handle);
-      let read = 0;
-      handle.read = (async (...options: Parameters<typeof handle.read>) => {
-        const result = await readHandle(...options);
-        read += result.bytesRead;
-        longest = Math.max(longest, read);
-        return result;
-      }) as typeof handle.read;
+      const readHandle = handle.readFile.bind(handle);
+      handle.readFile = (async (...options: Parameters<typeof handle.readFile>) => {
+        const read = await readHandle(...options);
+        longest = Math.max(longest, read.length);
+        return read;
+      }) as typeof handle.readFile;
     }
     return handle;
   }) as typeof fs.open);

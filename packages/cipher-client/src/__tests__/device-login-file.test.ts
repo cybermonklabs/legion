@@ -760,26 +760,17 @@ function readsSystemFiles(given: Readonly<Record<string, string | null>>) {
   );
   const reads = new Map<string, number>();
   const refused = () => Object.assign(new Error("refused"), { code: "EACCES" });
-  const realOpen = fs.open;
-  const openSpy = spyOn(fs, "open").mockImplementation((async (
-    ...args: Parameters<typeof fs.open>
+  const realReadFile = fs.readFile;
+  const readSpy = spyOn(fs, "readFile").mockImplementation((async (
+    ...args: Parameters<typeof fs.readFile>
   ) => {
     const at = String(args[0]);
     const file = files.get(at);
-    if (file === undefined) return await realOpen(...args);
+    if (file === undefined) return await realReadFile(...args);
     reads.set(at, (reads.get(at) ?? 0) + 1);
     if (file.text === null) throw refused();
-    let left = Buffer.from(file.text);
-    return {
-      stat: async () => ({ isFile: () => true, isDirectory: () => false }),
-      read: async (buffer: Buffer, offset: number) => {
-        const bytesRead = left.copy(buffer, offset);
-        left = left.subarray(bytesRead);
-        return { bytesRead, buffer };
-      },
-      close: async () => {},
-    } as unknown as fs.FileHandle;
-  }) as typeof fs.open);
+    return file.text;
+  }) as typeof fs.readFile);
   const realStat = fs.stat;
   const statSpy = spyOn(fs, "stat").mockImplementation((async (
     ...args: Parameters<typeof fs.stat>
@@ -797,7 +788,7 @@ function readsSystemFiles(given: Readonly<Record<string, string | null>>) {
         ? [...reads.values()].reduce((sum, count) => sum + count, 0)
         : (reads.get(at) ?? 0),
     restore: () => {
-      openSpy.mockRestore();
+      readSpy.mockRestore();
       statSpy.mockRestore();
     },
   };
@@ -1137,21 +1128,11 @@ test("an approved login whose lock was lost during its save keeps a whole copy, 
     ) => {
       const handle = await realOpen(...args);
       if (String(args[0]) === lock) {
-        const readHandle = handle.read.bind(handle);
-        let begun = false;
-        let fake: Buffer | undefined;
-        handle.read = (async (...options: Parameters<typeof handle.read>) => {
-          if (!begun) {
-            begun = true;
-            lockReads += 1;
-            if (lockReads === 1) fake = Buffer.from("another process's value\n");
-          }
-          if (fake === undefined) return await readHandle(...options);
-          const [buffer, offset] = options as unknown as [Buffer, number];
-          const bytesRead = fake.copy(buffer, offset);
-          fake = fake.subarray(bytesRead);
-          return { bytesRead, buffer };
-        }) as typeof handle.read;
+        const readHandle = handle.readFile.bind(handle);
+        handle.readFile = (async (...options: Parameters<typeof handle.readFile>) => {
+          lockReads += 1;
+          return lockReads === 1 ? "another process's value\n" : await readHandle(...options);
+        }) as typeof handle.readFile;
       }
       return handle;
     }) as typeof fs.open);

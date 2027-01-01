@@ -1,4 +1,5 @@
-import { fileReadReason, readBoundedFile } from "./bounded-file";
+import { readFile } from "node:fs/promises";
+import { readErrorCode } from "./error-text";
 import type { SubjectToken, TokenSource } from "./source";
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "./wire";
 
@@ -6,12 +7,14 @@ export function projectedToken(path: string, variable: string): TokenSource {
   const named = `the projected service-account token ${variable} names`;
   return {
     async read(signal?: AbortSignal): Promise<SubjectToken> {
-      signal?.throwIfAborted();
       let contents: string;
       try {
-        contents = (await readBoundedFile(path)).toString("utf8");
+        contents = await readFile(path, {
+          encoding: "utf8",
+          ...(signal === undefined ? {} : { signal }),
+        });
       } catch (error) {
-        throw new Error(`read ${named}: ${fileReadReason(error)}`);
+        throw new Error(`read ${named}: ${readErrorCode(error)}`);
       }
       const token = contents.trim();
       if (token === "") throw new Error(`${named} is empty`);

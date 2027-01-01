@@ -15,7 +15,7 @@ import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
-import { FileTooLargeError, readOpenedFile, readSystemFile } from "./bounded-file";
+import { readSystemFile } from "./bounded-file";
 import {
   DEVICE_LOGIN_MOST_BYTES,
   DEVICE_LOGIN_STALE_LOCK_MS,
@@ -417,10 +417,6 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
     );
   const failed = (error: unknown) =>
     new SettingError(`read ${DEVICE_LOGIN_FILE_NAMED}: ${readErrorCode(error)}`);
-  const tooLarge = () =>
-    new SettingError(
-      `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`
-    );
   await checkLoginDirectory(dirname(path), absent);
   await checkLinkDirectories(path, absent);
   let handle: FileHandle;
@@ -444,13 +440,14 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
       "lets others read the login's key; run chmod 600 on it",
       `remove it and log in again with: ${DEVICE_LOGIN_COMMAND}`
     );
-    if (info.size > DEVICE_LOGIN_MOST_BYTES) throw tooLarge();
-    data = await readOpenedFile(handle, DEVICE_LOGIN_MOST_BYTES).then(
-      (read) => read.toString("utf8"),
-      (error: unknown) => {
-        throw error instanceof FileTooLargeError ? tooLarge() : failed(error);
-      }
-    );
+    if (info.size > DEVICE_LOGIN_MOST_BYTES) {
+      throw new SettingError(
+        `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`
+      );
+    }
+    data = await handle.readFile("utf8").catch((error: unknown) => {
+      throw failed(error);
+    });
   } catch (error) {
     await handle.close().catch(() => {});
     throw error;
