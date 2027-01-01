@@ -156,7 +156,10 @@ func writeOwedFinalizedEvents(ctx context.Context, pool *store.Pool, broker *eve
 		return fmt.Errorf("open the write of the finalized event that %s#%d owes: %w", repoFull, number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockHeadWrite(ctx, tx, repoFull, number); err != nil {
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{repoFull}); err != nil {
+		return fmt.Errorf("lock the head writes of %s for the finalized event that #%d owes: %w", repoFull, number, err)
+	}
+	if err := lockHeadLinkReadOf(ctx, tx, repoFull, number); err != nil {
 		return fmt.Errorf("lock %s#%d for the finalized event that it owes: %w", repoFull, number, err)
 	}
 	written, err := appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, []string{repoFull}, []int{number})
