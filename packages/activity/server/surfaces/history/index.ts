@@ -2,20 +2,23 @@
  * `GET /api/issue-rows?issue=KEY`: the chart rows of one issue and the issues under it, for the
  * Dispatch issue page. A read takes the tree's records from Dispatch and GitHub with the commands
  * `ACTIVITY_ISSUE_ROWS_DISPATCH` and `ACTIVITY_ISSUE_ROWS_GH` name; without both, each read fails
- * and the route answers 502 `read_failed` naming them. Each answer leaves out what Activity does not show, as
- * `visibleInputs` says, and counts none of it; a root Activity does not show answers 404 as an
- * issue with no records does.
+ * and the route answers 502 `read_failed` naming them. Each answer leaves out what Activity does
+ * not show, as `visibleInputs` says, and counts none of it; a root Activity does not show answers
+ * 404 at once, as a project Activity does not have does, and starts no read.
  *
- * The first request for a tree starts its read and answers 503 `warming` with the read's progress;
- * later requests get the rows. Rows older than `maxAgeMs` are answered at once while a new read
- * runs, with `refresh` saying when that read started. A failed read with no rows answers 502 once;
- * a failed refresh keeps the older rows, says why in `refresh`, and starts the next read 60 s after
- * it failed. At most 2 trees are read at once: a tree that needs a read while 2 run answers 503
- * `busy`, or its older rows. At `readDeadlineMs` after a read started, the read fails with an error
- * that names the deadline and its signal aborts, which stops its commands; it keeps its place among
- * the 2 until it has ended. The route keeps at most 50 trees, and drops the one asked for least
- * recently that has no read running.
+ * The first request for a tree starts its read and answers 503 `warming`, in words that count
+ * nothing; later requests get the rows. Rows older than `maxAgeMs` are answered at once with
+ * `refresh`: when a newer read started, or null when none could start. A failed read with no rows
+ * answers 502 once; a failed refresh keeps the older rows, says so in `refresh`, and starts the
+ * next read 60 s after it failed. A failure's answer names its cause only for the deadline and the
+ * unset commands; other causes can name records Activity does not show, so the answer says a read
+ * failed and the service log says why. At most 2 trees are read at once: a tree that needs a read
+ * while 2 run answers 503 `busy`, or its older rows. At `readDeadlineMs` after a read started, the
+ * read fails with an error that names the deadline and its signal aborts, which stops its commands;
+ * it keeps its place among the 2 until it has ended. The route keeps at most 50 trees, and drops
+ * the one asked for least recently that has no read running.
  */
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type IssueRows, issueRowsSchema } from "../../../shared/issue-rows";
@@ -24,9 +27,8 @@ import { visibleRepositories } from "../../sources/visibility";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { dispatchCli, githubCli, githubRestCli } from "./collect";
 import { type NoteSource, noteSource } from "./notes";
-import { readRecords, type SavedRecords } from "./read";
-import { issueRows } from "./rows";
-import { issueShown, repositoryOf, type Visibility, visibleInputs } from "./visible";
+import { readRecords, type SavedRecords, shownRows } from "./read";
+import { issueShown, namedRepositories, type Visibility } from "./visible";
 
 const issueKey = /^[A-Z][A-Z0-9]*-\d+$/;
 /** After a failed refresh, how long the older rows are served before a new read starts. */
@@ -40,11 +42,7 @@ const busyRetrySeconds = 30;
 
 export type IssueRowsOptions = {
   /** Reads a tree's records; once `signal` aborts, it stops its commands and ends. */
-  read: (
-    root: string,
-    onProgress: (words: string) => void,
-    signal: AbortSignal
-  ) => Promise<SavedRecords>;
+  read: (root: string, signal: AbortSignal) => Promise<SavedRecords>;
   /** What the reader may see, for the repositories the records name. */
   visibility: (repositories: readonly string[], signal: AbortSignal) => Promise<Visibility>;
   now?: () => number;
@@ -54,7 +52,6 @@ export type IssueRowsOptions = {
 };
 
 type Job = {
-  progress: string;
   /** The running read's token, or null. A read whose token is gone no longer changes the job. */
   running: symbol | null;
   /** Aborts the running read's signal. */
@@ -62,11 +59,20 @@ type Job = {
   /** When the running read started. */
   startedAt: number | null;
   result: { at: number; records: SavedRecords } | null;
+  /** What the answer says of the last read's failure; null once a read starts or succeeds. */
   error: string | null;
-  /** When and why the last read failed; null once a read succeeds. */
+  /** When and why the last read failed, in the answer's words; null once a read succeeds. */
   failedAt: number | null;
   failure: string | null;
 };
+
+/**
+ * A read failure whose words name no record: the deadline, or the unset commands. The answer says
+ * them; any other failure's words stay in the service log.
+ */
+export class PlainReadError extends Error {}
+const readFailed =
+  "Dispatch or GitHub refused a read, or its records could not be kept; the service log says why.";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -89,20 +95,15 @@ async function rowsFor(
   visibility: IssueRowsOptions["visibility"],
   signal: AbortSignal
 ): Promise<IssueRows | null> {
-  const pulls = records.pulls.map(([id]) => id);
-  const linked = records.issues.flatMap(([, issue]) => issue.pulls.map((link) => link.id));
-  const repositories = [...new Set([...pulls, ...linked].map(repositoryOf))].sort();
+  // Every repository the records name, so that none not asked about counts as not shown.
+  const repositories = namedRepositories({
+    ...records,
+    issues: new Map(records.issues),
+    pulls: new Map(records.pulls),
+  });
   const shown = await visibility(repositories, signal);
   if (!issueShown(shown, key)) return null;
-  const input = visibleInputs(
-    { ...records, issues: new Map(records.issues), pulls: new Map(records.pulls) },
-    shown
-  );
-  return issueRows({
-    ...input,
-    sessionLink: ({ id, host, issue, from, to }) =>
-      `/timeline?${new URLSearchParams({ root: key, from, to, issue, ...(host ? { host } : {}), session: id })}`,
-  });
+  return shownRows(records, shown);
 }
 
 export function issueRowsRoutes({
@@ -130,13 +131,12 @@ export function issueRowsRoutes({
     if (job.startedAt === null) return;
     const stop = job.stop;
     fail(job, pastDeadline, job.startedAt + readDeadlineMs);
-    stop?.abort(new Error(pastDeadline));
+    stop?.abort(new PlainReadError(pastDeadline));
   }
   function start(key: string, job: Job) {
     const token = Symbol(key);
     const stop = new AbortController();
     job.error = null;
-    job.progress = `Reading the records of ${key}`;
     job.startedAt = now();
     job.running = token;
     job.stop = stop;
@@ -148,14 +148,7 @@ export function issueRowsRoutes({
     };
     deadline.addEventListener("abort", atDeadline, { once: true });
     // A read that throws at once fails like one that rejects.
-    (async () =>
-      read(
-        key,
-        (words) => {
-          job.progress = words;
-        },
-        stop.signal
-      ))()
+    (async () => read(key, stop.signal))()
       .then((records) => {
         if (job.running !== token) return;
         job.result = { at: now(), records };
@@ -167,7 +160,12 @@ export function issueRowsRoutes({
       })
       .catch((cause: unknown) => {
         if (job.running !== token) return;
-        fail(job, cause instanceof Error ? cause.message : String(cause), now());
+        // Other words can name an issue, a repository or a path the reader may not see.
+        if (cause instanceof PlainReadError) fail(job, cause.message, now());
+        else {
+          console.error(`issue rows: the read of ${key} failed:`, cause);
+          fail(job, readFailed, now());
+        }
       })
       .finally(() => {
         deadline.removeEventListener("abort", atDeadline);
@@ -204,7 +202,7 @@ export function issueRowsRoutes({
       schema: issueRowsSchema,
       failures: {
         404: "Activity has no records of the issue that it shows.",
-        502: "Dispatch or GitHub refused the read.",
+        502: "The read failed: the answer names the deadline or the unset commands, and says only that a read failed for any other cause.",
         503: `The tree is being read (code warming), or the reads of ${maxReads} other trees have not ended (code busy): Retry-After says when to ask again.`,
       },
       handle: async ({ url, signal }) => {
@@ -217,11 +215,11 @@ export function issueRowsRoutes({
             undefined,
             "issue"
           );
-        // A root Activity does not show starts no read: its answer is that of an unknown issue.
+        // A root Activity does not show starts no read: it answers as a project Activity does not
+        // have does.
         if (!issueShown(await visibility([], signal), key)) throw notFound(key);
         endOverdueReads();
         const job: Job = jobs.get(key) ?? {
-          progress: "",
           running: null,
           stop: null,
           startedAt: null,
@@ -257,11 +255,12 @@ export function issueRowsRoutes({
         }
         jobs.set(key, job);
         dropLeastRecentlyAsked();
-        if (!job.result) throw new HttpError(503, "warming", `${job.progress}…`, 3);
+        // The read's progress counts issues and pull requests the reader may not see.
+        if (!job.result) throw new HttpError(503, "warming", `Reading the records of ${key}…`, 3);
         const rows = await rowsFor(key, job.result.records, visibility, signal);
         if (rows === null) throw notFound(key);
-        // Older rows say that a newer read runs, or that the last one failed.
-        if (job.startedAt === null && job.failedAt === null) return rows;
+        // Older rows say that a newer read runs, that none could start, or that the last failed.
+        if (fresh && job.startedAt === null && job.failedAt === null) return rows;
         return {
           ...rows,
           refresh: {
@@ -315,7 +314,7 @@ export function hostReader(
   dispatchOrigin?: string
 ): IssueRowsOptions["read"] {
   const kill = { killGraceMs: options.killGraceMs };
-  return (root, onProgress, signal) =>
+  return (root, signal) =>
     readRecords(root, {
       dispatch: dispatchCli(options.dispatch, signal, kill),
       github: githubCli(options.gh, signal, kill),
@@ -323,7 +322,7 @@ export function hostReader(
       cacheDir: options.cacheDir,
       origin: dispatchOrigin,
       milestones: options.milestones,
-      onProgress,
+      onProgress: () => undefined,
       signal,
     });
 }
@@ -332,7 +331,9 @@ export function hostReader(
  * The service's routes. The commands are those `ACTIVITY_ISSUE_ROWS_DISPATCH` and
  * `ACTIVITY_ISSUE_ROWS_GH` name, the cache is `ACTIVITY_ISSUE_ROWS_CACHE`, and the root's
  * milestones are read from the Dispatch file `ACTIVITY_ISSUE_ROWS_MILESTONES` names
- * (`ISSUE-1:file-name-{key}`); unset, none is read.
+ * (`ISSUE-1:file-name-{key}`); unset, none is read. Without a cache setting, each start of the
+ * service makes a new cache directory of its own under TMPDIR, so no other user's file is read as
+ * a record.
  */
 export function routes(deps: SurfaceDependencies, env = process.env): Route[] {
   const { ACTIVITY_ISSUE_ROWS_DISPATCH: dispatch, ACTIVITY_ISSUE_ROWS_GH: gh } = env;
@@ -345,13 +346,13 @@ export function routes(deps: SurfaceDependencies, env = process.env): Route[] {
               gh,
               cacheDir:
                 env.ACTIVITY_ISSUE_ROWS_CACHE ??
-                join(env.TMPDIR ?? tmpdir(), "activity-issue-rows-cache"),
+                mkdtempSync(join(env.TMPDIR ?? tmpdir(), "activity-issue-rows-")),
               milestones: noteSource(env.ACTIVITY_ISSUE_ROWS_MILESTONES),
             },
             deps.dispatchOrigin
           )
         : async () => {
-            throw new Error(
+            throw new PlainReadError(
               "Activity has no Dispatch and GitHub commands for issue rows: set ACTIVITY_ISSUE_ROWS_DISPATCH and ACTIVITY_ISSUE_ROWS_GH."
             );
           },

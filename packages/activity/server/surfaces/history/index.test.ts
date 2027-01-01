@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -26,6 +26,9 @@ import type { SavedRecords } from "./read";
 
 const minute = 60_000;
 const t0 = Date.UTC(2026, 0, 1);
+/** What a failure says when its own words might name what the reader may not see. */
+const readFailed =
+  "Dispatch or GitHub refused a read, or its records could not be kept; the service log says why.";
 
 function records(key: string): SavedRecords {
   const issue = issueRecord(
@@ -61,7 +64,6 @@ function records(key: string): SavedRecords {
 
 type Read = {
   root: string;
-  progress: (words: string) => void;
   signal: AbortSignal;
   resolve: (records: SavedRecords) => void;
   reject: (cause: Error) => void;
@@ -74,11 +76,10 @@ function service(maxAgeMs = 10 * minute, options: Partial<IssueRowsOptions> = {}
   const handle = createHandler(
     issueRowsRoutes({
       // A read's records are as of the clock's time when the test settles it.
-      read: (root, progress, signal) => {
+      read: (root, signal) => {
         const { promise, resolve, reject } = Promise.withResolvers<SavedRecords>();
         reads.push({
           root,
-          progress,
           signal,
           resolve: (read) => resolve({ ...read, now: clock }),
           reject,
@@ -134,7 +135,9 @@ async function staleAfterFailedRefresh() {
 }
 
 describe("GET /api/issue-rows", () => {
-  test("the first request answers warming with the read's progress; the settled read answers the history", async () => {
+  // Fails if the warming answer counts anything the read found: such a count holds issues and
+  // pull requests the reader may not see.
+  test("the first request answers warming in words that count nothing; the settled read answers the history", async () => {
     const app = service();
     const first = await app.get("EX-1");
     expect(first.status).toBe(503);
@@ -144,12 +147,11 @@ describe("GET /api/issue-rows", () => {
     });
     expect(app.reads.map((read) => read.root)).toEqual(["EX-1"]);
 
-    app.reads[0]?.progress("Read 2 issues of EX-1");
     const second = await app.get("EX-1");
     expect(second.status).toBe(503);
     expect(second.headers.get("Retry-After")).toBe("3");
     expect(await second.json()).toMatchObject({
-      error: { code: "warming", message: "Read 2 issues of EX-1…" },
+      error: { code: "warming", message: "Reading the records of EX-1…" },
     });
     expect(app.reads).toHaveLength(1);
 
@@ -188,15 +190,30 @@ describe("GET /api/issue-rows", () => {
     expect(app.reads.map((read) => read.root)).toEqual(["EX-7"]);
   });
 
-  test("a failed read answers 502 read_failed once; the next request reads again", async () => {
+  // Fails if a failure's own words reach the answer: they can name an issue, a repository or a
+  // path the reader may not see. The control: the service log holds them.
+  test("a failed read answers 502 read_failed once, in fixed words; the next request reads again", async () => {
     const app = service();
-    expect((await app.get("EX-1")).status).toBe(503);
-    app.reads[0]?.reject(new Error("Dispatch refused /api/v1/issues/EX-1: issue not found"));
-    const failed = await app.settledAnswer("EX-1");
-    expect(failed.status).toBe(502);
-    expect(await failed.json()).toMatchObject({
-      error: { code: "read_failed", message: expect.stringContaining("issue not found") },
-    });
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect((await app.get("EX-1")).status).toBe(503);
+      app.reads[0]?.reject(
+        new Error(
+          "EISDIR: rename '/tmp/cache/events-v5-PRIV-2.json.tmp' -> 'events-v5-PRIV-2.json'"
+        )
+      );
+      const failed = await app.settledAnswer("EX-1");
+      expect(failed.status).toBe(502);
+      expect(await failed.json()).toEqual({
+        error: {
+          code: "read_failed",
+          message: `The records of EX-1 could not be read: ${readFailed}`,
+        },
+      });
+      expect(String(logged.mock.calls.flat().join(" "))).toContain("events-v5-PRIV-2.json");
+    } finally {
+      logged.mockRestore();
+    }
     expect(app.reads).toHaveLength(1);
 
     const retry = await app.get("EX-1");
@@ -254,11 +271,7 @@ describe("GET /api/issue-rows", () => {
     expect(stale.status).toBe(200);
     const staleHistory = issueRowsSchema.parse(await stale.json());
     expect(staleHistory.as_of).toBe(asOf);
-    expect(staleHistory.refresh).toEqual({
-      startedAt: null,
-      failedAt,
-      error: "GitHub gave no answer: connection reset",
-    });
+    expect(staleHistory.refresh).toEqual({ startedAt: null, failedAt, error: readFailed });
     expect(app.reads).toHaveLength(2);
 
     app.advance(60_000);
@@ -269,7 +282,7 @@ describe("GET /api/issue-rows", () => {
     expect(retriedHistory.refresh).toEqual({
       startedAt: new Date(app.now()).toISOString(),
       failedAt,
-      error: "GitHub gave no answer: connection reset",
+      error: readFailed,
     });
     expect(app.reads).toHaveLength(3);
 
@@ -295,6 +308,40 @@ describe("GET /api/issue-rows", () => {
       expect(issueRowsSchema.parse(await answer.json()).as_of).toBe(asOf);
     }
     expect(app.reads).toHaveLength(2);
+  });
+
+  // Fails if the route asks the store only about the pull requests' repositories: the root's
+  // repository, with deploys and no linked pull request, then counts as not shown, and its deploys
+  // drop out with no word.
+  test("each answer asks about every repository its records name, the root's included", async () => {
+    const asked: string[][] = [];
+    const app = service(10 * minute, {
+      visibility: async (repositories) => {
+        asked.push([...repositories]);
+        return {
+          projects: new Set(["EX"]),
+          repositories: new Set(repositories.filter((name) => name === "acme/app")),
+        };
+      },
+    });
+    await app.get("EX-1");
+    const base = records("EX-1");
+    const [key, root] = base.issues[0] as SavedRecords["issues"][number];
+    app.reads[0]?.resolve({
+      ...base,
+      issues: [[key, { ...root, repository: "acme/app" }]],
+      deploys: [
+        {
+          program: "legion-linux",
+          commit: "a".repeat(40),
+          at: t0 + minute,
+          href: "https://deploys/1",
+        },
+      ],
+    });
+    const rows = issueRowsSchema.parse(await (await app.settledAnswer("EX-1")).json());
+    expect(asked.at(-1)).toEqual(["acme/app"]);
+    expect(rows.rows.filter((row) => row.kind === "deploy")).toHaveLength(1);
   });
 
   test("a read that succeeds after a failure lets the next refresh start at once", async () => {
@@ -404,7 +451,7 @@ describe("limits on the reads", () => {
     expect(refused.headers.get("Retry-After")).toBe("30");
     expect(await refused.json()).toEqual(busy);
     expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2"]);
-    // A tree whose read runs still answers its progress.
+    // A tree whose read runs still answers warming.
     expect(await (await app.get("EX-2")).json()).toMatchObject({ error: { code: "warming" } });
 
     app.reads[0]?.resolve(records("EX-1"));
@@ -413,7 +460,9 @@ describe("limits on the reads", () => {
     expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3"]);
   });
 
-  test("while 2 reads run, a tree with an older history gets that history and starts no read", async () => {
+  // Fails if older rows served while no read could start carry no `refresh`: the reader would
+  // take them for fresh.
+  test("while 2 reads run, a tree with an older history gets that history, says no newer read runs, and starts no read", async () => {
     const app = service(10 * minute);
     await app.get("EX-1");
     app.reads[0]?.resolve(records("EX-1"));
@@ -425,7 +474,7 @@ describe("limits on the reads", () => {
     expect(older.status).toBe(200);
     const history = issueRowsSchema.parse(await older.json());
     expect(history.as_of).toBe(asOf);
-    expect(history.refresh).toBeUndefined();
+    expect(history.refresh).toEqual({ startedAt: null, failedAt: null, error: null });
     expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3"]);
   });
 
@@ -463,9 +512,8 @@ describe("limits on the reads", () => {
     expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
     expect(await (await app.get("EX-1")).json()).toMatchObject({ error: { code: "busy" } });
 
-    // EX-1's first read ends late with words and an answer, which change nothing; its place is
-    // free, so the next request for EX-1 reads again.
-    app.reads[0]?.progress("Read 9 issues of EX-1");
+    // EX-1's first read ends late with an answer, which changes nothing; its place is free, so
+    // the next request for EX-1 reads again.
     app.reads[0]?.resolve(records("EX-1"));
     await nextTurn();
     expect(await (await app.get("EX-1")).json()).toMatchObject({

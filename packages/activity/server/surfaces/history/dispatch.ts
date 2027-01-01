@@ -132,8 +132,11 @@ export type IssueRecord = {
   }[];
   /** The repository whose pull requests a bare `#n` on the issue names, `owner/repo`, if known. */
   repository?: string | null;
-  /** The agent sessions that wrote to the issue, each with the times of its events. */
-  sessions: { id: string; times: number[] }[];
+  /**
+   * The agent sessions that wrote to the issue, each with the times of its events, and its host
+   * and title from the first of them that names each (absent when none does).
+   */
+  sessions: { id: string; times: number[]; host?: string | null; title?: string | null }[];
   /** When each session held the issue: from its claim until it released it, or still. */
   claims: { session: string; from: number; to: number | null; ref: Ref }[];
   /** Each role a Legion daemon gave a session on the issue, from when the daemon recorded it. */
@@ -387,7 +390,7 @@ export function issueRecord(
     }
   }
 
-  const sessions = new Map<string, number[]>();
+  const sessions = new Map<string, IssueRecord["sessions"][number]>();
   const claims: IssueRecord["claims"] = [];
   const roleHolders = new Map<string, { session: string; role: string; at: number }>();
   for (const item of sorted) {
@@ -405,9 +408,12 @@ export function issueRecord(
   for (const item of sorted) {
     if (item.actor.kind !== "session") continue;
     const at = time(item.created_at);
-    const times = sessions.get(item.actor.id);
-    if (times) times.push(at);
-    else sessions.set(item.actor.id, [at]);
+    const session = sessions.get(item.actor.id) ?? { id: item.actor.id, times: [] };
+    session.times.push(at);
+    // The first event that says where the session ran and what it is called says so for all.
+    session.host ??= item.actor.origin?.host || undefined;
+    session.title ??= item.actor.origin?.session_title || undefined;
+    sessions.set(item.actor.id, session);
     const held = claims.at(-1);
     if (item.type === "issue.claimed") {
       if (held && held.to === null) held.to = at;
@@ -450,7 +456,12 @@ export function issueRecord(
     artifacts,
     repository: issue.resolved_repo ?? null,
     childJoins,
-    sessions: [...sessions].map(([id, times]) => ({ id, times })),
+    sessions: [...sessions.values()].map(({ id, times, host, title }) => ({
+      id,
+      times,
+      ...(host ? { host } : {}),
+      ...(title ? { title } : {}),
+    })),
     claims,
     roleHolders: [...roleHolders.values()],
     // Every issue has at least its creation event: with none, its history cannot be known.

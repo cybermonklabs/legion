@@ -684,3 +684,97 @@ describe("issueRows: checks, documents and deploys", () => {
     expect(agentRow(result.rows, s(1)).spans).toEqual([record(1, 5, null)]);
   });
 });
+
+describe("issueRows: what the read could not read, and where the records say a session ran", () => {
+  // Fails if a session's host and title come only from a document it wrote: most sessions write
+  // none, and their links then name no host and open nothing.
+  test("a session's host and title come from its own events where no document gives them", () => {
+    const { issues } = tree();
+    const three = issues.get("DEMO-3") as IssueRecord;
+    issues.set("DEMO-3", {
+      ...three,
+      sessions: [{ ...wrote(s(2), 1, 2, 3), host: "box-b", title: "Legion reviewer · DEMO-3" }],
+    });
+    const row = agentRow(build({ issues }).rows, s(2));
+    expect(new URLSearchParams(row.link.split("?")[1]).get("host")).toBe("box-b");
+    expect([row.label, row.role]).toEqual(["Legion reviewer · DEMO-3", "review"]);
+    // The control: the same session without them has no host and no title.
+    const bare = agentRow(build().rows, s(2));
+    expect(new URLSearchParams(bare.link.split("?")[1]).get("host")).toBe("null");
+    expect([bare.label, bare.role]).toEqual([null, "unknown"]);
+  });
+
+  // Fails if a role named like an object's own method gives that method: the file would not parse.
+  test("a role such as constructor is no role", () => {
+    const { issues } = tree();
+    const three = issues.get("DEMO-3") as IssueRecord;
+    issues.set("DEMO-3", {
+      ...three,
+      sessions: [{ ...wrote(s(2), 1, 2, 3), title: "Legion constructor · DEMO-3" }],
+      roleHolders: [{ session: s(2), role: "toString", at: h(1) }],
+    });
+    const result = build({ issues });
+    expect(agentRow(result.rows, s(2)).role).toBe("unknown");
+    expect(issueRowsSchema.parse(result)).toEqual(result);
+  });
+
+  // Fails if an issue whose event log was not read loses its sessions with no word in missing.
+  test("an issue whose event log was not read is named in missing", () => {
+    const { issues } = tree();
+    issues.set("DEMO-3", { ...(issues.get("DEMO-3") as IssueRecord), sessions: [], unread: "502" });
+    const result = build({ issues });
+    expect(result.missing).toContainEqual({
+      what: "The records of 1 issues",
+      reason:
+        "Their event logs were not read, so their sessions' work on them is not in the rows: DEMO-3.",
+    });
+    // The control: read, it is not named.
+    expect(JSON.stringify(build().missing)).not.toContain("event logs");
+  });
+
+  // Fails if a linked pull request whose check suites GitHub did not return shows no row and no
+  // word: its checks would read as none.
+  test("a linked pull request whose check suites were not read is named in missing", () => {
+    const { pulls } = tree();
+    const unread = pull("acme/app#9", {
+      commits: {
+        totalCount: 1,
+        nodes: [{ commit: { oid: "c1", committedDate: iso(1), checkSuites: null } }],
+      },
+    });
+    pulls.set("acme/app#9", { ...unread, suitesErrors: { c1: "Something went wrong." } });
+    const result = build({ pulls });
+    expect(result.rows.some((row) => row.key === "ci:acme/app#9")).toBe(false);
+    expect(result.missing).toContainEqual({
+      what: "Some checks of 1 linked pull requests",
+      reason:
+        "GitHub did not return the check suites of some of their pushes, so those pushes have no span: acme/app#9.",
+    });
+    expect(JSON.stringify(build().missing)).not.toContain("check suites of some");
+  });
+
+  // Fails if a suite that ran again, whose attempts were not read, ends its span at its start, so
+  // that a suite of the same push starting a second later opens a second span with attempt 2.
+  test("a check whose end is not known ends no span: the push's later checks join it", () => {
+    const rerun = {
+      ...suite(1, 9, "SUCCESS"),
+      workflowRun: { databaseId: 41, runAttempt: 2, workflow: { name: "CI" } },
+    };
+    const next = suite(1 + 1 / 3600, 2, "SUCCESS");
+    const record = pull("acme/app#7", {
+      commits: { totalCount: 1, nodes: [push("a1", [rerun, next])] },
+    });
+    expect(checkSpans(record)).toEqual([
+      { from: iso(1), to: iso(2), state: "pass", attempt: 1, reran: true },
+    ]);
+    const { pulls } = tree();
+    pulls.set("acme/app#7", record);
+    const result = build({ pulls });
+    // The count is of spans, and says so.
+    expect(result.missing).toContainEqual({
+      what: "When the first attempt ended in 1 check spans whose checks ran again",
+      reason:
+        "Their attempts were not read: each such span ends at the other checks' last result, or at its start, and says reran: true.",
+    });
+  });
+});

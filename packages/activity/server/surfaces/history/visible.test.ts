@@ -4,7 +4,14 @@ import type { CommentText } from "./comments";
 import type { IssueRecord } from "./dispatch";
 import { type PullRecord, parsePull } from "./github";
 import { issueRows } from "./rows";
-import { type ReadRecords, textShown, type Visibility, visibleInputs } from "./visible";
+import {
+  hiddenNames,
+  namedRepositories,
+  type ReadRecords,
+  textShown,
+  type Visibility,
+  visibleInputs,
+} from "./visible";
 
 const hour = 3_600_000;
 const t0 = Date.UTC(2026, 0, 1);
@@ -327,5 +334,217 @@ describe("visibleInputs", () => {
     const hiddenRepository = visibleInputs(records(), { ...shown, repositories: new Set() });
     expect(hiddenRepository.deploys).toEqual([]);
     expect(visibleInputs(records(), { projects: null, repositories: null })).toEqual(records());
+  });
+});
+
+describe("visibleInputs: names in any form", () => {
+  const hidden = { projects: new Set(["PRIV"]), repositories: new Set(["secret/repo"]) };
+  // Fails if a form of a hidden key or repository passes as shown. The controls: shown names in
+  // the same forms pass, and so do words that only look like keys.
+  test("a text that names a hidden key or repository in any form is not shown", () => {
+    for (const text of [
+      "Follow-up to PRIV-2_notes",
+      "Fix from xPRIV-2",
+      "PRIV-2a regression",
+      "priv-2 cleanup",
+      "port-priv-2-notes-md",
+      "Port repo#2 to the new API",
+      "Clone git@github.com:secret/repo.git",
+      "Read raw.githubusercontent.com/secret/repo/main/x",
+      "Mirror secret/repo into acme/app",
+      "Mirror Secret/Repo into acme/app",
+      "Clone git@github.com:other/thing.git",
+    ])
+      expect([text, textShown(shown, text, hidden)]).toEqual([text, false]);
+    // A key in capitals of a project the records do not name is found in any word too.
+    for (const text of ["Follow-up to OTHER-2_notes", "Fix from xOTHER-2", "OTHER-2a regression"])
+      expect([text, textShown(shown, text)]).toEqual([text, false]);
+    for (const text of [
+      "Follow-up to PUB-2_notes",
+      "pub-2 cleanup",
+      "Port app#2 to the new API",
+      "Clone git@github.com:acme/app.git",
+      "Mirror acme/app",
+      "p-9410-goal-context",
+      "Use UTF8 and a repository",
+    ])
+      expect([text, textShown(shown, text, hidden)]).toEqual([text, true]);
+  });
+
+  // Fails if the read's hidden names miss a project or repository the records name, or if a
+  // repository the records name is not asked about.
+  test("the hidden names are those the records name that are not shown", () => {
+    expect(hiddenNames(records(), shown)).toEqual({
+      projects: new Set(["PRIV"]),
+      repositories: new Set(["secret/repo"]),
+    });
+    expect(namedRepositories(records())).toEqual(["acme/app", "secret/repo"]);
+  });
+
+  // Fails if a document whose title or slug names something hidden keeps its slug in the key or
+  // the link, or if two such documents get one key.
+  test("a document that names something hidden is a numbered document of its issue, linked to the issue", () => {
+    const input = records();
+    const sub = input.issues.get("PUB-4") as IssueRecord;
+    const issues = new Map(input.issues);
+    issues.set("PUB-4", {
+      ...sub,
+      artifacts: [
+        ...(sub.artifacts ?? []),
+        {
+          slug: "notes-on-secret-repo-2",
+          title: "Notes on secret/repo#2",
+          at: h(7),
+          ref: ref("PUB-4/artifacts/notes-on-secret-repo-2"),
+          by: null,
+        },
+        {
+          slug: "priv-2-notes-md",
+          title: "priv-2-notes-md",
+          at: h(8),
+          ref: ref("PUB-4/artifacts/priv-2-notes-md"),
+          by: null,
+        },
+      ],
+    });
+    const changed = { ...input, issues };
+    const rows = rowsOf(visibleInputs(changed, shown)).rows.filter(
+      (row) => row.kind === "document"
+    );
+    expect(rows.map((row) => [row.key, row.label, row.link])).toEqual([
+      ["PUB-4/log-md", "log.md", "https://dispatch.example.test/log"],
+      ["PUB-4/plan-md", "plan.md", "https://dispatch.example.test/plan"],
+      ["PUB-4/document#3", "A document", "https://dispatch.example.test/PUB-4"],
+      ["PUB-4/document#4", "A document", "https://dispatch.example.test/PUB-4"],
+    ]);
+    // The control: unfiltered, the slugs are in the rows.
+    const all = JSON.stringify(rowsOf(changed));
+    for (const word of ["notes-on-secret-repo-2", "priv-2-notes-md"]) expect(all).toContain(word);
+  });
+
+  // Fails if a plan task id or milestone id that names something hidden is sent as a parent or a
+  // parents key.
+  test("a plan task id or milestone id that names something hidden gives way to its place", () => {
+    const input = records();
+    const milestones = input.milestones as NonNullable<typeof input.milestones>;
+    // Session 5 works on PUB-3, the task's issue, so the task is its span's parent.
+    const issues = new Map(input.issues);
+    issues.set("PUB-3", {
+      ...(issues.get("PUB-3") as IssueRecord),
+      sessions: [{ id: s(5), times: [h(3)] }],
+    });
+    const changed = {
+      ...input,
+      issues,
+      tasks: [{ key: "port-PRIV-2", pulls: [], branches: [], issues: ["PUB-3"], current: false }],
+      milestones: {
+        ...milestones,
+        items: milestones.items.map((item) =>
+          item.id === "m2" ? { ...item, id: "priv-2-done" } : item
+        ),
+      },
+    };
+    const visible = visibleInputs(changed, shown);
+    expect(visible.tasks.map((task) => task.key)).toEqual(["task#1"]);
+    expect(visible.milestones?.items.map((item) => [item.id, item.name])).toEqual([
+      ["m1", "First"],
+      ["milestone#2", "Second"],
+    ]);
+    const rows = rowsOf(visible);
+    expect(rows.parents["task#1"]).toBe("task#1, a task of an earlier version of the plan");
+    expect(JSON.stringify(rows).toLowerCase()).not.toContain("priv");
+    // The control: unfiltered, the task's id is a parent.
+    expect(rowsOf(changed).parents["port-PRIV-2"]).toBeDefined();
+  });
+
+  // Fails if an unknown about a shown thing is dropped whole for its reason, if one about a hidden
+  // issue that was not read leaves no word that issues under it are missing, or if a repository
+  // left out is not said to be.
+  test("unknowns keep what they are about, and fixed words say what was left out", () => {
+    const input = {
+      ...records(),
+      unknowns: [
+        { what: "The comments of PUB-1", reason: "Dispatch refused: it cites PRIV-2" },
+        { what: "Issue PRIV-9", reason: "Dispatch did not return it: 502" },
+      ],
+    };
+    const missing = visibleInputs(input, shown).unknowns;
+    expect(missing).toEqual([
+      {
+        what: "The comments of PUB-1",
+        reason: "Not read, for a reason that names what Activity does not show.",
+      },
+      {
+        what: "Issues under an issue Activity does not show",
+        reason: "That issue was not read, so the issues under it are not in the rows.",
+      },
+      {
+        what: "Records of repositories Activity does not show",
+        reason:
+          "A repository's pull requests, checks, deploys and milestone changes show only where the store shows a workflow run of it; the others are left out and not counted.",
+      },
+    ]);
+    // The control: everything shown keeps both as they are, and adds no words.
+    expect(visibleInputs(input, { projects: null, repositories: null }).unknowns).toEqual(
+      input.unknowns
+    );
+  });
+
+  // Fails if a session's title from its events that names something hidden reaches the rows, or a
+  // service whose id names a hidden project is listed.
+  test("session titles from events and service ids that name something hidden are left out", () => {
+    const input = records();
+    const root = input.issues.get("PUB-1") as IssueRecord;
+    const issues = new Map(input.issues);
+    issues.set("PUB-1", {
+      ...root,
+      sessions: [
+        { id: s(1), times: [h(1), h(2)], host: "box-a", title: "Legion implementer · port priv-2" },
+        { id: "legion-daemon:PRIV", times: [h(1)] },
+        { id: "legion-daemon:PUB", times: [h(1)] },
+      ],
+    });
+    const changed = { ...input, issues };
+    const rows = rowsOf(visibleInputs(changed, shown));
+    const text = JSON.stringify(rows).toLowerCase();
+    expect(text).not.toContain("priv");
+    expect(rows.missing).toContainEqual({
+      what: "1 services that wrote records",
+      reason: "Not agent sessions, so no row: legion-daemon:PUB.",
+    });
+    expect(JSON.stringify(rowsOf(changed)).toLowerCase()).toContain("port priv-2");
+  });
+
+  // Fails if a session's transcript hours on a hidden issue are counted.
+  test("a transcript span that holds only work on a hidden issue is left out", () => {
+    const input = {
+      ...records(),
+      sessionSpans: new Map([
+        [
+          s(1),
+          [
+            {
+              from: new Date(h(1)).toISOString(),
+              to: new Date(h(2)).toISOString(),
+              state: "active" as const,
+            },
+            {
+              from: new Date(h(2.5)).toISOString(),
+              to: new Date(h(3.5)).toISOString(),
+              state: "active" as const,
+            },
+            {
+              from: new Date(h(3.6)).toISOString(),
+              to: new Date(h(3.9)).toISOString(),
+              state: "active" as const,
+            },
+          ],
+        ],
+      ]),
+    };
+    // Session 1 wrote on PUB-1 at h1 and h2 and on PRIV-2 at h3: the second span holds only the
+    // PRIV-2 record, and the third holds none, after it.
+    expect(rowsOf(visibleInputs(input, shown)).attribution.active_hours).toBe(1);
+    expect(rowsOf(input).attribution.active_hours).toBe(2.3);
   });
 });

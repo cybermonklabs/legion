@@ -63,17 +63,18 @@ const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 
 /**
  * The role a Legion session's title names (`Legion implementer · KEY`), in the chart's words. An
- * architect's title names no role of the list.
+ * architect's title names no role of the list. A map, so that a role such as "constructor" finds
+ * nothing where an object would find its own methods.
  */
-const roleWords: Record<string, Role> = {
-  planner: "plan",
-  implementer: "implement",
-  tester: "test",
-  reviewer: "review",
-  acceptor: "accept",
-  accepter: "accept",
-  merger: "merge",
-};
+const roleWords = new Map<string, Role>([
+  ["planner", "plan"],
+  ["implementer", "implement"],
+  ["tester", "test"],
+  ["reviewer", "review"],
+  ["acceptor", "accept"],
+  ["accepter", "accept"],
+  ["merger", "merge"],
+]);
 const legionTitle = /^Legion ([\w-]+) · ([A-Z][A-Z0-9]*-\d+)/;
 
 type Votes = Map<string, number>;
@@ -233,8 +234,10 @@ export function issueRows(input: RowsInput): IssueRows {
     return held;
   };
   for (const record of treeIssues) {
-    for (const { id, times } of record.sessions) {
+    for (const { id, times, host, title } of record.sessions) {
       const session = sessionOf(id);
+      session.host ??= host ?? null;
+      session.title ??= title ?? null;
       for (const at of times) session.records.push({ at, names: onIssue(record.key, 1) });
       vote(session.wrote, record.key, times.length);
     }
@@ -339,8 +342,8 @@ export function issueRows(input: RowsInput): IssueRows {
         to: iso(windowTo),
       }),
       role:
-        roleWords[title?.[1] ?? ""] ??
-        roleWords[session.held.sort((a, b) => a.at - b.at).at(-1)?.role ?? ""] ??
+        roleWords.get(title?.[1] ?? "") ??
+        roleWords.get(session.held.sort((a, b) => a.at - b.at).at(-1)?.role ?? "") ??
         "unknown",
       spans,
     });
@@ -349,6 +352,7 @@ export function issueRows(input: RowsInput): IssueRows {
   // The checks of each pull request an issue of the tree named: one span per attempt.
   const linked = [...new Set(treeIssues.flatMap((record) => record.pulls.map((link) => link.id)))];
   const unread: string[] = [];
+  const suitesUnread: string[] = [];
   let reran = 0;
   for (const id of linked.sort()) {
     const record = pulls.get(id);
@@ -356,6 +360,7 @@ export function issueRows(input: RowsInput): IssueRows {
       unread.push(id);
       continue;
     }
+    if (Object.keys(record.suitesErrors ?? {}).length > 0) suitesUnread.push(id);
     const spans = checkSpans(record);
     if (spans.length === 0) continue;
     reran += spans.filter((span) => span.reran).length;
@@ -424,6 +429,9 @@ export function issueRows(input: RowsInput): IssueRows {
   const agents = rows.filter((row) => row.kind === "agent");
   const unspanned = agents.filter((row) => !input.sessionSpans?.has(row.key)).length;
   const roleless = agents.filter((row) => row.role === "unknown").length;
+  const unreadIssues = treeIssues
+    .filter((record) => record.unread !== undefined)
+    .map((record) => record.key);
   const missing = [
     {
       what: "Pull request rows",
@@ -474,7 +482,7 @@ export function issueRows(input: RowsInput): IssueRows {
     ...(reran > 0
       ? [
           {
-            what: `When the first attempt ended on ${reran} pushes whose checks ran again`,
+            what: `When the first attempt ended in ${reran} check spans whose checks ran again`,
             reason:
               "Their attempts were not read: each such span ends at the other checks' last result, or at its start, and says reran: true.",
           },
@@ -490,6 +498,22 @@ export function issueRows(input: RowsInput): IssueRows {
           {
             what: `The checks of ${unread.length} linked pull requests`,
             reason: `Their records were not read: ${unread.slice(0, 5).join(", ")}${unread.length > 5 ? ", and more" : ""}.`,
+          },
+        ]
+      : []),
+    ...(suitesUnread.length > 0
+      ? [
+          {
+            what: `Some checks of ${suitesUnread.length} linked pull requests`,
+            reason: `GitHub did not return the check suites of some of their pushes, so those pushes have no span: ${suitesUnread.slice(0, 5).join(", ")}${suitesUnread.length > 5 ? ", and more" : ""}.`,
+          },
+        ]
+      : []),
+    ...(unreadIssues.length > 0
+      ? [
+          {
+            what: `The records of ${unreadIssues.length} issues`,
+            reason: `Their event logs were not read, so their sessions' work on them is not in the rows: ${unreadIssues.slice(0, 5).join(", ")}${unreadIssues.length > 5 ? ", and more" : ""}.`,
           },
         ]
       : []),
@@ -644,7 +668,8 @@ function jobRuns(runs: readonly CheckRun[], open: boolean): FirstRun[] {
  * the push's check runs (its jobs) were read, they give the times; else its Actions suites do, and
  * each later attempt of a workflow run again on the push is a span of its own when its attempts
  * were read (when they were not, that suite gives its span a start only, and the span says
- * `reran`). Checks that start after every earlier check of the push ended open another span. A
+ * `reran`). Checks that start after every earlier check of the push ended open another span; a
+ * check whose end is not known ends no span, so the checks after it join its span. A
  * span failed when any of its checks failed, else is unknown while one runs (only an open pull
  * request's check can still run), else cancelled when any was, else passed. Other apps' suites,
  * such as a gate that stays open for days, are not CI runs.
@@ -663,14 +688,15 @@ export function checkSpans(record: PullRecord): CheckSpan[] {
         ? jobRuns(runs.runs, open)
         : suiteRuns(record, item.commit.checkSuites?.nodes ?? [], open, own);
     // Checks that start after every earlier check of the push ended open a span of their own, so
-    // no span holds a time when none of its checks ran.
+    // no span holds a time when none of its checks ran. A run whose end is not known (a suite that
+    // ran again, whose attempts were not read) may have run past any later start, so it ends none.
     const groups: FirstRun[][] = [];
     for (const run of [...first].sort((a, b) => a.from - b.from)) {
       const last = groups.at(-1);
       const reach = last
-        ? last.some((held) => !held.done)
+        ? last.some((held) => !held.done || held.end === null)
           ? Number.POSITIVE_INFINITY
-          : Math.max(...last.map((held) => held.end ?? held.from))
+          : Math.max(...last.map((held) => held.end as number))
         : Number.NEGATIVE_INFINITY;
       if (last && run.from <= reach) last.push(run);
       else groups.push([run]);

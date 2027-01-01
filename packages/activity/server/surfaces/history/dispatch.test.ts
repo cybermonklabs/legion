@@ -11,7 +11,7 @@ let seq = 0;
 function event(
   type: string,
   hour: number,
-  actor: { kind: string; id: string },
+  actor: RawEvent["actor"],
   payload: Record<string, unknown>
 ): RawEvent {
   seq += 1;
@@ -209,6 +209,35 @@ describe("issueRecord", () => {
     expect(record.assignees).toEqual([
       { at: ms(0), who: "avery@example.test" },
       { at: ms(5), who: "kim@example.test" },
+    ]);
+  });
+
+  // Fails if a session's host and title from its events are dropped: without a host, the rows'
+  // link to the session opens nothing.
+  test("each session keeps the host and title of the first of its events that names them", () => {
+    const origin1 = {
+      kind: "session",
+      id: "s-1",
+      origin: { session_title: "Legion tester · DEMO-1" },
+    };
+    const origin2 = {
+      kind: "session",
+      id: "s-1",
+      origin: { host: "box-a", session_title: "Later" },
+    };
+    const bare = { kind: "session", id: "s-2" };
+    const record = issueRecord(
+      issue(),
+      [
+        event("comment.created", 1, origin1, { id: "c1" }),
+        event("comment.created", 2, origin2, { id: "c2" }),
+        event("comment.created", 3, bare, { id: "c3" }),
+      ],
+      origin
+    );
+    expect(record.sessions).toEqual([
+      { id: "s-1", times: [ms(1), ms(2)], host: "box-a", title: "Legion tester · DEMO-1" },
+      { id: "s-2", times: [ms(3)] },
     ]);
   });
 

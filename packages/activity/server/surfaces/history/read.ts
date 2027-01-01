@@ -1,3 +1,4 @@
+import type { IssueRows } from "../../../shared/issue-rows";
 import { readTreeTexts } from "./answers";
 import { type DispatchGet, type GitHubGraphql, type GitHubRest, readTree } from "./collect";
 import type { IssueRecord } from "./dispatch";
@@ -5,13 +6,38 @@ import type { PullRecord } from "./github";
 import { type Deploy, productionPrograms, readDeploys } from "./installs";
 import { milestonesOf, type NoteSource, readNotes } from "./notes";
 import { readPlanTasks } from "./plan";
-import type { RowsInput } from "./rows";
+import { issueRows, type RowsInput, type TranscriptSpan } from "./rows";
+import { type Visibility, visibleInputs } from "./visible";
 
 /** Every record the rows are built from, in a form that JSON keeps. */
-export type SavedRecords = Omit<RowsInput, "issues" | "pulls" | "sessionLink"> & {
+export type SavedRecords = Omit<RowsInput, "issues" | "pulls" | "sessionLink" | "sessionSpans"> & {
   issues: [string, IssueRecord][];
   pulls: [string, PullRecord][];
+  sessionSpans?: [string, TranscriptSpan[]][];
 };
+
+/**
+ * The rows of a tree's records as `visibility` lets a reader see them. An agent row opens the
+ * session in Activity's timeline of the tree, at the issue the session wrote on most, from a
+ * window of whole hours; the address names the session's host when the records do.
+ */
+export function shownRows(records: SavedRecords, visibility: Visibility): IssueRows {
+  const { sessionSpans, ...rest } = records;
+  const input = visibleInputs(
+    {
+      ...rest,
+      issues: new Map(records.issues),
+      pulls: new Map(records.pulls),
+      ...(sessionSpans && { sessionSpans: new Map(sessionSpans) }),
+    },
+    visibility
+  );
+  return issueRows({
+    ...input,
+    sessionLink: ({ id, host, issue, from, to }) =>
+      `/timeline?${new URLSearchParams({ root: records.root, from, to, issue, ...(host ? { host } : {}), session: id })}`,
+  });
+}
 
 export type RecordsReader = {
   dispatch: DispatchGet;

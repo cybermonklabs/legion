@@ -222,6 +222,27 @@ test("an address whose session the issue does not have says so and opens nothing
   );
 });
 
+// Fails if an address with no host opens nothing and says nothing: the rows link a session so
+// when its records do not say where it ran.
+test("an address with no host opens the issue's session with that id", async () => {
+  await withPage(new URLSearchParams({ issue: "DEMO-5", session: "session-1" }), async (page) => {
+    const inspector = await page.findByRole("complementary", { name: "Inspector" });
+    expect(within(inspector).getAllByText("Write the parser").length).toBeGreaterThan(0);
+    expect(page.queryByText(/did not find the session/)).toBeNull();
+  });
+});
+
+test("an address with no host whose session the issue does not have says so and opens nothing", async () => {
+  await withPage(
+    new URLSearchParams({ issue: "DEMO-5", session: "session-7" }),
+    async (page, written) => {
+      await page.findByText(/did not find the session in its address among DEMO-5's sessions/);
+      expect(page.queryByRole("complementary")).toBeNull();
+      expect(written).toEqual([]);
+    }
+  );
+});
+
 test("an address whose issue is not among the rows says so without reading roles", async () => {
   await withPage(
     new URLSearchParams({ issue: "DEMO-6", host: "box-b", session: "session-9" }),

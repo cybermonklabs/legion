@@ -87,12 +87,16 @@ const Minimap = lazy(loadChart);
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
 
-/** The session an address opens: the `issue`, `host` and `session` of the page's query. */
-export type SessionAddress = { issue: string; host: string; session: string };
+/**
+ * The session an address opens: the `issue`, `host` and `session` of the page's query. `host` is
+ * null when the query names none, as a link from records that do not say where the session ran:
+ * the page then finds the session by its id among the issue's sessions.
+ */
+export type SessionAddress = { issue: string; host: string | null; session: string };
 const addressFields = ["issue", "host", "session"] as const;
 
 function addressKey(address: SessionAddress) {
-  return addressFields.map((name) => address[name]).join("\n");
+  return addressFields.map((name) => address[name] ?? "").join("\n");
 }
 
 /**
@@ -130,7 +134,9 @@ async function findSession(
           { issue, role: role.role, generation, ...(cursor ? { cursor } : {}) }
         );
         const session = page.sessions.rows.find(
-          (row) => row.sessionId === address.session && row.host === address.host
+          (row) =>
+            row.sessionId === address.session &&
+            (address.host === null || row.host === address.host)
         );
         if (session) return { role, session };
         cursor = page.sessions.next;
@@ -921,7 +927,7 @@ function TimelineView({
   const addressText = addressFields.map((name) => queryParameters.get(name) ?? "").join("\n");
   const address = useMemo(() => {
     const [issue, host, session] = addressText.split("\n");
-    return issue && host && session ? { issue, host, session } : null;
+    return issue && session ? { issue, host: host || null, session } : null;
   }, [addressText]);
   const experimentScope = selection.scope.kind === "experiments";
   const query = useActivityPages(
@@ -1259,7 +1265,19 @@ function TimelineView({
                   reload={reload}
                   ask={ask}
                   address={address}
-                  setAddress={(next) => setQueryParameters(new URLSearchParams(next ?? {}))}
+                  setAddress={(next) =>
+                    setQueryParameters(
+                      new URLSearchParams(
+                        next
+                          ? {
+                              issue: next.issue,
+                              ...(next.host === null ? {} : { host: next.host }),
+                              session: next.session,
+                            }
+                          : {}
+                      )
+                    )
+                  }
                   moreGroups={moreGroups}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
@@ -1297,7 +1315,7 @@ export default {
   path: "/timeline",
   label: "Timeline",
   order: 10,
-  // A session's address: its issue, host and id open its inspector.
+  // A session's address: its issue, host and id open its inspector; with no host, its issue and id.
   queryParameters: addressFields.map((name) => ({ name, resetOnScopeChange: true as const })),
   Component: TimelineView,
 } satisfies SurfaceDescriptor;
