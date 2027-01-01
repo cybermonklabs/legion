@@ -32,12 +32,13 @@ import {
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
-import { issueComment, type RecordedTestHost, settlement } from "../test/recorded-rows";
+import { issueComment, reached, type RecordedTestHost, settlement } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { cardIdentity } from "./host-records";
 import { createMailHarness, type MailHarnessHost } from "./mail-harness";
+import { UnwrittenFrames, type UnwrittenFramesHost } from "./unwritten-frames";
 
 useNativeRows();
 
@@ -226,6 +227,25 @@ describe("mail on the native path", () => {
     })
   );
 
+  const carriedOut = (host: Partial<MailHarnessHost>, body: string) => {
+    const subject = `notifications.agent.${RECORDED_SESSION}`;
+    const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
+    const { delivery } = rendered;
+    if (delivery === undefined) throw new Error("the message names its delivery");
+    return createMailHarness(host as MailHarnessHost).carryOut(
+      {
+        delivery,
+        identity: frameIdentity(RECORDED_SESSION, rendered),
+        isDaemonInstruction: false,
+        lines: [],
+        rendered,
+        startsTurn: true,
+        subject,
+      },
+      async () => undefined
+    );
+  };
+
   test.each([
     { what: "a message", body: "Where is the dashboard?" },
     { what: "a command", body: "/cost" },
@@ -252,24 +272,145 @@ describe("mail on the native path", () => {
       records: { took: () => undefined } as unknown as MailHarnessHost["records"],
       unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
     };
-    const subject = `notifications.agent.${RECORDED_SESSION}`;
-    const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
-    const { delivery } = rendered;
-    if (delivery === undefined) throw new Error("the message names its delivery");
-    const placed = createMailHarness(host as MailHarnessHost).carryOut(
-      {
-        delivery,
-        identity: frameIdentity(RECORDED_SESSION, rendered),
-        isDaemonInstruction: false,
-        lines: [],
-        rendered,
-        startsTurn: true,
-        subject,
-      },
-      async () => undefined
-    );
+    const placed = carriedOut(host, body);
     await expect(placed.admitted).rejects.toThrow("the conversation has changed");
     expect(typed).toEqual([]);
+  });
+
+  test.each([
+    { what: "a message", body: "Where is the dashboard?", asks: 1 },
+    { what: "a command that has started", body: "/cost", asks: 0 },
+  ])("$what that waits at a heartbeat is asked for $asks times", async ({ body, asks }) => {
+    const asked: string[] = [];
+    const frames: Partial<UnwrittenFramesHost> = {
+      sessionID: () => RECORDED_SESSION,
+      settled: () => true,
+      recordsAnswer: () => true,
+      takesCardsBack: () => true,
+      withdraw(tag) {
+        asked.push(tag);
+        return "given-back";
+      },
+      turnWithdrawn: () => undefined,
+    };
+    const unwritten = new UnwrittenFrames(frames as UnwrittenFramesHost);
+    const placed = carriedOut(
+      {
+        sessionId: RECORDED_SESSION,
+        received: () => undefined,
+        commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
+        prepareTurn: async () => ({ content: body, pictures: [] }),
+        requireHere: () => undefined,
+        async typeInput({ messageId }) {
+          unwritten.turnSubmitted(messageId);
+          return { isSubmitted: true, handled: "prompt", reply: undefined };
+        },
+        records: { took: () => undefined } as unknown as MailHarnessHost["records"],
+        unwritten,
+      },
+      body
+    );
+    await placed.admitted;
+    unwritten.handBackWithdrawn();
+    unwritten.handBackWithdrawn();
+    await expect(placed.effect).rejects.toThrow("gave the message back");
+    expect(asked).toHaveLength(asks);
+  });
+});
+
+describe("a skill sent as an Aside that waits while the session compacts", () => {
+  const skill = { text: "/skill:summary", tag: RECORDED_MESSAGE };
+
+  const waiting = async (path: "native" | "relay", label: string) => {
+    const raw = personMail({ body: skill.text, mode: "aside" });
+    const envoy = new StandInEnvoy(path === "native" ? "native" : "legacy");
+    const { host } = await start(`compacts-${path}-${label}`, envoy);
+    const deliver = (delivered = 1): (() => readonly unknown[]) => {
+      if (path === "relay") {
+        const inbox = host.relay(1, raw, { delivered });
+        return () => host.settled(inbox);
+      }
+      host.dispatch.stores(raw);
+      const answers: unknown[] = [];
+      void envoy.library.give("m-1", raw).then((word) => answers.push(word));
+      return () => answers;
+    };
+    await host.startTurn();
+    const words = deliver();
+    await until(
+      "Oh My Pi to queue the skill",
+      rowProbe(() => host.queued(RECORDED_MESSAGE))
+    );
+    await host.cutForCompaction();
+    return { host, words, deliver };
+  };
+
+  describe.each([
+    { path: "relay", handled: "done", later: "nak" },
+    { path: "native", handled: "handled", later: "not-now" },
+  ] as const)("on the $path path", ({ path, handled, later }) => {
+    test(
+      "is typed again where Oh My Pi gives it back, and stands in the conversation once",
+      inRow(async () => {
+        const { host, words } = await waiting(path, "given-back");
+        await host.beat();
+        await host.beat();
+        expect(host.typed).toEqual([skill, skill]);
+        expect(words()).toEqual([]);
+
+        await host.endCompaction();
+        await until(
+          "the message's answer",
+          rowProbe(() => words().length > 0)
+        );
+        expect(words()).toEqual([handled]);
+        expect(reached(host)).toBe(1);
+        expect(host.dispatch.replies).toEqual([]);
+      })
+    );
+
+    test(
+      "stays with a run that has taken it",
+      inRow(async () => {
+        const { host, words } = await waiting(path, "taken");
+        host.loseQueued(RECORDED_MESSAGE);
+        await host.beat();
+        await host.beat();
+        expect(host.typed).toEqual([skill]);
+        expect(words()).toEqual([]);
+        expect(host.dispatch.replies).toEqual([]);
+      })
+    );
+
+    test(
+      "is given up where Oh My Pi no longer has it, and its person is told once",
+      inRow(async () => {
+        const { host, words, deliver } = await waiting(path, "gone");
+        host.dropQueued(RECORDED_MESSAGE);
+        await host.beat();
+        await until(
+          "the message to go back",
+          rowProbe(() => words().length > 0)
+        );
+        expect(words()).toEqual([later]);
+
+        await host.endCompaction();
+        const again = deliver(2);
+        await until(
+          "the second delivery's answer",
+          rowProbe(() => again().length > 0)
+        );
+        expect(again()).toEqual([handled]);
+        await until(
+          "the person to be told",
+          rowProbe(() => host.dispatch.replies.length > 0)
+        );
+        await host.beat();
+        expect(host.typed).toEqual([skill]);
+        expect(reached(host)).toBe(0);
+        expect(host.dispatch.replies).toHaveLength(1);
+      })
+    );
   });
 });
 
