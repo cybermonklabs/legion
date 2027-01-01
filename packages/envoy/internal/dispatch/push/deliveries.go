@@ -162,6 +162,7 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 // it, so the time the question took is not counted twice; a pass asks again before a later push to
 // login once that moment has come.
 func (s *Sender) confirm(ctx context.Context, login string) (time.Time, error) {
+	asked := s.cfg.Clock.Now()
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	until, err := s.cfg.ConfirmMembership(bounded, login)
@@ -173,7 +174,7 @@ func (s *Sender) confirm(ctx context.Context, login string) (time.Time, error) {
 	case !until.After(s.cfg.Clock.Now()):
 		return time.Time{}, ErrMembershipUnavailable
 	}
-	return until, nil
+	return asked.Add(until.Sub(s.cfg.Clock.Now())), nil
 }
 
 func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) error {
