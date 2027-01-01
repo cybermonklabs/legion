@@ -184,7 +184,7 @@ func (s *Server) DefinitionOf(ctx context.Context, id, person string) (Definitio
 const DefineBound = 150 * time.Second
 
 func (s *Server) DefineBound() time.Duration {
-	return cmp.Or(s.Deps.DefineBound, DefineBound)
+	return cmp.Or(s.Deps.DefineBound, DefineBound-time.Second)
 }
 
 type DefineInput struct {
