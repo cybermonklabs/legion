@@ -89,6 +89,7 @@ import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
   BOUND_CODES,
   failureKept,
+  GONE_ONE,
   RECONNECTING_WORDS,
   type Run,
   type RunLocal,
@@ -929,6 +930,7 @@ function EarlierTurn({
   id,
   login,
   onDrawn,
+  onGone,
   onUndo,
   said,
   toBox,
@@ -936,6 +938,7 @@ function EarlierTurn({
   readonly id: string;
   readonly login: string | undefined;
   readonly onDrawn: () => void;
+  readonly onGone: (id: string) => void;
   readonly onUndo: () => void;
   readonly said: readonly string[];
   readonly toBox: () => void;
@@ -950,9 +953,11 @@ function EarlierTurn({
   const pressed = useRef(false);
   const undone = live.local.undo !== undefined;
   useEffect(() => {
-    if (live.gone) markGone(id);
-    else if (live.ended && !undoOpen) forgetRun(id);
-  }, [id, live.ended, live.gone, undoOpen]);
+    if (live.gone) {
+      markGone(id);
+      onGone(id);
+    } else if (live.ended && !undoOpen) forgetRun(id);
+  }, [id, live.ended, live.gone, onGone, undoOpen]);
   useEffect(() => {
     if (!undone || !pressed.current) return;
     pressed.current = false;
@@ -967,6 +972,68 @@ function EarlierTurn({
   return (
     <view.TurnView model={{ ...restingModel(live, login, toBox, said, true), undoRun }} turn={id} />
   );
+}
+
+function EarlierTurns({
+  earlier,
+  facts,
+  goneNow,
+  login,
+  onDrawn,
+  onUndo,
+  toBox,
+}: {
+  readonly earlier: readonly string[];
+  readonly facts: TurnFacts;
+  readonly goneNow: number;
+  readonly login: string | undefined;
+  readonly onDrawn: () => void;
+  readonly onUndo: () => void;
+  readonly toBox: () => void;
+}): ReactNode {
+  const view = useRunView();
+  const [seenGone, setSeenGone] = useState<ReadonlySet<string>>(() => new Set());
+  const onGone = useCallback(
+    (id: string) => setSeenGone((was) => (was.has(id) ? was : new Set([...was, id]))),
+    []
+  );
+  if (view === undefined) return null;
+  const drawn: ReactNode[] = [];
+  let gone: string[] = [];
+  const lineFor = (now: number) => {
+    const count = gone.length + now;
+    if (count > 0) {
+      drawn.push(<view.GoneLine count={count} key={`gone-${gone[0] ?? "now"}`} now={now > 0} />);
+    }
+    gone = [];
+  };
+  earlier.forEach((one, at) => {
+    if (seenGone.has(one) || runIsGone(one)) {
+      gone.push(one);
+      return;
+    }
+    lineFor(0);
+    drawn.push(
+      <EarlierTurn
+        id={one}
+        key={one}
+        login={login}
+        onDrawn={onDrawn}
+        onGone={onGone}
+        onUndo={onUndo}
+        said={
+          heardOf(
+            facts,
+            { asked: facts.runs.get(one) ?? { at: 0, continues: undefined, said: [] }, id: one },
+            earlier.slice(0, at).filter((before) => !runReplaced(before))
+          ).said
+        }
+        toBox={toBox}
+      />
+    );
+  });
+  lineFor(goneNow);
+  return drawn;
 }
 
 export function usePlanBar(input: PlanBarInput): PlanBar {
@@ -1713,7 +1780,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           said: run === undefined ? [] : [run.words],
         });
   const above = shown.earlier.filter((one) => !runIsGone(one));
-  const heldAbove = above.filter((one) => !runReplaced(one));
+  const heldAbove = shown.earlier.filter((one) => !runReplaced(one));
   const heard = heardOf(
     facts,
     {
@@ -1785,7 +1852,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           text: startFailed,
         }
       : gone
-        ? { action: undefined, own: false, text: "Dispatch no longer has this change." }
+        ? { action: undefined, own: false, text: GONE_ONE }
         : failure === undefined
           ? undefined
           : {
@@ -1859,6 +1926,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       (focus === "box" || focus === "tick" || focus === "approve"),
     failure: shownFailure,
     foot: footOf(run, shownPhase),
+    gone,
     hint: waits
       ? phase === "landing"
         ? kept
@@ -1923,23 +1991,18 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     : shownPhase === "review"
       ? "change"
       : "follow";
-  const earlier = above.map((one, at) => (
-    <EarlierTurn
-      id={one}
-      key={one}
-      login={input.login}
-      onDrawn={followNewest}
-      onUndo={live.holdRead}
-      said={
-        heardOf(
-          facts,
-          { asked: facts.runs.get(one) ?? { at: 0, continues: undefined, said: [] }, id: one },
-          above.slice(0, at).filter((before) => !runReplaced(before))
-        ).said
-      }
-      toBox={toBox}
-    />
-  ));
+  const earlier =
+    shown.earlier.length === 0 && !gone ? undefined : (
+      <EarlierTurns
+        earlier={shown.earlier}
+        facts={facts}
+        login={input.login}
+        goneNow={gone ? Math.max(1, said.length) : 0}
+        onDrawn={followNewest}
+        onUndo={live.holdRead}
+        toBox={toBox}
+      />
+    );
   return {
     ask: askFromOutside,
     askBelow: undefined,
@@ -2004,7 +2067,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     stop: working && startFailed === undefined ? stopWorking : undefined,
     turns: shown.id === undefined ? undefined : { earlier: above, id: shown.id },
     view: {
-      children: earlier.length === 0 ? undefined : earlier,
+      children: earlier,
       model,
       onScroll: onViewScroll,
       viewRef,
