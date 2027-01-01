@@ -68,6 +68,54 @@ _RUNTIME_DATA = glob(["*.ts"]) + [
     "//skills:owner_proxy_files",
 ]
 
+_EVALUATOR_TESTS = {
+    "bun_test_evaluator": [
+        "__tests__/agent-process.test.ts",
+        "__tests__/analyze.test.ts",
+        "__tests__/approval-target-version.test.ts",
+        "__tests__/c8-code.test.ts",
+        "__tests__/c8-final-review.test.ts",
+        "__tests__/consensus.test.ts",
+        "__tests__/corpus-io.test.ts",
+        "__tests__/dispatch-read.test.ts",
+        "__tests__/draw-io.test.ts",
+        "__tests__/draw-target-version.test.ts",
+        "__tests__/draw.test.ts",
+        "__tests__/github-review-documents.test.ts",
+        "__tests__/github-write-data.test.ts",
+        "__tests__/historical-retrieval.test.ts",
+        "__tests__/models.test.ts",
+        "__tests__/never-decide.test.ts",
+        "__tests__/owner-attribution.test.ts",
+        "__tests__/owner-case-projection.test.ts",
+        "__tests__/owner-eval.test.ts",
+        "__tests__/owner-packets.test.ts",
+        "__tests__/owner-vote-and-dating.test.ts",
+        "__tests__/pool-runs.test.ts",
+        "__tests__/proxy-response.test.ts",
+        "__tests__/refusals.test.ts",
+        "__tests__/render.test.ts",
+        "__tests__/reserve-ask.test.ts",
+        "__tests__/reserve.test.ts",
+        "__tests__/round-io.test.ts",
+        "__tests__/run-round.test.ts",
+        "__tests__/semantic-score.test.ts",
+        "__tests__/split.test.ts",
+        "__tests__/stats.test.ts",
+        "__tests__/strata.test.ts",
+        "__tests__/trees.test.ts",
+    ],
+    "bun_test_owner_instruments": ["__tests__/owner-instruments.test.ts"],
+    "bun_test_owner_rate_limit": ["__tests__/owner-rate-limit.test.ts"],
+    "bun_test_owner_runtime_tools": ["__tests__/owner-runtime-tools.test.ts"],
+    "bun_test_review_documents": ["__tests__/review-documents.test.ts"],
+}
+
+_EVALUATOR_TEST_DATA = {
+    "bun_test_evaluator": ["fixtures/semantic-controls.json"],
+    "bun_test_owner_rate_limit": ["__tests__/runtime-tools.ts"],
+}
+
 _C6_PROOF_TESTS = {
     "c6_staged_proof_guide_test": "__tests__/c6-staged-proof-guide.ts",
     "c6_staged_proof_leak_test": "__tests__/c6-staged-proof-leak.ts",
@@ -173,6 +221,25 @@ genrule(
         ] if name == "bun_test_owner_runtime" else ["git"],
     )
     for name, test in _RUNTIME_TESTS.items()
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = tests,
+        bun_args = ["scripts/approval-eval/" + test for test in tests],
+        data = _DATA + _EVALUATOR_TEST_DATA.get(name, []),
+        deadline = 60,
+        directory = "",
+        overlay = API_GENERATED,
+        script = None,
+        tools = [
+            "git",
+            "jq",
+        ] if name == "bun_test_evaluator" else ["git"],
+    )
+    for name, tests in _EVALUATOR_TESTS.items()
 ]
 
 [
