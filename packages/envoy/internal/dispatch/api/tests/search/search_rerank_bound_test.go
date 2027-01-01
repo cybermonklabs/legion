@@ -21,13 +21,9 @@ import (
 )
 
 func keptOrderSentTo(sent *[]rerank.Input) rerankForTest {
-	return func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+	return func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
 		*sent = slices.Clone(inputs)
-		order := make([]int, len(inputs))
-		for i := range order {
-			order[i] = i
-		}
-		return order, nil
+		return rerank.KeptOrder{}.Rerank(ctx, q, inputs)
 	}
 }
 

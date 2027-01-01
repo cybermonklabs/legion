@@ -157,18 +157,6 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 	}
 }
 
-type keptOrder struct{}
-
-func (keptOrder) Rerank(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
-	order := make([]int, len(inputs))
-	for i := range order {
-		order[i] = i
-	}
-	return order, nil
-}
-
-func (keptOrder) Identity() string { return "kept-order" }
-
 func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRow {
 	const (
 		person                          = "bob"
@@ -327,7 +315,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		return err
 	})
 	apitest.WantStatus(t, "pin an agent", asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"pinned": true})(), http.StatusOK)
-	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: keptOrder{}}
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: rerank.KeptOrder{}}
 	rerankedKeySearch := func() *httptest.ResponseRecorder {
 		asked := apitest.SearchAs("/api/v1/search/results?q="+url.QueryEscape(own.Issue), person, "a-reranked-search-of-a-key")
 		asked.Header.Set(searchkit.RerankerHeader, "on")

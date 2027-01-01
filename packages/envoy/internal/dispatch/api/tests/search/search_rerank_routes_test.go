@@ -942,15 +942,11 @@ func TestTheRerankerGetsNoPlanTaskAttributes(t *testing.T) {
 	var mu sync.Mutex
 	var inputs []rerank.Input
 	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute,
-		Client: rerankForTest(func(_ context.Context, _ string, given []rerank.Input) ([]int, error) {
+		Client: rerankForTest(func(ctx context.Context, q string, given []rerank.Input) ([]int, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			inputs = append(inputs, given...)
-			positions := make([]int, len(given))
-			for i := range positions {
-				positions[i] = i
-			}
-			return positions, nil
+			return rerank.KeptOrder{}.Rerank(ctx, q, given)
 		})}
 	response := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/search/results?q=orrery+ledger&limit=20", nil)
 	api.ServerDetachedForTest(rig.Served).Wait()
