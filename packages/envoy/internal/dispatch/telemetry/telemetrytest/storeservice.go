@@ -318,6 +318,7 @@ func serviceRequest(ctx context.Context, endpoint string) error {
 	if err != nil {
 		return err
 	}
+	req.Close = true
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err

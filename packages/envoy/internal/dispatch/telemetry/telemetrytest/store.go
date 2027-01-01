@@ -552,7 +552,13 @@ func flushLogs(t testing.TB, admin *telemetry.Client) {
 // StopServer stops one of the store's two replicas through the service controller, as KillServer
 // kills it. On clickhouse_replicas_first_migrated a test can stop or kill only the second one:
 // telemetrytest knows the first by its name in clickhouse_replicas.
-func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
+func (s *Store) StopServer(t testing.TB, name string) {
+	t.Helper()
+	metrics := s.QueryOn(t, name, Admin, "SELECT metric, value FROM system.metrics WHERE metric IN ('HTTPConnection', 'HTTPConnectionsTotal', 'InterserverConnection', 'TCPConnection') ORDER BY metric")
+	started := time.Now()
+	s.takeDown(t, name, "stop", "SIGTERM")
+	t.Logf("graceful stop path took %s on %s, connection metrics before SIGTERM: %q", time.Since(started), name, metrics)
+}
 
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle
 // connections; StopServer drops none. A graceful stop waits for every open connection, up to
