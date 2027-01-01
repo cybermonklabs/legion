@@ -104,9 +104,8 @@ func refuseGkeCluster(endpoint, ca, name string) error {
 		return core.InputErrorf("gkeCluster.clusterCaCertificate",
 			"gkeCluster.clusterCaCertificate must be base64 of PEM CERTIFICATE blocks and nothing else, as GKE gives masterAuth.clusterCaCertificate, but %s (not echoed)", why)
 	}
-	if len(name) > 40 || !dns1035LabelRule.MatchString(name) {
-		return core.InputErrorf("gkeCluster.name",
-			"gkeCluster.name must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters (not echoed)")
+	if !gkeClusterName(name) {
+		return core.InputErrorf("gkeCluster.name", "gkeCluster.name %s (not echoed)", gkeClusterNameRule)
 	}
 	return nil
 }
@@ -133,15 +132,18 @@ func gkeCACertificateRefusal(ca string) string {
 	}
 	begin := []byte("-----BEGIN ")
 	for n := 1; ; n++ {
-		data = bytes.TrimLeft(data, " \t\r\n")
+		trimmed := bytes.TrimLeft(data, " \t\r\n")
 		switch {
-		case len(data) == 0 && n == 1:
+		case len(trimmed) == 0 && n == 1:
 			return "it holds no PEM block"
-		case len(data) == 0:
+		case len(trimmed) == 0:
 			return ""
-		case !bytes.HasPrefix(data, begin):
+		case !bytes.HasPrefix(trimmed, begin):
 			return fmt.Sprintf("it holds bytes outside a PEM block before block %d", n)
+		case len(trimmed) < len(data) && data[len(data)-len(trimmed)-1] != '\n':
+			return fmt.Sprintf("block %d does not start a line, so a PEM reader skips it", n)
 		}
+		data = trimmed
 		block, rest := pem.Decode(data)
 		switch {
 		case block == nil || bytes.Count(data[:len(data)-len(rest)], begin) != 1:
@@ -195,6 +197,11 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
+	withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+	if err != nil {
+		return err
+	}
+	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
 	if s.fileConfigMap != "" {
 		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
 		if err != nil {
@@ -227,7 +234,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return nil
 	}
 	if s.bucketProvisioning == nil {
-		_, err := newClusteredHubListener(ctx, s, classRead, child...)
+		_, err := newClusteredHubListener(ctx, comp, s, classRead, child...)
 		return err
 	}
 	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
@@ -235,7 +242,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if err != nil {
 		return err
 	}
-	listener, err := newClusteredHubListener(ctx, s, append(classRead, job), child...)
+	listener, err := newClusteredHubListener(ctx, comp, s, append(classRead, job), child...)
 	if err != nil {
 		return err
 	}
@@ -591,7 +598,7 @@ func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
 	merge := pulumi.Map{}
 	if s.podAnnotations[core.AuthCalloutAnnotation] != "" {
-		merge["ping_interval"], merge["ping_max"] = pulumi.String("30s"), pulumi.Int(2)
+		merge["ping_interval"], merge["ping_max"] = pulumi.String(core.RoutePingInterval), pulumi.Int(core.RoutePingMax)
 	}
 	if s.route != nil {
 		s.route.merge(merge)

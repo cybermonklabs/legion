@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,14 +22,18 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var agentPrograms = []string{shimwire.AgentProgramClaudeCode}
+var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
 	if m.cfg.runAgent != nil {
@@ -38,16 +43,20 @@ func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentru
 }
 
 const (
-	agentSocketFile = "agent.sock"
-	agentJournalDir = "agent/journal"
-	agentSavedDir   = "agent/saved"
-	agentConfigDir  = "claude"
+	agentSocketFile  = "agent.sock"
+	agentClientsFile = "acp.sock"
+	agentJournalDir  = "agent/journal"
+	agentSavedDir    = "agent/saved"
+	agentConfigDir   = "claude"
+	codexHomeDir     = "codex"
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
-// its last ends and to return. The runner itself keeps to ten seconds. A run whose program ended by
+// its last ends and to return. The runner itself keeps to twelve seconds. A run whose program ended by
 // itself has no such limit: its runner returns when each saved report has its final answer.
 const agentEndBound = 15 * time.Second
+
+const reportsAgain = 5 * time.Second
 
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
 
@@ -84,8 +93,7 @@ func (p *agentProcess) Wait() error {
 // nil only when nothing of the role is left. In a microVM the launcher holds the role's user
 // namespace and sweeps it; outside one role-init is the init of a PID namespace of its own, so its
 // end ends the role with it. With no namespaces at all the launcher ends every process below itself
-// (endScope); as the first process of its container it ends the program's group here, and
-// the rest once the program has ended (cleanExitedGeneration).
+// (endScope), or without Config.ReapOrphans the program's group alone.
 func (p *agentProcess) End(ctx context.Context) error {
 	active := p.active
 	if active.process == nil {
@@ -250,13 +258,13 @@ func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
 
 // modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
 // its settings lies in dir, the private directory of the generation, which the next start clears.
-func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
+func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	run := func(ctx context.Context, argv, env []string) error {
-		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: settings.Directory})
 	}
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
 	if route.File != "" {
-		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
+		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
 	}
 	return route, env, err
 }
@@ -380,13 +388,13 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 		line.Error = &shimwire.LauncherTurnError{
 			Code: end.Error.Code, Message: end.Error.Message, Retryable: end.Error.Retryable, RetryAt: end.Error.RetryAt,
 		}
-		line.NextTry = end.NextTry
+		line.NextTry, line.LastTry = end.NextTry, end.LastTry
 	}
 	return line
 }
 
 // SendReport gives the daemon a report that the agent saved, and returns the final answer to it.
-func (d *agentDaemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+func (d *agentDaemon) SendReport(ctx context.Context, key string, report json.RawMessage) (int, string, error) {
 	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: report}
 	answer, err := d.m.agentCall(ctx, frame.ID, frame)
 	if err != nil {
@@ -402,6 +410,12 @@ func (d *agentDaemon) SendReport(ctx context.Context, report json.RawMessage) (i
 	if said.Error != "" {
 		return 0, "", fmt.Errorf("the saved report has no final answer: %s", said.Error)
 	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	if d.m.answered == nil {
+		d.m.answered = map[string]bool{}
+	}
+	d.m.answered[key] = true
 	return said.Status, said.Body, nil
 }
 
@@ -434,12 +448,40 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
 	d.m.mu.Unlock()
 	go func() { _ = d.m.state() }()
+}
+
+const (
+	unsavedAfter      = time.Minute
+	unsavedErrorRunes = 500
+)
+
+func (m *manager) conversationMissed(active *child, missed error, now time.Time) {
+	m.mu.Lock()
+	told := active.unsaved
+	switch {
+	case missed == nil:
+		active.missedSince, active.unsaved = time.Time{}, nil
+	case active.missedSince.IsZero():
+		active.missedSince = now
+	case told == nil && now.Sub(active.missedSince) >= unsavedAfter:
+		active.unsaved = &shimwire.LauncherUnsaved{Since: active.missedSince.UTC(), Error: redact.Runes(missed.Error(), unsavedErrorRunes)}
+	}
+	tells := active.agentRun != nil && active.unsaved != told
+	if tells {
+		run := *active.agentRun
+		run.Unsaved = active.unsaved
+		active.agentRun = &run
+	}
+	m.mu.Unlock()
+	if tells {
+		go func() { _ = m.state() }()
+	}
 }
 
 func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame) (shimwire.Frame, error) {
@@ -550,27 +592,39 @@ func agentEnvironment(env []string) []string {
 	})
 }
 
-func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir string) (agentrun.Settings, claudecode.Settings, error) {
+func (m *manager) clientsSocket() string {
+	if m.cfg.RolesDir == "" {
+		return ""
+	}
+	return onRealRoot(m.cfg.RolesDir, filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile))
+}
+
+func (m *manager) roleDir(generation uint64, dir string) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return dir
+}
+
+func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir string) (agentrun.Settings, agentrun.Program, error) {
 	order := command.Agent
 	env = agentEnvironment(env)
 	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
 	if state == "" {
-		return agentrun.Settings{}, claudecode.Settings{}, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
+		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
 	root := cmp.Or(m.cfg.RolesDir, m.private)
 	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
-	roleDir := dir
-	if m.namespaced {
-		roleDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation)
-	}
+	roleDir := m.roleDir(command.Generation, dir)
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
 	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
 	if err != nil {
-		return agentrun.Settings{}, claudecode.Settings{}, err
+		return agentrun.Settings{}, nil, err
 	}
-	for _, path := range []string{socket, roleSocket} {
+	clients := m.clientsSocket()
+	for _, path := range []string{socket, roleSocket, clients} {
 		if len(path) > 107 {
-			return agentrun.Settings{}, claudecode.Settings{}, fmt.Errorf("the agent's socket %s is longer than the 107 bytes a socket may have", path)
+			return agentrun.Settings{}, nil, fmt.Errorf("the agent's socket %s is longer than the 107 bytes a socket may have", path)
 		}
 	}
 	settings := agentrun.Settings{
@@ -583,13 +637,18 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
 		Socket:         socket,
+		Clients:        clients,
 		Journal:        filepath.Join(state, agentJournalDir),
 		Saved:          filepath.Join(state, agentSavedDir),
 		Log:            m.agentLog(),
 	}
-	for _, each := range []string{settings.Journal, settings.Saved} {
+	kept := []string{settings.Journal, settings.Saved}
+	if clients != "" {
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
+	}
+	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
-			return agentrun.Settings{}, claudecode.Settings{}, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
+			return agentrun.Settings{}, nil, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
 		}
 	}
 	servers := make([]acp.McpServer, 0, len(order.ToolServers))
@@ -600,20 +659,44 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		}
 		servers = append(servers, acp.McpServer{Stdio: &stdio})
 	}
-	claude := claudecode.Settings{
-		Adapter:     command.Argv,
-		Claude:      order.Executable,
-		Environment: env,
-		Directory:   order.Directory,
-		ConfigDir:   filepath.Join(state, agentConfigDir),
-		Temporary:   roleDir,
-		Socket:      roleSocket,
-		RoleText:    onRealRoot(root, roleText),
-		Model:       order.Model,
-		Plugins:     order.PluginDirs,
-		ToolServers: servers,
+	var program agentrun.Program
+	switch order.Program {
+	case shimwire.AgentProgramClaudeCode:
+		program, err = claudecode.Prepare(claudecode.Settings{
+			Adapter:     command.Argv,
+			Claude:      order.Executable,
+			Environment: env,
+			Directory:   order.Directory,
+			ConfigDir:   agentConfig(command, env),
+			Temporary:   roleDir,
+			Socket:      roleSocket,
+			RoleText:    onRealRoot(root, roleText),
+			Model:       order.Model,
+			Plugins:     order.PluginDirs,
+			ToolServers: servers,
+		})
+	case shimwire.AgentProgramCodex:
+		program, err = codex.Prepare(codex.Settings{
+			Adapter:     command.Argv,
+			Codex:       order.Executable,
+			Environment: env,
+			Directory:   order.Directory,
+			Home:        filepath.Join(state, codexHomeDir),
+			Socket:      roleSocket,
+			RoleText:    onRealRoot(root, roleText),
+			Model:       order.Model,
+			ToolServers: servers,
+		})
+	default:
+		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)
 	}
-	return settings, claude, nil
+	return settings, program, err
+}
+
+// agentConfig is where the agent program keeps its conversations.
+func agentConfig(command shimwire.LauncherStart, env []string) string {
+	return cmp.Or(shimwire.EnvValue(command.Env, runtime.ClaudeConfigDirVariable),
+		filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir))
 }
 
 func (m *manager) agentLog() *slog.Logger {
@@ -657,9 +740,6 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 }
 
 func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child, mark startMark) error {
-	if command.Agent.Program != shimwire.AgentProgramClaudeCode {
-		return fmt.Errorf("this launcher runs no agent program %q; it runs %q", command.Agent.Program, agentPrograms)
-	}
 	life, endRun := context.WithCancel(ctx)
 	m.mu.Lock()
 	active.endRun, active.runOrdered = endRun, life.Done()
@@ -690,27 +770,28 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		return err
 	}
 	var err error
+	own := env
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
 	active.agentSecrets = active.login.Identity()
-	settings, claude, err := m.agentSettings(command, env, dir)
+	settings, program, err := m.agentSettings(command, env, dir)
 	if err != nil {
 		return err
 	}
-	program, err := claudecode.Prepare(claude)
-	if err != nil {
-		return err
+	if claude, ok := program.(*claudecode.Claude); ok {
+		route, env, err := host.modelRoute(life, settings, dir)
+		if err != nil {
+			return err
+		}
+		claude.UseModelRoute(route, env)
 	}
-	route, env, err := host.modelRoute(life, claude, dir)
-	if err != nil {
-		return err
-	}
-	program.UseModelRoute(route, env)
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
+	leave := m.startBeside(life, command, own, settings)
 	go func() {
+		m.takeReports(active)
 		err := m.agentRunner()(life, settings, program, host, daemon)
 		endRun()
 		active.login.Close()
@@ -720,6 +801,13 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			active.forcedExit = &code
 		}
 		m.mu.Unlock()
+		m.leaveReports(ctx, active)
+		select {
+		case <-active.agentSpawned:
+			leave(besideLeaves)
+		default:
+			leave(0)
+		}
 		close(active.runEnded)
 		started <- err
 	}()
@@ -736,6 +824,99 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		return err
 	case <-active.agentSpawned:
 		return nil
+	}
+}
+
+type reportCount struct {
+	unsent  int
+	unknown string
+}
+
+func (m *manager) countReports() reportCount {
+	m.mu.Lock()
+	answered := maps.Clone(m.answered)
+	m.mu.Unlock()
+	unsent, err := agentrun.UnsentReports(filepath.Join(m.stateHome(), agentSavedDir), answered)
+	if err != nil {
+		return reportCount{unknown: err.Error()}
+	}
+	return reportCount{unsent: unsent}
+}
+
+func (m *manager) watchReports(ctx context.Context) {
+	for backoff.Sleep(ctx, reportsAgain) == nil {
+		m.stateSend.Lock()
+		told := m.told
+		m.stateSend.Unlock()
+		if m.countReports() != told {
+			_ = m.state()
+		}
+	}
+}
+
+type reportSender struct {
+	stop  context.CancelFunc
+	ended chan struct{}
+}
+
+func (m *manager) sendReports(ctx context.Context) {
+	state := m.stateHome()
+	settings := agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+	if _, err := os.Stat(settings.Saved); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.agentRuns || m.reporting != nil || m.sender != nil || ctx.Err() != nil {
+		return
+	}
+	ctx, stop := context.WithCancel(ctx)
+	sender := &reportSender{stop: stop, ended: make(chan struct{})}
+	m.sender = sender
+	go func() {
+		defer close(sender.ended)
+		defer stop()
+		for failures := 1; ; failures++ {
+			err := agentrun.SendSaved(ctx, settings, func(run string) (agentrun.Daemon, error) {
+				generation, err := generationOfRun(run)
+				return &agentDaemon{m: m, generation: generation}, err
+			})
+			if err == nil {
+				break
+			}
+			if backoff.Sleep(ctx, backoff.Wait(reportsAgain, failures)) != nil {
+				return
+			}
+			m.logf("launcher: the saved reports of role %s wait on the disk: %v", m.role, err)
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.sender == sender {
+			m.sender = nil
+		}
+	}()
+}
+
+func (m *manager) takeReports(active *child) {
+	m.mu.Lock()
+	sender := m.sender
+	m.reporting, m.sender = active, nil
+	m.mu.Unlock()
+	if sender != nil {
+		sender.stop()
+		<-sender.ended
+	}
+}
+
+func (m *manager) leaveReports(ctx context.Context, active *child) {
+	m.mu.Lock()
+	last := m.reporting == active
+	if last {
+		m.reporting = nil
+	}
+	m.mu.Unlock()
+	if last {
+		m.sendReports(ctx)
 	}
 }
 

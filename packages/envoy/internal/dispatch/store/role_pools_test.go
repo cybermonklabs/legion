@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	var listeners = map[string]string{
 		"dispatch-listener test": "listener: hub",
-		"dispatch-sender test":   "listener: room-sync sender",
 		"dispatch-event-relay":   "listener: event relay",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
 	}
@@ -52,8 +52,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 22 {
-		t.Errorf("pool inventory has %d rows, want 22", len(rows))
+	if len(rows) != 21 {
+		t.Errorf("pool inventory has %d rows, want 21", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -95,13 +95,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 78, 0},
-		{roles.Of(roles.Rooms), 71, 0},
-		{roles.Of(roles.Worker), 141, 50},
-		{roles.Of(roles.API, roles.Rooms), 78, 0},
-		{roles.Of(roles.API, roles.Worker), 142, 50},
-		{roles.Of(roles.Rooms, roles.Worker), 141, 50},
-		{roles.All, 142, 50},
+		{roles.Of(roles.API), 77, 0},
+		{roles.Of(roles.Rooms), 70, 0},
+		{roles.Of(roles.Worker), 140, 50},
+		{roles.Of(roles.API, roles.Rooms), 77, 0},
+		{roles.Of(roles.API, roles.Worker), 141, 50},
+		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
+		{roles.All, 141, 50},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -152,8 +152,8 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process that sets 16
-// opens 109 connections. The control is a rule that keeps a set size as set, under which that
-// process opens the six beside it, 115.
+// opens 108 connections. The control is a rule that keeps a set size as set, under which that
+// process opens the six beside it, 114.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -180,8 +180,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 109 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 109", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 108 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 108", got)
 	}
 }
 
@@ -219,7 +219,7 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
 	t.Parallel()
 	p := openTestStore(t).Pool
-	request, err := OpenRequestPool(t.Context(), p)
+	request, err := openRequestPoolAtItsShare(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	if _, err := workerPool.Outbox(); err != nil {
 		t.Fatal(err)
 	}
-	openTestPool(t, workerPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(workerPool.Rooms) })
 	openTestPool(t, workerPool.Horizon)
 	leaseConn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -485,7 +485,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.IndexBuilds()
 	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
-	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(apiPool.Rooms) })
 	openTestPool(t, apiPool.Horizon)
 
 	rooms := roles.Of(roles.Rooms)
@@ -560,7 +560,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
 				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
-				{"dispatch-sender test", SessionName("dispatch-sender test", row.identity)},
 				{"custom test", SessionName("custom test", row.identity)},
 			} {
 				t.Run(listener.name, func(t *testing.T) {
@@ -654,6 +653,11 @@ func openTestPool(t *testing.T, open func() (*pgxpool.Pool, error)) *pgxpool.Poo
 	return pool
 }
 
+func separateTestPgx(open func() (SeparatePool, error)) (*pgxpool.Pool, error) {
+	separate, err := open()
+	return separate.pool, err
+}
+
 type testPoolOpener struct {
 	kind            poolKind
 	applicationName string
@@ -672,10 +676,10 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	}
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
-		{roomsPool, "dispatch-rooms", p.Rooms},
-		{documentChecksPool, "dispatch-document-checks", p.DocumentChecks},
+		{roomsPool, "dispatch-rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Rooms) }},
+		{documentChecksPool, "dispatch-document-checks", func() (*pgxpool.Pool, error) { return separateTestPgx(p.DocumentChecks) }},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
-		{compactionPool, "dispatch-compaction", p.Compaction},
+		{compactionPool, "dispatch-compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Compaction) }},
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{eventWakesPool, "dispatch-event-wakes", p.EventWakes},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
@@ -694,4 +698,23 @@ func roleTestPools(p *Pool) []testPoolOpener {
 			return lease.Pool()
 		}},
 	}
+}
+
+// Reserved is the names that have reserved a connection, in the order they took it.
+func (c *LeaseCallers) Reserved() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.reserved)
+}
+
+func (p *LeasePool) Stat() *pgxpool.Stat {
+	pool, err := p.Pool()
+	if err != nil {
+		return nil
+	}
+	return pool.Stat()
+}
+
+func (p *RawLeasePool) Stat() *pgxpool.Stat {
+	return p.leases.Stat()
 }

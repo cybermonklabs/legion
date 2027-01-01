@@ -3,19 +3,12 @@
 package rest_test
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,14 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -107,7 +99,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("hold the issue's owner lock: %v", err)
 			}
 
-			proxy := newPostgresProxy(t, deps)
+			proxy := newPostgresProxy(t, deps.Store)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			started := time.Now()
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -162,7 +154,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("hold the issue's owner lock: %v", err)
 			}
 
-			proxy := newPostgresProxy(t, deps)
+			proxy := newPostgresProxy(t, deps.Store)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			started := time.Now()
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -172,10 +164,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 					write.name, response.Code, response.Body.String())
 			}
 			begun := transactionStart(t, database, callPID)
-			late := time.NewTimer(time.Until(begun.Add(lateLockWaitStart)))
-			defer late.Stop()
+			testwait.Span(t, time.Until(begun.Add(lateLockWaitStart)), "the second lock wait starts late in the transaction's bound, which PostgreSQL counts in real time")
 			select {
-			case <-late.C:
+			default:
 			case response := <-answered:
 				t.Fatalf("%s answered while the issue's owner lock was held, before %s of its bound: status=%d body=%s",
 					write.name, lateLockWaitStart, response.Code, response.Body.String())
@@ -215,7 +206,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
 			before := readTransactionRuleRows(t, database, issue.Key, document.ID)
 
-			proxy := newPostgresProxy(t, deps)
+			proxy := newPostgresProxy(t, deps.Store)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			proxy.dropNextCommitAnswerOf(callPID)
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -248,7 +239,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 }
 
 // A delete sent under an Idempotency-Key runs the keyed layer's step that marks the key committed
-// inside its transaction, just before its COMMIT (markRequestKeyCommitted, store.WithBeforeCommit).
+// inside its transaction, just before its COMMIT (MarkRequestKeyCommitted, store.WithBeforeCommit).
 // The proxy passes that step's statement to Postgres and drops everything Postgres sends after it,
 // so the bound ends the transaction while the step waits for its answer, and the COMMIT is never
 // sent. The call answers 503 TRANSACTION_TIMEOUT, since nothing was written, not
@@ -263,7 +254,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
 	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
 
-	proxy := newPostgresProxy(t, deps)
+	proxy := newPostgresProxy(t, deps.Store)
 	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 	proxy.dropAnswersFromStatementOf(callPID, "update request_keys set committed_at")
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -298,7 +289,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 }
 
 // The delete's last statement evicts another from a statement cache of one, so the store closes that
-// one's preparation just before the COMMIT (store.Commit). The proxy drops everything Postgres sends
+// one's preparation just before the COMMIT. The proxy drops everything Postgres sends
 // after that close, so the bound ends the transaction while the close waits, and the COMMIT is never
 // sent: 503 TRANSACTION_TIMEOUT at the bound, and nothing written.
 func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *testing.T) {
@@ -309,7 +300,7 @@ func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *tes
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
 	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
 
-	proxy := newPostgresProxy(t, deps)
+	proxy := newPostgresProxy(t, deps.Store)
 	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy, func(config *pgxpool.Config) {
 		config.ConnConfig.StatementCacheCapacity = 1
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, closeBeforeCommit{proxy})
@@ -432,262 +423,12 @@ func proxiedConnectionHandler(t *testing.T, deps core.Deps, proxy *postgresProxy
 	config := deps.Store.Pool.Config()
 	config.ConnConfig.TLSConfig = nil
 	config.ConnConfig.Fallbacks = nil
-	config.ConnConfig.DialFunc = proxy.Dial
+	config.ConnConfig.DialFunc = proxy.dial
 	for _, fn := range configure {
 		fn(config)
 	}
 	_, handler, pid := testserver.OneConnectionServerOn(t, deps, config)
 	return handler, pid
-}
-
-const (
-	postgresCancelRequestCode = 80877102
-	postgresProtocolMajor3    = 3
-)
-
-type postgresProxy struct {
-	listener               net.Listener
-	postgres               *testdb.PlaintextEndpoint
-	armed                  atomic.Uint32
-	commitAnswerDropped    chan struct{}
-	statementArmed         atomic.Uint32
-	statementText          []byte
-	statementAnswerDropped chan struct{}
-	holdArmed              atomic.Bool
-	holdText               []byte
-	messageHeld            chan struct{}
-	heldReleased           chan struct{}
-	readyArmed             atomic.Bool
-	readyText              []byte
-	readyHeld              chan struct{}
-	readyReleased          chan struct{}
-	stopped                chan struct{}
-	closeArmed             atomic.Uint32
-	closeAnswerDropped     chan struct{}
-	mu                     sync.Mutex
-	open                   []net.Conn
-	served                 sync.WaitGroup
-}
-
-func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
-	t.Helper()
-	config := deps.Store.Pool.Config().ConnConfig
-	config.DialFunc = nil
-	postgres, err := testdb.PlaintextObserverEndpoint(t.Context(), &config.Config)
-	if err != nil {
-		t.Fatalf("approve the test's Postgres for the proxy: %v", err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the proxy to Postgres: %v", err)
-	}
-	proxy := &postgresProxy{listener: listener, postgres: postgres, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
-		messageHeld: make(chan struct{}), heldReleased: make(chan struct{}), readyHeld: make(chan struct{}), readyReleased: make(chan struct{}),
-		stopped: make(chan struct{}), closeAnswerDropped: make(chan struct{})}
-	proxy.served.Go(proxy.accept)
-	testcleanup.Add(t, func() {
-		_ = listener.Close()
-		close(proxy.stopped)
-		proxy.mu.Lock()
-		for _, conn := range proxy.open {
-			_ = conn.Close()
-		}
-		proxy.mu.Unlock()
-		testwait.Returns(t, "every connection of the proxy to Postgres to end", proxy.served.Wait)
-	})
-	return proxy
-}
-
-func (p *postgresProxy) Dial(ctx context.Context, _, _ string) (net.Conn, error) {
-	var dialer net.Dialer
-	return dialer.DialContext(ctx, "tcp", p.listener.Addr().String())
-}
-
-func (p *postgresProxy) dropNextCommitAnswerOf(pid uint32) { p.armed.Store(pid) }
-
-func (p *postgresProxy) dropAnswersFromStatementOf(pid uint32, text string) {
-	p.statementText = []byte(text)
-	p.statementArmed.Store(pid)
-}
-
-func (p *postgresProxy) holdMessageAfterStatement(text string) {
-	p.holdText = []byte(text)
-	p.holdArmed.Store(true)
-}
-
-func (p *postgresProxy) holdReadyAfterErrorOf(text string) {
-	p.readyText = []byte(text)
-	p.readyArmed.Store(true)
-}
-
-func (p *postgresProxy) accept() {
-	for {
-		client, err := p.listener.Accept()
-		if err != nil {
-			return
-		}
-		p.track(client)
-		p.served.Go(func() { p.Serve(client) })
-	}
-}
-
-func (p *postgresProxy) track(conn net.Conn) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.open = append(p.open, conn)
-}
-
-func (p *postgresProxy) Serve(client net.Conn) {
-	defer func() { _ = client.Close() }()
-	reader := bufio.NewReader(client)
-	startup, err := readStartupPacket(reader)
-	if err != nil || len(startup) < 8 {
-		return
-	}
-	code := binary.BigEndian.Uint32(startup[4:8])
-	if code == postgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
-		return
-	}
-	upstream, _, err := p.postgres.Dial(context.Background())
-	if err != nil {
-		return
-	}
-	p.track(upstream)
-	defer func() { _ = upstream.Close() }()
-	if _, err := upstream.Write(startup); err != nil {
-		return
-	}
-	var pid atomic.Uint32
-	var dropping, splitting atomic.Bool
-	p.served.Go(func() {
-		p.Answer(upstream, client, &pid, &dropping, &splitting)
-		if !dropping.Load() {
-			_ = client.Close()
-		}
-	})
-	holdNext := false
-	for {
-		message, err := readTypedMessage(reader)
-		if err != nil {
-			return
-		}
-		if holdNext {
-			holdNext = false
-			close(p.messageHeld)
-			select {
-			case <-p.heldReleased:
-			case <-p.stopped:
-				return
-			}
-		}
-		backend := pid.Load()
-		if message[0] == 'Q' && isCommitQuery(message[5:]) {
-			if backend != 0 && p.armed.CompareAndSwap(backend, 0) {
-				dropping.Store(true)
-				close(p.commitAnswerDropped)
-			}
-		}
-		if (message[0] == 'Q' || message[0] == 'P') && backend != 0 && p.statementArmed.Load() == backend &&
-			bytes.Contains(message[5:], p.statementText) && p.statementArmed.CompareAndSwap(backend, 0) {
-			dropping.Store(true)
-			close(p.statementAnswerDropped)
-		}
-		if (message[0] == 'Q' || message[0] == 'P') && p.holdArmed.Load() && bytes.Contains(message[5:], p.holdText) &&
-			p.holdArmed.CompareAndSwap(true, false) {
-			holdNext = true
-		}
-		if (message[0] == 'Q' || message[0] == 'P') && p.readyArmed.Load() && bytes.Contains(message[5:], p.readyText) &&
-			p.readyArmed.CompareAndSwap(true, false) {
-			splitting.Store(true)
-		}
-		if message[0] == 'C' && backend != 0 && p.closeArmed.CompareAndSwap(backend, 0) {
-			dropping.Store(true)
-			close(p.closeAnswerDropped)
-		}
-		if _, err := upstream.Write(message); err != nil || message[0] == 'X' {
-			return
-		}
-	}
-}
-
-func (p *postgresProxy) Answer(upstream, client net.Conn, pid *atomic.Uint32, dropping, splitting *atomic.Bool) {
-	reader := bufio.NewReader(upstream)
-	for pid.Load() == 0 {
-		message, err := readTypedMessage(reader)
-		if err != nil {
-			return
-		}
-		if message[0] == 'K' && len(message) >= 9 {
-			pid.Store(binary.BigEndian.Uint32(message[5:9]))
-		}
-		if _, err := client.Write(message); err != nil {
-			return
-		}
-	}
-	errored := false
-	for {
-		message, err := readTypedMessage(reader)
-		if err != nil {
-			return
-		}
-		if splitting.Load() {
-			switch message[0] {
-			case 'E':
-				errored = true
-			case 'Z':
-				splitting.Store(false)
-				if errored {
-					errored = false
-					close(p.readyHeld)
-					select {
-					case <-p.readyReleased:
-					case <-p.stopped:
-						return
-					}
-				}
-			}
-		}
-		if dropping.Load() {
-			continue
-		}
-		if _, err := client.Write(message); err != nil {
-			return
-		}
-	}
-}
-
-func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
-	var length [4]byte
-	if _, err := io.ReadFull(reader, length[:]); err != nil {
-		return nil, err
-	}
-	size := binary.BigEndian.Uint32(length[:])
-	if size < 4 {
-		return nil, fmt.Errorf("a startup packet of %d bytes", size)
-	}
-	packet := make([]byte, size)
-	copy(packet, length[:])
-	_, err := io.ReadFull(reader, packet[4:])
-	return packet, err
-}
-
-func readTypedMessage(reader *bufio.Reader) ([]byte, error) {
-	var header [5]byte
-	if _, err := io.ReadFull(reader, header[:]); err != nil {
-		return nil, err
-	}
-	size := binary.BigEndian.Uint32(header[1:])
-	if size < 4 {
-		return nil, fmt.Errorf("a message of %d bytes", size)
-	}
-	message := make([]byte, 1+size)
-	copy(message, header[:])
-	_, err := io.ReadFull(reader, message[5:])
-	return message, err
-}
-
-func isCommitQuery(body []byte) bool {
-	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
 
 // A failure is answered 503 only where the request's own transaction bound (BoundedTransaction or
@@ -789,7 +530,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 		}
 		close(written)
 		<-resume
-		return core.CommitMarkingUnknown(ctx, tx)
+		return documentkit.CommitMarkingUnknown(ctx, tx)
 	})
 	testwait.Receive(t, "the request's final write to finish before COMMIT", written)
 	request.End()
@@ -798,7 +539,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("commit = %v, want the original cancellation", err)
 	}
-	var unknown *core.CommitUnknownErrorForTest
+	var unknown *documentkit.CommitUnknownErrorForTest
 	if errors.As(err, &unknown) {
 		t.Fatalf("the API marked a rolled-back COMMIT that was never sent as unknown: %v", err)
 	}

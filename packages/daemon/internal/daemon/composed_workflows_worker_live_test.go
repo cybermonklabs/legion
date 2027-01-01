@@ -44,6 +44,7 @@ type composedWorkerInput struct {
 	Boot, Session, SessionFile       string
 	Claim                            claim.Token
 	Generation                       uint64
+	CaptureBrief                     bool
 }
 
 type composedWorkerStart struct {
@@ -68,6 +69,7 @@ type composedWorker struct {
 	output     *json.Decoder
 	stdoutPath string
 	reused     bool
+	brief      string
 }
 
 type composedWorkerOutput struct {
@@ -110,13 +112,16 @@ type composedWorkerMessage struct {
 	Refusal       *composedWorkerRefusal `json:"refusal,omitempty"`
 	Review        *githubReviewAnswer    `json:"review,omitempty"`
 	Error         string                 `json:"error,omitempty"`
+	Brief         string                 `json:"brief,omitempty"`
 }
 
 type composedWorkerRuntime struct {
 	*fake.Runtime
-	mu        sync.Mutex
-	processes map[composedProcessKey]*composedProcess
-	launches  []*composedLaunch
+	mu            sync.Mutex
+	processes     map[composedProcessKey]*composedProcess
+	launches      []*composedLaunch
+	taskCopiesPod *tasksPod
+	podLaunch     sync.Mutex
 }
 
 type composedLaunch struct {
@@ -159,12 +164,30 @@ func composedProcessOf(loc runtime.Locator) composedProcessKey {
 }
 
 func (r *composedWorkerRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.taskCopiesPod != nil {
+		r.podLaunch.Lock()
+		defer r.podLaunch.Unlock()
+		loc, err := r.taskCopiesPod.launch("Spawn", spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.ScriptSpawn(fake.SpawnResult{Locator: loc})
+	}
 	launch := r.recordLaunch(ctx, "Spawn", spec)
 	loc, err := r.Runtime.Spawn(ctx, spec)
 	return r.rememberProcess(launch, loc, err)
 }
 
 func (r *composedWorkerRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.taskCopiesPod != nil {
+		r.podLaunch.Lock()
+		defer r.podLaunch.Unlock()
+		loc, err := r.taskCopiesPod.launch("Resume", spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.ScriptResume(fake.SpawnResult{Locator: loc})
+	}
 	launch := r.recordLaunch(ctx, "Resume", spec)
 	loc, err := r.Runtime.Resume(ctx, previous, spec)
 	return r.rememberProcess(launch, loc, err)
@@ -397,6 +420,11 @@ func TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration(t *testing.T) {
 
 func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.Role, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
+	return f.workerFor(r, issue, role, "", excluding...)
+}
+
+func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role claim.Role, task string, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
 	ctx := f.t.Context()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -406,7 +434,7 @@ func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.
 	var bound store.SavedTaskLaunch
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon's "+string(role)+" process start for "+issue, func() bool {
 		for _, candidate := range f.workerRuntimes[r].launchesFor(issue) {
-			if candidate.spec.Role != role || slices.Contains(excluding, candidate.spec.Claim) ||
+			if candidate.spec.Role != role || (task != "" && task != candidate.task) || slices.Contains(excluding, candidate.spec.Claim) ||
 				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
 				continue
 			}
@@ -513,6 +541,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
+		CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -529,6 +558,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("the original launch did not record worker session %s: %+v (%v)", session, registered, err)
 	}
 	worker.start = *message.Start
+	worker.brief = message.Brief
 	ticks, _, err := startTicks(command.Process.Pid)
 	if err != nil || ticks == 0 {
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
@@ -746,7 +776,11 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 		start.BindingID = binding
-		if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
+		message := composedWorkerMessage{Start: &start}
+		if setup.CaptureBrief {
+			message.Brief = prompt.Message
+		}
+		if err := output.Encode(message); err != nil {
 			return err
 		}
 		var submission composedWorkerReportInput

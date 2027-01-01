@@ -830,7 +830,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           },
           "pass": 0,
           "rounds": 0
@@ -965,7 +969,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 1,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -1366,7 +1370,7 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,

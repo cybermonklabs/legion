@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +34,7 @@ func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 		w.Write([]byte("header.payload.signature\n"))
 	})
 
-	token, err := Token(context.Background(), "example-audience")
+	token, err := TokenWithEnv(context.Background(), "example-audience", os.Getenv)
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -72,7 +73,7 @@ func TestTokenIgnoresEveryProxyVariable(t *testing.T) {
 		w.Write([]byte("the.machines.token"))
 	})
 
-	token, err := Token(context.Background(), "example-audience")
+	token, err := TokenWithEnv(context.Background(), "example-audience", os.Getenv)
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestTokenRefusesWhatItCannotRead(t *testing.T) {
 	} {
 		t.Run(refusal.name, func(t *testing.T) {
 			stubMetadata(t, refusal.handler)
-			token, err := Token(context.Background(), "example-audience")
+			token, err := TokenWithEnv(context.Background(), "example-audience", os.Getenv)
 			if err == nil || !strings.Contains(err.Error(), refusal.says) {
 				t.Fatalf("Token = %q, %v; want a refusal carrying %q", token, err, refusal.says)
 			}
@@ -114,7 +115,7 @@ func TestTokenRefusesWhatItCannotRead(t *testing.T) {
 func TestTokenNamesTheHostItCouldNotReach(t *testing.T) {
 	t.Setenv(MetadataHostVar, testport.Refused(t))
 
-	_, err := Token(context.Background(), "example-audience")
+	_, err := TokenWithEnv(context.Background(), "example-audience", os.Getenv)
 	if err == nil || !strings.Contains(err.Error(), MetadataHostVar) {
 		t.Fatalf("Token's error = %v, want one naming %s", err, MetadataHostVar)
 	}
@@ -126,7 +127,7 @@ func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 		w.Write([]byte("machine@example.iam.gserviceaccount.com\n"))
 	})
 
-	email, err := Probe(context.Background())
+	email, err := ProbeWithEnv(context.Background(), os.Getenv)
 	if err != nil || email != "machine@example.iam.gserviceaccount.com" {
 		t.Fatalf("Probe = %q, %v; want the metadata server's email", email, err)
 	}
@@ -138,7 +139,7 @@ func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 	t.Run("a closed port", func(t *testing.T) {
 		t.Setenv(MetadataHostVar, testport.Refused(t))
-		email, err := Probe(context.Background())
+		email, err := ProbeWithEnv(context.Background(), os.Getenv)
 		if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "connection refused") {
 			t.Fatalf("Probe = %q, %v; want ErrNoMetadataServer naming the refused connection", email, err)
 		}
@@ -154,7 +155,7 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 			recorder := &deadlineRecorder{next: transport}
 			client.Transport = recorder
 			before := time.Now()
-			email, err := Probe(context.Background())
+			email, err := ProbeWithEnv(context.Background(), os.Getenv)
 			took := time.Since(before)
 			transport.CloseIdleConnections()
 			_ = answers.Close()
@@ -191,7 +192,7 @@ func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 		w.Write([]byte("someone@example.com"))
 	})
 
-	email, err := Probe(context.Background())
+	email, err := ProbeWithEnv(context.Background(), os.Getenv)
 	if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "not a Google metadata server") {
 		t.Fatalf("Probe = %q, %v; want ErrNoMetadataServer saying the server is not Google's", email, err)
 	}
@@ -208,7 +209,7 @@ func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	expiryClock = clocktest.New(started)
 	t.Cleanup(func() { expiryClock = original })
 
-	token, err := AccessTokenSource().Token()
+	token, err := AccessTokenSourceWithEnv(os.Getenv).Token()
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -230,7 +231,7 @@ func TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 				w.WriteHeader(status)
 				w.Write([]byte(`{"access_token":"elsewhere-not-a-secret","expires_in":600,"token_type":"Bearer"}`))
 			})
-			token, err := AccessTokenSource().Token()
+			token, err := AccessTokenSourceWithEnv(os.Getenv).Token()
 			if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "not a Google metadata server") {
 				t.Fatalf("Token = %v, %v; want ErrNoMetadataServer saying the server is not Google's", token, err)
 			}
@@ -243,7 +244,7 @@ func TestAccessTokenSourceNamesAGoogleFaultAsAFault(t *testing.T) {
 		w.Header().Set("Metadata-Flavor", "Google")
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	})
-	token, err := AccessTokenSource().Token()
+	token, err := AccessTokenSourceWithEnv(os.Getenv).Token()
 	if err == nil || errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "answered HTTP 503") {
 		t.Fatalf("Token = %v, %v; want a fault naming HTTP 503 that is not ErrNoMetadataServer", token, err)
 	}
@@ -261,7 +262,7 @@ func TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProb
 			return nil, ctx.Err()
 		}
 		started := time.Now()
-		token, err := AccessTokenSource().Token()
+		token, err := AccessTokenSourceWithEnv(os.Getenv).Token()
 		took := time.Since(started)
 		transport.CloseIdleConnections()
 		if !errors.Is(err, ErrNoMetadataServer) || took != ProbeTimeout {

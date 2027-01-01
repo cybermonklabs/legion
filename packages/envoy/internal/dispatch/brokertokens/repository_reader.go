@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -27,6 +28,7 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 		PodToken:   identity,
 		PodService: service,
 		Reason:     "Dispatch reads a GitHub repository to determine where its check results stand",
+		Getenv:     os.Getenv,
 	})
 	if err != nil {
 		return nil, err

@@ -85,7 +85,7 @@ func TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) 
 		}
 	}
 	t.Setenv(credentialsFileVar, filepath.Join(t.TempDir(), secret))
-	if _, _, err := externalAccountFor("agent-secrets-vm"); err == nil {
+	if _, _, err := externalAccountFor("agent-secrets-vm", os.Getenv); err == nil {
 		t.Fatal("externalAccountFor read a file that is not there")
 	} else {
 		check(t, "the missing file's error", err.Error())
@@ -96,7 +96,7 @@ func TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Setenv(credentialsFileVar, file)
-	if _, reason, err := externalAccountFor("agent-secrets-vm"); err != nil || reason == "" {
+	if _, reason, err := externalAccountFor("agent-secrets-vm", os.Getenv); err != nil || reason == "" {
 		t.Fatalf("externalAccountFor = %q, %v; want a reason it skipped the file", reason, err)
 	} else {
 		check(t, "the skip reason", reason)

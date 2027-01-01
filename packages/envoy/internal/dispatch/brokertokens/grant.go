@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -176,7 +177,7 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	if req.URL.Scheme != "https" {
 		return t.Transport.RoundTrip(req)
 	}
-	retry := cipherclient.NewPolicyRetry()
+	retry := cipherclient.NewPolicyRetry(os.Getenv)
 	resp, err := t.Transport.RoundTrip(req)
 	after, stale := proxyPolicyStale(resp, err)
 	if !stale {

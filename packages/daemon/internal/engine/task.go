@@ -9,6 +9,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
+type Kind string
+
+type Repeat uint8
+
+const (
+	Final Repeat = iota + 1
+	RetryUnspent
+	Judge
+)
+
+func (r Repeat) valid() bool { return r >= Final && r <= Judge }
+
 type FactMark struct {
 	Kind            Kind
 	Repeat          Repeat

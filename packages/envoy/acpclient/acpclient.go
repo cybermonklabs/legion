@@ -12,17 +12,17 @@
 //   - It never says which turn an update belongs to. Updates outside a turn, and updates of
 //     several sessions, can overlap a Prompt. Each reaches Handler.Update with its session ID.
 //   - Updates and extension notifications reach the handler one at a time, in the order in which
-//     the agent sent them, from one queue, so a slow handler never holds back an answer. The queue
-//     holds backlogSize of them; a full queue ends the connection with ErrBacklog, and none is
-//     dropped without that error.
+//     the agent sent them, from one queue, so a slow handler holds back no answer before the queue
+//     is full. The queue holds backlogSize of them. When it is full, nothing more of the agent is
+//     read until the handler has taken one, so an agent that is faster than the handler waits, and
+//     none is dropped.
 //   - It reads session/update itself, before the SDK: acp-go-sdk v0.20.0 refuses a notification
 //     whose sessionUpdate it does not list (types_gen.go, "no matching variant for union", and
 //     client_gen.go, which answers invalid params and never calls the client), and Codex's wake
 //     after a background command rests on such kinds. An update of any kind therefore reaches the
 //     handler, with the agent's own bytes in Update.Raw.
-//   - Nothing it sends is a Legion rule: New is the only call that opens a session, Resume and
-//     Load each send one request and nothing else, and a failure of either is an error. A failed
-//     resume never becomes a new session.
+//   - Nothing it sends is a Legion rule: New is the only call that opens a new session. Load sends
+//     one request and nothing else, and a failed load is an error and never becomes a new session.
 //   - An error that the agent answered reads with errors.As as *acp.RequestError, with its Data as
 //     the agent sent it, also through the errors this package names. A lost connection (ErrLost)
 //     and a call that the caller stopped never read as one.
@@ -44,9 +44,9 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// backlogSize is how many updates and extension notifications the queue holds before the
-// connection ends with ErrBacklog. It is the size of the SDK's own notification queue
-// (connection.go, defaultMaxQueuedNotifications).
+// backlogSize is how many updates and extension notifications the queue holds before the agent has to
+// wait. It is the size of the SDK's own notification queue (connection.go,
+// defaultMaxQueuedNotifications).
 const backlogSize = 1024
 
 // readBufferSize and maxReadLine bound one line of the agent's output, as the SDK's reader does.
@@ -122,7 +122,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Resume, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -201,7 +201,6 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		// its next write for ever.
 		_ = toSDK.CloseWithError(errConnEnded)
 		c.end(nil)
-		_ = rw.Close()
 	}()
 
 	client := o.Client
@@ -228,7 +227,8 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
-// Done closes when the connection ends.
+// Done closes when the connection ends. What the agent wrote before still comes, until its output ends
+// or the caller calls Close.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
 
 // Drained closes when the agent's output has ended and the handler has had each notification of it.
@@ -245,13 +245,18 @@ func (c *Conn) Err() error {
 // returns, and after Done closes, because no update is dropped. A caller that frees what its
 // handler touches frees it from the handler, never from the goroutine that closed the connection.
 func (c *Conn) Close() error {
-	c.setErr(errClosedByCaller)
+	c.end(errClosedByCaller)
 	return c.rw.Close()
 }
 
 // Authenticate is called after Connect and before a session is used, where the agent asks for it.
 func (c *Conn) Authenticate(ctx context.Context, r acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
 	return request(ctx, c, func(ctx context.Context) (acp.AuthenticateResponse, error) { return c.csc.Authenticate(ctx, r) })
+}
+
+// ListSessions gives the sessions that the agent has saved.
+func (c *Conn) ListSessions(ctx context.Context, r acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	return request(ctx, c, func(ctx context.Context) (acp.ListSessionsResponse, error) { return c.csc.ListSessions(ctx, r) })
 }
 
 // Call sends an extension method on this same connection and returns the agent's answer.
@@ -361,17 +366,10 @@ func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
 			continue
 		}
 		if next, ok := c.queued(line); ok {
-			if !c.take(next) {
-				// Reading on would give the handler later ones with a gap before them.
-				c.fail(ErrBacklog)
-				_ = w.CloseWithError(ErrBacklog)
-				return
-			}
+			c.take(next)
 			continue
 		}
-		if _, err := w.Write(append(line, '\n')); err != nil {
-			return
-		}
+		_, _ = w.Write(append(line, '\n'))
 	}
 
 	// The cause is kept before the pipe ends, because the SDK's end reads it.
@@ -444,18 +442,13 @@ func (c *Conn) read(params json.RawMessage) Update {
 	return update
 }
 
-// take puts one notification into the queue, and is false where the queue is full.
-func (c *Conn) take(n notification) bool {
-	select {
-	case c.queue <- n:
-		c.mu.Lock()
-		c.arrived++
-		c.mu.Unlock()
-		return true
-	default:
-		c.log.Error("acpclient: the queue of the agent's notifications is full", "capacity", backlogSize)
-		return false
-	}
+// take puts one notification into the queue once it has room, also after the end, because no update
+// is dropped.
+func (c *Conn) take(n notification) {
+	c.queue <- n
+	c.mu.Lock()
+	c.arrived++
+	c.mu.Unlock()
 }
 
 // errNoHead is behind a FaultEnvelope whose params are an object without what every update states.
@@ -532,7 +525,7 @@ func (c *Conn) arrivedCount() uint64 {
 
 // fail ends the connection with err as its cause.
 func (c *Conn) fail(err error) {
-	c.setErr(err)
+	c.end(err)
 	_ = c.rw.Close()
 }
 
@@ -575,7 +568,7 @@ func (w agentInput) Write(p []byte) (int, error) {
 	sent := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
 	n, err := w.c.rw.Write(sent)
 	if err != nil {
-		w.c.fail(fmt.Errorf("acpclient: writing to the agent: %w", err))
+		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))
 		return n, err
 	}
 	return len(p), nil

@@ -9,12 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -135,20 +132,6 @@ func questionMapTarget(kind, id string) string {
 	return "/api/v1/references/questions?kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
 }
 
-func countedMapRequest(ctx context.Context, handler http.Handler, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, *questionMapRead) {
-	read := &questionMapRead{}
-	request := httptest.NewRequestWithContext(context.WithValue(ctx, questionMapReadKey{}, read), http.MethodGet, target, nil)
-	if login != "" {
-		request.Header.Set("X-Dispatch-User", login)
-	}
-	for _, tag := range ifNoneMatch {
-		request.Header.Add("If-None-Match", tag)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response, read
-}
-
 func withoutViewerResolves(t *testing.T, statements []storetest.SentStatement, resolves int) []storetest.SentStatement {
 	t.Helper()
 	sent := 0
@@ -181,7 +164,7 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 	recorded := storetest.SentStore(t, database, sent, func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
-		config.ConnConfig.Tracer = multitracer.New(guard, &questionMapTracer{})
+		config.ConnConfig.Tracer = multitracer.New(guard, &apitest.QuestionMapTracer{})
 	})
 	counted, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store: recorded, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, NoCompactionQueue: true,
@@ -192,9 +175,9 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 func (s sentQuestionMapServer) Read(t *testing.T, login, kind, id string, resolves int) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
-	response, read := countedMapRequest(context.Background(), s.counted, login, questionMapTarget(kind, id))
-	statements := slices.DeleteFunc(ranStatements(t, s.sent, before, read), func(statement storetest.SentStatement) bool {
-		return transactionControl(statement.SQL)
+	response, read := apitest.CountedMapRequest(context.Background(), s.counted, login, questionMapTarget(kind, id))
+	statements := slices.DeleteFunc(apitest.RanStatements(t, s.sent, before, read), func(statement storetest.SentStatement) bool {
+		return apitest.TransactionControl(statement.SQL)
 	})
 	return response, withoutViewerResolves(t, statements, resolves)
 }
@@ -205,14 +188,14 @@ func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string) (*
 	testserver.AwaitQuietDatabase(t, s.database, false)
 	before, trips := len(s.sent.Statements()), s.sent.RoundTripCount()
 	s.guard.Begin()
-	response, read := countedMapRequest(ctx, s.counted, login, questionMapTarget(kind, id))
+	response, read := apitest.CountedMapRequest(ctx, s.counted, login, questionMapTarget(kind, id))
 	testserver.AwaitQuietDatabase(t, s.database, false)
 	if foreign := s.guard.End(); len(foreign) != 0 {
 		t.Fatalf("a caller other than the read sent statements on the counted pools while it was counted: %q", foreign)
 	}
 	var cost questionMapReadCost
-	for _, statement := range ranStatements(t, s.sent, before, read) {
-		if transactionControl(statement.SQL) {
+	for _, statement := range apitest.RanStatements(t, s.sent, before, read) {
+		if apitest.TransactionControl(statement.SQL) {
 			cost.control++
 		} else {
 			cost.data = append(cost.data, statement)
@@ -228,43 +211,10 @@ func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string) (*
 			cost.trips++
 		}
 	}
-	read.mu.Lock()
-	defer read.mu.Unlock()
-	cost.acquires = read.acquires
+	read.Mu.Lock()
+	defer read.Mu.Unlock()
+	cost.acquires = read.Acquires
 	return response, cost
-}
-
-func ranStatements(t *testing.T, sent *storetest.SentStatements, before int, read *questionMapRead) []storetest.SentStatement {
-	t.Helper()
-	if blind := sent.Blind(); len(blind) != 0 {
-		t.Fatalf("the recorder could not read %q, so a statement of the read may be missing", blind)
-	}
-	recorded := sent.Statements()[before:]
-	matched := make([]bool, len(recorded))
-	var statements []storetest.SentStatement
-	for _, sql := range read.sql() {
-		found := false
-		for index, statement := range recorded {
-			if matched[index] || statement.SQL != sql {
-				continue
-			}
-			if statement.Failed {
-				t.Fatalf("the server refused the read's statement with %s: %s", statement.Code, sql)
-			}
-			matched[index], found = true, true
-			statements = append(statements, statement)
-			break
-		}
-		if !found {
-			t.Fatalf("the read sent a statement the recorder did not see run: %s", sql)
-		}
-	}
-	return statements
-}
-
-func transactionControl(sql string) bool {
-	sql = strings.ToLower(strings.TrimSpace(sql))
-	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback"
 }
 
 func resultBytes(statements []storetest.SentStatement) int {
@@ -403,70 +353,6 @@ func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 		t.Fatalf("the second read's %d statements answered %d bytes of rows (the first read's %d answered %d), want under 1 KiB with the spec's %d-byte markdown unread",
 			len(statements[1]), second, len(statements[0]), resultBytes(statements[0]), productionSpecBytes)
 	}
-}
-
-type questionMapRead struct {
-	mu         sync.Mutex
-	statements []string
-	acquires   int
-}
-
-type questionMapReadKey struct{}
-
-func questionMapReadOf(ctx context.Context) *questionMapRead {
-	read, _ := ctx.Value(questionMapReadKey{}).(*questionMapRead)
-	return read
-}
-
-func (r *questionMapRead) sql() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.statements)
-}
-
-func (r *questionMapRead) ran(sql string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.statements = append(r.statements, sql)
-}
-
-type questionMapTracer struct{}
-
-func (q *questionMapTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if read := questionMapReadOf(ctx); read != nil {
-		read.ran(data.SQL)
-	}
-	return ctx
-}
-
-func (q *questionMapTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (q *questionMapTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-// TraceBatchQuery runs as pgx reads each statement's result, with the context TraceBatchStart
-// returned: the request's.
-func (q *questionMapTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if read := questionMapReadOf(ctx); read != nil {
-		read.ran(data.SQL)
-	}
-}
-
-func (q *questionMapTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (q *questionMapTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	return ctx
-}
-
-func (q *questionMapTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
-	read := questionMapReadOf(ctx)
-	if read == nil || data.Conn == nil {
-		return
-	}
-	read.mu.Lock()
-	defer read.mu.Unlock()
-	read.acquires++
 }
 
 type questionMapReadCost struct {

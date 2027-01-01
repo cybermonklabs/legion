@@ -14,6 +14,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
+import { answerMyInbox } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -98,12 +99,12 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getInbox: api.getInbox,
-  getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
+  getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
@@ -184,7 +185,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getAsksWaitingCount = async () => ({ count: waiting });
+  api.getMyInbox = (query) => answerMyInbox(query, waiting);
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -221,6 +222,7 @@ afterEach(() => {
   Object.assign(api, originalApi);
   setViewport(innerWidth);
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  window.localStorage.removeItem("dispatch.shell.sidebar:alice");
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -545,7 +547,7 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
-  await within(sheet).findByRole("link", { name: "Planner" });
+  await within(sheet).findByRole("link", { name: "Running Planner" });
   expect(
     within(sheet).getByRole("button", { name: "Unpin Planner from the sidebar" })
   ).toBeTruthy();
@@ -654,6 +656,24 @@ test.each([1100, 390])(
   }
 );
 
+test("Open navigation in the new issue page's rail, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
+  const user = userEvent.setup();
+  const reads = stubOutlineReads();
+  try {
+    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation?issue_page=new");
+    const opener = within(await screen.findByTestId("icon-rail")).getByRole("button", {
+      name: "Open navigation",
+    });
+    await opensDrawerAsSafari(user, opener);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+    expect(opener).toHaveFocus();
+  } finally {
+    cleanup();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -694,6 +714,47 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
+});
+
+function expectRailControls(bar: HTMLElement, names: readonly string[]) {
+  for (const name of names) within(bar).getByRole("button", { name });
+  for (const button of within(bar).getAllByRole("button")) {
+    const name = button.getAttribute("aria-label") ?? button.textContent;
+    expect(button, `${name} is not the shared control`).toHaveAttribute("data-design-focus");
+    expect(button, `${name} is not on the rail palette`).toHaveAttribute("data-palette", "rail");
+  }
+}
+
+test("the phone header and its drawer draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(390);
+  const opener = await screen.findByRole("button", { name: "Open navigation" });
+  const header = opener.closest("header");
+  if (header === null) throw new Error("Open navigation stands in no header");
+  expectRailControls(header, ["Peek at the inbox without leaving this page", "Open navigation"]);
+  await user.click(opener);
+  const drawer = screen.getByRole("dialog", { name: "Navigation" });
+  await within(drawer).findByRole("link", { name: "Core" });
+  expectRailControls(drawer, ["Close navigation", "Hide projects", "Search", "New issue"]);
+  expect(
+    within(drawer).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the drawer's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+});
+
+test("the column and the narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1440);
+  const hide = await screen.findByRole("button", { name: "Hide sidebar" });
+  const column = hide.closest("aside");
+  if (column === null) throw new Error("Hide sidebar stands in no column");
+  expectRailControls(column, ["Dispatch", "Hide projects", "Hide sidebar"]);
+  expect(
+    within(column).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the column's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+  await user.click(hide);
+  expectRailControls(screen.getByTestId("sidebar-rail"), ["Show sidebar"]);
 });
 
 test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {

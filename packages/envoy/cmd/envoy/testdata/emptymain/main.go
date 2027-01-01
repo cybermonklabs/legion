@@ -1,8 +1,11 @@
-// Command emptymain is the baseline whose system calls the help trace is compared with.
-// It imports net so that it links the C runtime when envoy does, and its trace holds the
-// same dynamic loader calls.
+// Command emptymain is the baseline whose system calls the contract-reads trace compares envoy's
+// with. It imports net and os/user, the packages that decide whether envoy links the C runtime, so
+// a build with envoy's flags has the same link mode, ELF interpreter and dynamic loader calls.
 package main
 
-import _ "net"
+import (
+	_ "net"
+	_ "os/user"
+)
 
 func main() {}

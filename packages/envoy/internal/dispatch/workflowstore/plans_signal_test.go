@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,14 +34,41 @@ func requirePlansSignals(t *testing.T, conn *pgx.Conn, pool *store.Pool, after s
 	if _, err := pool.Exec(t.Context(), `select pg_notify($1, $2)`, plansSignalChannel, mark); err != nil {
 		t.Fatalf("send %q on %s: %v", mark, plansSignalChannel, err)
 	}
-	for _, payload := range append(want, mark) {
+	for _, expected := range append(want, mark) {
 		signal, err := conn.WaitForNotification(testwait.Context(t))
 		if err != nil {
-			t.Fatalf("after %s, wait for %q on %s: %v", after, payload, plansSignalChannel, err)
+			t.Fatalf("after %s, wait for %q on %s: %v", after, expected, plansSignalChannel, err)
 		}
-		if signal.Channel != plansSignalChannel || signal.Payload != payload {
-			t.Fatalf("after %s, the next notification is on %s with payload %q, want %s with %q (want %q, then the mark)",
-				after, signal.Channel, signal.Payload, plansSignalChannel, payload, want)
+		if expected != mark {
+			requireSignalOf(t, pool, signal, plansSignalChannel, expected, after)
+		} else if signal.Channel != plansSignalChannel || signal.Payload != mark {
+			t.Fatalf("after %s, the next notification is on %s with payload %q, want the mark on %s (want %q, then the mark)",
+				after, signal.Channel, signal.Payload, plansSignalChannel, want)
+		}
+	}
+}
+
+func TestASignalStandsForItsIssueInEitherForm(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	conn := listenForPlans(t, pool)
+	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 1), minute(0))
+	signal, err := conn.WaitForNotification(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("hear the plan's signal: %v", err)
+	}
+	for _, row := range []struct {
+		what           string
+		payloads, want []string
+	}{
+		{"a number", []string{signal.Payload}, []string{"LEG-1"}},
+		{"the key that an older server sends", []string{"LEG-2"}, []string{"LEG-2"}},
+		{"both", []string{signal.Payload, "LEG-2"}, []string{"LEG-2", "LEG-1"}},
+		{"a number that no tuple has", []string{"9000000000000"}, nil},
+		{"nothing", nil, nil},
+	} {
+		if issues, err := IssuesOfSignals(t.Context(), pool, row.payloads); err != nil || !slices.Equal(issues, row.want) {
+			t.Errorf("%s, %q, stands for %q (%v), want %q", row.what, row.payloads, issues, err, row.want)
 		}
 	}
 }

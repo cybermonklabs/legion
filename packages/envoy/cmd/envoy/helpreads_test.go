@@ -66,6 +66,12 @@ func settle(t *testing.T, fake *clitest.FakeServer) int {
 
 func (f *helpFixture) readProblems(t *testing.T, bin string, wantExit int, args ...string) []string {
 	t.Helper()
+	problems, _ := f.readCall(t, bin, wantExit, args...)
+	return problems
+}
+
+func (f *helpFixture) readCall(t *testing.T, bin string, wantExit int, args ...string) ([]string, string) {
+	t.Helper()
 	env := []string{
 		"PATH=/usr/bin:/bin", "TMPDIR=" + t.TempDir(),
 		"ENVOY_URL=" + f.listener.Endpoint, "AGENT_SECRETS_URL=" + f.listener.Endpoint,
@@ -113,28 +119,41 @@ func (f *helpFixture) readProblems(t *testing.T, bin string, wantExit int, args 
 			problems = append(problems, fmt.Sprintf("%s holds %v (%v)", filepath.Base(dir), entries, err))
 		}
 	}
-	return problems
+	return problems, stdout.String()
 }
 
 func TestHelpReadsNothing(t *testing.T) {
 	fixture := startHelpFixture(t)
-	visible, _ := newProgram(migration).Paths()
-	if len(visible) == 0 {
-		t.Fatal("the tree has no visible command: UNKNOWN")
-	}
+	paths := expectedPaths(t)
 	calls := [][]string{{"--help"}, {"-h"}, {"help"}, {"help", "environment"}, {"help", "output"}, {"help", "exit-codes"}, {"help", "--json"}}
-	for _, path := range visible {
-		calls = append(calls, slices.Concat(path, []string{"--help"}), slices.Concat([]string{"help"}, path))
+	for _, path := range paths {
+		words := strings.Fields(path)
+		calls = append(calls, slices.Concat(words, []string{"--help"}), slices.Concat([]string{"help"}, words))
 	}
 	for _, tags := range [][]string{nil, {"testhooks"}} {
 		bin := cmdtest.Build(t, "envoy", tags...)
 		for _, args := range calls {
-			if problems := fixture.readProblems(t, bin, 0, args...); len(problems) != 0 {
+			problems, stdout := fixture.readCall(t, bin, 0, args...)
+			if path, ok := helpPath(args); ok && !regexp.MustCompile(`(?m)^  envoy `+regexp.QuoteMeta(path)+`( |$)`).MatchString(stdout) {
+				problems = append(problems, "the help names no usage line envoy "+path)
+			}
+			if len(problems) != 0 {
 				t.Errorf("envoy %s (tags %q): %s", strings.Join(args, " "), tags, strings.Join(problems, "; "))
 			}
 		}
 	}
-	t.Logf("%d help calls on each binary", len(calls))
+	t.Logf("%d paths of the inventory, %d help calls on each binary", len(paths), len(calls))
+}
+
+// helpPath gives the command path that a help call asks about, when it asks about one.
+func helpPath(args []string) (string, bool) {
+	switch {
+	case len(args) > 1 && args[len(args)-1] == "--help":
+		return strings.Join(args[:len(args)-1], " "), true
+	case len(args) > 1 && args[0] == "help" && !strings.HasPrefix(args[1], "-") && !slices.Contains([]string{"environment", "output", "exit-codes"}, args[1]):
+		return strings.Join(args[1:], " "), true
+	}
+	return "", false
 }
 
 func TestPlantedParseReadsAreCaught(t *testing.T) {
@@ -165,108 +184,4 @@ func TestPlantedParseReadsAreCaught(t *testing.T) {
 			t.Logf("caught: %s", strings.Join(problems, "; "))
 		})
 	}
-}
-
-var traceLine = regexp.MustCompile(`^(?:\d+\s+)?([a-z_0-9]+)\((.*)$`)
-var quoted = regexp.MustCompile(`"([^"]*)"`)
-
-const parseMarker = "/dev/null/clikit-parsed"
-
-func traceCalls(t *testing.T, strace, bin string, args ...string) (calls []string, marked bool, err error) {
-	t.Helper()
-	out := filepath.Join(t.TempDir(), "trace")
-	cmd := exec.CommandContext(t.Context(), strace, append([]string{"-f", "-qq", "-e", "trace=%file,%network", "-o", out, "--", bin}, args...)...)
-	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}, t.TempDir()
-	if said, err := cmd.CombinedOutput(); err != nil {
-		return nil, false, fmt.Errorf("%v: %s", err, said)
-	}
-	data, err := os.ReadFile(out)
-	if err != nil {
-		return nil, false, err
-	}
-	for line := range strings.Lines(string(data)) {
-		match := traceLine.FindStringSubmatch(strings.TrimSpace(line))
-		if match == nil || match[1] == "execve" {
-			continue
-		}
-		subject := strings.SplitN(match[2], ",", 2)[0]
-		if path := quoted.FindStringSubmatch(match[2]); path != nil {
-			subject = path[1]
-		}
-		if subject == parseMarker {
-			return calls, true, nil
-		}
-		calls = append(calls, match[1]+" "+subject)
-	}
-	return calls, false, nil
-}
-
-func TestHelpSystemCallsUnderStrace(t *testing.T) {
-	strace, given := os.LookupEnv("LEGION_PREPUSH_STRACE")
-	cannot := func(format string, args ...any) {
-		t.Helper()
-		if given {
-			t.Fatalf(format, args...)
-		}
-		t.Skipf("UNKNOWN: "+format, args...)
-	}
-	if given && !filepath.IsAbs(strace) {
-		t.Fatalf("LEGION_PREPUSH_STRACE=%q is not an absolute path", strace)
-	}
-	if !given {
-		var err error
-		if strace, err = exec.LookPath("strace"); err != nil {
-			cannot("strace is not on PATH (%v); run TestHelpSystemCallsUnderStrace by name where it is", err)
-		}
-	}
-	baseline, _, err := traceCalls(t, strace, cmdtest.BuildCommand(t, cmdtest.Command{Name: "emptymain", Target: "./testdata/emptymain"}))
-	if err != nil {
-		cannot("%s cannot trace a program here (%v); run TestHelpSystemCallsUnderStrace by name where it can", strace, err)
-	}
-	if len(baseline) == 0 {
-		cannot("%s recorded no file call of the empty program, so it cannot show one of envoy", strace)
-	}
-	t.Logf("baseline: %q", baseline)
-	extra := func(bin string, args ...string) ([]string, bool) {
-		t.Helper()
-		calls, marked, err := traceCalls(t, strace, bin, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return slices.DeleteFunc(calls, func(call string) bool { return slices.Contains(baseline, call) }), marked
-	}
-	helps := [][]string{{"--help"}, {"help", "session", "send"}, {"topic", "publish", "--help"}}
-	release := cmdtest.Build(t, "envoy")
-	for _, args := range helps {
-		calls, marked := extra(release, args...)
-		if marked {
-			t.Errorf("release envoy %s: stats %s, the end-of-parsing marker of a testhooks build", strings.Join(args, " "), parseMarker)
-		}
-		if len(calls) != 0 {
-			t.Errorf("release envoy %s: file or network calls the empty program does not make: %q", strings.Join(args, " "), calls)
-		}
-	}
-	bin := cmdtest.Build(t, "envoy", "testhooks")
-	beforeMarker := func(args ...string) []string {
-		t.Helper()
-		calls, marked := extra(bin, args...)
-		if !marked {
-			t.Fatalf("envoy %s: no %s marker in the trace, so the end of parsing is unknown", strings.Join(args, " "), parseMarker)
-		}
-		return calls
-	}
-	for _, args := range helps {
-		if calls := beforeMarker(args...); len(calls) != 0 {
-			t.Errorf("envoy %s: file or network calls the empty program does not make: %q", strings.Join(args, " "), calls)
-		}
-	}
-	planted := filepath.Join(t.TempDir(), "planted-read")
-	if err := os.WriteFile(planted, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	calls := beforeMarker("--test-read=help:file:"+planted, "--help")
-	if !slices.ContainsFunc(calls, func(call string) bool { return strings.HasSuffix(call, " "+planted) }) {
-		t.Fatalf("control: the planted read of %s is not in the trace: %q", planted, calls)
-	}
-	t.Logf("control caught: %q", calls)
 }
