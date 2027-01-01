@@ -39,7 +39,8 @@ ygo bounds parked updates per room by `MaxPendingItems`, a count of items and, s
 `charged_bytes` is the heap the process counts its open documents to take, with those that pages it is admitting are about to load, and `limit_bytes` is the limit on it: `DISPATCH_OPEN_DOCUMENTS_LIMIT`, else a quarter of the process's memory limit, or 1 GiB where it has none.
 A document that loads is charged 96 bytes for each stored byte, and a loaded one for what it holds.
 The metrics page shows the same charge as `envoy_dispatch_room_charged_bytes` and, beside it, the heap that the last collection found in use in the whole process as `envoy_dispatch_live_heap_bytes`.
-`refused_pages` counts the document sockets closed with 4503 `DOC_BUSY`, for that limit or for the cap on connections, and `limit_closes` the unused documents closed to stay within the limit.
+`refused_pages` counts the document sockets closed with 4503 `DOC_BUSY`, for that limit or for the cap on connections, and `limit_closes` the unused documents closed to stay within the limit, the one used longest ago first.
+`kept_rooms` counts the open documents that nothing uses and that stay open because an agent edited them in the last 30 minutes.
 
 ## Tests
 

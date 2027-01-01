@@ -157,7 +157,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, l.stampingCommit(commit), captures, func(err error) []roomFailure {
+	err := l.service.commitConsuming(ctx, l.stampingCommit(l.service.hooks.loseAnswer(l.order, commit)), captures, func(err error) []roomFailure {
 		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
 			l.forgetOwnerTakes()
 		}
