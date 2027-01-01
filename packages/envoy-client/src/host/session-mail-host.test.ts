@@ -6353,6 +6353,112 @@ describe("a change that waits when the session goes back to the relay", () => {
   );
 });
 
+const closedAdmission = () => {
+  const opening = Promise.withResolvers<void>();
+  const admission = {
+    closed: true,
+    enter: (): Promise<void> | undefined => (admission.closed ? opening.promise : undefined),
+    open: (): void => {
+      admission.closed = false;
+      opening.resolve();
+    },
+  };
+  return admission;
+};
+
+describe("while turn admission is closed", () => {
+  test("a command waits ten minutes, runs once at the opening, and no silence is told of the wait", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    const { host } = process.mail;
+    process.onAnswer = () => host.tellSession({ kind: "mail-answers" });
+    const key = process.give(personsMessage("m-1", "!deploy"));
+    await world.pass(2 * MINUTE);
+    host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.pass(8 * MINUTE);
+    expect(process.answerTo(key)).toBeUndefined();
+    expect(process.mail.unsettled()).toBe(0);
+    expect(world.posts).toEqual([]);
+    turnAdmission.open();
+    await world.settle();
+    expect(process.answerTo(key)).toBe("handled");
+    expect(world.commands).toEqual(["!deploy"]);
+    expect(world.posts).toEqual([
+      { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
+    ]);
+    expect(world.read).toEqual([]);
+  });
+
+  test("a silence that outlasts the held messages is told after the last of them", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    process.give(message("m-1", "first"));
+    process.give(message("m-2", "second"));
+    await world.pass(2 * MINUTE);
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.settle();
+    expect(world.read).toEqual([]);
+    turnAdmission.open();
+    await world.settle();
+    expect(world.read).toEqual([
+      "first",
+      "second",
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
+    ]);
+  });
+
+  test("a silence during the close is not told where the session leaves the native path", async () => {
+    const world = new World();
+    const process = await world.start({ turnAdmission: closedAdmission() });
+    const key = process.give(message("m-1", "held"));
+    await world.pass(2 * MINUTE);
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await process.mail.close();
+    await world.settle();
+    expect(process.answerTo(key)).toBe("not-now");
+    expect(world.read).toEqual([]);
+  });
+
+  test("a Stop ends a held message, which then never comes and is not taken at Dispatch", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    const taken: string[] = [];
+    world.accept = async (delivery) => {
+      taken.push(delivery.id);
+      return { kind: "taken", delivery };
+    };
+    const key = process.give(personsMessage("m-1", "!deploy"));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    turnAdmission.open();
+    await world.settle();
+    expect(process.answerTo(key)).toMatch(/^handled/);
+    expect([taken, world.commands, world.read]).toEqual([[], [], []]);
+  });
+
+  test("news of missing messages waits, and a message whose project is gone is put off", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    const lost = process.give(gap());
+    const gone = process.give(message("m-1", "gone", { mail: { origin_project: "secret" } }));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "project-gone", project: "secret" });
+    await world.settle();
+    expect([lost, gone].map((key) => process.answerTo(key))).toEqual([undefined, "not-now"]);
+    expect(world.read).toEqual([]);
+    turnAdmission.open();
+    await world.settle();
+    expect(process.answerTo(lost)).toBe("handled");
+    expect(world.read).toHaveLength(1);
+  });
+});
+
 test("the envelope alone says who sent a role's copy, whatever its origin subject", async () => {
   const world = new World();
   const process = await world.start();

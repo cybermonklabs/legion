@@ -136,7 +136,6 @@ export async function sessionSettings(
     readonly nats?: boolean | undefined;
     readonly codexPaneWait?: AbortSignal | undefined;
     readonly relayAlone?: RelayAlone | undefined;
-    readonly nativeLeftOut?: string | undefined;
   } & SessionNameOption
 ): Promise<SessionSettings> {
   if (file.path === null) {
@@ -150,18 +149,17 @@ export async function sessionSettings(
   }
   env = { ...env, ...broker.env };
   const config = await readEnvoyConfig(file.path, env, options);
-  const { nativeLeftOut, relayAlone } = options;
+  const { relayAlone } = options;
   const [resolvedDispatch, envoy] = await Promise.all([
     dispatchSettings(env, config, {
       session: broker.thread ?? options.session,
-      path: relayAlone && relayPath(env, config, nativeLeftOut),
+      path: relayAlone && relayPath(env, config),
     }),
     envoySettings(env, config, {
       nats: options.nats,
       session: options.session,
       codexThread: broker.thread,
       relayAlone,
-      nativeLeftOut,
     }),
   ]);
   const dispatch = bindCodexDispatch(resolvedDispatch, broker.thread);
@@ -192,7 +190,6 @@ export async function sessionDispatchSettings(
     readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly tokenFiles?: boolean | undefined;
     readonly namesPath?: boolean | undefined;
-    readonly nativeLeftOut?: string | undefined;
   } & SessionNameOption
 ): Promise<SessionDispatch> {
   if (file.path === null)
@@ -206,7 +203,7 @@ export async function sessionDispatchSettings(
     commands: options.commands,
     session: broker.thread ?? options.session,
     tokenFiles: options.tokenFiles,
-    path: options.namesPath === true ? relayPath(env, config, options.nativeLeftOut) : undefined,
+    path: options.namesPath === true ? relayPath(env, config) : undefined,
   });
   return {
     dispatch: bindCodexDispatch(dispatch, broker.thread),

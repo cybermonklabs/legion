@@ -216,10 +216,8 @@ function otherServers(
 function nativeListLeftOut(
   env: EnvoyEnvironment,
   section: EnvoyFileSettings,
-  filePath: string,
-  byProgram: string | undefined
+  filePath: string
 ): string | undefined {
-  if (byProgram !== undefined) return byProgram;
   return nonEmpty(env.NATS_AUTH) === undefined && section.natsAuth === "broker"
     ? otherServers(env, section, filePath, NATIVE_LIST, "NATS_AUTH=broker")
     : undefined;
@@ -334,16 +332,12 @@ export type RelayAlone = (input: {
   readonly silent: NatsTokenFunctions;
 }) => NatsTokenFunctions;
 
-export function relayPath(
-  env: EnvoyEnvironment,
-  config: EnvoyConfig,
-  nativeLeftOut?: string | undefined
-): PathTrade | undefined {
+export function relayPath(env: EnvoyEnvironment, config: EnvoyConfig): PathTrade | undefined {
   if (config.kind !== "read") return undefined;
   const { envoy, path } = config;
   const hasServer =
     natsServers(env, envoy, path, NATIVE_LIST) !== undefined &&
-    nativeListLeftOut(env, envoy, path, nativeLeftOut) === undefined;
+    nativeListLeftOut(env, envoy, path) === undefined;
   return hasServer ? undefined : { paths: ["legacy"] };
 }
 
@@ -355,7 +349,6 @@ export async function envoySettings(
     readonly session?: BrokerSessionName | undefined;
     readonly codexThread?: string | undefined;
     readonly relayAlone?: RelayAlone | undefined;
-    readonly nativeLeftOut?: string | undefined;
   } = {}
 ): Promise<EnvoySettings> {
   const { codexThread } = options;
@@ -369,7 +362,7 @@ export async function envoySettings(
   const relayServers = natsServers(env, section, config.path, RELAY_LIST);
   const nativeServers = natsServers(env, section, config.path, NATIVE_LIST);
   const { relayAlone } = options;
-  const path = relayAlone && relayPath(env, config, options.nativeLeftOut);
+  const path = relayAlone && relayPath(env, config);
   const natsSetting = (relayServers ?? nativeServers)?.setting;
   const addressed =
     namedUrl !== undefined ||
@@ -453,7 +446,7 @@ export async function envoySettings(
       const nativeServersLeftOut =
         brokerOnly || nativeServers === undefined
           ? undefined
-          : nativeListLeftOut(env, section, config.path, options.nativeLeftOut);
+          : nativeListLeftOut(env, section, config.path);
       const tokens =
         path &&
         relayAlone?.({

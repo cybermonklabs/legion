@@ -2,10 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
-import { pathGrant } from "@legion/envoy-client/test/native-modules";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -15,10 +13,18 @@ import {
   admissionAnswer as answer,
   admissionRequest as request,
 } from "../test/admission-socket-client";
+import { personMail, sessionMail } from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { ledgerSeam, settle, useExtensionHarness } from "../test/extension-harness";
-import { inRow, response as jsonResponse, pushNatsStatus } from "../test/listener-stand-in";
-import { useNativePath } from "../test/native-rows";
+import { ledgerSeam, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import {
+  inRow,
+  response as jsonResponse,
+  natsState,
+  pushNatsStatus,
+} from "../test/listener-stand-in";
+import { start, useNativePath } from "../test/native-rows";
+import { holdRequest, settlement } from "../test/recorded-rows";
+import { StandInEnvoy } from "../test/stand-in-envoy";
 
 useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
@@ -689,29 +695,109 @@ test(
   })
 );
 
-describe("with a server for Envoy's native path", () => {
+describe("on Envoy's native path", () => {
   useNativePath();
 
+  const startAdmitted = (label: string) =>
+    start(`admission-${label}`, new StandInEnvoy(), { pendingWork: idleWork });
+  const isAttached = async (socket: string): Promise<boolean> =>
+    (await request(socket, "status")).mailbox_attached;
+
   test(
-    "a session names only the relay, takes its mail there and says that its mailbox is attached",
+    "close holds each message with no word to Envoy or Dispatch, and open lets it through once",
     withAdmissionSocket(async (socket) => {
-      const asked: (string | null)[] = [];
-      const session = await bootConsumer("admission-native-server", {
-        pendingWork: idleWork,
-        dispatch: async (url, init) => {
-          if (url.host !== "broker.test") return undefined;
-          const form = new URLSearchParams(await new Response(init?.body ?? null).text());
-          const paths = form.get("envoy_paths");
-          asked.push(paths);
-          const path = paths?.includes("native") === true ? "native" : "legacy";
-          return Response.json(pathGrant(fixtureSecret("nats"), { envoy_path: path }));
-        },
-      });
-      const inbox = session.relay(9, peer("over-the-relay"));
-      await until("the host to write the card", () => session.replies(inbox).includes("done"));
-      expect(asked).toEqual(["legacy"]);
-      expect(session.cards("peer message over-the-relay")).toHaveLength(1);
-      expect((await request(socket, "status")).mailbox_attached).toBe(true);
+      const { host, envoy } = await startAdmitted("held");
+      await until(
+        "the session to connect",
+        rowProbe(() => natsState.connections.length > 0)
+      );
+      await settle();
+      expect(await isAttached(socket)).toBe(false);
+      envoy.library.listStored();
+      await until("the mailbox to be attached", () => isAttached(socket));
+      const closed = { turn_running: false, mailbox_attached: true, input_since_close: false };
+      expect(await request(socket, "close")).toMatchObject(closed);
+
+      const raw = personMail();
+      host.dispatch.stores(raw);
+      const card = envoy.library.give("m-1", sessionMail("held"));
+      const turn = envoy.library.give("m-2", raw);
+      await settle();
+      expect(await request(socket, "status")).toMatchObject({ ...closed, input_since_close: true });
+      expect(await Promise.race([card, turn, undefined])).toBeUndefined();
+      expect(host.shown("words held")).toEqual([]);
+      expect(host.typed).toEqual([]);
+      expect(host.dispatch.accepts).toEqual([]);
+
+      await request(socket, "open");
+      const words = await settled("the word on each held message", Promise.all([card, turn]));
+      expect(words).toEqual(["handled", "handled"]);
+      expect(host.shown("words held")).toHaveLength(1);
+      expect(host.typed).toHaveLength(1);
+
+      pushNatsStatus("disconnect");
+      await until("the mailbox to be detached", async () => !(await isAttached(socket)));
+      pushNatsStatus("reconnect");
+      await until("the mailbox to be attached again", () => isAttached(socket));
+    })
+  );
+
+  test(
+    "the mailbox is attached only while the last sign-in gives the session rights",
+    withAdmissionSocket(async (socket) => {
+      const { envoy } = await startAdmitted("rights");
+      envoy.library.listStored();
+      await until("the mailbox to be attached", () => isAttached(socket));
+      await envoy.signInAgain("a_later_scope");
+      expect(await isAttached(socket)).toBe(false);
+      await envoy.signInAgain();
+      expect(await isAttached(socket)).toBe(true);
+
+      const answer = Promise.withResolvers<void>();
+      const again = envoy.signInAgain("named", answer.promise);
+      expect(await isAttached(socket)).toBe(false);
+      answer.resolve();
+      await settled("the session to sign in again", again);
+      expect(await isAttached(socket)).toBe(true);
+    })
+  );
+
+  test(
+    "a message taken before the close goes on, and the actor is busy until it has its word",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("taken");
+      const raw = personMail();
+      host.dispatch.stores(raw);
+      const accept = holdRequest(host.dispatch, "/accept");
+      const word = envoy.library.give("m-1", raw);
+      await until("Dispatch to be asked for the message", rowProbe(accept.isAsked));
+      expect((await request(socket, "close")).turn_running).toBe(true);
+      accept.letGo();
+      expect(await settled("the word on the message", word)).toBe("handled");
+      expect(host.typed).toHaveLength(1);
+      expect((await request(socket, "status")).turn_running).toBe(false);
+    })
+  );
+
+  test(
+    "a message held at a move to the relay waits there, and comes once at open",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("moved");
+      await request(socket, "close");
+      const raw = sessionMail("moved");
+      const word = envoy.library.give("m-1", raw);
+      await envoy.moveToRelay();
+      expect(await settled("the word at the move", word)).toBe("not-now");
+      await until("the relay's mailbox to be attached", () => isAttached(socket));
+      const inbox = host.relay(1, raw);
+      await settle();
+      expect(host.replies(inbox)).toEqual([]);
+      expect((await request(socket, "status")).turn_running).toBe(false);
+
+      await request(socket, "open");
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(host.shown("words moved")).toHaveLength(1);
     })
   );
 });

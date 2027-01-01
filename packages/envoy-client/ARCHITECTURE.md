@@ -148,7 +148,7 @@ This package has no `AGENTS.md`.
   While a session has no path, a tool that needs one names the reason of the last failed trade (`noPathYet`).
 
 - A signed-in session of a released plugin (Oh My Pi, Claude Code or Codex) without a server for the native path runs no controller: it starts its relay itself (`relayAlone` in `src/host/transport-path.ts`).
-  A list that the session leaves out counts as no server (`nativeListLeftOut` in `src/envoy-settings.ts`), and the plugin can name a reason of its own to leave it out (`nativeLeftOut`).
+  A list that the session leaves out counts as no server (`nativeListLeftOut` in `src/envoy-settings.ts`).
   It names only the relay in its token request, and its listener, NATS and Dispatch clients share that one trade.
   Where the answer names native all the same, it starts no relay, tells its agent that once with the reason, and asks again after 30 seconds.
   A connection that stands goes on, and nothing is told while its token lives.
@@ -1810,6 +1810,14 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - `takes` names the delivery modes of the session's presence.
   Envoy gives a message that may be a repeat also in a mode that is not among them, since an earlier program can have handled it.
   The host refuses such a message unless its record has it.
+
+- `turnAdmission.enter` is called once for each message and each news of Envoy, and what it gives holds that one until it resolves.
+  The host gives no word for a held message, asks Dispatch nothing about it and shows nothing of it, so Envoy and Dispatch keep it as one that no session has taken.
+  A Stop, the loss of its role and the loss of its project reach it all the same.
+  The minute for Dispatch's word on a person's message starts when the message goes on.
+  `unsettled` counts each message and each news that the host has without a word, and leaves out those that are held.
+  The library says `mail-silent` once a message has waited two minutes for the host's word.
+  The host keeps that back while a message that was held, or any message during a close, has no word yet, and tells it only where the silence still stands after the last of them.
 
 - Receipts that have no answer are a line in the log alone, since new messages come all the while.
 

@@ -5,7 +5,6 @@ import {
   type SessionConfigFile,
   sessionDispatchSettings,
 } from "@legion/envoy-client/session-settings";
-import { nativeLeftOut } from "./admission-socket";
 
 export interface DispatchSession {
   readonly client: DispatchClient;
@@ -20,14 +19,7 @@ export async function sessionDispatchClient(
   userAgent: string
 ): Promise<DispatchSession | undefined> {
   const config = activeDispatchSettings(
-    (
-      await sessionDispatchSettings(file, process.env, {
-        cwd,
-        session,
-        namesPath: true,
-        nativeLeftOut: nativeLeftOut(),
-      })
-    ).dispatch
+    (await sessionDispatchSettings(file, process.env, { cwd, session, namesPath: true })).dispatch
   );
   return config === null
     ? undefined
