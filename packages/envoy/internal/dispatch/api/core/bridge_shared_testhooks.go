@@ -37,8 +37,6 @@ type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
-
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 var ApiRegistryForTest = apiRegistry
@@ -122,8 +120,6 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
 var CallerRuleRefusalCodeForTest = CallerRuleRefusalCode
-
-type CapabilityStepAnswerForTest = CapabilityStepAnswer
 
 type CheckStatePullRequestFieldsForTest struct {
 	IsFormer  bool
@@ -337,10 +333,6 @@ type KeyedAnswerFieldsForTest struct {
 	W       http.ResponseWriter
 }
 
-func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
-
-var JudgedRoutesForTest = JudgedRoutes
-
 const KeyedAnswerKeptForTest = KeyedAnswerKept
 
 var KeyedBodyCloseForTest = (*KeyedBody).Close
@@ -439,8 +431,6 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
-
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
@@ -491,10 +481,6 @@ func NewReceivingKeyForTest(f ReceivingKeyFieldsForTest) *ReceivingKey {
 	return &ReceivingKey{Key: f.Key, Login: f.Login}
 }
 
-func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
-	return &RefusedRow{Err: f.Err}
-}
-
 func NewRequestKeyClaimForTest(f RequestKeyClaimFieldsForTest) *RequestKeyClaim {
 	return &RequestKeyClaim{Attempt: f.Attempt, CreatedAt: f.CreatedAt, Key: f.Key, Login: f.Login}
 }
@@ -516,7 +502,7 @@ func NewRuleCallerForTest(f RuleCallerFieldsForTest) *RuleCaller {
 }
 
 func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
-	return &RuleStep{Body: f.Body, Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
+	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -635,10 +621,6 @@ type ReceivingKeyFieldsForTest struct {
 	Login string
 }
 
-type RefusedRowFieldsForTest struct {
-	Err error
-}
-
 var ReplayKeptMembersForTest = replayKeptMembers
 
 func RequestKeyClaimCreatedAtForTest(v *RequestKeyClaim) *time.Time { return &v.CreatedAt }
@@ -717,8 +699,6 @@ type RouteRowForTest = RouteRow
 
 type RouteShapeForTest = RouteShape
 
-type RuleAtCallForTest = RuleAtCall
-
 func RuleCallerCredentialForTest(v *RuleCaller) *model.Credential { return v.Credential }
 
 type RuleCallerFieldsForTest struct {
@@ -734,7 +714,6 @@ type RuleCallerForTest = RuleCaller
 var RuleCallerWithViewerForTest = RuleCaller.WithViewer
 
 type RuleStepFieldsForTest struct {
-	Body     []byte
 	Decoded  *V2Request
 	Path     PathValues
 	Route    *ApiRoute
@@ -812,10 +791,6 @@ type SpecScopeFieldsForTest struct {
 	Root  *string
 	Scope string
 }
-
-func StandInIdForTest(v *StandIn) string { return v.Id }
-
-func StandInNamesForTest(v *StandIn) *NamedTarget { return v.Names }
 
 type StatusChangeAnswerForTest = StatusChangeAnswer
 
