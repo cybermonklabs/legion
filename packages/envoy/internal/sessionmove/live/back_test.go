@@ -75,7 +75,7 @@ func (s newStores) servesSince(list, finished, unread uint64) {
 	s.put(topology.SessionRecordsBucket, "session."+s.ID, body, err)
 }
 
-func (m *mover) goesBack(t *testing.T, service *readService) <-chan sessionmove.Result {
+func (m *mover) hurries(t *testing.T, to native.Side, service *readService) <-chan sessionmove.Result {
 	t.Helper()
 	token := natscred.ServiceFile(m.token, "--token-file")
 	signIn, err := live.NewSignIn(m.signIn, token)
@@ -86,9 +86,19 @@ func (m *mover) goesBack(t *testing.T, service *readService) <-chan sessionmove.
 	go func() {
 		ended <- sessionmove.Mover{
 			Records: hub.Records(), OldSide: hub.OldSide(), NewSide: hub.NewSide(service), SignIn: signIn, Clock: hurried{clock.Real()}, NewID: id.New, Progress: io.Discard,
-		}.Run(testwait.Context(t), sessionmove.Command{Session: m.ID, To: native.SideLegacy})
+		}.Run(testwait.Context(t), sessionmove.Command{Session: m.ID, To: to})
 	}()
 	return ended
+}
+
+func (m *mover) goesOver(t *testing.T) {
+	t.Helper()
+	ended := m.hurries(t, native.SideNative, nil)
+	m.awaitPermission(t)
+	m.hasTheListenerAsk(t)
+	if result := testwait.Receive(t, "the end of the move to native", ended); result.Code != sessionmove.ExitDone {
+		t.Fatalf("the move to native ended with %d and\n%s", result.Code, result.Text)
+	}
 }
 
 func (m *mover) hearsNext(t *testing.T, want, never string) {
@@ -110,7 +120,7 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 	m.isServed(t, listenertest.Done, m.Follows)
 	m.awaitConfirmed(t, m.mail(t, m.Follows, "before the move"))
 	m.hears(t, "before the move")
-	m.moves(t)
+	m.goesOver(t)
 
 	onNative := withFanout(t, m.Hub)
 	onNative.log = s.log
@@ -130,7 +140,7 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 	onNative.servesSince(list, finished, unread)
 
 	heard := m.client.Frames()
-	ended := m.goesBack(t, &readService{newStores: onNative, list: list, atEnd: func() {
+	ended := m.hurries(t, native.SideLegacy, &readService{newStores: onNative, list: list, atEnd: func() {
 		m.mail(t, m.Follows, "while the move is open")
 		m.hasTheListenerAsk(t)
 		if now := m.client.Frames(); now != heard {
@@ -155,7 +165,7 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 
 	last := m.mail(t, m.Follows, "on legacy again")
 	m.awaitConfirmed(t, last)
-	m.moves(t)
+	m.goesOver(t)
 	if record, _ := m.record(t); record.Change.Place != 3 || record.Change.Start.Seq < last || record.Change.Start.Reason != "" {
 		t.Errorf("the second move to native starts at %+v, want it at message %d or later", record.Change.Start, last)
 	}
