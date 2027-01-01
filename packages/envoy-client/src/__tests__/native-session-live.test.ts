@@ -7,6 +7,7 @@ import {
   comes,
   copy,
   gap,
+  giveGap,
   idle,
   known,
   list,
@@ -14,6 +15,7 @@ import {
   page,
   Rig,
   reconnect,
+  saveAll,
   session,
   zero,
 } from "../../test/native/session-bench";
@@ -196,6 +198,44 @@ test("LV11: a live gap is read and its notice precedes the following copy", () =
       }),
     })
   );
+});
+
+const placesOf = (rig: Rig) =>
+  rig.calls("receipt").map(({ request }) => {
+    if (request.verb !== "receipt") throw new Error("no receipt");
+    return request.request.places.get(session)?.seq ?? 0n;
+  });
+
+test.each([
+  { when: "before", kinds: ["gap", "message"] },
+  { when: "after", kinds: ["message", "gap"] },
+])("rule 4: a live gap $when a message at its number holds the place until a page", ({ kinds }) => {
+  const rig = new Rig().start().answer("mail", page([], 40n));
+  ack(rig);
+  for (const kind of kinds)
+    comes(rig, kind === "gap" ? { kind: "gap", seq: 41n } : copy(41, { before: 40n })).run();
+  rig.word("m41", "handled");
+  expect(placesOf(rig).every((seq) => seq <= 40n)).toBe(true);
+  rig.answer("mail", page([copy(41)], 41n, { gaps: [gap()] }));
+  giveGap(rig, "handled");
+  saveAll(rig);
+  ack(rig);
+  expect(placesOf(rig).at(-1)).toBe(41n);
+});
+
+test("GP10 and rule 4: a gap that only a dropped page has named holds the place until a page goes over it", () => {
+  const rig = idle();
+  saveAll(rig);
+  beat(rig, known(40n)).answer("mail", page([], 40n));
+  ack(rig);
+  beat(rig, { ...known(40n), gaps: true });
+  const late = rig.last("mail");
+  rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+  rig.answer("list", { status: "no_list", last_write: null });
+  answerTo(rig, late, { result: page([], 40n, { gaps: [{ ...gap(), last_lost: 41n }] }) });
+  comes(rig, copy(41, { before: 40n })).run();
+  if (messages(rig).includes("m41")) rig.word("m41", "handled");
+  expect(placesOf(rig).every((seq) => seq <= 40n)).toBe(true);
 });
 
 test("LV12: a restored live identity replaces the in-flight read without either old reach", () => {
