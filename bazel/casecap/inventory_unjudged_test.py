@@ -365,6 +365,19 @@ class EarlyBaseGraphTest(TestCase):
         self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
         self.assert_nothing_left([self.marks / "base.pid"], 10)
 
+    def test_a_signal_to_the_shell_alone_ends_the_tree_query_too(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                                     env={**self.env, "HOLD_HEAD": "1"}, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not (alive(self.marks / "base.pid") and alive(self.marks / "head.pid")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid") and alive(self.marks / "head.pid"))
+        os.kill(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=30)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid", self.marks / "head.pid"], 10)
+
 
 class InventoryTest(TestCase):
     def test_the_inventory_names_the_target_of_a_command_it_cannot_judge(self):
