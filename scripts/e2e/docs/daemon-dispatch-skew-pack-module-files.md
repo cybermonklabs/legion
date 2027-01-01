@@ -8,6 +8,7 @@ scripts/e2e/daemon-dispatch-skew-pack-module-files.sh <pack> <commit> <tree> <ou
 ```
 
 `<commit>` and `<tree>` must be 40 hexadecimal digits each, and `<output-directory>` must not exist.
+`<go>` must be an absolute path to an executable file named `go`, such as the SDK's `bin/go` that the rule passes; the script runs that file with `exec` in its own pipeline stage, so it never runs a shell builtin or a `go` that `PATH` finds, and any other value fails before the script reads the pack.
 The script clears each variable that `git rev-parse --local-env-vars` names, sets `GIT_NO_LAZY_FETCH` and `GIT_NO_REPLACE_OBJECTS`, and reads no system or global Git configuration, as [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) does.
 It indexes the pack in a new bare repository under `TMPDIR`, which it removes at exit, and requires exactly one commit there, `<commit>`.
 Before it reads a file, it runs [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) on the pack with `<commit>` and `<tree>`, in a scratch repository, so a pack whose commit has another root tree, or that lacks an object of the commit or holds another object, fails before any download.
@@ -48,3 +49,5 @@ It packs the commit with [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispa
 - that module-proxy.sh refuses a second commit whose `app/go.sum` holds a wrong hash for `v1.2.0`, with `app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match`;
 
 - that the script refuses a commit with no `go.work`, a pack of two commits, a pack that lacks a blob of its commit, a complete pack of another commit than `<commit>`, and the fixture commit with another `<tree>`, and writes no file for the last three.
+
+- that the script refuses `source`, `go`, an executable file named `not-go` and an absent `.../bin/go` as `<go>`, before it looks for the pack, and writes no file.
