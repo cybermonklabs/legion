@@ -553,19 +553,54 @@ func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.Stagin
 	return err
 }
 
+// landingDeparted holds where member m of staging s left its landing alone, at the head that s
+// holds, while the landing goes on: the merge bot's proof of the issue checks before the first
+// merge recorded the member's departure, and the others merge from the same staging commit with no
+// new test. A landing that failed counts each of its members again.
+const landingDeparted = `s.landing_failure='' and exists (select 1 from merge_bot_staging_left d
+	where (d.repo,d.staging,d.number)=(s.repo,s.id,(m->>'number')::integer) and d.head=m->>'head')`
+
+// anyLandingDeparted holds where a member left the landing of staging s (landingDeparted), so the
+// landed tree is the tested tree less that member's change.
+const anyLandingDeparted = `exists (select 1 from jsonb_array_elements(s.members) m where ` + landingDeparted + `)`
+
+// allStagingMembersConfirmed holds where each member of staging s that did not leave its landing
+// (landingDeparted) has a confirmed merge at its tested head.
 const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elements(s.members) m
-	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+	where not (` + landingDeparted + `) and not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
 		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
 
 const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
 	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
 
+// LandingDepartures answers, by number, the head of each member of staging that left its landing
+// alone while the landing goes on (landingDeparted). A landing that failed answers none.
+func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error) {
+	rows, err := s.pool.Query(ctx, `select (m->>'number')::integer, m->>'head' from merge_bot_stagings s
+		cross join lateral jsonb_array_elements(s.members) m
+		where s.repo=$1 and s.id=$2 and `+landingDeparted, repo, staging)
+	if err != nil {
+		return nil, err
+	}
+	left := map[int]string{}
+	var number int
+	var head string
+	_, err = pgx.ForEachRow(rows, []any{&number, &head}, func() error {
+		left[number] = head
+		return nil
+	})
+	return left, err
+}
+
+// FinishLanding ends staging's landing once each member that did not leave it has merged. A build
+// staging of land mode ends only with the full run on main recorded for its last squash, whose tree
+// is the tested tree unless a member left the landing (anyLandingDeparted).
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
 	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
 		and (not (`+landBuildStaging+`) or exists (
 			select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
-			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+` and landed.tree=s.tree
+			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+` and (landed.tree=s.tree or `+anyLandingDeparted+`)
 		))`, repo, staging)
 	return tag.RowsAffected() == 1, err
 }

@@ -100,9 +100,15 @@ func (l *landing) step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	members, err := l.landingMembers(ctx)
+	if err != nil {
+		return err
+	}
 	mainAt := l.s.BaseSHA
 	proved := false
-	for i, unit := range StagingUnits(l.s.Members) {
+	units := StagingUnits(members)
+	for i := 0; i < len(units); i++ {
+		unit := units[i]
 		var workflows bool
 		var profileErr error
 		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
@@ -148,14 +154,41 @@ func (l *landing) step(ctx context.Context) error {
 		if profileErr != nil {
 			return profileErr
 		}
-		rest := l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):]
+		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
+		if errors.Is(err, errMembersLeft) {
+			// The proof before the first merge recorded the departure of members whose issue
+			// checks the run did not prove: the landing starts again with the others.
+			stayed := len(members)
+			if members, err = l.landingMembers(ctx); err != nil {
+				return err
+			}
+			if len(members) >= stayed {
+				return fmt.Errorf("the landing of staging %s records no departure of the members that left it", l.s.ID)
+			}
+			units, i, mainAt = StagingUnits(members), -1, l.s.BaseSHA
+			continue
+		}
 		if err != nil || !landedNow {
 			return err
 		}
 		mainAt = commit
 	}
-	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
+	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch, len(members) < len(l.s.Members))
+}
+
+// landingMembers is the staging's members less each one that left its landing alone at the head
+// that the staging holds (proveGroupTargets): the others merge from the same staging commit, and
+// no group tests again (spec d-main-moves).
+func (l *landing) landingMembers(ctx context.Context) ([]Member, error) {
+	left, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool {
+		head, gone := left[m.Number]
+		return gone && head == m.Head
+	}), nil
 }
 
 // proveTested answers why the staging's test does not let its group merge, or "" when it does.
@@ -1306,7 +1339,10 @@ func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
 }
 
-func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
+// finish ends the landing after its last merge, at mainAt on branch. Main then holds the tested
+// tree, or, where members left the landing alone (departed), the tested tree less their changes,
+// which no group tested: the full run on main tests it (spec d-main-moves).
+func (l *landing) finish(ctx context.Context, mainAt, branch string, departed bool) error {
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
 	if err != nil {
 		return err
@@ -1321,7 +1357,12 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 	if len(commit.Parents) != 1 || commit.Parents[0] == "" {
 		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", mainAt))
 	}
-	if commit.Tree != l.s.Tree {
+	switch {
+	case commit.Tree == l.s.Tree:
+	case departed:
+		l.b.log().Info("dispatch: merge bot: main holds the tested tree less the members that left the landing alone",
+			"repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "tree", commit.Tree, "tested_tree", l.s.Tree)
+	default:
 		reason := fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree)
 		l.b.log().Error("dispatch: merge bot: the merged commit holds an untested tree", "repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "reason", reason)
 		return l.fail(ctx, reason)
@@ -1400,7 +1441,12 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	units := StagingUnits(l.s.Members)
+	members, err := l.landingMembers(ctx)
+	if err != nil {
+		return false, err
+	}
+	departed := len(members) < len(l.s.Members)
+	units := StagingUnits(members)
 	mainAt := l.s.BaseSHA
 	for i, unit := range units {
 		if action, confirmed := confirmedIn(merges, unit); confirmed {
@@ -1422,7 +1468,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		commits, reason, err := readChain(ctx, l.reads, l.s.Repo, mainAt, layers)
-		if err != nil || reason != "" || commits[len(commits)-1].Tree != l.s.Tree {
+		if err != nil || reason != "" || !departed && commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
 		}
 		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, action.requiresDirectTrailers(merges))

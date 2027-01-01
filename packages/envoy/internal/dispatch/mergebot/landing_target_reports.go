@@ -23,6 +23,10 @@ type memberGroupTargets struct {
 	checks []GroupTargetCheck
 }
 
+// errMembersLeft is how the proof before a landing's first merge tells the landing that members
+// left it alone: the landing lands the others, from its start, without them.
+var errMembersLeft = errors.New("members left the landing alone")
+
 func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTargets, first bool) (bool, error) {
 	if first && slices.ContainsFunc(members, func(m memberGroupTargets) bool { return len(m.checks) > 0 }) {
 		ok, err := l.proveGroupTargets(ctx, members)
@@ -47,6 +51,11 @@ func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTar
 	return true, nil
 }
 
+// proveGroupTargets reads, before the first merge, whether the staging run proved each check that
+// an issue of members names. A member with such a check not selected or not passed leaves alone,
+// as its own failure, with the stack layers above it: the landing answers errMembersLeft, and the
+// others merge from the same staging commit with no new test (spec d-main-moves). Where no member
+// stays, the landing fails.
 func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) (bool, error) {
 	if l.b.GroupTargets == nil {
 		return false, errors.New("the bot has no group target report reader")
@@ -75,10 +84,18 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	if len(departures) == 0 {
 		return true, nil
 	}
+	gone := make(map[int]bool, len(members))
 	for _, left := range withLayersAbove(l.s, departures, run) {
 		if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
 			return false, err
 		}
+		gone[left.Number] = true
 	}
-	return false, l.fail(ctx, "the staging run did not prove "+strings.Join(failures, ", "))
+	reason := "the staging run did not prove " + strings.Join(failures, ", ")
+	if !slices.ContainsFunc(members, func(m memberGroupTargets) bool { return !gone[m.member.Number] }) {
+		return false, l.fail(ctx, reason)
+	}
+	l.b.log().Info("dispatch: merge bot: members leave the landing alone; the others merge from the same staging commit with no new test",
+		"repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
+	return false, errMembersLeft
 }
