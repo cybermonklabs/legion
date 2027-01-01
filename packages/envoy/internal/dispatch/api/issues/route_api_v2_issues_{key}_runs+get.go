@@ -19,6 +19,9 @@ const incompleteRunText = "A run is in runs from the moment it is made, and what
 	"failed report or check or after its issue's repository was corrected, or either of these brought by an import. Its step is 1, or 0 for " +
 	"the kinds merge and retro. "
 
+const runSummaryText = "summary is the summary in the report of a taken run. It is null for a run without a report and for a run of the " +
+	"older form, whose record holds no summary. "
+
 const runAttemptText = "attempt its place from 1, for a taken run among the taken runs of its generation, task and kind, and for every other run " +
 	"among the others of its task, step and kind, "
 
@@ -29,7 +32,7 @@ const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the
 	"the rest of a taken run, so a past answer leaves those members out of that run and never gives the present value for them: model where " +
 	"the run has one; result where the run has a report by then, has no launch or its launch is retired now; for a run with a launch and no report by then, " +
 	"session, agent, type, start_commit, repo and pull_request, and with more than one launch model, ended_at and result too; and for a run " +
-	"whose report has no time of its own, report, end_commit, rating, rating_reason, repo, pull_request and result. " +
+	"whose report has no time of its own, report, summary, end_commit, rating, rating_reason, repo, pull_request and result. " +
 	"Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
 	"include=conversation_sessions is 400 AS_OF_NOT_SERVED at a cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
 	"What the caller may see is decided by what they may see now."
@@ -46,7 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
 			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + stepMembersText +
 			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
-			"document; without a start it is the newest plan of that generation. " + hiddenRunText +
+			"document; without a start it is the newest plan of that generation. " + hiddenRunText + runSummaryText +
 			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +
 			"document, the plan's {artifact_id, version} or null for a plan with no document; needs, the ids of the tasks that the task " +
 			"needs, less each need of an issue the caller cannot see, [] for a task with no other, and null where the plan recorded none; and " +

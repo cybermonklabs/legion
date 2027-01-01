@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const runConversationsMember = "conversation_sessions"
+const (
+	runConversationsMember = "conversation_sessions"
+	runSummaryMember       = "summary"
+)
 
 type issueRunsV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
@@ -33,12 +36,18 @@ type IssueRunTask struct {
 	Planned  []model.PlannedStep     `json:"planned" nullable:"false"`
 }
 
+// IssueRun is a run of the steps of an issue with the summary of its report.
+type IssueRun struct {
+	model.StepRecord
+	Summary *string `json:"summary" description:"The summary in the report of the run, or null where Dispatch has none."`
+}
+
 // IssueRuns is every run of the steps of an issue with the tasks of its newest plan, its
 // attestations and the sessions that hold its roles.
 type IssueRuns struct {
 	Issue                string                               `json:"issue"`
 	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
-	Runs                 []model.StepRecord                   `json:"runs" nullable:"false"`
+	Runs                 []IssueRun                           `json:"runs" nullable:"false"`
 	Attestations         []model.AttestationRecord            `json:"attestations" nullable:"false"`
 	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders" nullable:"false"`
 	HoldersRevision      int64                                `json:"holders_revision"`
@@ -51,8 +60,8 @@ const (
 		"so no record gives the sessions that held the issue's roles at the cut."
 	nativeRunAtTheCut = "No record gives the time at which a launch of a native run was confirmed, retired or given its execution model, " +
 		"or at which its task was decided, and a report that an import stored can have no time of its own."
-	requiredByStepRecord = "The writes of a step answer this same schema, and the web app and packages/envoy-client read a run from a type " +
-		"that requires this member, and ask for no past time."
+	requiredByStepRecord = "The web app and packages/envoy-client read a run from the type that the writes of a step answer, which " +
+		"requires this member, and ask for no past time."
 )
 
 func issueRunsAbsentFields() []asof.AbsentField {
@@ -61,13 +70,17 @@ func issueRunsAbsentFields() []asof.AbsentField {
 		{Pointer: "/holders_revision", Reason: roleHolderAtTheCut},
 	}
 	for _, member := range workflowstore.UndatedNativeMembers() {
-		fields = append(fields, asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut, StillRequired: requiredByStepRecord})
+		field := asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut}
+		if member != runSummaryMember {
+			field.StillRequired = requiredByStepRecord
+		}
+		fields = append(fields, field)
 	}
 	return fields
 }
 
 type madeRun struct {
-	record  model.StepRecord
+	run     IssueRun
 	made    time.Time
 	undated []string
 }
@@ -144,7 +157,11 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if err != nil {
 			return err
 		}
-		read.conversations, err = recordedStepConversations(ctx, tx, viewer, read.answer.Runs, handoffs)
+		records := make([]model.StepRecord, len(read.answer.Runs))
+		for index, run := range read.answer.Runs {
+			records[index] = run.StepRecord
+		}
+		read.conversations, err = recordedStepConversations(ctx, tx, viewer, records, handoffs)
 		return err
 	})
 	return read, err
@@ -195,30 +212,30 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	return read, nil
 }
 
-func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, native []workflowstore.NativeRun) []model.StepRecord {
+func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, native []workflowstore.NativeRun) []IssueRun {
 	made := make(map[string]time.Time, len(steps))
 	for _, step := range steps {
 		made[step.ID] = step.MadeAt
 	}
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
-		runs = append(runs, madeRun{record: record, made: made[record.ID]})
+		runs = append(runs, madeRun{run: IssueRun{StepRecord: record}, made: made[record.ID]})
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded {
-			runs = append(runs, madeRun{record: run.StepRecord, made: *run.StartedAt, undated: run.Undated})
+			runs = append(runs, madeRun{run: IssueRun{run.StepRecord, run.Summary}, made: *run.StartedAt, undated: run.Undated})
 		}
 	}
 	slices.SortFunc(runs, func(left, right madeRun) int {
-		return cmp.Or(left.made.Compare(right.made), strings.Compare(left.record.ID, right.record.ID))
+		return cmp.Or(left.made.Compare(right.made), strings.Compare(left.run.ID, right.run.ID))
 	})
-	records := make([]model.StepRecord, len(runs))
+	answers := make([]IssueRun, len(runs))
 	place := asof.ElementsOf("/runs")
 	for index, run := range runs {
-		records[index] = run.record
+		answers[index] = run.run
 		for _, member := range run.undated {
 			asof.LeaveOut(ctx, place(index)+"/"+member)
 		}
 	}
-	return records
+	return answers
 }

@@ -35,7 +35,7 @@
     },
     "runs": {
       "items": {
-        "$ref": "#/components/schemas/StepRecord"
+        "$ref": "#/components/schemas/IssueRun"
       },
       "type": "array"
     },

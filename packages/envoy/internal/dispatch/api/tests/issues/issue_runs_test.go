@@ -5,6 +5,7 @@ package issues_test
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -77,7 +78,7 @@ func (mixed mixedRuns) made() []string {
 	return []string{mixed.native, mixed.first, mixed.unplanned, mixed.second, mixed.waiting, mixed.beside}
 }
 
-func runIDsInOrder(runs []model.StepRecord) []string {
+func runIDsInOrder(runs []apiissues.IssueRun) []string {
 	ids := make([]string, len(runs))
 	for index, run := range runs {
 		ids[index] = run.ID
@@ -85,7 +86,7 @@ func runIDsInOrder(runs []model.StepRecord) []string {
 	return ids
 }
 
-func sortedRunIDs(runs []model.StepRecord) []string {
+func sortedRunIDs(runs []apiissues.IssueRun) []string {
 	ids := runIDsInOrder(runs)
 	slices.Sort(ids)
 	return ids
@@ -182,6 +183,7 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 			run["rating"] != float64(4) || run["rating_reason"] != "The plan fit the work.") {
 			t.Errorf("the reported run is %s, want its handoff %s, its commit and its rating", apitest.AsJSON(t, run), reported.HandoffID)
 		}
+		delete(run, "summary")
 	}
 	byID := func(runs records) map[string]map[string]any {
 		held := make(map[string]map[string]any, len(runs))
@@ -283,7 +285,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		}
 		for _, run := range read.Runs {
 			if run.ID == id {
-				return run
+				return run.StepRecord
 			}
 		}
 		return model.StepRecord{}
@@ -464,7 +466,7 @@ func requireRunsOfThen(t *testing.T, then, read []any, absent map[string][]strin
 	}
 }
 
-func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
+func TestARunGivesTheHandoffAndTheSummaryOfItsReport(t *testing.T) {
 	t.Parallel()
 	rig := newRunsRig(t, testserver.NewRouteTour(t))
 	_, cutNow := runsAndCutsOf(t, rig.RouteTour)
@@ -487,7 +489,8 @@ func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 		"started_at": apitest.At(0), "ended_at": apitest.At(25), "result": "passed", "report": filed})
 
 	key := rig.Issue.Key
-	want := map[string]any{handed: made, silent: nil, recorded: filed}
+	type members struct{ report, summary any }
+	summaries := map[string]any{handed: "The summary of handed", silent: "The summary of silent"}
 	for path, member := range map[string]string{
 		"/api/v2/issues/" + key + "/runs":            "runs",
 		"/api/v2/issues/" + key + "/runs" + cutNow(): "runs",
@@ -496,18 +499,29 @@ func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 		"/api/v1/issues/" + key + "/steps":           "tasks",
 		"/api/v2/issues?include=steps&key=" + key:    "items",
 	} {
-		got := map[string]any{}
+		got, want := map[string]members{}, map[string]members{handed: {report: made}, silent: {}, recorded: {report: filed}}
+		if member == "runs" {
+			for run, summary := range summaries {
+				want[run] = members{want[run].report, summary}
+			}
+		}
 		for _, item := range readAs[map[string]any](t, rig.Handler, path, "alice")[member].([]any) {
 			runs, nested := item.(map[string]any)["steps"].([]any)
 			if !nested {
 				runs = []any{item}
 			}
 			for _, run := range runs {
-				got[run.(map[string]any)["id"].(string)] = run.(map[string]any)["report"]
+				run := run.(map[string]any)
+				report, reported := run["report"]
+				summary, summarized := run["summary"]
+				if !reported || summarized != (member == "runs") {
+					t.Errorf("GET %s gives the run %v with the members %v, want report, and summary in the runs alone", path, run["id"], slices.Sorted(maps.Keys(run)))
+				}
+				got[run["id"].(string)] = members{report, summary}
 			}
 		}
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("GET %s gives the runs the reports %v, want %v", path, got, want)
+			t.Errorf("GET %s gives the runs the reports and summaries %v, want %v", path, got, want)
 		}
 	}
 }
@@ -598,7 +612,7 @@ func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "date the imported report after the cut, as a migration does",
 		`update workflow_run_reports set received_at = clock_timestamp() where issue_key = $1`, importing.Issue.Key)
 	requireRunsOfThen(t, then, runs(importing.Issue.Key, cut), map[string][]string{
-		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "type"},
+		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "summary", "type"},
 	})
 }
 
@@ -672,7 +686,7 @@ func TestTheRunsOfAnIssueHideTheRunsOfAHiddenProject(t *testing.T) {
 		{"a restricted member", byPerson(apitest.SightRestricted), []string{seen}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
-			old := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, apitest.WantStatus(t, "read the steps",
+			old := apitest.DecodeBody[core.PageForTest[apiissues.IssueRun]](t, apitest.WantStatus(t, "read the steps",
 				reader.read("/api/v2/issues/"+issue+"/steps"), http.StatusOK))
 			for _, path := range []string{"/api/v2/issues/" + issue + "/runs", testserver.WithAsOf(t, "/api/v2/issues/"+issue+"/runs", cut)} {
 				response := apitest.WantStatus(t, "read "+path, reader.read(path), http.StatusOK)

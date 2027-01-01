@@ -482,6 +482,7 @@
     "/runs/*/result",
     "/runs/*/session",
     "/runs/*/start_commit",
+    "/runs/*/summary",
     "/runs/*/type"
   ],
   "GET /api/v2/me/inbox": [

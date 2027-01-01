@@ -358,7 +358,12 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
 	}
 	runs := apitest.DecodeBody[apiissues.IssueRuns](t, get(base+"/runs?include=conversation_sessions"))
-	if got, want := sortedRunIDs(runs.Runs), sortedRunIDs(steps.Items); !slices.Equal(got, want) {
+	want := make([]string, len(steps.Items))
+	for index, step := range steps.Items {
+		want[index] = step.ID
+	}
+	slices.Sort(want)
+	if got := sortedRunIDs(runs.Runs); !slices.Equal(got, want) {
 		t.Fatalf("v2 runs answers the runs %v, want those of v2 Steps %v", got, want)
 	}
 	if runs.ConversationSessions == nil {

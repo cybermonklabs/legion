@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The `report` of a run that `POST /api/v2/issues/{key}/tasks/{task}/take` made is the id of the handoff that the run's report made, and `null` where it made none, as for a run of the older form. Before, it was the summary of the report.
+  The `report` of a run that `POST /api/v2/issues/{key}/tasks/{task}/take` made is the id of the handoff that the run's report made, and `null` where it made none, as for a run of the older form. Before, it was the summary of the report, which `GET /api/v2/issues/{key}/runs` now gives as `summary`.
   This holds in the two reads of an issue's steps, in `step-tasks`, in the issue lists with `include=steps`, in `GET /api/v2/issues/{key}/runs` and in the `step` of each attempt of `GET /api/v2/issues/{key}/workflow`. The attempt's own `report` there still has the summary.
 time: 2027-01-01T17:40:00Z
 custom:
