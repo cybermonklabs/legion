@@ -251,7 +251,7 @@ func (run *issueStateRun) attempt(
 	if err != nil {
 		return core.StatusChangeAnswer{}, nil, err
 	}
-	run.publish(ctx, planned)
+	run.publish(ctx, ledger.CommittedAt(), planned)
 	return answer, nil, nil
 }
 
@@ -645,11 +645,11 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 	return nil
 }
 
-func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) {
+func (run *issueStateRun) publish(ctx context.Context, committed time.Time, planned *issueStatePlan) {
 	s := run.server
-	s.Publish(ctx, core.AppendedEvents(planned.appended...)...)
+	s.PublishAt(ctx, committed, core.AppendedEvents(planned.appended...)...)
 	if planned.message != nil {
-		s.Publish(ctx, planned.message.Event)
+		s.PublishAt(ctx, committed, planned.message.Event)
 		if payload, ok := planned.message.Event.Payload.(model.MessageEventPayload); ok && payload.BodyTruncated {
 			conversationkit.Of(s).StoreBodyDisplayTrees(ctx, planned.message.Message.ID, planned.message.Message.Body)
 		}
