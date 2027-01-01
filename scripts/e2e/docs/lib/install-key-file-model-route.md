@@ -15,7 +15,7 @@ an Anthropic-compatible model gateway (a LiteLLM proxy, say) whose gateway key `
 It must be an `http://` or `https://` URL of letters, digits and `:/._~-` alone, so no user or password, ending in neither a colon nor a slash, refused otherwise ([`lib/model-endpoint.sh`](./model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal`).
 
 `--model` (default `anthropic/claude-opus-4-8`) is the one model every role of the profile runs, a model of the `anthropic` provider written `anthropic/<id>`, refused in any other shape, since that provider is the one the profile routes:
-the id must be one the endpoint serves, as [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) passes `LEGION_E2E_MODEL` for a gateway whose Claude ids are not Anthropic's.
+the id must be one the endpoint serves, which `LEGION_E2E_MODEL` names for a gateway whose Claude ids are not Anthropic's.
 
 `--key-file` names a file holding the plaintext key that endpoint takes, alone (one line;
 a trailing newline is read past), refused unless it is a regular file only its owner can read (no group or other permission bit)

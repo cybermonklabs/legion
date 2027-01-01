@@ -140,9 +140,7 @@ tool_harness_test(
         "e2e/envoy-session-states.sh",
         "e2e/forward-count.sh",
         "e2e/multi-repo-acceptance.sh",
-        "e2e/multi-task-release.sh",
         "e2e/nats-callout-sessions.sh",
-        "e2e/single-node-acceptance.sh",
         "//bazel/sh:sign-in-watch.sh",
         "//bazel/sh:test-lib.sh",
         "//scripts/e2e/lib:sign_in_files",
@@ -799,68 +797,9 @@ bun_test(
     script = None,
 )
 
-bun_test(
-    name = "bun_test_single_node_github_route",
-    size = "small",
-    srcs = ["e2e/single-node-github-route.test.ts"],
-    bun_args = ["scripts/e2e/single-node-github-route.test.ts"],
-    data = [
-        "e2e/single-node-acceptance.sh",
-        "//packages/test-fixtures:srcs",
-        "//scripts/e2e/lib:all_files",
-    ],
-    directory = "",
-    script = None,
-)
-
-bun_test(
-    name = "bun_test_single_node_project_key",
-    size = "small",
-    srcs = ["e2e/single-node-project-key.test.ts"],
-    bun_args = ["scripts/e2e/single-node-project-key.test.ts"],
-    data = [
-        "e2e/single-node-acceptance.sh",
-        "//packages/test-fixtures:srcs",
-        "//scripts/e2e/lib:all_files",
-    ],
-    directory = "",
-    script = None,
-)
-
-bun_test(
-    name = "bun_test_single_node_toolchain_homes",
-    size = "small",
-    srcs = ["e2e/single-node-toolchain-homes.test.ts"],
-    bun_args = ["scripts/e2e/single-node-toolchain-homes.test.ts"],
-    data = [
-        "e2e/single-node-acceptance.sh",
-        "//packages/test-fixtures:srcs",
-        "//scripts/e2e/lib:all_files",
-    ],
-    directory = "",
-    script = None,
-)
-
 architecture_guide_files(
     name = "architecture_guides",
     srcs = ["//:tree"],
-)
-
-bun_test(
-    name = "bun_test_single_node_tree_stop",
-    size = "small",
-    srcs = ["e2e/single-node-tree-stop.test.ts"],
-    bun_args = [
-        "--timeout=60000",
-        "scripts/e2e/single-node-tree-stop.test.ts",
-    ],
-    data = [
-        "e2e/single-node-acceptance.sh",
-        "//packages/test-fixtures:srcs",
-        "//scripts/e2e/lib:all_files",
-    ],
-    directory = "",
-    script = None,
 )
 
 bun_test(

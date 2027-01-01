@@ -3,7 +3,7 @@
 The rehearsal uses the whole daemon, scratch Dispatch, Envoy, real Oh My Pi and a real model.
 The repository is a local bare Git repository behind the existing GitHub test fixture.
 This rehearsal does not test GitHub merge protections.
-It gives the approved scratch issue a three-task plan through the real Dispatch command, then reads the architect's actual `register_plan` tool response with [`lib/plan-answer.ts`](lib/plan-answer.md), which binds the legion tool's result to the `register_plan` call by its id, as [`single-node-acceptance.sh`](single-node-acceptance.md) reads it.
+It gives the approved scratch issue a three-task plan through the real Dispatch command, then reads the architect's actual `register_plan` tool response with [`lib/plan-answer.ts`](lib/plan-answer.md), which binds the legion tool's result to the `register_plan` call by its id.
 On a build with public joined steps disabled, the plan must be refused because it requests `tester+reviewer`; any other answer fails the rehearsal at once.
 No other role may start on that issue, read after the refusal, after the capture and after the cleanup; the cleanup's removal of the owned branch is read only once the branch was seen to exist.
 A successful rehearsal reports that refusal; it does not report a passed acceptance run or a merge.

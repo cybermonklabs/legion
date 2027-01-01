@@ -1,0 +1,195 @@
+package daemon
+
+import (
+	"cmp"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+)
+
+type singleNodeInputs struct {
+	Expect, TreeStopControl string
+	AdmissionCap            int
+}
+
+func parseSingleNodeInputs(scenario, expect, control string) (singleNodeInputs, error) {
+	const usage = "usage: LEGION_E2E_EXPECT=refused|two-merges only for two-merges, LEGION_E2E_TREE_STOP_CONTROL=child-left-running only for tree-stop"
+	if expect != "" && (scenario != "two-merges" || expect != "refused" && expect != "two-merges") ||
+		control != "" && (scenario != "tree-stop" || control != "child-left-running") {
+		return singleNodeInputs{}, fmt.Errorf("%s (scenario %s, expect %q, control %q)", usage, scenario, expect, control)
+	}
+	inputs := singleNodeInputs{Expect: expect, TreeStopControl: control, AdmissionCap: 1}
+	switch scenario {
+	case "tree-stop":
+		inputs.AdmissionCap = 3
+	case "two-merges":
+		inputs.Expect = cmp.Or(expect, "two-merges")
+	}
+	return inputs, nil
+}
+
+func singleNodeProjectKey() string {
+	var draw [4]byte
+	rand.Read(draw[:])
+	return "SN" + strings.ToUpper(hex.EncodeToString(draw[:]))
+}
+
+func singleNodeToolchainHomes(operator, rustup, cargo, state string) map[string]string {
+	return map[string]string{
+		"RUSTUP_HOME":     cmp.Or(rustup, filepath.Join(operator, ".rustup")),
+		"CARGO_HOME":      cmp.Or(cargo, filepath.Join(operator, ".cargo")),
+		"XDG_CONFIG_HOME": filepath.Join(state, "home", ".config"),
+	}
+}
+
+func singleNodeClaimRunning(c api.OperatorClaim) bool { return c.State == "running" && !c.ProcessGone }
+
+type singleNodeSession struct{ Issue, Role, Token, Session, Pane string }
+
+func singleNodeLiveClaims(claims []api.OperatorClaim, issue string, paneAlive func(string) bool) []singleNodeSession {
+	var live []singleNodeSession
+	for _, c := range claims {
+		if c.Issue == issue && singleNodeClaimRunning(c) && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil && paneAlive(c.Locator.Tmux.Pane) {
+			live = append(live, singleNodeSession{Issue: issue, Role: string(c.Role), Token: string(c.Token), Session: c.Session, Pane: c.Locator.Tmux.Pane})
+		}
+	}
+	return live
+}
+
+func singleNodeStillLive(claims []api.OperatorClaim, session singleNodeSession, paneAlive func(string) bool) bool {
+	return slices.ContainsFunc(claims, func(c api.OperatorClaim) bool {
+		return string(c.Token) == session.Token && c.Session == session.Session && singleNodeClaimRunning(c)
+	}) && paneAlive(session.Pane)
+}
+
+func singleNodeEnded(claims []api.OperatorClaim, session singleNodeSession, paneAlive func(string) bool) bool {
+	return !slices.ContainsFunc(claims, func(c api.OperatorClaim) bool {
+		return string(c.Token) == session.Token && singleNodeClaimRunning(c)
+	}) && !paneAlive(session.Pane)
+}
+
+func TestSingleNodeInputs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, scenario, expect, control string
+		want                            singleNodeInputs
+	}{
+		{"tree-stop default", "tree-stop", "", "", singleNodeInputs{AdmissionCap: 3}},
+		{"tree-stop control", "tree-stop", "", "child-left-running", singleNodeInputs{TreeStopControl: "child-left-running", AdmissionCap: 3}},
+		{"two-merges default", "two-merges", "", "", singleNodeInputs{Expect: "two-merges", AdmissionCap: 1}},
+		{"two-merges refused", "two-merges", "refused", "", singleNodeInputs{Expect: "refused", AdmissionCap: 1}},
+		{"unknown control", "tree-stop", "", "left-running", singleNodeInputs{}},
+		{"wrong expectation", "tree-stop", "refused", "", singleNodeInputs{}},
+		{"combined controls", "two-merges", "refused", "child-left-running", singleNodeInputs{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := parseSingleNodeInputs(row.scenario, row.expect, row.control)
+			if row.want == (singleNodeInputs{}) {
+				if err == nil || !strings.Contains(err.Error(), "usage:") || !strings.Contains(err.Error(), "LEGION_E2E_EXPECT") ||
+					!strings.Contains(err.Error(), "LEGION_E2E_TREE_STOP_CONTROL") {
+					t.Fatalf("invalid inputs must refuse with usage naming both variables: %v", err)
+				}
+				return
+			}
+			if err != nil || got != row.want {
+				t.Fatalf("parse scenario got %+v, %v, want %+v", got, err, row.want)
+			}
+		})
+	}
+}
+
+func TestSingleNodeToolchainHomes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, rustup, cargo, wantRustup, wantCargo string }{
+		{"defaults", "", "", "/operator/.rustup", "/operator/.cargo"},
+		{"configured", "/toolchains/rust up", "/toolchains/cargo home", "/toolchains/rust up", "/toolchains/cargo home"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			homes := singleNodeToolchainHomes("/operator", row.rustup, row.cargo, "/work/state")
+			var env []string
+			for key, value := range homes {
+				env = append(env, key+"="+value)
+			}
+			pane := tmux.PaneEnvironment(env, "/work/state")
+			if pane["RUSTUP_HOME"] != row.wantRustup || pane["CARGO_HOME"] != row.wantCargo || pane["XDG_CONFIG_HOME"] != "/work/state/home/.config" {
+				t.Fatalf("pane homes = %v", pane)
+			}
+		})
+	}
+}
+
+func TestSingleNodeProjectKey(t *testing.T) {
+	t.Parallel()
+	pattern := regexp.MustCompile(`^SN[A-Z0-9]{8}$`)
+	for range 100 {
+		if key := singleNodeProjectKey(); !pattern.MatchString(key) {
+			t.Fatalf("project key %q does not have SN and eight uppercase letters or digits", key)
+		}
+	}
+}
+
+func TestSingleNodeLiveClaims(t *testing.T) {
+	t.Parallel()
+	claims := singleNodeClaimFixture(t)
+	live := singleNodeLiveClaims(claims, "SN-3", func(pane string) bool { return pane == "%live" })
+	want := []singleNodeSession{{Issue: "SN-3", Role: "architect", Token: "c-live", Session: "s1", Pane: "%live"}}
+	if !slices.Equal(live, want) {
+		t.Fatalf("live child sessions = %+v, want %+v", live, want)
+	}
+}
+
+func TestSingleNodeWatchedSession(t *testing.T) {
+	t.Parallel()
+	claims := singleNodeClaimFixture(t)
+	live := singleNodeSession{Issue: "SN-3", Role: "architect", Token: "c-live", Session: "s1", Pane: "%live"}
+	moved := live
+	moved.Session = "s9"
+	gone := live
+	gone.Pane = "%dead"
+	queued := slices.Clone(claims)
+	queued[0].State = "queued"
+	pane := func(id string) bool { return id == "%live" }
+	for _, row := range []struct {
+		name      string
+		got, want bool
+	}{
+		{"same running session is live", singleNodeStillLive(claims, live, pane), true},
+		{"changed session is no longer live", singleNodeStillLive(claims, moved, pane), false},
+		{"running session with a live pane has not ended", singleNodeEnded(claims, live, pane), false},
+		{"queued claim with a live pane has not ended", singleNodeEnded(queued, live, pane), false},
+		{"queued claim with a dead pane has ended", singleNodeEnded(queued, gone, pane), true},
+	} {
+		if row.got != row.want {
+			t.Errorf("%s: got %t, want %t", row.name, row.got, row.want)
+		}
+	}
+}
+
+func singleNodeClaimFixture(t *testing.T) []api.OperatorClaim {
+	t.Helper()
+	const fixture = `[
+  {"token":"c-live","issue":"SN-3","role":"architect","state":"running","session":"s1","locator":{"tmux":{"pane":"%live"}}},
+  {"token":"c-dead-pane","issue":"SN-3","role":"planner","state":"running","session":"s2","locator":{"tmux":{"pane":"%dead"}}},
+  {"token":"c-starting","issue":"SN-3","role":"implementer","state":"starting","session":"s3","locator":{"tmux":{"pane":"%live"}}},
+  {"token":"c-gone","issue":"SN-3","role":"tester","state":"running","session":"s4","processGone":true,"locator":{"tmux":{"pane":"%live"}}},
+  {"token":"c-no-session","issue":"SN-3","role":"reviewer","state":"running","session":"","locator":{"tmux":{"pane":"%live"}}},
+  {"token":"c-stored-word","issue":"SN-3","role":"merger","state":"working","session":"s6","locator":{"tmux":{"pane":"%live"}}},
+  {"token":"p-live","issue":"SN-1","role":"architect","state":"running","session":"s7","locator":{"tmux":{"pane":"%live"}}}
+]`
+	var claims []api.OperatorClaim
+	if err := json.Unmarshal([]byte(fixture), &claims); err != nil {
+		t.Fatal(err)
+	}
+	return claims
+}
