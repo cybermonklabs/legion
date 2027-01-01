@@ -284,7 +284,11 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	turns, err := goingrun.EarlierTurns(ctx, pool, w.run.ID, login, changeEarlierTurns)
+	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
+	if refusal != nil {
+		return "", refusal
+	}
+	turns, err := goingrun.EarlierTurns(ctx, pool, w.run.ID, caller.Actor, changeEarlierTurns)
 	if err != nil {
 		return "", err
 	}
@@ -304,7 +308,7 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	}
 	request := w.request(agentwire.KindPlan)
 	request.Proposal = outcome.Proposal
-	_, refusal := w.retried(ctx, request)
+	_, refusal = w.retried(ctx, request)
 	switch {
 	case refusal == nil:
 		return agentwire.StateWaiting, nil

@@ -7,6 +7,7 @@ go_library(
         "dead_other.go",
         "logindb.go",
         "rows.go",
+        "together.go",
         "tx.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
@@ -38,10 +39,12 @@ go_test(
         "logindb_test.go",
         "pool_test.go",
         "silent_test.go",
+        "together_test.go",
     ],
+    embed = [":logindb"],
     services = ["postgres"],
     deps = [
-        ":logindb",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
