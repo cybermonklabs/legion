@@ -2343,6 +2343,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - For a stopped legacy workload, only Dispatch reads the prior registration from the known-session leader, and only the configured watch can record the exact source and destination assignment.
   The watch puts prior-key evidence on the attested destination Sandbox, not in a request from the pod.
   For a keyed move the leader fences the cleared registration to that destination until its new key is recorded, so a failed write cannot leave the old identity available to register again.
+  A session with no known-session record registers as a first registration, whatever registration its token names.
 
 - A kept message of a private project's role stays on its lane while the entry of the role's holder does not name that project, or Dispatch refused the holder that project at the last check, since the holder's relay would not deliver it: it gives such a message back until the role is released, and an edge listener's relay acknowledges it undelivered.
   Every walk of a kept lane holds to that, a handover's and the sweep's.
