@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -388,6 +389,18 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	t.Helper()
 	differ := func(what string, left, right any) {
 		t.Helper()
+		// Compare large observations directly when their values agree.
+		// Keep the JSON comparison and diagnostic for all other values and differences.
+		switch left := left.(type) {
+		case string:
+			if right, ok := right.(string); ok && left == right {
+				return
+			}
+		case map[string]string:
+			if right, ok := right.(map[string]string); ok && (left == nil) == (right == nil) && maps.Equal(left, right) {
+				return
+			}
+		}
 		got, want := encodeObserved(left), encodeObserved(right)
 		if got == want {
 			return
