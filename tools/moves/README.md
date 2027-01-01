@@ -198,7 +198,7 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test` for all remaining maps and to check that no map `main` has merged was edited.
+CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test_shard_1` for all remaining maps and to check that no map `main` has merged was edited.
 
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.

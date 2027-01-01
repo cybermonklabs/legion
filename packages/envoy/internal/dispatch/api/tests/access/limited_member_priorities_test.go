@@ -243,11 +243,17 @@ func TestALimitedMembersWriteLeavesThePrioritiesAsTheyAre(t *testing.T) {
 			}
 		}
 	}
-	issues.send(t, apitest.BrokerTestPerson, http.MethodPatch, "/api/v2/issues/"+issues.beside, map[string]any{"status": "done"})
-	described := map[string]any{"components": map[string]any{"mode": "none", "reason": "It changes no component."}, "advances": []string{}}
-	refused := apitest.DispatchRequest(t, issues.Handler, http.MethodPatch, "/api/v2/issues/"+issues.beside, described, apitest.BrokerTestPerson)
-	apitest.RequireRefused(t, refused, http.StatusConflict, apicode.IssueClosed.Name())
-	issues.send(t, apitest.AccessRestricted, http.MethodPatch, "/api/v2/issues/"+issues.beside, described)
+	for _, fields := range []map[string]any{{"labels": []string{"ferry"}}, {"status": "done"}} {
+		issues.send(t, apitest.BrokerTestPerson, http.MethodPatch, "/api/v2/issues/"+issues.beside, fields)
+	}
+	for _, body := range []map[string]any{
+		{"components": map[string]any{"mode": "none", "reason": "It changes no component."}, "advances": []string{}},
+		{"labels": []string{}, "advances": []string{}, "advances_revision": 0},
+	} {
+		refused := apitest.DispatchRequest(t, issues.Handler, http.MethodPatch, "/api/v2/issues/"+issues.beside, body, apitest.BrokerTestPerson)
+		apitest.RequireRefused(t, refused, http.StatusConflict, apicode.IssueClosed.Name())
+		issues.send(t, apitest.AccessRestricted, http.MethodPatch, "/api/v2/issues/"+issues.beside, body)
+	}
 }
 
 func TestALimitedMembersStatusChangeTellsNoPriority(t *testing.T) {

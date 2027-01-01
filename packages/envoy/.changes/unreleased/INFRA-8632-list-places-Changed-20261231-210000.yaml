@@ -11,7 +11,7 @@ body: |-
   `envoy_catchup_calls_total{call="list"}` has three new outcomes, all answered `unavailable`:
   `no_place` and `no_group` for sign-ins, and `end_unavailable` for ends. The alert
   `envoy_catchup_lists_failed` counts the first two as failures. It counts no end, neither as a
-  failure nor as a call. No deployment runs the service yet.
+  failure nor as a call. No session gets its mail from the service yet.
 time: 2026-12-31T21:00:00Z
 custom:
   Issue: INFRA-8632

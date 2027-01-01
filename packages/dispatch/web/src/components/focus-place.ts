@@ -370,6 +370,10 @@ export function registerDialogOpener(dialog: Element, read: () => Element | null
   dialogOpeners.set(dialog, read);
 }
 
+export function forgetDialogOpener(dialog: Element): void {
+  dialogOpeners.delete(dialog);
+}
+
 function dialogOpenerAround(element: Element): Element | null {
   for (let around: Element | null = element; around !== null; around = around.parentElement) {
     const read = dialogOpeners.get(around);
@@ -394,8 +398,8 @@ function dialogOpenersOf(element: Element): Element[] {
   return openers;
 }
 
-export function controlBehind(root: Element, element: Element | null): Element | null {
-  if (element === null || root.contains(element)) return element;
+export function controlBehind(root: Element | null, element: Element | null): Element | null {
+  if (root === null || element === null || root.contains(element)) return element;
   return dialogOpenersOf(element).find((opener) => root.contains(opener)) ?? element;
 }
 

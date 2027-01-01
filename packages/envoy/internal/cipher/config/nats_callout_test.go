@@ -311,6 +311,47 @@ func TestNATSCalloutSettings(t *testing.T) {
 			})
 		}
 	}
+	for _, row := range []struct {
+		name, todays, native string
+		want, refusal        []string
+	}{
+		{name: "unset"},
+		{name: "another server on each list", native: " nats://hub-c:4222, hub-a:4223 ", want: []string{"nats://hub-c:4222", "hub-a:4223"}},
+		{name: "none of todays", todays: "-", native: "nats://hub-c:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS", "BROKER_NATS_URLS"}},
+		{name: "one of todays", native: "nats://hub-c:4222, nats://hub-b:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 2", "BROKER_NATS_URLS"}},
+		{name: "one of todays without its scheme", native: "hub-b:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays without its port", native: "nats://hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays in capitals", native: "tls://HUB-B:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays with a path", native: "nats://hub-b:4222/", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays that takes the websocket of its list", todays: "wss://hub-a,hub-b", native: "wss://hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays that takes the websocket of the new list", todays: "wss://hub-b", native: "wss://hub-c,hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 2", "BROKER_NATS_URLS"}},
+	} {
+		t.Run("the new servers "+row.name, func(t *testing.T) {
+			e := full()
+			switch row.todays {
+			case "":
+			case "-":
+				for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", "BROKER_NATS_SERVICES"} {
+					delete(e, name)
+				}
+			default:
+				e["BROKER_NATS_URLS"] = row.todays
+			}
+			e["BROKER_NATIVE_NATS_URLS"] = row.native
+			cfg, err := Load(env(e))
+			if row.refusal == nil {
+				if err != nil || !slices.Equal(cfg.NATS.NativeURLs, row.want) {
+					t.Fatalf("read the new servers %q with the error %v, want %q", cfg.NATS.NativeURLs, err, row.want)
+				}
+				return
+			}
+			for _, name := range row.refusal {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("want a refusal naming %s, got %v", name, err)
+				}
+			}
+		})
+	}
 	const cut, token = " connection-cut/-/*=system:serviceaccount:example-ns:example-broker", "/var/run/secrets/tokens/nats"
 	for _, row := range []struct {
 		name, entry, servers, token string

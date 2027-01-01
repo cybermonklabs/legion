@@ -239,5 +239,7 @@ roombus.FaultSettings drop_legacy[] none
 roombus.FaultSettings drop_received[] none
 roombus.FaultSettings drop_sent[] none
 roombus.FaultSettings hold[] none
+roombus.FaultSettings outage_renewal_off none
 roombus.FaultSettings owner_closed none
 roombus.FaultSettings reread_off none
+roombus.FaultSettings reread_ticks_off none

@@ -1,7 +1,6 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { Checkbox } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 

@@ -20,10 +20,13 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	upkeepExec(t, database, kepttriggers.DropSQL)
 	settings := startAzureEmbeddingsFake(t).settings("embed-x")
+	_, natsURL := multiprocessNATS(t)
 	start := func(role string) *dispatchProcess {
 		env := maps.Clone(settings)
 		env["DISPATCH_ROLES"], env[blockIndexWakeSetting] = role, "1"
-		p := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{SigningKey: multiprocessSigningKey, Env: env})
+		p := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
+			NATSURL: natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
+		})
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("%s (%s):\n%s", dispatchOutputHeading, role, p.Output.String())

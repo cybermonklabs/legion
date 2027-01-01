@@ -124,26 +124,6 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
-// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, and with
-// them the write check of WithBeforeWrite, so nothing asks about the request's credential, for a
-// transaction that writes none of the request's own work, and whose commit leaves the limit on the
-// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
-// the request's write, a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
-// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
-// of the request's write and no part of that write, so its transaction must not take the step
-// that marks the request's key committed.
-// The records of a write's related checks and suggestions (api's insertRelatedChecks and
-// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
-// It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
-// request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
-// The writing-check log uses a detached context without the request's fence.
-func WithoutBeforeCommit(ctx context.Context) context.Context {
-	ctx = WithoutBeforeWrite(WithoutTurnRequest(ctx))
-	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
-}
-
 type commitCheckKey struct{}
 
 // WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's

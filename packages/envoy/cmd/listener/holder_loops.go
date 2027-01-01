@@ -15,6 +15,7 @@ import (
 type holderLoops struct {
 	deps                         *listenerDeps
 	sweep                        *sessionConsumerSweep
+	relays                       *sessionRelays
 	logger                       *logging.Logger
 	machineID                    string
 	sessionLive                  time.Duration
@@ -49,12 +50,10 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			StoredAfterLastSeen: h.storedAfterLastSeen,
 			Known:               d.known,
 			KnownWrites:         d.checkCounters.KnownSessionReapWrites,
-			DeleteConsumer: func(ctx context.Context, sessionID string) {
-				d.consumers.deleteConsumer(ctx, d, sessionID, nil, nil)
-			},
+			DeleteConsumer:      d.consumers.deleteReaped(d, h.relays.termContext),
 		}),
 		d.registry.StartInterestMarkerCollector(ctx, d.client.JS, 5*time.Minute),
-		startKeptRoleSweep(ctx, *d.delivery),
+		startKeptRoleSweep(ctx, keptSweepConfig(*d.delivery, h.relays)),
 		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep,
 			h.sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), h.sessionConsumerSweepInterval)),
 	}

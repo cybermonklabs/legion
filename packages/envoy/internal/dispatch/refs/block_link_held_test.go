@@ -154,7 +154,7 @@ func TestAHeldReadListsAnAnsweredAsksShapedEdgeAsTheUnheldReadDoes(t *testing.T)
 	query := Query{Direction: "in", Kind: graphstore.KindArtifact, ID: seed.spec.refKey}
 	listsShaped := func(edges []Edge) bool {
 		return slices.ContainsFunc(edges, func(edge Edge) bool {
-			return edge.Kind == TupleShaped && edge.Node.Kind == graphstore.KindAsk && edge.Node.ID == seed.ask &&
+			return edge.Kind == graphstore.TupleShaped && edge.Node.Kind == graphstore.KindAsk && edge.Node.ID == seed.ask &&
 				edge.Block != nil && edge.Block.ID == seed.shaped.ID
 		})
 	}

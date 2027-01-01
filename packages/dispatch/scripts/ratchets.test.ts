@@ -17,7 +17,9 @@ import knownViolations from "../web/scripts/ratchets/readers/known-violations";
 
 const COMMAND = join(import.meta.dir, "../web/scripts/ratchets/ratchets.ts");
 const READERS = "packages/dispatch/web/scripts/ratchets/readers";
+const RATCHETS = "packages/dispatch/web/scripts/ratchets/ratchets.ts";
 const ENTRIES = "zz-entries.json";
+const YOUNGER = "so this rule is younger than the base";
 
 // A reader that gives the entries of zz-entries.json at the tree's root, or null where it has none.
 const PROBE = `import { readFileSync } from "node:fs";
@@ -60,10 +62,14 @@ function git(root: string, ...args: string[]): string {
   return run.stdout.toString().trim();
 }
 
-// A repository with one commit of files, the base, whose readers directory holds the probe.
-function repository(files: Record<string, string>): string {
+// A repository with one commit of files, the base, whose readers directory holds the probe and
+// which holds the ratchets command; a file given as null is left out.
+function repository(files: Record<string, string | null>): string {
   const root = scratch();
-  write(root, { [`${READERS}/zz-probe.ts`]: PROBE, ...files });
+  const all = { [`${READERS}/zz-probe.ts`]: PROBE, [RATCHETS]: "// zz\n", ...files };
+  for (const [path, text] of Object.entries(all)) {
+    if (text !== null) write(root, { [path]: text });
+  }
   git(root, "init", "-q");
   git(root, "add", "-A");
   git(root, "-c", "user.name=zz", "-c", "user.email=zz@example.com", "commit", "-qm", "base");
@@ -187,6 +193,33 @@ describe("the ratchets command against a commit", () => {
     expect(output).toContain("fail (count above the base): zz-probe | zz | INFRA-1");
   });
 
+  test("a base with no ratchets command is older than the rule: it passes and says so, with a growth", () => {
+    const grown = { [ENTRIES]: entries(ONE, { ...ONE, key: "b" }) };
+    const older = staged(repository({ [ENTRIES]: entries(ONE), [RATCHETS]: null }), grown);
+    expect(older.status).toBe(0);
+    expect(older.output).toContain(
+      `ratchets: PASS, compared no baseline: the base holds no ${RATCHETS}, ${YOUNGER}`
+    );
+    expect(older.output).not.toContain("fail (");
+    const held = staged(repository({ [ENTRIES]: entries(ONE) }), grown);
+    expect(held.status).toBe(1);
+    expect(held.output).not.toContain(YOUNGER);
+    expect(held.output).toContain(
+      "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
+    );
+  });
+
+  test("a sparse checkout that leaves the command out still compares with a base commit that holds it", () => {
+    const root = repository({ [ENTRIES]: entries(ONE) });
+    git(root, "sparse-checkout", "set", "--no-cone", "/*", `!/${RATCHETS}`);
+    const { status, output } = staged(root, { [ENTRIES]: entries(ONE, { ...ONE, key: "b" }) });
+    expect(status).toBe(1);
+    expect(output).not.toContain(YOUNGER);
+    expect(output).toContain(
+      "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
+    );
+  });
+
   test("a staged registry directory is a move, so a new key passes", () => {
     const root = repository({ [ENTRIES]: entries(ONE) });
     const { status, output } = staged(root, {
@@ -223,11 +256,24 @@ describe("the ratchets command against a change base", () => {
 
   test("state base: the head is compared with the files of files.tar", () => {
     const root = repository({ [ENTRIES]: entries({ rule: "zz", owner: null, key: "a" }) });
-    const base = changeBase("base", { [ENTRIES]: entries() });
+    const base = changeBase("base", { [ENTRIES]: entries(), [RATCHETS]: "// zz\n" });
     const { status, output } = ratchets(root, [], { RATCHETS_BASE_STATE: base, TEST_SRCDIR: "" });
     expect(status).toBe(1);
     expect(output).toContain("the change base snapshot");
+    expect(output).not.toContain(YOUNGER);
     expect(output).toContain("fail (count above the base): zz-probe | zz | none: base 0, head 1");
+  });
+
+  test("state base with no ratchets command in files.tar: the base is older than the rule, so it passes", () => {
+    const root = repository({ [ENTRIES]: entries({ rule: "zz", owner: null, key: "a" }) });
+    const base = changeBase("base", { [ENTRIES]: entries() });
+    const { status, output } = ratchets(root, [], { RATCHETS_BASE_STATE: base, TEST_SRCDIR: "" });
+    expect(status).toBe(0);
+    expect(output).toContain("the change base snapshot");
+    expect(output).toContain(
+      `ratchets: PASS, compared no baseline: the base holds no ${RATCHETS}, ${YOUNGER}`
+    );
+    expect(output).not.toContain("fail (");
   });
 
   test("state none compares no baseline and passes; state unset exits 2 and names LEGION_BASE_SHA", () => {

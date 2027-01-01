@@ -409,10 +409,11 @@ total. Under -allow-foreign without -metrics, every sample is skipped.
       holds it (the lower nearest rank, as every percentile here). ">60,000" when it is in the +Inf
       bucket, past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
       .acquire_p99_above_ms]
-  checkouts per request: The requests pool's checkouts (the delta of
-      envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and offered
-      writes that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
-      metrics.pools.requests.checkouts, requests.answered, events.answered]
+  checkouts per request: The checkouts of the requests pool and of the request-role pool beside it
+      (the delta of envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and
+      offered writes that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
+      metrics.pools.requests.checkouts, metrics.pools.request-role.checkouts, requests.answered,
+      events.answered]
   HTTP queued max read / write: The highest dispatch_http_queued of each class: requests waiting for
       admission. [count; metrics.http_queued_max]
   HTTP in flight max read / write: The highest dispatch_http_in_flight of each class: admission

@@ -98,10 +98,10 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		}
 		var clearedAnswer, clearedResolution bool
 		for _, tuple := range reopened.Held.Tuples {
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
 				clearedAnswer = true
 			}
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleResolution {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleResolution {
 				clearedResolution = true
 			}
 		}

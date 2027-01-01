@@ -739,7 +739,7 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		}
 		// Those two retries are answered from the plugin's own report store. From an empty store the
 		// changed report reaches Dispatch, which holds the first report for this launch's submission
-		// and refuses different facts for it (packages/envoy/internal/dispatch/api/issues/workflow_reports.go).
+		// and refuses different facts for it (acceptRunReport in packages/envoy/internal/dispatch/api/issues).
 		input := l.completion(worker, "implemented", "", changed)
 		input["op"] = "handoff_complete"
 		fresh := l.client(worker.worker, "tool", map[string]any{"host": host, "input": input},

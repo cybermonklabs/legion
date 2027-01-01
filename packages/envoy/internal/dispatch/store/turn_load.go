@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -136,6 +137,32 @@ func ClaimDocument(tx pgx.Tx, owner Owner, documents ...string) error {
 		return errTurnBusy
 	}
 	return nil
+}
+
+// ClaimNewOwner claims the owner that a write creates, in the opening of the write's transaction
+// (Pool.BeginInTurn) and in this process's memory alone. The write holds what gives the new item its
+// key, so nobody else has the owner's lock, and the write takes it later without a wait. Each try of
+// the opening claims it anew: the key can change between two tries, and a write that took the lock
+// first in its next try would do so without what gives the key. Outside an opening it does nothing.
+func ClaimNewOwner(tx pgx.Tx, owner Owner) {
+	if turn := openingTurn(tx); turn != nil {
+		turn.writer.queue.claimNew(turn.writer.turn, turnLock{owner: owner})
+	}
+}
+
+func (q *turnQueue) claimNew(t *turn, lock turnLock) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.learn(t, lock, turnExclusive, turnAsk{rank: turnRanks[lock.owner.Kind], listed: true})
+	t.claims[lock], t.created = turnExclusive, lock
+}
+
+func (q *turnQueue) forgetNew(t *turn) {
+	if t.created != (turnLock{}) {
+		t.order = slices.DeleteFunc(t.order, func(lock turnLock) bool { return lock == t.created })
+		q.leave(t, []turnLock{t.created})
+		t.created = turnLock{}
+	}
 }
 
 // LeaveOwners gives back each lock of the turn of tx's write but the documents that it claimed

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
+import type { HostWord } from "@legion/envoy-client/host/session-transport";
 import { wssServers } from "@legion/envoy-client/test/path-token";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
@@ -38,6 +39,7 @@ import { inRow, natsState } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
 import {
   cutShort,
+  HOUR,
   holdRequest,
   issueComment,
   names,
@@ -267,6 +269,99 @@ describe("mail on the native path", () => {
       expect(await word).toBe("handled");
       expect(host.shown("words hello")).toHaveLength(1);
       expect(host.registrations).toEqual([]);
+    })
+  );
+
+  test(
+    "a daemon role notice stays shown once after a restart past transport retention",
+    inRow(async () => {
+      const role = { role: "legion-legion-legion-1-architect", project: "LEGION" };
+      const topic = `notifications.role.${role.role}`;
+      const words = "production-verification-ended on LEGION-1";
+      const payload = JSON.stringify({
+        kind: "production-verification-ended",
+        role: "architect",
+        reason: "The delivery still needs a passing result for merge-storage.",
+      });
+      const first = {
+        event: "1".repeat(32),
+        key: "legion-outbox:54:1000000",
+        copy: "2".repeat(64),
+        digest: "3".repeat(64),
+      };
+      const another = {
+        event: "4".repeat(32),
+        key: "legion-outbox:59:1000000",
+        copy: "5".repeat(64),
+        digest: "6".repeat(64),
+      };
+      const give = async (envoy: StandInEnvoy, seq: bigint, publication = first) => {
+        const envelope = {
+          event_id: publication.event,
+          source: "agent" as const,
+          source_event_id: `source-${seq}`,
+          topic,
+          dedupe_key: publication.key,
+          issued_at: Date.now(),
+          payload_summary: words,
+          payload,
+          trace_id: `trace-${seq}`,
+        };
+        const answer = Promise.withResolvers<HostWord>();
+        await envoy.library.options.host.give({
+          kind: "copy",
+          role,
+          envelope,
+          mail: {
+            copy: publication.copy,
+            seq,
+            first_at: Date.now(),
+            repeat: false,
+            publication_digest: publication.digest,
+            origin_subject: "envoy.roles.v1.send.daemon.legion",
+            origin_project: role.project,
+            body: JSON.stringify(envelope),
+          },
+          answer: answer.resolve,
+        });
+        return answer.promise;
+      };
+
+      const { host, envoy } = await start("verification-notice");
+      expect(await give(envoy, 1n)).toBe("handled");
+      expect(host.shown(words)).toHaveLength(1);
+      const kept = host.journal().reopened();
+      expect(kept.cards(words)).toHaveLength(1);
+      const shownAt = Date.parse(kept.cards(words)[0]?.timestamp ?? "");
+      await host.kill();
+
+      setSystemTime(new Date(shownAt + 73 * HOUR));
+      kept.leaveBranch();
+      const { host: back, envoy: later } = await start(
+        "verification-notice-restarted",
+        new StandInEnvoy(),
+        {},
+        kept
+      );
+      expect(Date.now() - shownAt).toBeGreaterThan(72 * HOUR);
+      expect(await give(later, 2n)).toBe("handled-before");
+      expect(back.shown(words)).toEqual([]);
+      expect(back.queuedCards()).toBe(0);
+      expect(kept.cards(words)).toHaveLength(1);
+
+      expect(await give(later, 3n, another)).toBe("handled");
+      expect(back.shown(words)).toHaveLength(1);
+      expect(kept.cards(words)).toHaveLength(2);
+      await back.kill();
+
+      const { host: successor, envoy: moved } = await start(
+        "verification-notice-successor",
+        new StandInEnvoy(),
+        {},
+        new ConfirmedJournal([], NEXT_SESSION)
+      );
+      expect(await give(moved, 2n)).toBe("handled");
+      expect(successor.shown(words)).toHaveLength(1);
     })
   );
 

@@ -47,7 +47,7 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 		read = &Followed{at: at, read: behind.read, finished: behind.look}
 	}
 	now := c.settings.Clock.Now().UnixMilli()
-	behind.givenAgain = behind.givenAgain || canBringMore(numbers, false, now) && inTurn(session, now)
+	behind.givenAgain = behind.givenAgain || inTurn(session, now) && canBringMore(numbers, false, now)
 	entry := lastEntry(at, mailrules.ListRights{})
 	mail := native.HeartbeatMail{
 		State: native.HeartbeatMailStateKnown, MailboxID: at.Mailboxes.Name, LogID: at.Log.Name,
@@ -76,7 +76,7 @@ func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.S
 		if err != nil {
 			return at, nil
 		}
-		verdicts := topics.Judge(session, scope, c.settings.MayFollow, c.settings.Private.List(ctx, conns), list.Topics)
+		verdicts := topics.Judge(session, scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, c.settings.Private.List(ctx, conns), list.Topics)
 		next := *lastEntry(at, topics.Rights(session, scope))
 		standing := len(next.Topics)
 		next.TopicList = mailrules.TakeOff(next.TopicList, verdicts)

@@ -174,8 +174,6 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	reviewPublished := false
-	// last is the newest read that answered: the read after the deadline fails on the ended context,
-	// so a failure names what the window had stored by then, not that read's error.
 	var last struct {
 		metadataBranch, windowBranch, base, readinessText, queueText string
 		complete, queue, pull, readiness                             bool
@@ -315,6 +313,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
+		insert into project_repository_ids (project, repo, repository_id) values ('ACME', 'acme/window', 1);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Window test', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -328,8 +327,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		subjectHead = github.broker.head
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T')`); err != nil {
-			t.Fatalf("seed the issue for the queued peer: %v", err)
+			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T');
+			insert into projects (key, name, default_assignee, default_repo)
+			values ('UNREAD', 'Unread', 'alice', 'acme/window')`); err != nil {
+			t.Fatalf("seed the issue for the queued peer, and a project that has no repository id until Dispatch reads GET %s: %v", windowOffRepoPath, err)
 		}
 	}
 	_, natsURL := testnats.Start(t)
@@ -468,7 +469,7 @@ func windowOffPullRequestEnvelope(t *testing.T, github *windowOffGitHub, number 
 	if merged {
 		state = "closed"
 	}
-	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
+	repo := map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
