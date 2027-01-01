@@ -188,7 +188,7 @@ const owedFrom = `from ci_receipt_debts r
 			(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))
 		and not exists (select 1 from ci_event_parked x where x.delivery = r.delivery_guid and x.kind = r.kind and x.reason in ('no_handler', 'lock_conflict'))`
 
-const owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
+const owedReceiptsAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0)
 	` + owedFrom + ` and r.head_sha = $5 and r.kind <> 'status'
 	order by r.kind, r.object_id, r.attempt, r.raw_seq, coalesce(r.receipt_seq, 0)`
@@ -236,7 +236,7 @@ func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDe
 	if known := sc.known[key]; known != nil {
 		return known, nil
 	}
-	owed, err := collect(ctx, s.Pool, owedAtHead, (*receiptDebt).columns, d.epoch, s.Publisher.CopyStream(), key.repo,
+	owed, err := collect(ctx, s.Pool, owedReceiptsAtHead, (*receiptDebt).columns, d.epoch, s.Publisher.CopyStream(), key.repo,
 		sc.rangeIDs(), key.sha)
 	if err != nil {
 		return nil, err
