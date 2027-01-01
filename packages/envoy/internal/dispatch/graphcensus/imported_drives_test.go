@@ -392,7 +392,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A person's live edit of the notes, which a build without the block index then wrote as a
 		// version of its own: the version's insert owes the document its index (migration 0122's
-		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
+		// trigger), and the tick's pass indexes it. No event recorded that version, so each new block
+		// also stores its state and its in_document. A tick first runs through whatever the drives
 		// before left owed, so the one that is read indexes this document alone.
 		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
 		Sites: []string{"docs/block_index.go#statePass", "refs/blocks.go#Queue"},
@@ -435,7 +436,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				t.Fatalf("the tick indexed %d document(s) (%d live ahead), want the notes alone", tick.Documents, tick.LiveAhead)
 			}
 		},
-		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, refs.TupleInDocument}: {"block"}}),
+		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{refs.BlockNodeKind, refs.TupleInDocument}:      {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+		}),
 	}, {
 		// A run of the command bar alice asks under the issue's project: its interaction node,
 		// written before its going_requests row, and its one frame, the no-model error the answer

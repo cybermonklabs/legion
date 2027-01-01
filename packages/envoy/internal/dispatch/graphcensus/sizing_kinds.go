@@ -84,12 +84,12 @@ const movedParents = "block_parent_moved"
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
 //   - a version's blocks as refs.PlanBlocks states them: a block it inserts afresh, its node and
 //     its part_of, from which its state is read (its document states its visibility and its
-//     project), and, where the version is older than its index, its in_document; a block it
-//     restores, its state and its in_document, with at most the retraction and the assertion of a
-//     parent the restore moved; a block it drops, its state gone; a block whose parent moved, the
-//     retraction of the old parent and the assertion of the new; and a block reference, the pair's
-//     assertion and, at most, the retraction that ends it, which no table records once the pair is
-//     gone;
+//     project), and, where the version is older than its index, its in_document, and its state too
+//     where no event recorded the version; a block it restores, its state and its in_document, with
+//     at most the retraction and the assertion of a parent the restore moved; a block it drops, its
+//     state gone; a block whose parent moved, the retraction of the old parent and the assertion of
+//     the new; and a block reference, the pair's assertion and, at most, the retraction that ends
+//     it, which no table records once the pair is gone;
 //   - the node and three base attributes of an issue, an artifact, an ask and a message, each
 //     written by this build's own create, and the gone state of the node of a document a removal
 //     took away, which the build that removed it or this build's block-index tick states;
