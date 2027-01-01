@@ -89,8 +89,8 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			m.moves(t)
 			m.requireStart(t, want)
 			m.requireHandedOver(t, stood)
-			if len(m.writes()) != writes || m.requests != requests {
-				t.Errorf("a move has %d writes and %d requests, and the cases below kill it at %d and at %d", len(m.writes()), m.requests, writes, requests)
+			if heard := len(m.awaitClosed(t)); heard != writes || m.requests != requests {
+				t.Errorf("a move has %d writes and %d requests, and the cases below kill it at %d and at %d", heard, m.requests, writes, requests)
 			}
 		})
 		for _, after := range []bool{false, true} {
