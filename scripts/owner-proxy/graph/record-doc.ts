@@ -1,4 +1,10 @@
-import { type GraphEntry, GraphEntryError, parseGraphEntry, renderGraphEntry } from "./entry.ts";
+import {
+  type GraphEntry,
+  GraphEntryError,
+  parseGraphEntry,
+  recordedEntry,
+  renderGraphEntry,
+} from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import { type DispatchGet, Unreadable } from "./source.ts";
 
@@ -201,7 +207,9 @@ function placement(doc: RecordDocument, rendered: string): { after: string; mark
 
 function held(doc: RecordDocument | null): Set<string> {
   return new Set(
-    doc === null ? [] : readRecordEntries(doc.markdown).entries.map((e) => JSON.stringify(e))
+    doc === null
+      ? []
+      : readRecordEntries(doc.markdown).entries.map((e) => JSON.stringify(recordedEntry(e)))
   );
 }
 
@@ -210,10 +218,7 @@ export async function appendRecordEntry(
   project: string,
   entry: GraphEntry
 ): Promise<RecordAppend> {
-  // The record is a Dispatch document a person can read, so it keeps the verdict and the act but not the
-  // judge's list of the pointers it rested on: that list would repeat the earlier answers its search found
-  // (INFRA-10544). A close act keeps the one source and quote it closes with.
-  const canonical = parseGraphEntry({ ...entry, evidence: [] });
+  const canonical = parseGraphEntry(recordedEntry(entry));
   const wanted = JSON.stringify(canonical);
   const rendered = renderGraphEntry(canonical);
   const day = recordDay(entry.at);

@@ -51,7 +51,7 @@ Never repeat a reversed act.
    A decision names the case, one recommendation with its reason, and the real options.
    An action names the exact action with its link, each draft prepared (a reply's text, a pull request's description), and the options `Done`, `Give to an agent` and `Drop`, each with its cost.
    The question says all of this in its own words: the case, the recommendation or the exact action, and the options. Then, on a line of its own after that text, it carries the `ask_line` of `work-item.json`. The ask line alone is no question.
-   The question holds no list or summary of the owner's earlier answers, or of your evidence: link at most the one earlier answer that an option reopens.
+   Ask only the part the owner's earlier answers leave open, and drop each option an earlier answer ruled out, unless a fact that answer relied on has changed. To reopen an answered part, link that one earlier answer and say what changed.
    Never send anything outside the company: a draft goes only into the ask.
 
 When no act fits, or the evidence does not settle it, answer `verdict: null` with the reason: the next wake judges the item again.
@@ -83,6 +83,8 @@ End your reply with one JSON object in a `json` fenced block:
   "needs": { "search": [], "issues": [] }
 }
 ```
+
+A person reads the `reason` and an ask's question, options and drafts. None of them holds a list or summary of the owner's earlier answers or of your `evidence`: each names at most the one earlier answer that a close act rests on or that an ask reopens.
 
 `verdict` is one of `close`, `link`, `hand_on` and `ask`, or JSON `null` (not the text `"null"`) when you choose no act; then `act` is `null` too. `act` by verdict:
 

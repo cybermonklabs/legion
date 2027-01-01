@@ -109,6 +109,18 @@ test("the record keeps a close act's one source, and none of the judge's evidenc
   expect(await appendRecordEntry(depsOf(docs), "REC", judged)).toEqual({ ok: true, sends: 0 });
 });
 
+test("an entry recorded with its evidence list, as an older writer left it, is held: a retry sends nothing", async () => {
+  const docs = new DispatchDocuments();
+  docs.put(
+    "REC",
+    NAME,
+    `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(CLOSED)}`
+  );
+  expect(readRecordEntries(docs.markdown("REC", SLUG) ?? "").entries).toEqual([CLOSED]);
+  expect(await appendRecordEntry(depsOf(docs), "REC", CLOSED)).toEqual({ ok: true, sends: 0 });
+  expect(edits(docs)).toEqual([]);
+});
+
 test("another writer's version in between reads again and appends once", async () => {
   const docs = new DispatchDocuments();
   docs.put("REC", NAME, OTHERS);
