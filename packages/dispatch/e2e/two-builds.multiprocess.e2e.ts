@@ -287,7 +287,7 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
     name: "rollout.wav",
   });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n`,
+    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
   const priority = await createPriority({
@@ -470,6 +470,7 @@ const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js
 const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
 
 const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
+const issueQueryTableChunk = /^\/assets\/IssueQueryTable-[A-Za-z0-9_-]+\.js$/;
 
 function treeRow(page: Page, row: string): Locator {
   return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
@@ -521,6 +522,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
+  const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -907,9 +909,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/pipeline",
     },
     {
-      loads: ["editor"],
+      loads: ["editor", "issue-query-table"],
       route: "/projects/:key/documents/:slug",
-      shows: (page) => openDocument(page, shown.document),
+      shows: (page) => {
+        const content = openDocument(page, shown.document);
+        if (!drawsIssueQueries) return content;
+        return [
+          ...content,
+          page
+            .getByRole("table", { name: "Issues: Project CORE table" })
+            .getByText(shown.issue, { exact: true }),
+        ];
+      },
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
@@ -1656,7 +1667,8 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(from.dist, answerAgent), from.dist);
+  const seed = await seedEveryRoute(from.dist, answerAgent);
+  const planned = walkOf(seed, from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1666,6 +1678,16 @@ async function roll(
   const page = await context.newPage();
   const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
+  const inboxRow = page.locator(`[data-inbox-row="${seed.inheritedAsk}"]`);
+  const releaseInboxList = Promise.withResolvers<void>();
+  const heldInboxLists = new Set<Request>();
+  let firstHeldInboxListAt: number | undefined;
+  let heldInboxListAnswered = false;
+
+  const assetQuietMs = 200;
+  const inboxListHoldMs = 2 * assetQuietMs;
+  let lastAssetFinishedAt = performance.now();
+
   const stale = from.name === "A" ? await context.newPage() : undefined;
   const tips = stale ? [await context.newPage(), await context.newPage()] : [];
   let accountRequests = 0;
@@ -1688,6 +1710,11 @@ async function roll(
   let walking = false;
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
   const pending = new Set<Request>();
+  const assetsQuietSince = (since: number) =>
+    pending.size === 0 && performance.now() - Math.max(since, lastAssetFinishedAt) >= assetQuietMs;
+  const assetFinished = (request: Request) => {
+    if (pending.delete(request)) lastAssetFinishedAt = performance.now();
+  };
   const refused: string[] = [];
   const uncaught: Error[] = [];
   let documents = 0;
@@ -1695,15 +1722,18 @@ async function roll(
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
     if (isAsset(new URL(request.url()))) pending.add(request);
   });
-  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfinished", assetFinished);
   page.on("requestfailed", (request) => {
-    pending.delete(request);
+    assetFinished(request);
     const url = new URL(request.url());
     if (stopped && isAsset(url)) {
       refused.push(`${url.pathname} failed: ${request.failure()?.errorText}`);
     }
   });
   page.on("response", (response) => {
+    if (heldInboxLists.has(response.request()) && response.status() === 200) {
+      heldInboxListAnswered = true;
+    }
     const url = new URL(response.url());
     if (!isAsset(url)) return;
     if (!stopped) loaded.beforeTheStop.add(url.pathname);
@@ -1715,13 +1745,51 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(error));
 
   try {
+    if (outgoing === "a") {
+      await page.route(new URL("/api/v2/me/inbox", baseUrl).href, async (route) => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          firstHeldInboxListAt ??= performance.now();
+          heldInboxLists.add(request);
+          await releaseInboxList.promise;
+        }
+        await route.fallback();
+      });
+    }
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
       page.goto("/")
     );
     await expect(heading(page, "Inbox")).toBeVisible();
     const entry = await entryScript.getAttribute("src");
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
-    await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
+    if (outgoing === "a") {
+      await expect
+        .poll(
+          () =>
+            firstHeldInboxListAt !== undefined &&
+            performance.now() - firstHeldInboxListAt >= inboxListHoldMs &&
+            assetsQuietSince(firstHeldInboxListAt),
+          { message: "the Inbox shell is asset-quiet while its initial list request is held" }
+        )
+        .toBe(true);
+      await expect(inboxRow, "the seeded Inbox row is absent while the list is held").toHaveCount(
+        0
+      );
+      releaseInboxList.resolve();
+    }
+    await expect(inboxRow, "the outgoing tab draws its seeded Inbox row").toBeVisible();
+    if (outgoing === "a") {
+      expect(
+        heldInboxListAnswered,
+        "the held Inbox list answered 200 before asset quiescence"
+      ).toBe(true);
+    }
+    const inboxReadyAt = performance.now();
+    await expect
+      .poll(() => assetsQuietSince(inboxReadyAt), {
+        message: "the first load's assets have all arrived after the Inbox row drew",
+      })
+      .toBe(true);
 
     if (stale) {
       for (const tab of tips) {
@@ -1944,6 +2012,7 @@ async function roll(
       await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     }
   } finally {
+    releaseInboxList.resolve();
     await context.close();
   }
 }
