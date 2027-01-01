@@ -4,6 +4,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -316,7 +317,11 @@ export function useToolRowOpen(
   const shared = useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
     store?.rowOpen(id, part)
   );
-  return store === null ? [local, setLocal] : [shared, (open) => store.setRowOpen(id, part, open)];
+  const setShared = useCallback(
+    (open: boolean) => store?.setRowOpen(id, part, open),
+    [id, part, store]
+  );
+  return store === null ? [local, setLocal] : [shared, setShared];
 }
 
 export function useRowFocus(id: string): RefObject<HTMLDivElement | null> {

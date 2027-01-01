@@ -392,6 +392,7 @@ test("a folded run keeps each call's words in the page for the browser's find, a
 
   act(() => {
     folded?.dispatchEvent(new Event("beforematch"));
+    jest.runOnlyPendingTimers();
   });
   expect(line.getAttribute("aria-expanded")).toBe("true");
   expect(folded).not.toHaveAttribute("hidden");
@@ -418,6 +419,72 @@ test("a folded run keeps each call's words in the page for the browser's find, a
     "false"
   );
   expect(opened.querySelector('[hidden="until-found"]')?.textContent).toContain("src/printer.ts");
+});
+
+const TARGET: CallPart = {
+  ...command("target"),
+  title: "Inspect asterfindtarget",
+  view: { command: "make alpha-command-separate-token", kind: "execute" },
+};
+
+function controlled(scope: HTMLElement, button: HTMLElement): HTMLElement {
+  const box = scope.querySelector<HTMLElement>(`[id="${button.getAttribute("aria-controls")}"]`);
+  if (box === null) throw new Error("the button controls no box");
+  return box;
+}
+
+function findWords(scope: HTMLElement, query: string): void {
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node !== null && !(node.textContent ?? "").includes(query)) node = walker.nextNode();
+  if (node === null) throw new Error(`no text in the page holds ${query}`);
+  act(() => {
+    for (let at = node?.parentElement; at != null && at !== scope; at = at.parentElement) {
+      if (at.getAttribute("hidden") !== "until-found") continue;
+      at.dispatchEvent(new Event("beforematch", { bubbles: true }));
+      at.removeAttribute("hidden");
+    }
+    jest.runOnlyPendingTimers();
+  });
+}
+
+test("a folded run holds each call's title and its command, and finding the command opens the run and that call to it", () => {
+  draw([command("lint"), TARGET, command("test")], [ended("lint"), ended("target"), ended("test")]);
+  const run = screen.getByTestId("agent-tool-run");
+  const box = controlled(run, within(run).getByTestId("agent-tool-run-header"));
+  expect(box.textContent).toContain("Inspect asterfindtarget");
+  expect(box.textContent).toContain("make alpha-command-separate-token");
+  expect(box.textContent).not.toContain("target ended");
+
+  findWords(run, "make alpha-command-separate-token");
+  expect(within(run).getByTestId("agent-tool-run-header").getAttribute("aria-expanded")).toBe(
+    "true"
+  );
+  expect(rowHeader(run, "Inspect asterfindtarget").getAttribute("aria-expanded")).toBe("true");
+  expect(
+    within(rowNamed(run, "Inspect asterfindtarget")).getByTestId("agent-terminal").textContent
+  ).toContain("make alpha-command-separate-token");
+  expect(rowHeader(run, "Run lint").getAttribute("aria-expanded")).toBe("false");
+});
+
+test("a closed call in an open run holds its command for the browser's find where its row shows only its title, and a match opens the call", async () => {
+  const named: CallPart = { ...command("lint"), view: { command: "Run lint", kind: "execute" } };
+  draw([named, TARGET], [ended("lint"), ended("target")]);
+  const run = screen.getByTestId("agent-tool-run");
+  await user().click(within(run).getByTestId("agent-tool-run-header"));
+  const target = rowHeader(run, "Inspect asterfindtarget");
+  const box = controlled(run, target);
+  expect(box).toHaveAttribute("hidden", "until-found");
+  expect(box.textContent).toBe("make alpha-command-separate-token");
+  expect(controlled(run, rowHeader(run, "Run lint")).textContent).toBe("");
+
+  findWords(run, "make alpha-command-separate-token");
+  expect(target.getAttribute("aria-expanded")).toBe("true");
+  expect(box).not.toHaveAttribute("hidden");
+  expect(within(box).getByTestId("agent-terminal").textContent).toContain(
+    "make alpha-command-separate-token"
+  );
+  expect(rowHeader(run, "Run lint").getAttribute("aria-expanded")).toBe("false");
 });
 
 test("finished calls of one kind fold across replies when nothing stands between them, and stay open as more replies come", async () => {

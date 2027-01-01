@@ -76,6 +76,11 @@ export function callTitle(
   return part.title ?? namedBy(tool.call) ?? part.toolName;
 }
 
+function heldName(title: string, tool: ToolFields): string | undefined {
+  const named = namedBy(tool.call);
+  return named === title ? undefined : named;
+}
+
 const preClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 function useRunningTime(tool: ToolFields): string | undefined {
@@ -134,6 +139,7 @@ function ToolRow({
     <ToolFallback
       duration={duration}
       facts={facts}
+      held={heldName(title, tool)}
       kind={tool.kind}
       onOpenChange={setToggled}
       open={toggled ?? defaultOpen}
@@ -422,7 +428,9 @@ export function foldedWords(
   if (tool.kind === "subagent" && call !== undefined && call.children.size > 0) {
     return Array.from(call.children.values(), ({ subagent }) => subagent.title).join("\n");
   }
-  return callTitle(part, tool);
+  const title = callTitle(part, tool);
+  const named = heldName(title, tool);
+  return named === undefined ? title : `${title}\n${named}`;
 }
 
 export const ThreadTakesReplies = createContext(true);

@@ -51,20 +51,28 @@ function ToolRun({
   const ids = useMemo(() => run.members.map((member) => member.id), [run]);
   const open = useRunOpen(ids);
   const group = useRunFocus(ids, open);
-  const setOpen = useCallback((next: boolean) => store?.setRunOpen(ids, next), [ids, store]);
+  const setOpen = useCallback(
+    (next: boolean, found?: Element) => {
+      store?.setRunOpen(ids, next);
+      const call = found instanceof HTMLElement ? found.dataset.call : undefined;
+      if (call !== undefined) store?.setRowOpen(call, "result", true);
+    },
+    [ids, store]
+  );
   const parts = useMemo(() => ({ tools: { Fallback: Tool } }), [Tool]);
   const subagents = useContext(RememberedSubagents);
-  const words = useMemo(
+  const folded = useMemo(
     () =>
-      run.members
-        .map((member) => foldedWords(member, member.tool, subagents?.get(member.id)))
-        .join("\n"),
+      run.members.map((member) => ({
+        id: member.id,
+        words: foldedWords(member, member.tool, subagents?.get(member.id)),
+      })),
     [run, subagents]
   );
   return (
     <ToolGroup
       counts={runCounts(run.members.map((member) => member.tool))}
-      foldedWords={words}
+      folded={folded}
       kind={run.kind}
       label={RUN_WORDS[run.kind](run.members.length)}
       onOpenChange={setOpen}

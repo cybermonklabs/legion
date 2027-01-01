@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
   In an agent's live view, the browser's find now reaches the calls in a folded run, such as
-  "Ran 3 commands": each call's name, path or command, the changes of a to-do update, and the titles
-  of the subagents a call started. A match opens the run, which then stays open as more calls join
-  it and folds again at a press.
+  "Ran 3 commands": each call's title and its command, path, query or address, the changes of a
+  to-do update, and the titles of the subagents a call started. A closed call holds its command,
+  path, query or address the same way when its line shows only a title. A match opens the run and
+  the call that holds it, so the command is in view; the run then stays open as more calls join it
+  and folds again at a press.
 time: 2027-01-01T17:59:02Z
 custom:
   Issue: LINUX-2501

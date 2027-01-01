@@ -280,6 +280,93 @@ test("a folded run holds its calls' names where the browser's find reaches them,
   }
 });
 
+const TARGET_COMMAND = "make alpha-command-separate-token";
+
+function framesWithTitledCommand(at: number): AgentStreamFrame[] {
+  const target: AgentStreamPart = {
+    argsText: JSON.stringify({ command: TARGET_COMMAND }),
+    kind: "execute",
+    startedAt: at - 48_000,
+    status: "in_progress",
+    title: "Inspect asterfindtarget",
+    toolCallId: "target",
+    toolName: "bash",
+    type: "tool-call",
+    view: { command: TARGET_COMMAND, cwd: "/work/importer", kind: "execute" },
+  };
+  return [
+    reply(at - 50_000, "a1", 1, [
+      { text: "I look at the tree first.", type: "text" },
+      call(at, "lint", 0),
+      target,
+      call(at, "build", 2),
+    ]),
+    ended(at - 48_000, "lint", 2),
+    ended(at - 47_000, "target", 3),
+    ended(at - 46_000, "build", 4),
+  ];
+}
+
+for (const width of [1280, 390]) {
+  test(`at ${width} px, Chrome's jump to the command of a titled call in a folded run opens the run and that call and shows the command`, async ({
+    browser,
+  }) => {
+    const session: FakeSession = {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/importer",
+      last_seen: Date.now() - 5_000,
+      machine_id: "importer-host",
+      roles: [],
+      session_id: crypto.randomUUID(),
+      title: "Importer",
+    };
+    await setLiveSessions([session]);
+    await publishAgentStreamFrame(
+      session.session_id,
+      { frames: framesWithTitledCommand(Date.now()), session_id: session.session_id, v: 1 },
+      "replay"
+    );
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 800, width });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+    try {
+      await page.goto(`/agents/${session.session_id}/live`);
+      const run = frontLiveView(page).getByTestId("agent-tool-run");
+      const line = run.getByTestId("agent-tool-run-header");
+      await expect(line).toHaveText("Ran 3 commandsdone");
+      await expect(line).toHaveAttribute("aria-expanded", "false");
+      await expect(run.getByTestId("agent-tool-call")).toHaveCount(0);
+
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Page.navigate", {
+        transitionType: "typed",
+        url: `${page.url()}#:~:text=${TARGET_COMMAND.replaceAll("-", "%2D")}`,
+      });
+      await expect(line).toHaveAttribute("aria-expanded", "true");
+      const target = run
+        .getByTestId("agent-tool-call")
+        .filter({ hasText: "Inspect asterfindtarget" });
+      await expect(target.getByTestId("agent-tool-header")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(target.getByTestId("agent-terminal")).toContainText(TARGET_COMMAND);
+      await expect(target.getByTestId("agent-terminal")).toBeInViewport();
+      await expect(
+        run
+          .getByTestId("agent-tool-call")
+          .filter({ hasText: "Run lint" })
+          .getByTestId("agent-tool-header")
+      ).toHaveAttribute("aria-expanded", "false");
+      expect(errors, "uncaught errors on the page").toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 function framesWithEachFold(at: number): AgentStreamFrame[] {
   const event = (
     seq: number,

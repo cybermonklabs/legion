@@ -35,7 +35,7 @@ import { type ReactNode, type Ref, useId } from "react";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault } from "../../../theme/shell-classes";
-import { FOLD_LINE, useFoundOpens } from "../fold-line";
+import { FOLD_LINE, holdUntilFound, useFoundOpens } from "../fold-line";
 import { KindMark } from "./tool-fallback";
 
 export interface GroupedToolCount {
@@ -47,7 +47,7 @@ export interface GroupedToolCount {
 export function ToolGroup({
   children,
   counts,
-  foldedWords,
+  folded,
   kind,
   label,
   onOpenChange,
@@ -56,15 +56,15 @@ export function ToolGroup({
 }: {
   children: ReactNode;
   counts: readonly GroupedToolCount[];
-  foldedWords: string;
+  folded: readonly { readonly id: string; readonly words: string }[];
   kind: AgentStreamToolKind;
   label: string;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean, found?: Element) => void;
   open: boolean;
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const contentId = useId();
-  const folded = useFoundOpens(open, onOpenChange);
+  const box = useFoundOpens(open, onOpenChange);
   return (
     <div
       className="my-1"
@@ -93,11 +93,15 @@ export function ToolGroup({
           ))}
         </DisclosureButton>
       </div>
-      <div className={open ? undefined : "whitespace-pre-line"} id={contentId} ref={folded}>
+      <div className={open ? undefined : "whitespace-pre-line"} id={contentId} ref={box}>
         {open ? (
           <div className={`flex flex-col border-l pl-2 ${borderDefault}`}>{children}</div>
         ) : (
-          foldedWords
+          folded.map(({ id, words }) => (
+            <div data-call={id} key={id} ref={holdUntilFound}>
+              {words}
+            </div>
+          ))
         )}
       </div>
     </div>
