@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -22,6 +24,64 @@ type githubStackTarget struct {
 	WindowCheck    string `json:"window_check"`
 	MainRef        string `json:"main_ref"`
 	ProductionRepo string `json:"production_repo"`
+}
+
+// stackCheck is one check the profile cutover requires on main, and the App that must post it.
+type stackCheck struct {
+	name string
+	app  int64
+}
+
+func (c stackCheck) String() string { return fmt.Sprintf("%s from App %d", c.name, c.app) }
+
+// requiredChecks lists the required checks of the profile cutover: ci, the configured check and
+// the window's check, each from its App.
+func (t githubStackTarget) requiredChecks() []stackCheck {
+	return []stackCheck{{stackCICheck, t.CIAppID}, {t.CheckName, t.AppID}, {t.WindowCheck, t.WindowAppID}}
+}
+
+func (t githubStackTarget) requiredSet() string {
+	c := t.requiredChecks()
+	return fmt.Sprintf("%s, %s and %s", c[0], c[1], c[2])
+}
+
+// besideChecks are the required checks the run does not post: ci and the window's check. The run
+// waits for them before each merge call.
+func (t githubStackTarget) besideChecks() []stackCheck {
+	return []stackCheck{{stackCICheck, t.CIAppID}, {t.WindowCheck, t.WindowAppID}}
+}
+
+// requiredRead is a read of a head's check runs that the run makes before a merge call. It keeps
+// the runs of ci and the window's check at that head.
+type requiredRead struct {
+	Head string     `json:"head"`
+	At   time.Time  `json:"at"`
+	Runs []checkRun `json:"runs"`
+}
+
+// passed reports whether the read shows c passed at its head: the newest run of that name from
+// that App at the head is complete and passed. A newer run replaces an older one, as a rerun does
+// on GitHub.
+func (r requiredRead) passed(c stackCheck) bool {
+	var latest *checkRun
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		if run.Name == c.name && run.App.ID == c.app && run.HeadSHA == r.Head && (latest == nil || run.ID > latest.ID) {
+			latest = run
+		}
+	}
+	return latest != nil && (latest.Status == "" || latest.Status == "completed") && runPassed(*latest)
+}
+
+// requiredUnmet names the first of ci and the window's check that no read of head at or before by
+// shows passed, or returns "" when the reads show both.
+func requiredUnmet(reads []requiredRead, head string, by time.Time, t githubStackTarget) string {
+	for _, c := range t.besideChecks() {
+		if !slices.ContainsFunc(reads, func(r requiredRead) bool { return r.Head == head && !r.At.After(by) && r.passed(c) }) {
+			return c.String()
+		}
+	}
+	return ""
 }
 
 const (
@@ -175,6 +235,10 @@ type stackGroup struct {
 	MovedHead     string          `json:"moved_head,omitempty"`
 	MovedHeadRead *headRead       `json:"moved_head_read,omitempty"`
 	StagingOnly   string          `json:"staging_only,omitempty"`
+	// RequiredReads are the reads, before each merge call, that found ci and the window's check
+	// passed on each head the call needs. The group's merges show those checks passed, since GitHub
+	// merged; the check judges a negative case's reads, since its refusal alone does not.
+	RequiredReads []requiredRead `json:"required_reads"`
 }
 
 type negativeCase struct {
@@ -190,6 +254,7 @@ type negativeCase struct {
 	Reviews       []stackReview   `json:"reviews"`
 	FailurePosts  []mergeBotPost  `json:"failure_posts"`
 	MergeCommits  []mergeCommit   `json:"merge_commits"`
+	RequiredReads []requiredRead  `json:"required_reads"`
 }
 
 func (n *negativeCase) refused() bool {

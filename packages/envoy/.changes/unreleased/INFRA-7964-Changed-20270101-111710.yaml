@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `merge-bot-check github-stack --profile cutover` requires the checks `required-set --profile
+  cutover` requires on `main`: `ci` from `--ci-app-id`, the configured check from
+  `--merge-bot-app-id` and the window's check (`--window-check`, default `merge-window`) from
+  `--window-app-id`, and no other check. `merge-bot` from App 5341240 alone no longer passes. A
+  missing check, a check from another App or from any App, any other required check, a `workflows`
+  rule, and a classic branch protection that requires a status check refuse a live run before its
+  first write and give UNKNOWN on a record. The run posts only the configured check: before each
+  merge call it reads each head the call needs until `ci` and the window's check have passed there
+  from their Apps, for up to 10 minutes, and records the read in `required_reads`. A negative case
+  without such a read before its call is UNKNOWN.
+time: 2027-01-01T11:17:10Z
+custom:
+  Issue: INFRA-7964

@@ -1346,9 +1346,17 @@ retains the collected evidence, including an unsuccessful check.
   `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
   cases on their own stacks: no merge method (or a merge that leaves no merge commit), a lower layer without `merge-bot`, and a top head
   moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
-  approving review with a code owner's review, as ruleset 12331919 does; other rules refuse the run
-  before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
-  owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
+  approving review with a code owner's review, as ruleset 12331919 does, and require exactly the
+  checks of the profile `cutover`, as `required-set --profile cutover` does: `ci` from
+  `--ci-app-id`, `merge-bot` from App 5341240 and `merge-window` (`--window-check`) from
+  `--window-app-id`, with no other required check, no `workflows` rule and no classic protection
+  that requires a status check. Other rules refuse the run before its first write, and so does a
+  CODEOWNERS GitHub applies that gives any of its files a code owner, or cannot be read: an App's
+  approval cannot be a code owner's. The run posts only `merge-bot`. Before each merge call it
+  reads each head the call needs until `ci` and `merge-window` have passed there from their Apps,
+  for up to 10 minutes, and records that read; a negative case without it is UNKNOWN, since GitHub
+  may have refused it for one of those checks. So the scratch repository needs a workflow that
+  posts `ci` and the window serving it. It also refuses
   before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
   that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
   bypass a ruleset merges past its rules. One of `--no-merge-method`, `--lower-unposted`,

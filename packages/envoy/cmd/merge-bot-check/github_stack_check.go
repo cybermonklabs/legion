@@ -106,13 +106,18 @@ func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 		out.unread("the record holds no rules for %s", t.MainRef)
 		return
 	}
-	linear, pullRule, mergeBot := false, false, false
+	linear, pullRule := false, false
+	want := map[string]int64{}
+	for _, check := range t.requiredChecks() {
+		want[check.name] = check.app
+	}
+	seen := map[string]bool{}
 	for _, rule := range *rules {
 		switch rule.Type {
 		case "merge_queue":
 			out.unread("%s's rules hold a merge_queue rule (ruleset %d)", t.MainRef, rule.RulesetID)
 		case "workflows":
-			out.unread("%s's rules hold a workflows rule (ruleset %d), which requires workflow runs beside %s: the profile %s requires %s from App %d alone", t.MainRef, rule.RulesetID, t.CheckName, stackProfileCutover, t.CheckName, t.AppID)
+			out.unread("%s's rules hold a workflows rule (ruleset %d), which requires workflow runs beside the required checks: the profile %s requires %s, and no other check", t.MainRef, rule.RulesetID, stackProfileCutover, t.requiredSet())
 		case "required_linear_history":
 			linear = true
 		case "pull_request":
@@ -140,21 +145,22 @@ func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 				out.unread("%s's rules require branches to be up to date before a merge (strict_required_status_checks_policy, ruleset %d): the plain squash moves main before the stack merges, so GitHub would refuse the stack", t.MainRef, rule.RulesetID)
 			}
 			for _, check := range rule.Parameters.RequiredChecks {
+				app, ok := want[check.Context]
 				switch {
-				case check.Context != t.CheckName:
+				case !ok:
 					from := "any App"
 					if check.IntegrationID != nil {
 						from = fmt.Sprintf("App %d", *check.IntegrationID)
 					}
-					out.unread("%s's rules require %s from %s (ruleset %d): the profile %s requires %s from App %d alone", t.MainRef, check.Context, from, rule.RulesetID, stackProfileCutover, t.CheckName, t.AppID)
+					out.unread("%s's rules require %s from %s (ruleset %d): the profile %s requires %s, and no other check", t.MainRef, check.Context, from, rule.RulesetID, stackProfileCutover, t.requiredSet())
 				case check.IntegrationID == nil:
-					mergeBot = true
-					out.unread("%s's rules require %s from any App, not App %d", t.MainRef, t.CheckName, t.AppID)
-				case *check.IntegrationID != t.AppID:
-					mergeBot = true
-					out.unread("%s's rules require %s from App %d, not App %d", t.MainRef, t.CheckName, *check.IntegrationID, t.AppID)
+					seen[check.Context] = true
+					out.unread("%s's rules require %s from any App, not App %d", t.MainRef, check.Context, app)
+				case *check.IntegrationID != app:
+					seen[check.Context] = true
+					out.unread("%s's rules require %s from App %d, not App %d", t.MainRef, check.Context, *check.IntegrationID, app)
 				default:
-					mergeBot = true
+					seen[check.Context] = true
 				}
 			}
 		}
@@ -165,8 +171,10 @@ func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 	if !pullRule {
 		out.unread("%s's rules hold no pull_request rule that allows squash as their one merge method", t.MainRef)
 	}
-	if !mergeBot {
-		out.unread("%s's rules do not require %s from App %d", t.MainRef, t.CheckName, t.AppID)
+	for _, check := range t.requiredChecks() {
+		if !seen[check.name] {
+			out.unread("%s's rules do not require %s from App %d", t.MainRef, check.name, check.app)
+		}
 	}
 }
 
@@ -179,7 +187,7 @@ func checkStackProtection(out *result, protection *branchProtection, t githubSta
 		out.summary = append(out.summary, fmt.Sprintf("%s's classic branch protection: GitHub returned HTTP %d %q", t.MainRef, protection.HTTPStatus, protection.Message))
 		return
 	case protection.HTTPStatus != http.StatusOK:
-		out.unread("%s's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires %s from App %d alone", t.MainRef, protection.HTTPStatus, protection.Message, stackProfileCutover, t.CheckName, t.AppID)
+		out.unread("%s's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires %s, and no other check", t.MainRef, protection.HTTPStatus, protection.Message, stackProfileCutover, t.requiredSet())
 		return
 	case protection.Enabled != nil && !*protection.Enabled, protection.RequiredStatusChecks == nil:
 		return
@@ -190,7 +198,7 @@ func checkStackProtection(out *result, protection *branchProtection, t githubSta
 	}
 	slices.Sort(names)
 	if names = slices.Compact(names); len(names) > 0 {
-		out.unread("%s's classic branch protection requires status checks %s, and the profile %s requires %s from App %d alone", t.MainRef, strings.Join(names, ", "), stackProfileCutover, t.CheckName, t.AppID)
+		out.unread("%s's classic branch protection requires status checks %s, and the profile %s requires %s from rulesets, and no other check", t.MainRef, strings.Join(names, ", "), stackProfileCutover, t.requiredSet())
 	}
 }
 
@@ -629,6 +637,7 @@ func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 	if n.Name != caseLowerUnchecked {
 		lowerPost = post(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
 	}
+	lowerUnmet, topUnmet := requiredUnmet(n.RequiredReads, lower.Head, call.CalledAt, t), requiredUnmet(n.RequiredReads, topHead, call.CalledAt, t)
 	switch {
 	case call.Number != top.Number || call.SHA != top.Head:
 		return fmt.Sprintf("the call named #%d at %s, not the top layer #%d at its tested head %s", call.Number, call.SHA, top.Number, top.Head)
@@ -648,6 +657,10 @@ func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 		return lowerPost
 	case topPost != "":
 		return topPost
+	case lowerUnmet != "":
+		return fmt.Sprintf("no read of the lower layer #%d's head %s by its call at %s shows %s passed", lower.Number, lower.Head, calledAt, lowerUnmet)
+	case topUnmet != "":
+		return fmt.Sprintf("no read of the top layer #%d's head %s by its call at %s shows %s passed", top.Number, topHead, calledAt, topUnmet)
 	case call.MergeMethod != negativeMethod(n.Name):
 		return fmt.Sprintf("the call asked merge_method %q", call.MergeMethod)
 	}
