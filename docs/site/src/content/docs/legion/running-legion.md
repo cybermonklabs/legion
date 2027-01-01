@@ -646,9 +646,11 @@ Dispatch read them, delete the files, then install every App from
   An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
   but no launch deletes it, and a person's reset deletes it as it deletes any kept volume.
   At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead, and a launch under `codex_issues` creates no Sandbox: it waits, without a charge to its claim, and starts once the count leaves room.
-  The update round's message and the message of a pod that went say that such a Sandbox's disk is not kept, and the rename pass of `repository_renames` does not wait for it.
+  The update round's message and the message of a pod that went say that such a Sandbox's disk is not kept.
+  The pass of `repository_renames` at a pod's end does not wait for that disk, but the pass at boot still keeps an issue's stored names while the runtime holds its Sandbox, a limited one included (`bootKeep` and `podEndKeep` in `internal/daemon/rename_pass.go`).
   The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record (`legion.dev/kept-volume-refused`), as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
-  Removing the key returns to `keep_volume: true` for every issue: each Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
+  Removing the key returns to `keep_volume: true` for every non-virtual microVM issue: each such Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
+  A virtual pod and a gVisor pod still get no kept claim, as under `keep_volume: true` without the limit (`IssueDisks.templatesFor` in `internal/runtime/sandbox/install.go`).
   A daemon of a release before `keep_volume_limit` refuses that key at load: `unknown key runtime.kubernetes.sandbox.microvm.keep_volume_limit`.
   Without the key, that daemon reads each Sandbox the limit made without a kept claim as one that `keep_volume: true` replaces, so each such issue's next launch that can replace its Sandbox does, and its new pod gets a kept claim and an empty volume.
   It does not read the annotations `legion.dev/kept-volume-refused` and `legion.dev/kept-volume-refusal-told`.
