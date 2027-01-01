@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact } from "../../api/types";
+import type { Artifact } from "@legion/contracts";
 import { KEY } from "../decision-card/decision-fixture";
 import { artifact } from "./decisions-filter/decisions-fixtures";
 import type { DocumentAdmissions } from "./document-admission";

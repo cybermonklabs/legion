@@ -467,8 +467,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	statements.startEvent()
 	pushedAt := windowClock.Now().UTC()
 	r.h.Push(350, pushed)
-	r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
-		values ($1, 350, $2, 'push', 'github', $2, $3, clock_timestamp())`, mergewindowtest.Repo, pushed, pushedAt)
+	r.h.JournalPush(350, pushed, pushedAt)
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
 	mostForPush := most

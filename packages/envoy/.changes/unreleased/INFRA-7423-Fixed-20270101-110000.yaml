@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A write that waits for a busy issue, document or project no longer holds up writes of anything
+  else for as long as it waits. After 10 s it gives back all that is free, and keeps its place only
+  at what is busy.
+time: 2027-01-01T11:00:00Z
+custom:
+  Issue: INFRA-7423
