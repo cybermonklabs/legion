@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
@@ -189,18 +190,12 @@ func (w *Work) namedProjects(words string) []string {
 	lower := strings.ToLower(words)
 	var named []string
 	for key, name := range w.offered {
-		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+		if text.HoldsWord(lower, strings.ToLower(key)) || text.HoldsWord(lower, strings.ToLower(name)) {
 			named = append(named, key)
 		}
 	}
 	slices.Sort(named)
 	return named
-}
-
-func holdsWord(words, word string) bool {
-	word = strings.TrimSpace(word)
-	return word != "" && strings.Contains(words, word) &&
-		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
 type readIssue struct {
@@ -450,7 +445,7 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
 		}
-		if err := pauseFor(ctx, retryPause); err != nil {
+		if err := clock.Real().Sleep(ctx, retryPause); err != nil {
 			return nil, err
 		}
 	}

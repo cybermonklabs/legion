@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"runtime/debug"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
@@ -22,16 +21,5 @@ func (s *Server) SurviveChange(doing, run string, then func()) {
 	if recovered := recover(); recovered != nil {
 		s.Log().Error("dispatch: "+doing+" panicked", "run", run, "panic", recovered, "stack", string(debug.Stack()))
 		then()
-	}
-}
-
-func pauseFor(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }

@@ -341,10 +341,7 @@ func refsWords(refs []string) string {
 	for at, ref := range refs {
 		shown[at] = "[" + ref + "]"
 	}
-	if len(shown) == 1 {
-		return shown[0]
-	}
-	return strings.Join(shown[:len(shown)-1], ", ") + " and " + shown[len(shown)-1]
+	return text.JoinAnd(shown)
 }
 
 func (a *answer) finish(ctx context.Context, text string) (Outcome, error) {

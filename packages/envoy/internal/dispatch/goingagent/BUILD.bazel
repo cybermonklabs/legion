@@ -12,6 +12,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/clock",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
@@ -50,6 +51,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/clock",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",

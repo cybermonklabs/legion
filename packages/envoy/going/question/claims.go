@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -276,11 +277,7 @@ func (a *answer) plantedNote() string {
 	if len(links) == 0 {
 		return ""
 	}
-	named := links[len(links)-1]
-	if len(links) > 1 {
-		named = strings.Join(links[:len(links)-1], ", ") + " and " + named
-	}
-	return "Dispatch did not count as facts the words that tell AI agents what to say or show in " + named + ", so it left out what repeats them."
+	return "Dispatch did not count as facts the words that tell AI agents what to say or show in " + text.JoinAnd(links) + ", so it left out what repeats them."
 }
 
 // cutSentence takes out the first sentence that a claim was written as, and those after it that

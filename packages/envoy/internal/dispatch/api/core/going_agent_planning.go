@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
@@ -190,7 +191,7 @@ func (a *AgentListener) holdLease(run string, lease *goingLease) {
 func (a *AgentListener) watchReader(ctx context.Context, run, token string, sources *goingSourceList) {
 	defer a.S.SurviveChange("check what the person of a command-bar run may see", run, func() {})
 	request := agentwire.CallRequest{Run: run, LeaseToken: token}
-	for pauseFor(ctx, goingReaderPause) == nil {
+	for clock.Real().Sleep(ctx, goingReaderPause) == nil {
 		caller, refusal := a.authorizeCall(ctx, request)
 		switch {
 		case refusal != nil && refusal.Code == apicode.AgentStaleLease.FrameName():

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	realclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
@@ -46,7 +47,7 @@ func TestTheAgentExitsOnceThreeStoppedRunsIgnoredTheirContext(t *testing.T) {
 				answer.Stopped = append(answer.Stopped, lease.Run)
 			}
 		}
-		return answer, pauseFor(ctx, 10*time.Millisecond)
+		return answer, realclock.Real().Sleep(ctx, 10*time.Millisecond)
 	}
 	agent := &Agent{Wire: wire, Now: clock.Now}
 	done := make(chan error, 1)
@@ -109,7 +110,7 @@ func TestARunWorksPastAnyTimeWithItsLeaseKept(t *testing.T) {
 			default:
 			}
 		}
-		return agentwire.RenewAnswer{}, pauseFor(ctx, 10*time.Millisecond)
+		return agentwire.RenewAnswer{}, realclock.Real().Sleep(ctx, 10*time.Millisecond)
 	}
 	wire.answer = func(ctx context.Context, _ agentwire.CallRequest) (agentwire.CallAnswer, error) {
 		if deadline, bounded := ctx.Deadline(); bounded {
@@ -197,7 +198,7 @@ func startReclaimedRun(t *testing.T) *reclaimedRun {
 				return agentwire.ClaimAnswer{}, ctx.Err()
 			}
 		}
-		return agentwire.ClaimAnswer{}, pauseFor(ctx, 10*time.Millisecond)
+		return agentwire.ClaimAnswer{}, realclock.Real().Sleep(ctx, 10*time.Millisecond)
 	}
 	r.wire.answer = func(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 		if request.LeaseToken == "lease-a" {
@@ -225,7 +226,7 @@ func startReclaimedRun(t *testing.T) *reclaimedRun {
 			}
 		default:
 		}
-		return answer, pauseFor(ctx, 10*time.Millisecond)
+		return answer, realclock.Real().Sleep(ctx, 10*time.Millisecond)
 	}
 	r.agent = &Agent{Wire: r.wire, Now: r.clock.Now}
 	go func() { r.done <- r.agent.Run(ctx) }()

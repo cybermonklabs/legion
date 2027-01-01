@@ -52,7 +52,7 @@ const goingOwnVersionsStatement = `select coalesce((select max(v.number) from ar
 		and (e.payload->'version'->>'number')::int > $3 and e.actor->'act'->>'run' = $2)
 	and not exists (select from going_plan_landings l where l.run_id = $2::text::uuid and (l.plan, l.row) > ($4, $5)
 		and l.effect->'undo'->>'path' like '/api/v2/artifacts/' || $1 || '/%'
-		and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true && !(@.beside == true))')))`
+		and ` + goingrun.LandingStands + `)`
 
 func (s *Server) goingUndoBody(ctx context.Context, run string, l goingplan.Landing) (map[string]any, error) {
 	undo := l.Effect.Undo

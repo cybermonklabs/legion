@@ -254,7 +254,7 @@ func goingRowNames(value any, ofSessions map[string][]string) []string {
 	var names []string
 	var walk func(any)
 	name := func(word string) {
-		for _, each := range goingNamesIn(word) {
+		for _, each := range goingNamesIn(word, false) {
 			names = append(names, each)
 			if text.IsIssueKey(each) {
 				project, _, _ := strings.Cut(each, "-")

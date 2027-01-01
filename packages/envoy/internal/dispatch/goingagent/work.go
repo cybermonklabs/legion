@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -172,7 +173,7 @@ func (w *Work) call(ctx context.Context, request agentwire.CallRequest) (agentwi
 func (w *Work) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	for try := 1; ; try++ {
 		answer, refusal := w.call(ctx, request)
-		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == tries || pauseFor(ctx, retryPause) != nil {
+		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == tries || clock.Real().Sleep(ctx, retryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -286,7 +287,7 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 			request.Named = &named
 		}
 		switch {
-		case w.a.now().Sub(started) < w.a.rowTime() && pauseFor(tries, pause) == nil:
+		case w.a.now().Sub(started) < w.a.rowTime() && clock.Real().Sleep(tries, pause) == nil:
 		case !w.run.LastClaim || errors.Is(ctx.Err(), context.Canceled):
 			return refusal
 		default:

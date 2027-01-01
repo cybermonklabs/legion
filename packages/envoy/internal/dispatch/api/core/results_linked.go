@@ -18,13 +18,6 @@ import (
 
 // to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
 
-func JoinAnd(items []string) string {
-	if len(items) == 1 {
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
-}
-
 type LinkedRepository struct {
 	Repo    string `json:"-" dispatch:"private"`
 	Numbers []int  `json:"-" dispatch:"private"`

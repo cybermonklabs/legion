@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -43,6 +44,7 @@ go_test(
     embed = [":goingrun"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",

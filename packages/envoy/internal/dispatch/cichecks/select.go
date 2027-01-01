@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Run is one check run at a head, as the reader that selects took it: from GitHub's listing (the
@@ -483,7 +484,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 		counts = " that counts"
 	}
 	answer.Detail = fmt.Sprintf("No CI run named %s%s is on %s, and the CI checks map of %s names in its place %s.",
-		name, counts, s.head.Place, s.head.Repo, joinAnd(states))
+		name, counts, s.head.Place, s.head.Repo, text.JoinAnd(states))
 	if len(notes) > 0 {
 		answer.Detail += " " + strings.Join(notes, " ")
 	}
@@ -568,10 +569,10 @@ func (s *selection) droppedDetail(name, workflow string, named bool, dropped, ot
 	var detail string
 	if named {
 		detail = fmt.Sprintf("No CI run named %s of %s, the workflow that the repository's %s names for it, is on %s, only %s.",
-			name, workflow, Path, s.head.Place, joinAnd(items))
+			name, workflow, Path, s.head.Place, text.JoinAnd(items))
 	} else {
 		detail = fmt.Sprintf("No CI run named %s that GitHub counts for a pull request is on %s, only %s. A run that GitHub does not count for the pull request proves a check only through a workflows entry of the repository's %s.",
-			name, s.head.Place, joinAnd(items), Path)
+			name, s.head.Place, text.JoinAnd(items), Path)
 	}
 	if len(others) > 0 {
 		detail += fmt.Sprintf(" Its runs by %s prove nothing for it.", appNames(others))
@@ -595,7 +596,7 @@ func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64
 		}
 		runs := "check run " + ids[0]
 		if len(ids) > 1 {
-			runs = "check runs " + joinAnd(ids)
+			runs = "check runs " + text.JoinAnd(ids)
 		}
 		item := fmt.Sprintf("check suite %d (%s)", suite, runs)
 		if suite == 0 {
@@ -609,10 +610,10 @@ func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64
 	}
 	var parts []string
 	if len(missing) > 0 {
-		parts = append(parts, "the CI record holds no facts of "+joinAnd(missing))
+		parts = append(parts, "the CI record holds no facts of "+text.JoinAnd(missing))
 	}
 	if len(listed) > 0 {
-		parts = append(parts, "the CI reconcile's listing of the head's workflow runs did not give "+joinAnd(listed))
+		parts = append(parts, "the CI reconcile's listing of the head's workflow runs did not give "+text.JoinAnd(listed))
 	}
 	return fmt.Sprintf("The workflow and the event of the runs named %s at %s, are not known, so none decides there yet: %s.",
 		name, s.head.Place, strings.Join(parts, "; "))
@@ -624,7 +625,7 @@ func (s *selection) unknownWorkflowDetail(name, workflow string, runs []Run) str
 		items[index] = fmt.Sprintf("check run %d by %s (%s)", run.ID, appName(run), run.URL)
 	}
 	return fmt.Sprintf("The workflow of %s at %s, is not known, so Dispatch cannot tell whether it is %s, the workflow that the repository's %s names for %s.",
-		joinAnd(items), s.head.Place, workflow, Path, name)
+		text.JoinAnd(items), s.head.Place, workflow, Path, name)
 }
 
 func (s *selection) pendingDetail(name string, pending []Run) string {
@@ -636,7 +637,7 @@ func (s *selection) pendingDetail(name string, pending []Run) string {
 		}
 		items[index] = fmt.Sprintf("check run %d %s, %s %s (%s)", run.ID, s.workflowWords(run), run.Status, start, run.URL)
 	}
-	return fmt.Sprintf("A CI run named %s has not concluded at %s, beside another run of that name: %s.", name, s.head.Place, joinAnd(items))
+	return fmt.Sprintf("A CI run named %s has not concluded at %s, beside another run of that name: %s.", name, s.head.Place, text.JoinAnd(items))
 }
 
 func (s *selection) filesDetail(name string, counting []Run, files int) string {
@@ -649,7 +650,7 @@ func (s *selection) filesDetail(name string, counting []Run, files int) string {
 		}
 	}
 	return fmt.Sprintf("The CI runs named %s at %s, are of %d workflow files, so none decides: %s. The repository's %s can name the workflow whose run proves %s under workflows.",
-		name, s.head.Place, files, joinAnd(items), Path, name)
+		name, s.head.Place, files, text.JoinAnd(items), Path, name)
 }
 
 func (s *selection) suiteDetail(name string, suite Suite, ran []Run, numbers []int, unplaced bool) string {
@@ -666,7 +667,7 @@ func (s *selection) suiteDetail(name string, suite Suite, ran []Run, numbers []i
 		recovery = fmt.Sprintf("Earlier attempts of workflow run %d are not recorded, so Dispatch cannot tell a re-run from a second job of that name: a new head decides.", suite.WorkflowRunID)
 	}
 	return fmt.Sprintf("The CI runs named %s at %s, stand in one check suite of %s (workflow run %d) and did not all conclude alike, so none decides: %s. %s",
-		name, s.head.Place, suite.Path, suite.WorkflowRunID, joinAnd(items), recovery)
+		name, s.head.Place, suite.Path, suite.WorkflowRunID, text.JoinAnd(items), recovery)
 }
 
 func (s *selection) factsOf(run Run) (Suite, bool) {
@@ -799,7 +800,7 @@ func appNames(runs []Run) string {
 			names = append(names, appName(run))
 		}
 	}
-	return joinAnd(names)
+	return text.JoinAnd(names)
 }
 
 func appName(run Run) string {
@@ -807,11 +808,4 @@ func appName(run Run) string {
 		return fmt.Sprintf("App %d", run.AppID)
 	}
 	return fmt.Sprintf("App %d (%s)", run.AppID, run.AppSlug)
-}
-
-func joinAnd(items []string) string {
-	if len(items) == 1 {
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }

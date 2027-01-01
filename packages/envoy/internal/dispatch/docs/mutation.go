@@ -1124,7 +1124,7 @@ func reanchorError(mark anchoredMark, causes ...error) error {
 		counted[index] = place.String()
 	}
 	return fmt.Errorf("%w: the open %s anchored on %q would land in %s, where its mark is not allowed, and the upload leaves its quote nowhere it may stand; move that text out of %s, or resolve the %s first",
-		ErrInvalidMarkdown, kind, mark.anchor.Quote, placeList(counted), them, kind)
+		ErrInvalidMarkdown, kind, mark.anchor.Quote, text.JoinAnd(counted), them, kind)
 }
 
 type refusedPlace struct {
@@ -1145,13 +1145,6 @@ func (p refusedPlace) String() string {
 }
 
 var spelledCounts = [...]string{2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
-
-func placeList(places []string) string {
-	if len(places) < 2 {
-		return strings.Join(places, "")
-	}
-	return strings.Join(places[:len(places)-1], ", ") + " and " + places[len(places)-1]
-}
 
 type personScopeKey struct{}
 

@@ -171,18 +171,12 @@ func (b *PlanBackend) typedNames(ctx context.Context) ([]string, error) {
 	if err := b.Q.QueryRow(ctx, goingRunTypedText, b.Run).Scan(&words, &proposed, &approved); err != nil {
 		return nil, err
 	}
-	planned := goingNamesIn(strings.ToUpper(goingAnswerWords([]byte(proposed))))
-	edited := slices.DeleteFunc(goingTypedNames(goingAnswerWords([]byte(approved))), func(name string) bool {
+	planned := goingNamesIn(strings.ToUpper(goingAnswerWords([]byte(proposed))), false)
+	edited := slices.DeleteFunc(goingNamesIn(goingAnswerWords([]byte(approved)), true), func(name string) bool {
 		_, found := slices.BinarySearch(planned, name)
 		return found
 	})
-	return append(goingTypedNames(words), edited...), nil
-}
-
-func goingTypedNames(words string) []string {
-	names := append(goingWordsKey.FindAllString(strings.ToUpper(words), -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)...)
-	slices.Sort(names)
-	return slices.Compact(names)
+	return append(goingNamesIn(words, true), edited...), nil
 }
 
 func (b *PlanBackend) hiddenNames(ctx context.Context, issues, projects []string) ([]string, error) {
@@ -218,8 +212,12 @@ const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' 
 	cross join lateral regexp_matches(s.body->>'` + goingMentionedNames + `', '(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
 
-func goingNamesIn(text string) []string {
-	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
+func goingNamesIn(text string, keysInAnyCase bool) []string {
+	keys := text
+	if keysInAnyCase {
+		keys = strings.ToUpper(text)
+	}
+	names := append(goingWordsKey.FindAllString(keys, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
 	slices.Sort(names)
 	return slices.Compact(names)
 }
@@ -367,8 +365,8 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 }
 
 func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
-	answered, returned, addressed := goingNamesIn(goingAnswerWords(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
-	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
+	answered, returned, addressed := goingNamesIn(goingAnswerWords(answer), false), goingIdentityNames(path, answer), goingNamesIn(path, false)
+	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode(), false), answered, returned, addressed), before)
 	if err != nil {
 		return nil, nil, err
 	}

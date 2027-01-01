@@ -344,7 +344,7 @@ func sentencesDetail(count int, noted footnotesHeld) string {
 	for index, each := range noted.adds {
 		adds[index] = fmt.Sprintf("[^%s] adds %d", each.label, each.sentences)
 	}
-	detail := fmt.Sprintf("it has %s sentences with those of its footnotes, and a statement has one or two: %s", total, joinList(adds))
+	detail := fmt.Sprintf("it has %s sentences with those of its footnotes, and a statement has one or two: %s", total, text.JoinAnd(adds))
 	if noted.atLeast {
 		detail += ", and Dispatch stops the count there"
 	}
@@ -356,14 +356,7 @@ func quotedList(words []string) string {
 	for index, word := range words {
 		quoted[index] = fmt.Sprintf("%q", word)
 	}
-	return joinList(quoted)
-}
-
-func joinList(items []string) string {
-	if len(items) < 2 {
-		return strings.Join(items, "")
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	return text.JoinAnd(quoted)
 }
 
 func hasLetter(word string) bool {

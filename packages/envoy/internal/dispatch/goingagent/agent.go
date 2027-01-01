@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -183,7 +184,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		if a.pressed() {
 			<-gate
-			if pauseFor(ctx, claimPause) != nil {
+			if clock.Real().Sleep(ctx, claimPause) != nil {
 				break
 			}
 			continue
@@ -198,7 +199,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			} else {
 				pause -= time.Since(asked)
 			}
-			if pauseFor(ctx, pause) != nil {
+			if clock.Real().Sleep(ctx, pause) != nil {
 				break
 			}
 			continue
@@ -240,7 +241,7 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 		}
 		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Health: a.health()})
 		if err != nil {
-			if ctx.Err() != nil || pauseFor(ctx, claimPause) != nil {
+			if ctx.Err() != nil || clock.Real().Sleep(ctx, claimPause) != nil {
 				return
 			}
 			continue
@@ -255,7 +256,7 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 			a.give(refused.Run, refusedError(refused))
 		}
 		if len(leases) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 && len(answer.Refused) == 0 {
-			if pauseFor(ctx, retryPause) != nil {
+			if clock.Real().Sleep(ctx, retryPause) != nil {
 				return
 			}
 		}
@@ -368,17 +369,6 @@ func read(name string) uint64 {
 		return 0
 	}
 	return sample[0].Value.Uint64()
-}
-
-func pauseFor(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func refusalOf(err error) *agentwire.Error {

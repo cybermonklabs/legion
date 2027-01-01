@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
@@ -247,7 +248,7 @@ func joined(keys []string) string {
 	case 1:
 		return keys[0]
 	case 2, 3:
-		return strings.Join(keys[:len(keys)-1], ", ") + " and " + keys[len(keys)-1]
+		return text.JoinAnd(keys)
 	default:
 		return fmt.Sprintf("%s, %s and %d more", keys[0], keys[1], len(keys)-2)
 	}

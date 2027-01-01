@@ -41,7 +41,10 @@ func OriginOf(ctx context.Context, q store.Queryer, id string) (searchorigin.Ori
 	return searchorigin.ForStoredRun(kind, caller, client), err
 }
 
-const landingStands = `l.effect is not null and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true && !(@.beside == true))'))`
+// LandingStands is the SQL condition, on a going_plan_landings row l, that the row's landing wrote
+// something that has not been undone in full: it has an effect, and no reversal, or a reversal with
+// a field that did not come back and does not stay beside the Undo.
+const LandingStands = `l.effect is not null and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true && !(@.beside == true))'))`
 
 // EarlierTurns answers the runs that run id continues, the oldest first, at most limit of them, where caller may
 // read run id (visibleRun).
@@ -59,13 +62,13 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id string, caller model.
 		)
 		select r.words,
 		  coalesce((select string_agg(e.data->>'text', E'\n\n' order by e.sequence) from going_run_events e
-		    where e.run_id = r.id and e.name = 'reply' and jsonb_typeof(e.data->'text') = 'string' and e.data->>'text' <> ''), ''),
-		  exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`
+		    where e.run_id = r.id and `+replyWords+`), ''),
+		  exists (select from going_plan_landings l where l.run_id = r.id and `+LandingStands+`
 		    and (l.effect->>'kind' = 'create' or not exists (select from going_plan_rows p
 		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved')))),
 		  coalesce((select p.state = 'rejected' from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
 		    or (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
-		      and not exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`)),
+		      and not exists (select from going_plan_landings l where l.run_id = r.id and `+LandingStands+`)),
 		  r.id::text,
 		  coalesce(r.line = 'ask', false)
 		from chain join going_runs r on r.id = chain.id and r.author_login = $2

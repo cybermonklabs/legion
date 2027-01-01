@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -85,7 +86,7 @@ func checkStatesReadOf(head core.CheckStateHead) checkStatesRead {
 	}
 	read.subject = head.Repo
 	if len(labels) > 0 {
-		read.subject += " " + core.JoinAnd(labels)
+		read.subject += " " + text.JoinAnd(labels)
 	}
 	return read
 }

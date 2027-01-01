@@ -666,7 +666,7 @@ func (a *answer) sayAgentsWork() {
 			if len(held) > 0 || a.workWhole {
 				line += ", and"
 			}
-			line += " the updates of " + joinWords(routed) + " go to it"
+			line += " the updates of " + text.JoinAnd(routed) + " go to it"
 		}
 		said = append(said, line)
 	}
@@ -694,7 +694,7 @@ func (a *answer) sessionWhole(id string) string {
 		parts = append(parts, "holds "+claimsOf(held))
 	}
 	if len(routed) > 0 {
-		parts = append(parts, "updates of "+joinWords(routed)+" go to it")
+		parts = append(parts, "updates of "+text.JoinAnd(routed)+" go to it")
 	}
 	if words, held := a.said[id]; held {
 		parts = append(parts, fmt.Sprintf("its newest words, a %s on %s at %s: %q", words.kind, words.owner, when(words.at, a.request.Now), cut(strings.Join(strings.Fields(words.body), " "), sessionWordsChars)))

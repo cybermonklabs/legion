@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var columnWords = map[string]*regexp.Regexp{
@@ -112,14 +114,7 @@ func spreadFact(spreads []spread, rows int, noun string) string {
 			}
 			said[at] = fmt.Sprintf("%d %s", s.counts[values[at]], value)
 		}
-		parts = append(parts, "by "+strings.ReplaceAll(s.column, "_", " ")+", "+joinWords(said))
+		parts = append(parts, "by "+strings.ReplaceAll(s.column, "_", " ")+", "+text.JoinAnd(said))
 	}
 	return fmt.Sprintf("Dispatch counted the %d %s it read for the table %s.", rows, noun, strings.Join(parts, "; "))
-}
-
-func joinWords(words []string) string {
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }

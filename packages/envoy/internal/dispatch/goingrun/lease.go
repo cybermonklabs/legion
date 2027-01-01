@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -601,7 +601,7 @@ func unmadeChanges(rows []int) string {
 	case 1:
 		return "approved change " + names[0] + " was not made"
 	}
-	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " were not made"
+	return "approved changes " + text.JoinAnd(names) + " were not made"
 }
 
 // ReleaseUnfinishedEnds reports whether ReleaseUnfinished would end the run instead of returning it

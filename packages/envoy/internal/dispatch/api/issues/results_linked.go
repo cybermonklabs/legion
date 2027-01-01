@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +161,7 @@ func repositoriesHold(repos []string) string {
 	if len(repos) == 1 {
 		return repos[0] + " holds"
 	}
-	return core.JoinAnd(repos) + " hold"
+	return text.JoinAnd(repos) + " hold"
 }
 
 type linkedReads struct {
@@ -201,20 +202,20 @@ func (r linkedReads) couldNotRead() string {
 		if more := len(pulls) - linkedPullRequestReads; more > 0 {
 			pulls = append(pulls[:linkedPullRequestReads:linkedPullRequestReads], fmt.Sprintf("%d more", more))
 		}
-		parts = append(parts, noun+core.JoinAnd(pulls))
+		parts = append(parts, noun+text.JoinAnd(pulls))
 	}
 	switch len(r.unreadCommits) {
 	case 0:
 	case 1:
 		parts = append(parts, "the commit in the repository of the linked pull request "+r.unreadCommits[0])
 	default:
-		parts = append(parts, "the commit in the repositories of the linked pull requests "+core.JoinAnd(r.unreadCommits))
+		parts = append(parts, "the commit in the repositories of the linked pull requests "+text.JoinAnd(r.unreadCommits))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("; Dispatch could not read %s: grant Dispatch's GitHub App %s, or link a readable pull request",
-		strings.Join(parts, ", and "), core.JoinAnd(r.unreadRepos))
+		strings.Join(parts, ", and "), text.JoinAnd(r.unreadRepos))
 }
 
 func (r linkedReads) leftUnread() string {
@@ -236,7 +237,7 @@ func (r linkedReads) setAside() string {
 			r.misnamed[0])
 	}
 	return fmt.Sprintf("; Dispatch set aside the links to pull requests of %s, which GitHub's naming rule refuses as repositories' names",
-		core.JoinAnd(r.misnamed))
+		text.JoinAnd(r.misnamed))
 }
 
 // or merged, which refuseUnknownCommit refuses the record for, to be made again.

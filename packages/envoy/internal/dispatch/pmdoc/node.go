@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type Mark struct {
@@ -576,10 +578,7 @@ func BlockNames(blocks []*Node) string {
 		}
 		start = end
 	}
-	if len(names) < 2 {
-		return strings.Join(names, "")
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+	return text.JoinAnd(names)
 }
 
 func countWord(count int) string {

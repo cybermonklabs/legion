@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ApprovalQuestion is the question of a request to approve the documents.
@@ -19,18 +20,11 @@ func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) str
 	for _, document := range documents {
 		named = append(named, fmt.Sprintf("%s (version %d)", document.Name, document.Version))
 	}
-	question := "Approve " + joinWithAnd(named) + "?"
+	question := "Approve " + text.JoinAnd(named) + "?"
 	if summary == "" {
 		return question
 	}
 	return question + " " + summary
-}
-
-func joinWithAnd(parts []string) string {
-	if len(parts) < 2 {
-		return strings.Join(parts, "")
-	}
-	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 // ApprovalSummary is the summary in the question of an approval request.

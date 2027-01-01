@@ -690,7 +690,7 @@ func CiRecordNote(head delivery.NewestHead, numbers []int, noBucket bool, record
 	for index, number := range numbers {
 		named[index] = "#" + strconv.Itoa(number)
 	}
-	subject := head.Repo + " " + JoinAnd(named)
+	subject := head.Repo + " " + text.JoinAnd(named)
 	switch {
 	case noBucket:
 		return fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", subject, head.HeadSHA)
@@ -729,7 +729,7 @@ func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.Newes
 		derivedAt[index] = "at " + ciHeadPlace(head)
 	}
 	ci := CiUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
-		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, JoinAnd(derivedAt)), words)
+		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, text.JoinAnd(derivedAt)), words)
 	ci.Commit = at
 	return ci
 }
