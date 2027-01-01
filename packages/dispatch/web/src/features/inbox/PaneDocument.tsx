@@ -275,7 +275,7 @@ function useDocumentAtBlock({
     if (column === null || drawn === null || !showsDocument) {
       return;
     }
-    if (placement.current?.item !== item) {
+    if (openAt === "section" && placement.current?.item !== item) {
       placement.current?.hold.release();
       placement.current = { hold: holdSection(column), item };
     }
@@ -295,10 +295,9 @@ function useDocumentAtBlock({
       const headingId = sectionHeadingId(drawn, blockId);
       const heading = headingId === undefined ? null : blockElement(drawn, headingId);
       setSectionBlockId(headingId);
-      const placesAtStart = openAt === "start" || headingId === undefined;
-      if (hold?.writes() === true && (placesAtStart || heading !== null)) {
+      if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
         const before = column.scrollTop;
-        if (placesAtStart || heading === null) {
+        if (heading === null) {
           putTheBoxAt(column, 0);
         } else {
           scrollElementToTop(heading, column);
