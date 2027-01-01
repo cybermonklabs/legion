@@ -1293,9 +1293,9 @@ test("a saved count of an experiment's sessions is refused once a hold withholds
 
 // Fails if a saved count of more than 10,000 experiment sessions, which keeps only its first
 // read's withdrawal revision and generation, is refused after a publication while no hold is
-// recorded (no session is withheld then), or if it does not say that while a hold is recorded a
-// publication or a change of the holds refuses it. Control: a hold recorded after the publication
-// refuses it, and the release serves it again.
+// recorded (no session is withheld then), or if it does not say that while a withdrawal is
+// recorded a publication or a change of the withdrawals refuses it. Control: a hold recorded after
+// the publication refuses it, and the release serves it again.
 test("a saved count of more than 10,000 experiment sessions is served after a publication while no hold is recorded", async () => {
   const bulk = `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${shownSessionLimit})`;
   service.db.run(
@@ -1311,9 +1311,8 @@ test("a saved count of more than 10,000 experiment sessions is served after a pu
   try {
     service.answerAsk(runQuery);
     const { id, text } = await savedAnswer({ experiment: "exp-bulk" }, "How many sessions ran?");
-    expect(text).toContain(`${shownSessionLimit + 1} sessions`);
     expect(text).toContain(
-      "This count covers more than 10,000 sessions, too many for Activity to check one by one when the saved answer is read again. While a hold is recorded, Activity refuses the saved answer after the next refresh of the data or a change of the holds; ask again then."
+      "10,001 sessions in the selected experiments during the window. This count covers more than 10,000 sessions, too many for Activity to check one by one when the saved answer is read again. While any withdrawal of access is recorded, Activity refuses the saved answer once the data is refreshed or the recorded withdrawals change; ask again then."
     );
     expect(await savedStatus(id)).toEqual(servedRead);
     service.db.query("UPDATE generation SET id = ?").run(`${generation}-later`);
@@ -1359,6 +1358,7 @@ test("a saved count of issue–session links is refused once a hold withholds a 
     const before = await linked();
     expect(before.text).toContain("recorded issue–session links overlap the window.");
     expect(before.text).not.toContain("withheld");
+    expect(before.text).not.toContain("more than 10,000 sessions");
     expect(await savedStatus(before.id)).toEqual(servedRead);
     holdIssueTimelineVisibility(service.db, service.generation(), ["ZZZ"]);
     expect(await savedStatus(before.id)).toEqual(staleRead);
@@ -1377,6 +1377,40 @@ test("a saved count of issue–session links is refused once a hold withholds a 
     restoreIssueTimelineVisibility(service.db, ["ZZZ"]);
     service.db.query("DELETE FROM memberships WHERE session_id = ?").run(session);
     service.db.query("DELETE FROM session_spans WHERE session_id = ?").run(session);
+  }
+});
+
+// Fails if an answer whose issue–session links cover more than 10,000 sessions, too many to record
+// for its later checks, does not say so on the links' sentence: an investigate answer ends with its
+// pull request part, where "This count" would name the wrong count. The count uses the same number
+// format as the sentence. Control: the links test above, with a few links, has no such sentence.
+test("an answer whose links cover more than 10,000 sessions says so after the sentence that counts them", async () => {
+  const bulk = `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${shownSessionLimit})`;
+  service.db.run(
+    `${bulk} INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT m.issue_key, m.host, 'bulk-' || n.i, m.title, m.role, m.started_at, m.ended_at, m.evidence
+     FROM n, memberships m WHERE m.session_id = 'shared-run' AND m.issue_key = 'OTHER-1'`
+  );
+  service.db.run(
+    `${bulk} INSERT INTO session_spans (host, session_id, from_at, to_at)
+     SELECT s.host, 'bulk-' || n.i, s.from_at, s.to_at FROM n, session_spans s WHERE s.session_id = 'shared-run'`
+  );
+  try {
+    service.answerAsk(runQuery);
+    const { text } = await savedAnswer({ root: "OTHER-1" }, "What happened on OTHER-1?");
+    const parts = text.split("\n\n");
+    const links =
+      parts.find((part) => part.includes("recorded issue–session links overlap")) ??
+      expect.unreachable();
+    expect(links).toMatch(/^\d{1,3}(?:,\d{3})+ recorded issue–session links overlap the window\. /);
+    expect(links).toContain(
+      "overlap the window. These links cover more than 10,000 sessions, too many for Activity to check one by one when the saved answer is read again. While any withdrawal of access is recorded, Activity refuses the saved answer once the data is refreshed or the recorded withdrawals change; ask again then. Examples: "
+    );
+    expect(parts.filter((part) => part.includes("more than 10,000 sessions"))).toEqual([links]);
+  } finally {
+    service.answerAsk(undefined);
+    service.db.run("DELETE FROM memberships WHERE session_id LIKE 'bulk-%'");
+    service.db.run("DELETE FROM session_spans WHERE session_id LIKE 'bulk-%'");
   }
 });
 

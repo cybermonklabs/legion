@@ -157,13 +157,17 @@ export function countedSessionsOf(result: Result | undefined) {
 }
 
 /**
- * The sentence for an answer whose count covers more sessions than a saved answer lists for its
- * later checks: while a hold is recorded, a later publication or change of the holds refuses it.
- * Empty for `counted` at or under the limit.
+ * The sentence for an answer whose count or links cover more sessions than a saved answer lists
+ * for its later checks (`covers` opens it): while a withdrawal of access is recorded, a refresh of
+ * the data or a change of the recorded withdrawals refuses it. Empty for `sessions` at or under the
+ * limit.
  */
-export function uncheckedCountNote(counted: readonly unknown[]) {
-  if (counted.length <= shownSessionLimit) return "";
-  return ` This count covers more than ${shownSessionLimit.toLocaleString("en-GB")} sessions, too many for Activity to check one by one when the saved answer is read again. While a hold is recorded, Activity refuses the saved answer after the next refresh of the data or a change of the holds; ask again then.`;
+export function uncheckedSessionsNote(
+  covers: "This count covers" | "These links cover",
+  sessions: readonly unknown[]
+) {
+  if (sessions.length <= shownSessionLimit) return "";
+  return ` ${covers} more than ${formatted(shownSessionLimit)} sessions, too many for Activity to check one by one when the saved answer is read again. While any withdrawal of access is recorded, Activity refuses the saved answer once the data is refreshed or the recorded withdrawals change; ask again then.`;
 }
 
 export function experimentSession(
@@ -218,8 +222,10 @@ export const shown = 20;
 const isoTime = (column: string) =>
   `strftime('%Y-%m-%dT%H:%M:%fZ', ${column} / 1000.0, 'unixepoch')`;
 
+const formatted = new Intl.NumberFormat("en-GB").format;
+
 function plural(count: number, one: string, many: string) {
-  return `${count} ${count === 1 ? one : many}`;
+  return `${formatted(count)} ${count === 1 ? one : many}`;
 }
 
 // Every read of one answer binds the same selected issues: the scope, narrowed to the named issues and their descendants.
@@ -487,7 +493,8 @@ function withheldLinksText(withheld: number, count: number) {
   return ` ${which} to ${sessions} withheld because ${withheldWords}.`;
 }
 
-export function sessionsEvidence(statement: ReadStatement, result: Result): Evidence {
+/** The issue–session links part; `note` follows the sentence that counts the links. */
+export function sessionsEvidence(statement: ReadStatement, result: Result, note = ""): Evidence {
   const rows = sessionRows(result);
   const count = rows[0]?.total ?? 0;
   return {
@@ -502,7 +509,7 @@ export function sessionsEvidence(statement: ReadStatement, result: Result): Evid
       }))
     ),
     text: count
-      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window.${withheldLinksText(rows[0]?.withheldTotal ?? 0, count)} Examples: ${rows
+      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window.${withheldLinksText(rows[0]?.withheldTotal ?? 0, count)}${note} Examples: ${rows
           .slice(0, 3)
           .map(
             (row) =>

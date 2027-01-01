@@ -53,7 +53,7 @@ import {
   timeTables,
   transcriptEvidence,
   transcriptOrUnknown,
-  uncheckedCountNote,
+  uncheckedSessionsNote,
 } from "./evidence";
 import { type Complete, gatewayModel } from "./gateway";
 import type { ParsedQuestion } from "./question";
@@ -474,6 +474,17 @@ export function createQuery({
       return value;
     };
     const session = () => sessionRows(at("sessions"))[0];
+    // The links' sentence says how many of them link to a withheld session, so a hold that
+    // withholds another one makes the saved answer wrong: the sessions of the links it counts as
+    // not withheld are checked on each later read.
+    const linked = needs.linked ? countedSessionsOf(at("linked")) : [];
+    if (linked.length) run.onSessionsShown?.(linked);
+    const linksEvidence = () =>
+      sessionsEvidence(
+        built.sessions,
+        at("sessions"),
+        uncheckedSessionsNote("These links cover", linked)
+      );
     let evidence: (Evidence | undefined)[];
     switch (plan) {
       case "count":
@@ -483,7 +494,7 @@ export function createQuery({
         evidence = [issuesEvidence(built.issues, at("issues"))];
         break;
       case "sessions":
-        evidence = [sessionsEvidence(built.sessions, at("sessions"))];
+        evidence = [linksEvidence()];
         break;
       case "pulls":
         evidence = [await pullsEvidence(ctx, pullFilter())];
@@ -493,14 +504,14 @@ export function createQuery({
         break;
       case "transcript":
         evidence = [
-          sessionsEvidence(built.sessions, at("sessions")),
+          linksEvidence(),
           await transcriptEvidence(ctx, session(), hostCoverage(run, read)),
         ];
         break;
       case "investigate":
         evidence = [
           issuesEvidence(built.issues, at("issues")),
-          sessionsEvidence(built.sessions, at("sessions")),
+          linksEvidence(),
           dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
           await pullsEvidence(ctx, pullFilter()),
         ];
@@ -508,23 +519,18 @@ export function createQuery({
       case "evidence":
         evidence = [
           dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
-          sessionsEvidence(built.sessions, at("sessions")),
+          linksEvidence(),
           await transcriptOrUnknown(ctx, session(), hostCoverage(run, read)),
         ];
         break;
     }
     const parts = evidence.filter((item): item is Evidence => item !== undefined);
-    // The links' sentence says how many of them link to a withheld session, so a hold that
-    // withholds another one makes the saved answer wrong: the sessions of the links it counts as
-    // not withheld are checked on each later read.
-    const linked = needs.linked ? countedSessionsOf(at("linked")) : [];
-    if (linked.length) run.onSessionsShown?.(linked);
     return answer(
       run,
       read,
       countOf(at("count")),
       "verified",
-      parts.map((item) => item.text).join("\n\n") + uncheckedCountNote(linked),
+      parts.map((item) => item.text).join("\n\n"),
       parts
     );
   }
@@ -600,7 +606,9 @@ export function createQuery({
       read,
       countOf(count),
       "verified",
-      evidence.text + missingExperimentNote(count) + uncheckedCountNote(counted),
+      evidence.text +
+        missingExperimentNote(count) +
+        uncheckedSessionsNote("This count covers", counted),
       [evidence]
     );
   }
