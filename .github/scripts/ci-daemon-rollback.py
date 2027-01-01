@@ -126,16 +126,26 @@ REPLAY_DIRECTORY = re.compile(r'(?m)^const daemon = "([^"\\\n]+)"$')
 REPLAY_PACKAGES = re.compile(r"(?m)^var replayPackages = \[\]string\{\n((?:\t[^\n]*\n)*?)\}$")
 REPLAY_PACKAGE = re.compile(r'\t(replayModule \+ )?"([^"\\\n]+)",')
 # Each other mention of replayPackages in the checker's non-test files must only read it: `range
-# replayPackages`, `len(replayPackages)`, or an element `replayPackages[i]` that the statement does not
-# assign, increment or take the address of. Any other mention leaves the closure unknown: an assignment,
-# a copy into it, a slice of it, its address, a call that takes it whole, or a comment that names it.
-REPLAY_PACKAGES_NAME = re.compile(r"(?<![\w.])replayPackages(?!\w)")
-REPLAY_PACKAGES_READ = re.compile(r"(?:(?<![\w.])range |(?<![\w.])len\()$")
-REPLAY_PACKAGES_ELEMENT = re.compile(r"\[[^\]\[:\n]*\](?!\s*(?:\+\+|--|(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)))")
-# A statement, or the start of an argument list, whose left side holds an element among others:
-# `replayPackages[0], x = ...`.
-REPLAY_PACKAGES_ASSIGNED = re.compile(
-    r"\s*(?:[\w.*\[\]]+\s*,\s*)*replayPackages\[[^\]\n]*\]\s*(?:,\s*[\w.*\[\]]+\s*)*(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
+# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does
+# not take, through parentheses or not, and that no assignment or increment follows at the level of the
+# element's statement, before the statement ends. Any other mention leaves the closure unknown: an
+# assignment to it or to an element, a copy into it, a slice of it, its address, or a call that takes it
+# whole. plan reads the source as Go tokens, so a comment or a string that names it is no mention.
+REPLAY_PACKAGES_NAME = "replayPackages"
+GO_TOKEN = re.compile(r"""
+    (?P<space>[ \t\r]+)
+  | (?P<newline>\n)
+  | (?P<comment>//[^\n]*|/\*.*?\*/)
+  | (?P<literal>`[^`]*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\.?[0-9](?:[eEpP][-+]|[\w.])*)
+  | (?P<name>[^\W\d]\w*)
+  | (?P<operator>\.\.\.|<<=|>>=|&\^=|&&|\|\||<-|\+\+|--|==|!=|<=|>=|:=|<<|>>|&\^|[-+*/%&|^]=|[-+*/%&|^<>=!~()\[\]{},;.:])
+""", re.X | re.S)
+# The tokens after which go ends a statement at a line's end (the Go specification, Semicolons).
+GO_STATEMENT_END = {"break", "continue", "fallthrough", "return", "++", "--", ")", "]", "}"}
+GO_KEYWORDS = {"break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func",
+               "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct",
+               "switch", "type", "var"}
+GO_ASSIGNMENT = {"=", ":=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&^="}
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo. An empty GOFLAGS
 # is unset to go, which then reads GOFLAGS from its env file (`go env -w`); no runner writes one.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
@@ -343,14 +353,16 @@ def replay_roots(tree):
     """Return (the directory the replay builds in, the packages it builds as it names them), from the
     checker's non-test Go files in tree."""
     checker = os.path.join(tree, CHECKER)
-    text = "\n".join(read_text(os.path.join(checker, name)) for name in sorted(os.listdir(checker))
-                     if name.endswith(".go") and not name.endswith("_test.go"))
+    sources = [read_text(os.path.join(checker, name)) for name in sorted(os.listdir(checker))
+               if name.endswith(".go") and not name.endswith("_test.go")]
+    text = "\n".join(sources)
     found = {name: pattern.findall(text) for name, pattern in (
         ("const replayModule", REPLAY_MODULE), ("const daemon", REPLAY_DIRECTORY), ("var replayPackages", REPLAY_PACKAGES))}
     for name, matches in found.items():
         if len(matches) != 1:
             raise ClosureError(f"{CHECKER} holds {len(matches)} declarations of the form `{name} = ...` that plan reads, not 1")
-    replay_packages_read(text)
+    for source in sources:
+        replay_packages_read(source)
     module, packages = found["const replayModule"][0], []
     for line in found["var replayPackages"][0].splitlines():
         element = REPLAY_PACKAGE.fullmatch(line)
@@ -363,24 +375,70 @@ def replay_roots(tree):
     return found["const daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
 
 
-def replay_packages_read(text):
-    """Raise ClosureError unless each mention of replayPackages in text, the checker's non-test Go
-    source, other than its declaration, only reads it (REPLAY_PACKAGES_NAME)."""
-    for mention in REPLAY_PACKAGES_NAME.finditer(text):
-        start, end = mention.span()
-        line_start = text.rfind("\n", 0, start) + 1
-        before = text[line_start:start]
-        if before == "var " and text.startswith(" = []string{", end):
+def go_tokens(source):
+    """The tokens of source, Go code, without its comments, and with the semicolons that go inserts at the
+    end of a line (GO_STATEMENT_END). Raise ClosureError where source holds no Go token."""
+    tokens, position, ends = [], 0, False
+    while position < len(source):
+        match = GO_TOKEN.match(source, position)
+        if not match:
+            raise ClosureError(f"{CHECKER} holds text that is no Go token: {source[position:position + 40]!r}")
+        position, kind, word = match.end(), match.lastgroup, match[0]
+        if kind in ("newline", "comment") and "\n" in word:
+            if ends:
+                tokens.append(";")
+            ends = False
+        elif kind not in ("space", "comment"):
+            tokens.append(word)
+            ends = kind == "literal" or word in GO_STATEMENT_END or (kind == "name" and word not in GO_KEYWORDS)
+    return tokens
+
+
+def replay_packages_read(source):
+    """Raise ClosureError unless each mention of replayPackages in source, a non-test Go file of the
+    checker, other than its declaration, only reads it (REPLAY_PACKAGES_NAME). A field of that name, after
+    a dot, is no mention."""
+    tokens = go_tokens(source)
+    for at, word in enumerate(tokens):
+        if word != REPLAY_PACKAGES_NAME:
             continue
-        if REPLAY_PACKAGES_READ.search(before) and (not before.endswith("len(") or text.startswith(")", end)):
+        before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
+        if (before == "." or (before == "var" and tokens[at + 1:at + 6] == ["=", "[", "]", "string", "{"])
+                or (before == "range" and after == "{") or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
+                or (after == "[" and element_read(tokens, at))):
             continue
-        statement = max(text.rfind(mark, 0, start) for mark in "\n{;(") + 1
-        if (not before.endswith("&") and REPLAY_PACKAGES_ELEMENT.match(text, end)
-                and not REPLAY_PACKAGES_ASSIGNED.match(text, statement)):
-            continue
-        line_end = text.find("\n", end)
-        line = text[line_start:len(text) if line_end < 0 else line_end].strip()
-        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {line!r}")
+        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
+
+
+def element_read(tokens, at):
+    """Whether the element of replayPackages that starts at tokens[at] is one its statement only reads."""
+    before = at - 1
+    while before >= 0 and tokens[before] == "(":
+        before -= 1
+    if before >= 0 and tokens[before] == "&":
+        return False
+    depth, end = 0, at + 1
+    # The index, up to its ]: a : in it makes a slice.
+    for end in range(at + 1, len(tokens)):
+        depth += (tokens[end] in ("(", "[", "{")) - (tokens[end] in (")", "]", "}"))
+        if tokens[end] == ":" and depth == 1:
+            return False
+        if not depth:
+            break
+    if depth:
+        return False
+    # The rest of the statement, at the element's level or outside its parentheses. A ] or } that closes
+    # a bracket or brace around the element ends it: the element is an index, or in a composite literal or
+    # a block, and what the statement assigns is not it.
+    for word in tokens[end + 1:]:
+        if depth <= 0 and word in GO_ASSIGNMENT:
+            return False
+        if depth <= 0 and word == ";":
+            return True
+        depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
+        if depth < 0 and word in ("]", "}"):
+            return True
+    return True
 
 
 def go_values(out, what):

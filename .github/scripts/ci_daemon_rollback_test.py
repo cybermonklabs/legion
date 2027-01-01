@@ -1582,8 +1582,16 @@ class ReplayClosureTest(unittest.TestCase):
 
     def test_a_closure_go_cannot_list_runs_the_template_replay(self):
         later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
-        # Control: with a closure go can list, the same change selects nothing.
+        # Control: with a closure go can list, the same change selects nothing, also when the checker reads
+        # replayPackages in each form of a read that plan takes.
         self.assertSelectsNothing(self.base, later)
+        reads = ('if replayPackages[0] == "x" { y := 1; _ = y }; x := replayPackages[0]; _ = x; '
+                 'for i := 0; replayPackages[i] != ""; i++ { }; seen := map[string]bool{}; seen[replayPackages[0]] = true; '
+                 'f := func(string, func()) {}; f(replayPackages[0], func() { x = "" }); '
+                 '_ = []string{replayPackages[0]} // replayPackages = nil\n\tfmt.Println("replayPackages = nil")\n'
+                 '\tz := replayPackages[0]\n\t_ = z\n')
+        with self.subTest(case="control: each form of a read"):
+            self.assertSelectsNothing(self.tree_edit({CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {reads} }}\n"}), later)
         broken = {
             "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
             "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
@@ -1596,7 +1604,18 @@ class ReplayClosureTest(unittest.TestCase):
                                        ("its address", 'p := &replayPackages; *p = nil'),
                                        ("an element's address", 'p := &replayPackages[0]; *p = "x"'),
                                        ("a slice of it", 's := replayPackages[:1]; s[0] = "x"'),
-                                       ("a call that takes it whole", 'fill(replayPackages)'))},
+                                       ("a call that takes it whole", 'fill(replayPackages)'),
+                                       # Reviewer19718's R2-L1 of round 2, and its deep review's forms.
+                                       ("a parenthesized element", '(replayPackages[0]) = "x"'),
+                                       ("the address of a parenthesized element", 'p := &(replayPackages[0]); *p = "x"'),
+                                       ("an element, a comment and an assignment", 'replayPackages[0] /* c */ = "x"'),
+                                       ("an element beside an index with a call", 'm := map[string]string{}; replayPackages[0], m[f()] = "x", "y"'),
+                                       ("an if statement's assignment", 'var ok bool; if replayPackages[0], ok = os.LookupEnv("X"); ok { }'),
+                                       ("a range clause's assignment", 'm := map[string]int{}; for replayPackages[0], _ = range m { }'),
+                                       ("a select case's assignment", 'var ok bool; ch := make(chan string); select { case replayPackages[0], ok = <-ch: }'),
+                                       ("a labeled assignment", 'var x int; L: replayPackages[0], x = "x", 1; goto L'),
+                                       ("an assignment over two lines", 'var x int; replayPackages[0],\n\t\tx = "x", 1'),
+                                       ("an assignment with an operator", 'replayPackages[0] += "x"'))},
             "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
             "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
             # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
