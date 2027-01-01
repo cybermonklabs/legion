@@ -91,6 +91,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261231234500_event_actor_reader": {},
+		"20270101082500_drop_search_queue_notifications": {
+			"search_items_queue": {"AccessExclusiveLock"},
+		},
+		"20270101082501_drop_event_notifications": {
+			"events": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
