@@ -28,10 +28,15 @@ func LoadCheckResults(ctx context.Context, q core.Queryer, artifactID string) (m
 }
 
 func loadCheckResults(ctx context.Context, q core.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, selected+`
+	return queryCheckResults(ctx, q, artifactID, selected+`
 		where check_artifact_id = $1::uuid
 		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
-	`, artifactID)
+	`)
+}
+
+// queryCheckResults reads the results that statement selects of document artifactID, its first argument.
+func queryCheckResults(ctx context.Context, q core.Queryer, artifactID, statement string, args ...any) (map[string][]displaymodel.CheckResult, error) {
+	rows, err := q.Query(ctx, statement, append([]any{artifactID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}

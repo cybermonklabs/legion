@@ -310,15 +310,23 @@ func PassAndFailCommits(check displaymodel.CheckBlock) map[string]bool {
 	return conflicted
 }
 
-func newestResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+// standsWithoutResults answers a check compared with a branch where the comparison alone decides it.
+func standsWithoutResults(compared comparison) (displaymodel.CheckPassStands, bool) {
 	if compared.mergeUnread != "" {
-		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}, true
 	}
 	switch compared.reason {
 	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
-		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}, true
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
-		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}, true
+	}
+	return displaymodel.CheckPassStands{}, false
+}
+
+func newestResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	if stands, decided := standsWithoutResults(compared); decided {
+		return stands
 	}
 	results := standingBranchResults(check.Results)
 	if len(results) == 0 {

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -76,4 +78,33 @@ func RecordedBlockTextAt(ctx context.Context, q store.Queryer, artifactID, block
 		return "", fmt.Errorf("read recorded text of block %q of %s at version %d: %w", blockID, artifactID, version, err)
 	}
 	return text, nil
+}
+
+type RecordedBlock struct {
+	Block   string
+	Version int
+}
+
+// RecordedBlockTexts is RecordedBlockTextAt of each blocks[i] at versions[i] in one statement. A
+// block with no recorded text at its version is left out.
+func RecordedBlockTexts(ctx context.Context, q store.Queryer, artifactID string, blocks []string, versions []int32) (map[RecordedBlock]string, error) {
+	rows, err := q.Query(ctx, `
+		select held.block_id, held.version, held.text
+		from unnest($2::text[], $3::integer[]) as asked (block, version)
+		join document_block_history held on held.artifact_id = $1 and held.block_id = asked.block and held.version = asked.version
+		where exists (select 1 from artifact_versions where artifact_id = $1 and number = asked.version)
+	`, artifactID, blocks, versions)
+	texts := make(map[RecordedBlock]string, len(blocks))
+	var key RecordedBlock
+	var text string
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&key.Block, &key.Version, &text}, func() error {
+			texts[key] = text
+			return nil
+		})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the recorded texts of %d blocks of %s: %w", len(blocks), artifactID, err)
+	}
+	return texts, nil
 }

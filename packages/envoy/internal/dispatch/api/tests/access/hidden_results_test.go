@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -244,6 +245,45 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 				if subject.Answer != model.PassStandsYes || len(subject.Roles) != 0 || subject.NoRole || len(subject.Results) != 0 {
 					t.Errorf("%s reads that %s stands at %s by %+v, want yes and no evidence", reader, check, subject.Basis.Commit, subject)
 				}
+			}
+		}
+	}
+}
+
+func TestTheLineOfACheckHidesWhatItsReadHides(t *testing.T) {
+	t.Parallel()
+	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	results := newHiddenResults(t, options)
+	github.Carry("main", apitest.FormerA, apitest.FormerB)
+	testserver.SetDefaultRepository(t, results.Rig.Handler, apitest.SightSeen, hiddenResultsRepo)
+	earlier := results.recordAt(t, results.child, "both", hiddenResultRun, apitest.FormerB, "fail")
+	later := results.recordAt(t, results.parent, "both", shownResultRun, apitest.FormerA, "pass")
+	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, later.ID, earlier.ID)
+	shown := results.recordAt(t, results.parent, "trunk", shownResultRun, apitest.FormerA, "pass")
+	stray := results.recordAt(t, results.parent, "trunk", shownResultRun, strings.Repeat("9", 40), "fail")
+	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	results.recordAt(t, results.parent, "conflict", shownResultRun, apitest.FormerB, "pass")
+	hidden := []string{earlier.ID}
+	for check, verdict := range map[string]string{"hidden": "pass", "role": "pass", "conflict": "fail", "trunk": "pass", "hidden-trunk": "pass"} {
+		hidden = append(hidden, results.recordAt(t, results.child, check, hiddenResultRun, apitest.FormerB, verdict).ID)
+	}
+	now := time.Now().UTC()
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+		for _, read := range []testserver.CheckLinesRead{{Heads: true}, {}, {At: apitest.FormerB}, {At: apitest.FormerA, Heads: true}, {AsOf: &now}} {
+			read.Handler, read.Served, read.Issue, read.Login = results.Rig.Handler, results.Rig.Served, results.parent, reader
+			lines, _ := testserver.CheckLinesBesideToday(t, read)
+			body, err := json.Marshal(lines)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range hidden {
+				if named := strings.Contains(string(body), id); named && reader == apitest.SightOutsider {
+					t.Errorf("a line names the hidden result %s to %s (%+v)", id, reader, read)
+				}
+			}
+			if read.At == "" && read.AsOf == nil && reader == apitest.SightOutsider &&
+				(lines["trunk"].PassStands.Answer != model.PassStandsYes || !slices.Equal(resultIDs(lines["trunk"].CheckBlock), []string{stray.ID, shown.ID}) || *lines["hidden"].ResultCount != 0) {
+				t.Errorf("%s reads the lines %s, want trunk by %s below the newer %s, and no result counted for hidden", reader, body, shown.ID, stray.ID)
 			}
 		}
 	}

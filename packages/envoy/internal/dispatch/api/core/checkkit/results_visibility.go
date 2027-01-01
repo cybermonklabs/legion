@@ -10,21 +10,9 @@ import (
 )
 
 func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
-	seen := core.SeenResults(ctx, check.Results)
-	if len(seen) == len(check.Results) {
+	seen, withheld := shownResults(ctx, check.Results)
+	if len(withheld) == 0 {
 		return
-	}
-	withheld := map[string]bool{}
-	for _, result := range check.Results {
-		withheld[result.ID] = true
-	}
-	for _, result := range seen {
-		delete(withheld, result.ID)
-	}
-	for index := range seen {
-		if later := seen[index].Supersession; later != nil && withheld[later.Supersedes] {
-			seen[index].Supersession = nil
-		}
 	}
 	check.Results = seen
 	whole, among := &check.PassStands, passStandsOf(*check, compared)
@@ -39,4 +27,26 @@ func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, 
 	for index := range whole.Subjects {
 		whole.Subjects[index] = core.EvidenceAmong(whole.Subjects[index], among.Subjects[index], withheld)
 	}
+}
+
+// shownResults gives the results that the reader of ctx sees, each with no word of a withheld
+// result that it replaces, and the ids of the withheld.
+func shownResults(ctx context.Context, results []displaymodel.CheckResult) ([]displaymodel.CheckResult, map[string]bool) {
+	seen := core.SeenResults(ctx, results)
+	if len(seen) == len(results) {
+		return seen, nil
+	}
+	withheld := map[string]bool{}
+	for _, result := range results {
+		withheld[result.ID] = true
+	}
+	for _, result := range seen {
+		delete(withheld, result.ID)
+	}
+	for index := range seen {
+		if later := seen[index].Supersession; later != nil && withheld[later.Supersedes] {
+			seen[index].Supersession = nil
+		}
+	}
+	return seen, withheld
 }

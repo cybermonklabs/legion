@@ -46,8 +46,8 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 	return documentkit.CheckBlocksOfTree(artifactID, tree, texts, trees), nil
 }
 
-func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
-	place := asof.ElementsOf("/checks")(index)
+// checkAtTheCut leaves out, at place in the answer, what no record gives of check at the cut.
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {
 	asof.LeaveOut(ctx, place+"/version", place+"/sha256")
 	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	asof.LeaveOut(ctx, place+"/repo")

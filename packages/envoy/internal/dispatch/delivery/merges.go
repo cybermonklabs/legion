@@ -308,6 +308,30 @@ func (c *Branches) CommitHolds(
 	return holdAnswerOf(holds), nil
 }
 
+// StoredHolds reads the stored answer of CommitHolds for each {repository, commit, merge} of asked.
+// A pair with none is left out.
+func StoredHolds(ctx context.Context, q store.Queryer, asked [][3]string) (map[[3]string]HoldAnswer, error) {
+	repos, commits, merges := columnsOf(asked)
+	rows, err := q.Query(ctx, `
+		select asked.repo, asked.commit, asked.merge, held.holds
+		from unnest($1::text[], $2::text[], $3::text[]) as asked (repo, commit, merge)
+		join commit_holds held on held.repo = lower(asked.repo) and held.commit_sha = asked.commit and held.merge_sha = asked.merge`,
+		repos, commits, merges)
+	stored := make(map[[3]string]HoldAnswer, len(asked))
+	var key [3]string
+	var holds bool
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&key[0], &key[1], &key[2], &holds}, func() error {
+			stored[key] = holdAnswerOf(holds)
+			return nil
+		})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read whether %d commits hold their merges: %w", len(asked), err)
+	}
+	return stored, nil
+}
+
 func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
