@@ -1,14 +1,12 @@
 package core
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"hash"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -25,7 +23,7 @@ func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key Lis
 
 func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.Gzip {
-		s.ListAnswers.Keep(key, body)
+		s.Hooks.AroundListKeep(key.Begun, func() { s.ListAnswers.Keep(key, body) })
 	}
 	writeListAnswerBytes(w, gzipped, body)
 }
@@ -46,57 +44,19 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-// ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
-// took (ListAnswerGeneration) before it read its basis. The answer of a caller from whom rows are
+// ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
-func (s *Server) ListAnswerKeyFor(r *http.Request, generation uint64, route, owner, etag string) ListAnswerKey {
+func ListAnswerKeyFor(r *http.Request, route, owner, etag string, begun ListReadBegun) ListAnswerKey {
 	sight := ListAnswerSight(r.Context())
-	key := ListAnswerKey{
+	return ListAnswerKey{
 		Route: route,
 		Owner: owner,
 		Etag:  etag,
 		Sight: sight,
+		Begun: begun,
 		Gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
-	key.Generation = generation
-	return key
-}
-
-// ListAnswerGeneration is the generation a list read names in its key (ListAnswerKeyFor). The read
-// takes it before its basis, the first read its ETag and its answer come from, so a Forget after
-// any of those reads keeps the read's answer out (ListAnswerCache.keep).
-func (s *Server) ListAnswerGeneration() uint64 {
-	if s.ListAnswers == nil {
-		return 0
-	}
-	return s.ListAnswers.Generation.Load()
-}
-
-func ListAnswerSight(ctx context.Context) string {
-	viewer, held := ViewerFrom(ctx)
-	switch {
-	case !held:
-		return "unresolved"
-	case access.SeesEveryRow(viewer):
-		return ""
-	}
-	digest := sha256.New()
-	for _, project := range viewer.Sees {
-		digest.Write([]byte(project))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
-}
-
-// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
-// that an answer from before something was hidden from them is sent again.
-func SightedTag(ctx context.Context, etag string) string {
-	if !ViewerHidesRows(ctx) {
-		return etag
-	}
-	sum := sha256.Sum256([]byte(etag + ListAnswerSight(ctx)))
-	return QuotedTag(sum[:])
 }
 
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {

@@ -63,6 +63,13 @@ func (s store) path() string {
 	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")
 }
 
+func (s store) answer() {
+	s.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
+	})
+}
+
 func (s store) write(row map[string]any) {
 	row["sessionId"] = s.conversation
 	row["timestamp"] = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
