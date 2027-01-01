@@ -661,11 +661,12 @@ func TestACatchUpAfterThirteenHoursDownFillsEachHole(t *testing.T) {
 // table's constraints refuse a login other than the inserting user, a recorded_at ahead of the
 // store's clock and a repository not in lower case, so no reader records a read as another's;
 // controls: the same inserts naming the login's own name and a past recorded_at are taken. The same
-// read recorded again is one row. A record of a repository or kind outside the login's scope
-// advances nothing, where the same record in its scope covers the windows.
+// read recorded again is one row. A refused insert sent again is refused again, and it and an
+// incomplete record recorded twice advance no coverage. A record of a repository or kind outside
+// the login's scope advances nothing, where the same record in its scope covers the windows.
 func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 	store := ledgerStore(t)
-	const repository, outside, inside = "cybermonklabs/ledger-logins", "cybermonklabs/ledger-scope", "cybermonklabs/ledger-scope-control"
+	const repository, outside, inside, rejected = "cybermonklabs/ledger-logins", "cybermonklabs/ledger-scope", "cybermonklabs/ledger-scope-control", "cybermonklabs/ledger-refused"
 	base := ledgerBase()
 	read := runsRead(repository, "r1", base, base.Add(15*time.Minute-time.Second))
 	spendLoader := store.Client(ledgerLogin("spend_loader"))
@@ -683,12 +684,14 @@ func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 	const allow = " SETTINGS insert_allow_materialized_columns = 1"
 	upper := runsRead("Cybermonklabs/Ledger-Logins", "upper-case", base, base.Add(15*time.Minute-time.Second))
 	for _, refused := range []struct{ name, insert string }{
-		{"naming the login renovate", recordNaming(runsRead(repository, "forged", base, base.Add(15*time.Minute-time.Second)), allow, "login", "'renovate'")},
-		{"naming a recorded_at a day ahead", recordNaming(runsRead(repository, "ahead", base, base.Add(15*time.Minute-time.Second)), allow, "recorded_at", "now64(3, 'UTC') + INTERVAL 1 DAY")},
+		{"naming the login renovate", recordNaming(runsRead(rejected, "forged", base, base.Add(15*time.Minute-time.Second)), allow, "login", "'renovate'")},
+		{"naming a recorded_at a day ahead", recordNaming(runsRead(rejected, "ahead", base, base.Add(15*time.Minute-time.Second)), allow, "recorded_at", "now64(3, 'UTC') + INTERVAL 1 DAY")},
 		{"of a repository not in lower case", "INSERT INTO events.authoritative_reads (" + recordColumns + ") VALUES " + upper.values()},
 	} {
-		if err := spendLoader.Exec(t.Context(), refused.insert); !telemetry.IsCode(err, violatedConstraint) {
-			t.Errorf("spend_loader's insert %s = %v, want exception %d", refused.name, err, violatedConstraint)
+		for attempt := range 2 {
+			if err := spendLoader.Exec(t.Context(), refused.insert); !telemetry.IsCode(err, violatedConstraint) {
+				t.Errorf("spend_loader's insert %s, sent %d times, = %v, want exception %d", refused.name, attempt+1, err, violatedConstraint)
+			}
 		}
 	}
 	for _, taken := range []struct{ name, insert string }{
@@ -701,6 +704,16 @@ func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 	}
 	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, login FROM events.authoritative_reads FINAL WHERE repository = '"+repository+"' ORDER BY read_id"); got != "own-login\tspend_loader\npast\tspend_loader\nr1\tspend_loader" {
 		t.Errorf("the records of %s are\n%s\nwant own-login, past and r1, each spend_loader's", repository, got)
+	}
+	short := runsRead(rejected, "short", base.Add(15*time.Minute), base.Add(30*time.Minute-time.Second), ledgerRun(901, 1, base.Add(16*time.Minute)))
+	short.total, short.pages[0].total = 2, 2
+	record(t, store, "spend_loader", short)
+	record(t, store, "spend_loader", short)
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, count() FROM events.authoritative_reads FINAL WHERE repository = '"+rejected+"' GROUP BY read_id"); got != "short\t1" {
+		t.Errorf("the records of %s are %q, want the short record alone, once: no refused insert is stored", rejected, got)
+	}
+	if got, want := runCoverage(t, store, rejected, base.Add(30*time.Minute)), ledgerLines(hole(base.Add(15*time.Minute), "short record"), reconciled(time.Time{}, time.Time{})); got != want {
+		t.Errorf("coverage of %s after refused inserts and a short record, each sent twice:\n%s\nwant:\n%s", rejected, got, want)
 	}
 
 	record(t, store, "renovate", runsRead(outside, "runs", base, base.Add(time.Hour-time.Second)), jobsRead(outside, "jobs", 92, 1))
