@@ -919,7 +919,7 @@ func wantCacheRefusal(t *testing.T, response *httptest.ResponseRecorder, status 
 	}
 }
 
-const cacheTokenRevoked = `{"code":"TOKEN_REVOKED","error":"agent token has been revoked"}` + "\n"
+var cacheTokenRevoked = experimentRefusal("TOKEN_REVOKED", http.StatusUnauthorized, "agent token has been revoked")
 
 // wantCacheRefusalBody compares a refusal's whole body, byte for byte.
 func wantCacheRefusalBody(t *testing.T, response *httptest.ResponseRecorder, body string) {

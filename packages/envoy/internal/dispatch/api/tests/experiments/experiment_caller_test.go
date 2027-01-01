@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-const (
-	callerBrokerNotLive  = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"the secrets broker does not hold this access token as live"}` + "\n"
-	callerServiceExpired = `{"code":"OIDC_TOKEN_INVALID","error":"service-account token rejected (expired)"}` + "\n"
+var (
+	callerBrokerNotLive = experimentRefusal("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized,
+		"the secrets broker does not hold this access token as live")
+	callerServiceExpired = experimentRefusal("OIDC_TOKEN_INVALID", http.StatusUnauthorized,
+		"service-account token rejected (expired)")
 )
 
 // callerCredential is one credential of a caller the experiment routes admit with no person's

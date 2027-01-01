@@ -370,8 +370,8 @@ func TestExperimentResultCacheRefusesTokenExpiryDuringFinalCurrent(t *testing.T)
 	release()
 	response := apitest.AwaitResponse(t, result)
 	wantCacheRefusal(t, response, http.StatusUnauthorized, "TOKEN_EXPIRED")
-	wantCacheRefusalBody(t, response, `{"code":"TOKEN_EXPIRED","error":"agent token expired at `+
-		expires.Format(time.RFC3339Nano)+`; its owner mints a new one in Settings"}`+"\n")
+	wantCacheRefusalBody(t, response, experimentRefusal("TOKEN_EXPIRED", http.StatusUnauthorized, "agent token expired at "+
+		expires.Format(time.RFC3339Nano)+"; its owner mints a new one in Settings"))
 }
 
 func TestExperimentResultCacheRemembersProjectLossAfterRegrant(t *testing.T) {

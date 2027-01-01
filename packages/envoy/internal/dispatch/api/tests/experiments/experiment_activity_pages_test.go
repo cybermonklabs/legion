@@ -636,7 +636,25 @@ func revokeExperimentProject(ctx context.Context, rig *experimentRig) error {
 	})
 }
 
-const experimentProjectRefusal = `{"code":"PROJECT_NOT_FOUND","error":"project not found"}` + "\n"
+var experimentProjectRefusal = experimentRefusal("PROJECT_NOT_FOUND", http.StatusNotFound, "project not found")
+
+// experimentRefusal is the whole body of an /api/v2 refusal with code, status and message: an RFC
+// 9457 problem whose type names the code, then Dispatch's code and message, and a newline.
+func experimentRefusal(code string, status int, message string) string {
+	body, err := json.Marshal(struct {
+		Type   string `json:"type"`
+		Title  string `json:"title"`
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+		Code   string `json:"code"`
+		Error  string `json:"error"`
+	}{"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#" + strings.ToLower(code),
+		http.StatusText(status), status, message, code, message})
+	if err != nil {
+		panic(err)
+	}
+	return string(body) + "\n"
+}
 
 var experimentAnswerMembers = []string{
 	"experiment", "label", "window", "issues", "telemetry", "pages", "delivered", "grades", "record", "total", "roles",
