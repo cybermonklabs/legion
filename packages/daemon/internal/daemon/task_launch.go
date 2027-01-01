@@ -383,6 +383,39 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	}
 	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+}
+
+func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
+	if !snapshot.Open {
+		return nil
+	}
+	var roles []store.PlannedRole
+	define := func(issue string, d dispatch.WorkflowTask) {
+		if d.RolePrompt != nil {
+			roles = append(roles, store.PlannedRole{Issue: issue, Role: claim.Role(d.Role), Type: d.Type, Model: d.Model, Prompt: *d.RolePrompt})
+		}
+	}
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			define(snapshot.Issue, task)
+		}
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Current && attempt.Report == nil || slices.ContainsFunc(attempt.Launches, launchRuns) {
+			define(cmp.Or(attempt.TeamIssue, snapshot.Issue), attempt.Definition)
+		}
+		for _, launch := range attempt.Launches {
+			if launchRuns(launch) && (launch.RoleType != "" || attempt.Definition.RolePrompt == nil) {
+				roles = append(roles, store.PlannedRole{Issue: cmp.Or(attempt.TeamIssue, snapshot.Issue), Role: claim.Role(attempt.Definition.Role), Type: launch.RoleType, TypeOnly: true})
+			}
+		}
+	}
+	return roles
+}
+
+func launchRuns(launch dispatch.WorkflowLaunch) bool {
+	return launch.Session != "" && !launch.Retired && launch.EndedAt == nil
 }
 
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
@@ -437,7 +470,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
-	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
+	moves := w.agentProgramRole != nil && w.agentProgramRole(role)
 	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
@@ -755,13 +788,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		if why := w.awaitsReport(launch, byCommand); why != "" {
+		if why := w.awaitsReport(launch, moves); why != "" {
 			w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 				"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 			if w.taskIssues != nil {
 				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 				// A state that the launcher told before the read was owed brought none.
-				if w.awaitsReport(launch, byCommand) == "" {
+				if w.awaitsReport(launch, moves) == "" {
 					w.taskIssues.retryNow(snapshot.Issue)
 				}
 			}
@@ -857,7 +890,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if adoptQueued {
 		serving.Pending = nil
 	}
-	byCommand = supervise.TaskByCommand(serving, byCommand, processByCommand)
+	way := nextAgentWay(w.agentProgramRole, sup.deps.Runtime, c.Token, role)
+	byCommand := supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	noDelivery := byCommand
 	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
 		if err := m.DropAgentRelaunch(ctx, noDelivery); err != nil {
@@ -1167,8 +1201,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 		}
 	}
-	if attachToProcess || awaitingProcessSession {
+	switch {
+	case attachToProcess || awaitingProcessSession:
 		byCommand = processByCommand
+	case running:
+		serving.Locator = nil
+		byCommand = supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	}
 	noDelivery = byCommand
 	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
@@ -1263,6 +1301,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		launch.SandboxWorktree = launchSpec.taskWorktree(issue).Name
 	}
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
+	if !byCommand {
+		way.program = ""
+	}
+	launchSpec.Way = &way
 	if replaceSession != "" || restartForPull {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
@@ -1373,6 +1415,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
+		return nil
+	}
+	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {
+		w.log.Warn("the start of a task ordered a program that the launcher of its pod is too old to run; the task starts again the old way", "error", err)
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
 	var refusal taskLaunchRefusal

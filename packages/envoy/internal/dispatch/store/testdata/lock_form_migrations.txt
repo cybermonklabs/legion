@@ -180,6 +180,7 @@
 20270101140032_direct_post_policy_comment_blocks.up.sql
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
+20270101165000_comment_block_refs_owner.up.sql
 20270101183000_agreements.up.sql
 20270101183001_agreements_documents.up.sql
 20270101183002_agreements_decisions.up.sql
