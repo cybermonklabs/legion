@@ -860,7 +860,7 @@ tests:
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
   # exactly 90 s old and the alert stays empty. It fires at 4m, and it still fires at 1h, when the range
-  # has long held no sample of the record. delivery.rules.days.test.yaml gives the same two days later.
+  # has long held no sample of the record.
   - name: 'envoy_catchup_away: both replicas end'
     interval: 30s
     input_series:

@@ -26,7 +26,6 @@ deadline_test(
     src = "test-rules.sh",
     args = ["--bazel"],
     data = [
-        "delivery.rules.days.test.yaml",
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
         "delivery.rules.yaml",
