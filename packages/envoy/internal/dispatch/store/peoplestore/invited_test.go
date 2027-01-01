@@ -18,10 +18,12 @@ const (
 )
 
 // seedInvitations is a database whose project SHARED lists invitedGuest and whose admin registered
-// invitedRegistered as a full member no sign-in stamped.
+// invitedRegistered as a full member no sign-in stamped. Row security is on, since an invited sign-in
+// of a new person writes a restricted member (store.RequireRowSecurity).
 func seedInvitations(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
+	storetest.TurnRowSecurityOn(t, database)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('SHARED', 'Shared', 'owner@example.com');
 		insert into project_access (project_key, principal_kind, principal, added_by)
