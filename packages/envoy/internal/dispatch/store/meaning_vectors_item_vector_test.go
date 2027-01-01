@@ -232,21 +232,29 @@ func TestTheItemVectorMigrationChangesEachTableOfAProject(t *testing.T) {
 
 // TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill: a batch that waits for the migration's lock goes on with
 // the function of the release before. At the end of the asks that function takes the comments next, and the
-// issues and messages would then count as copied.
+// issues and messages would then count as copied. The test holds the migration's lock itself and runs the
+// migration under it, so no time limit of the migration decides whether the batch waits.
 func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
 	execFixture(t, ctx, db, "set the fill to the end of the asks", `update meaning_vectors_fill set kind = 'ask_part', id = 'zzzz', done = false, paused = false, requires_backup = false`)
-	reader, err := db.Pool.Begin(ctx)
+	migration, err := migrationFiles.ReadFile("migrations/20270101053000_meaning_vectors_item_vector.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Rollback(ctx)
-	readerSQL(t, reader, `lock table meaning_vectors in access share mode`)
-	migrated, batched := make(chan error, 1), make(chan error, 1)
-	go func() { migrated <- db.migrate(ctx, migrationsThrough(t, meaningVectorsItemVectorVersion)) }()
-	awaitMigrationLockWait(t, db, BackendPID(reader))
+	migrator, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrator.Close(ctx)
+	migrating, err := migrator.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrating.Rollback(ctx)
+	readerSQL(t, migrating, `lock table meaning_vectors_fill in access exclusive mode`)
+	batched := make(chan error, 1)
 	go func() {
 		_, err := db.FillMeaningVectorsBatch(ctx)
 		batched <- err
@@ -256,13 +264,11 @@ func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks where relation = 'public.meaning_vectors_fill'::regclass and not granted)`).Scan(&waits); err != nil {
 			t.Fatal(err)
 		}
-		return waits, waits || len(batched) != 0
+		return waits, waits
 	})
-	if err := reader.Rollback(ctx); err != nil {
+	readerSQL(t, migrating, string(migration))
+	if err := migrating.Commit(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the migration", migrated); err != nil {
-		t.Fatalf("migrate: %v", err)
 	}
 	if err := testwait.Receive(t, "the batch", batched); !errors.Is(err, ErrMeaningVectorsFillPaused) {
 		t.Errorf("the batch that waited ended with %v, want %v", err, ErrMeaningVectorsFillPaused)
