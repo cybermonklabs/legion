@@ -136,12 +136,38 @@ func TestUsageRefusalNamesEveryProblem(t *testing.T) {
 		t.Fatalf("stderr is not one JSON object: %v", err)
 	}
 	if problem["type"] != "urn:legion:cli:problem:USAGE" || problem["code"] != "USAGE" || problem["title"] == "" ||
-		problem["detail"] != "tool item send was not called: 1 problems" || len(problem["problems"].([]any)) != 1 {
+		problem["detail"] != "tool item send was not called: 1 problem" || len(problem["problems"].([]any)) != 1 {
 		t.Fatalf("problem = %v", problem)
 	}
 	tl = newTool([]string{"item", "send"}, done, declaration())
 	if exit := tl.run("item", "send", "a", "--unknown-flag"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), "Unknown flag --unknown-flag.") {
 		t.Fatalf("unknown flag exit = %d, stderr = %q", exit, tl.stderr.String())
+	}
+}
+
+func TestUsageRefusalCountsOneProblemAndTwoProblems(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"item", "send", "a", "b"}, "tool item send was not called: 1 problem"},
+		{[]string{"item", "send", "a", "b", "--fields", "id,absent"}, "tool item send was not called: 2 problems"},
+	} {
+		tl := newTool([]string{"item", "send"}, done, declaration())
+		if exit := tl.run(tc.args...); exit != clikit.BadUsage {
+			t.Fatalf("%v: exit = %d, want %d", tc.args, exit, clikit.BadUsage)
+		}
+		if first, _, _ := strings.Cut(tl.stderr.String(), "\n"); first != tc.want {
+			t.Errorf("%v: the first line is %q, want %q", tc.args, first, tc.want)
+		}
+		tl = newTool([]string{"item", "send"}, done, declaration())
+		if exit := tl.run(append(tc.args, "--json")...); exit != clikit.BadUsage {
+			t.Fatalf("%v --json: exit = %d, want %d", tc.args, exit, clikit.BadUsage)
+		}
+		var problem struct{ Detail string }
+		if err := json.Unmarshal(tl.stderr.Bytes(), &problem); err != nil || problem.Detail != tc.want {
+			t.Errorf("%v --json: detail %q (%v), want %q", tc.args, problem.Detail, err, tc.want)
+		}
 	}
 }
 
