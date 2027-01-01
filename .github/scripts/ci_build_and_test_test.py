@@ -828,7 +828,7 @@ class RecorderTest(LocalBuildStep):
         (reports / "bep.json").write_text(events(*attempts) + "\n")
         ran = self.step("Collect test reports", runner)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        failed = reports / "failed-tests/pkg/go_test"
+        failed = reports / "failed-tests/pkg/go_test/run-1-shard-1-attempt-1"
         passed = reports / "test-reports/pkg/go_test/run-1-shard-1-attempt-2"
         for attempt, (root, clock) in enumerate(zip((failed, passed), clock_names), 1):
             name = f"test.outputs/{clock}"

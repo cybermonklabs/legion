@@ -342,9 +342,12 @@ def found_reports(dirs, bep=None):
             continue
         top = Path(top).resolve()
         for directory, subdirectories, files in os.walk(top):
-            outputs = [name for name in subdirectories if ATTEMPT_OUTPUTS.fullmatch(name)]
-            subdirectories[:] = [name for name in subdirectories if name not in outputs]
             relative = Path(directory).relative_to(top)
+            outputs = [name for name in subdirectories if name == "test.outputs"]
+            if relative.name == "test_attempts":
+                outputs.extend(name for name in subdirectories if ATTEMPT_OUTPUTS.fullmatch(name)
+                               and name != "test.outputs" and not Path(directory, name, "test.outputs").is_dir())
+            subdirectories[:] = [name for name in subdirectories if name != "test.outputs"]
             parts = relative.parts
             while parts and ATTEMPT_DIR.fullmatch(parts[-1]):
                 parts = parts[:-1]
@@ -355,7 +358,7 @@ def found_reports(dirs, bep=None):
                 paths = list(go_clock_paths(Path(directory, name)))
                 if paths:
                     report = (relative / name).with_suffix(".xml")
-                    clocks[target][report.as_posix()].extend(paths)
+                    clocks[target][report.as_posix()].append((top / report, paths))
             if "test.log" in files and "test.xml" not in files:
                 bare[target].append(directory)
     return reports, bare, clocks
@@ -450,6 +453,7 @@ def judge(dirs, rows, bep=None):
     for (label, _), limit in limits.items():
         lowest[label] = min(lowest[label], limit)
     reports, bare, clock_paths = found_reports(dirs, bep)
+    archive_dirs = {Path(bep).resolve().parent / name for name in ("test-reports", "failed-tests")} if bep else set()
     attempts, without_results, complete = read_bep(bep) if bep else ({}, [], True)
     refused, unreadable, kinds = [], [], defaultdict(int)
     timed = native_timed = missing_clocks = over = unknown = target_timed = cached_targets = failed_named = 0
@@ -485,12 +489,21 @@ def judge(dirs, rows, bep=None):
                 return sorted(statuses)
             return sorted(statuses) if failed_itself(results[index]) else []
 
+        report_paths = found.keys() | found_clocks.keys()
+        collected_retry = any(re.match(r"run-1-shard-1-attempt-(?!1/)\d+/", within(path, target))
+                              for path in report_paths)
+        unsuffixed = (Path(target) / "test.xml").as_posix()
+        first_report_paths = [*found.get(unsuffixed, ()), *(xml for xml, _ in found_clocks.get(unsuffixed, ()))]
+        collected_retry |= any(xml.is_relative_to(root) for xml in first_report_paths for root in archive_dirs)
+
         def owner_of(report):
             """The index of the one result that wrote the report, where its path says; else None."""
             if not entry:
                 return None
             report = within(report, target)
             key = attempt_of(report, entry["keys"])
+            if report == "test.xml" and collected_retry:
+                key = (1, 1, 1)
             digest = found_digest.group(1) if (found_digest := re.search(r"(?:^|/)([0-9a-f]{64})(?:/|$)", report)) else None
             if digest and key is None:
                 key = (1, 1, 1)  # ci names a first attempt run in two configurations by its configuration alone
@@ -522,19 +535,22 @@ def judge(dirs, rows, bep=None):
             problems.append((owner_of(f"{directory}/test.xml"), f"{directory} holds test.log and no test.xml"))
         failed = defaultdict(list)  # (key, configuration) of each owned attempt that failed itself: its failing cases
         observed_clocks = defaultdict(set)
-        for report in sorted(found.keys() | found_clocks.keys()):
+        for report in sorted(report_paths):
             index = owner_of(report)
             key = results[index]["key"] if index is not None else attempt_of(within(report, target), entry["keys"]) if entry else None
             cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
                                       +entry["cached"] == entry["keys"])
-            paths = found_clocks.get(report, ())
-            observed_clocks[index].update(name for name, _ in paths)
-            clocks, clock_problems = go_clocks(paths)
-            for reason in clock_problems:
-                print(f"slow tests: {label}: Go clock unavailable: {reason}")
-            missing_clocks += len(clock_problems)
-            timings = [(case, took, GO_CLOCK, None) for case, took in clocks.items()]
-            for xml in found.get(report, ()):
+            clocks_by_xml, timings = {}, []
+            for xml, paths in found_clocks.get(report, ()):
+                observed_clocks[index].update(name for name, _ in paths)
+                clocks, clock_problems = go_clocks(paths)
+                clocks_by_xml[xml] = clocks
+                for reason in clock_problems:
+                    print(f"slow tests: {label}: Go clock unavailable: {reason}")
+                missing_clocks += len(clock_problems)
+                timings.extend((case, took, GO_CLOCK, None) for case, took in clocks.items())
+            copies = found.get(report, ())
+            for xml in copies:
                 try:
                     kind, times, deadline = case_times(xml, lowest[row_label])
                 except ValueError as error:
@@ -545,10 +561,14 @@ def judge(dirs, rows, bep=None):
                 kinds[kind] += 1
                 if not times and kind != "bazel":
                     problems.append((index, f"{xml} holds no case"))
+                clocks = clocks_by_xml.get(xml, {})
+                if index is not None and len(copies) == len(clocks_by_xml) == 1:
+                    clocks = next(iter(clocks_by_xml.values()))
+                xml_counts = Counter(case for case, took, _ in times if took is not None)
                 for case, took, how in times:
                     if took is None:
                         problems.append((index, how))
-                    elif kind != "go" or case not in clocks:
+                    elif kind != "go" or case not in clocks or xml_counts[case] != 1:
                         timings.append((case, took, how, deadline))
             for case, took, how, deadline in timings:
                 row = limits.get((row_label, case))

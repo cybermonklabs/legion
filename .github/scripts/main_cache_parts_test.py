@@ -416,8 +416,10 @@ class LocalReportsTest(unittest.TestCase):
         self.source.parent.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records), TESTLOGS=str(testlogs)))
         step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == "Collect test reports")
-        script = step["run"].split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
-        self.collector = compile(script, str(WORKFLOW), "exec")
+        python, isolated, path = step["run"].splitlines()[-1].split()
+        self.assertEqual((python, isolated), ("python3", "-I"))
+        script = WORKFLOW.parents[2] / path
+        self.collector = compile(script.read_bytes(), str(script), "exec")
         self.report = self.records / "test-reports/example/target/test.xml"
         self.index = self.records / "test-xml-index.json"
         self.output = io.StringIO()
@@ -469,7 +471,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
         for name in ("main-cache-parts.py", "ci-larger-parts.py", "build-service.sh", "ci-build-and-test.sh", "ci-disk-floor.py",
-                     "ci-failed-targets.py", "ci-oom-kills.sh"):
+                     "ci-failed-targets.py", "ci-oom-kills.sh", "ci-collect-test-reports.py"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}

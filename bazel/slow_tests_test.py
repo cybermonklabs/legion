@@ -133,7 +133,7 @@ class CaseTimes(unittest.TestCase):
             attempts.append(attempt)
         status, output = self.judge(files, bep=attempts)
         self.assertEqual(status, 1, output)
-        refusal, = [line for line in output.splitlines() if line.startswith("slow test case:")]
+        refusal, = [line for line in output.splitlines() if line.removeprefix("::error::").startswith("slow test case:")]
         self.assertIn("TestSlow took 62.0 s", refusal)
         self.assertNotIn("cached result", refusal)
 
@@ -160,6 +160,67 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn("timed 1 cases", output)
         self.assertIn("1 from native Go case clocks", output)
+
+    def test_a_native_clock_does_not_hide_another_go_invocation_with_the_same_case_name(self):
+        files = {
+            "logs/pkg/go_test/test.xml": (
+                "<testsuites>"
+                '<testsuite time="10"><testcase name="TestShared" time="10" /></testsuite>'
+                '<testsuite time="80"><testcase name="TestShared" time="80" /></testsuite>'
+                "</testsuites>"
+            ),
+            "logs/pkg/go_test/test.outputs/first.replay/casecap/go-cases.jsonl": (
+                '{"case":"TestShared","status":"pass","seconds":10}\n{"complete":true}\n'
+            ),
+        }
+        status, output = self.judge(files)
+        self.assertEqual(status, 1, output)
+        self.assertIn("TestShared took 80.0 s", output)
+
+    def test_a_clock_in_one_report_copy_does_not_hide_a_slow_case_in_another(self):
+        files = {
+            "logs/pkg/go_test/test.xml": go_report(10, ("TestShared", 10)),
+            "logs/pkg/go_test/test.outputs/casecap/go-cases.jsonl": (
+                '{"case":"TestShared","status":"pass","seconds":10}\n{"complete":true}\n'
+            ),
+            "extra/pkg/go_test/test.xml": go_report(80, ("TestShared", 80)),
+        }
+        status, output = self.judge(files, dirs=("logs", "extra"))
+        self.assertEqual(status, 1, output)
+        self.assertIn("TestShared took 80.0 s", output)
+
+    def test_an_unowned_clock_copy_does_not_replace_another_roots_xml(self):
+        files = {
+            "logs/pkg/go_test/test.xml": go_report(80, ("TestShared", 80)),
+            "extra/pkg/go_test/test.outputs/casecap/go-cases.jsonl": (
+                '{"case":"TestShared","status":"pass","seconds":10}\n{"complete":true}\n'
+            ),
+        }
+        status, output = self.judge(files, dirs=("logs", "extra"))
+        self.assertEqual(status, 1, output)
+        self.assertIn("TestShared took 80.0 s", output)
+
+    def test_a_target_named_like_an_attempt_output_keeps_its_xml(self):
+        files = {
+            "logs/pkg/attempt_1.outputs/test.xml": go_report(84, ("TestSlow", 84)),
+            "logs/pkg/other/test.xml": go_report(3, ("TestFast", 3)),
+        }
+        status, output = self.judge(files)
+        self.assertEqual(status, 1, output)
+        self.assertIn("//pkg:attempt_1.outputs TestSlow took 84.0 s", output)
+
+    def test_an_attempt_like_target_under_a_test_attempts_package_keeps_its_own_clock(self):
+        target = "logs/pkg/test_attempts/attempt_1.outputs"
+        files = {
+            f"{target}/test.xml": go_report(10, ("TestSlow", 10)),
+            f"{target}/test.outputs/casecap/go-cases.jsonl": (
+                '{"case":"TestSlow","status":"pass","seconds":62}\n{"complete":true}\n'
+            ),
+        }
+        status, output = self.judge(files)
+        self.assertEqual(status, 1, output)
+        self.assertIn("//pkg/test_attempts:attempt_1.outputs TestSlow took 62.0 s", output)
+        self.assertIn("1 refused", output)
 
     def test_an_incomplete_native_go_clock_cannot_replace_xml(self):
         files = {
@@ -217,6 +278,28 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn("missing completion footer", output)
         self.assertIn("1 from native Go case clocks", output)
+
+    def test_a_collected_retrys_unsuffixed_report_belongs_to_its_first_attempt(self):
+        files = {
+            "logs/pkg/go_test/test.xml": go_report(31, ("TestFast", 31)),
+            "logs/pkg/go_test/run-1-shard-1-attempt-2/test.xml": go_report(32, ("TestFast", 32)),
+        }
+        label = "//pkg:go_test"
+        events = [result(label, status="FAILED", testAttemptDurationMillis="93000"),
+                  result(label, attempt=2, status="PASSED"), summary(label, "FLAKY")]
+        status, output = self.judge(files, bep=events)
+        self.assertEqual(status, 0, output)
+        self.assertIn("1, 1, 1) FAILED", output)
+
+    def test_a_legacy_collected_first_report_keeps_its_identity_when_the_retry_report_is_missing(self):
+        files = {"failed-tests/pkg/go_test/test.xml": go_report(31, ("TestFast", 31))}
+        label = "//pkg:go_test"
+        events = [result(label, status="FAILED", testAttemptDurationMillis="93000"),
+                  result(label, attempt=2, status="PASSED", testAttemptDurationMillis="32000"), summary(label, "FLAKY")]
+        status, output = self.judge(files, bep=events, dirs=("failed-tests",))
+        self.assertEqual(status, 0, output)
+        self.assertIn("attempt (1, 1, 1) FAILED", output)
+        self.assertIn("judged by its attempt time: 32.0 s", output)
 
     def test_an_advertised_missing_go_clock_is_reported_before_xml_fallback(self):
         clock = "test.outputs/casecap/go-cases.jsonl"
@@ -277,6 +360,21 @@ class CaseTimes(unittest.TestCase):
         status, _ = self.judge({"logs/pkg/go_test/test.xml": go_report(5, ("TestFast", 5))}, bep=[result],
                                dirs=("logs", "absent"))
         self.assertEqual(status, 0)
+
+    def test_an_all_passing_run_with_no_failed_reports_still_checks_the_case_clock(self):
+        label = "//pkg:go_test"
+        reports = "test-reports/pkg/go_test"
+        clock = "test.outputs/casecap/go-cases.jsonl"
+        events = [result(label, status="PASSED", testActionOutput=[{"name": "test.xml"}, {"name": clock}]),
+                  summary(label, "PASSED")]
+        files = {f"{reports}/test.xml": go_report(62.7, ("TestMargin", 62.7))}
+        status, output = self.judge(files, bep=events, dirs=("test-reports", "failed-tests"))
+        self.assertEqual(status, 1, output)
+        self.assertIn("TestMargin took 62.7 s, over 60 s", output)
+        files[f"{reports}/{clock}"] = '{"case":"TestMargin","status":"pass","seconds":62.7,"wait":3.7}\n{"complete":true}\n'
+        status, output = self.judge(files, bep=events, dirs=("test-reports", "failed-tests"))
+        self.assertEqual(status, 0, output)
+        self.assertIn("1 from native Go case clocks", output)
 
     def test_a_result_with_no_outputs_is_unreadable_not_an_error(self):
         result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
