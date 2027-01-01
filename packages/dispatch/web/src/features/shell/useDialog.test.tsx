@@ -10,7 +10,7 @@ import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { heldPress } from "../../components/held-press";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { KeptView } from "./KeptPanel";
+import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
 import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
@@ -153,9 +153,9 @@ test("a dialog in a hidden view holds neither the page nor its keys, and takes t
     <KeymapProvider>
       <PageKey />
       <button type="button">Other view</button>
-      <KeptView shown={shown}>
+      <KeptPanel shown={shown}>
         <Dialog label="Reviews" onClose={() => (closes += 1)} open />
-      </KeptView>
+      </KeptPanel>
     </KeymapProvider>
   );
   const user = userEvent.setup();
