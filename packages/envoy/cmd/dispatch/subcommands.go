@@ -16,11 +16,8 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -43,22 +40,6 @@ var subcommands = []subcommand{
 	{name: "ci-purge", writesLines: true, run: ciPurge},
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},
-	{name: "backfill-block-ids", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
-			return 1
-		}
-		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
-	{name: "backfill-anchor-blocks", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
-			return 1
-		}
-		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
 	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
@@ -88,12 +69,6 @@ var subcommands = []subcommand{
 	}},
 	{name: "lens-kind-add", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -361,44 +336,6 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins})
-	if _, err := documents.NewSpecForm(specRoots, origins, service); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", label, err)
-		_ = service.Shutdown(context.Background())
-		return nil, false
-	}
-	return service, true
-}
-
-func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
-	if !ok {
-		return 1
-	}
-	defer service.Shutdown(context.Background())
-	reports, err := service.BackfillBlockIDs(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-block-ids: %v\n", err)
-		return 1
-	}
-	if len(reports) == 0 {
-		fmt.Fprintln(out, "backfill-block-ids: documents=0")
-	}
-	exitCode := 0
-	for _, report := range reports {
-		if !writeBlockIDBackfillReport(out, report) {
-			exitCode = 1
-		}
-	}
-	return exitCode
-}
-
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
 	if !ok {
@@ -415,37 +352,6 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 			return 1
 		}
 	}
-	return 0
-}
-
-func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
-	if !ok {
-		return 1
-	}
-	defer service.Shutdown(context.Background())
-	reports, err := service.BackfillBlockIDs(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-anchor-blocks: stamp document blocks: %v\n", err)
-		return 1
-	}
-	for _, report := range reports {
-		if report.Err != nil {
-			fmt.Fprintf(out, "backfill-anchor-blocks: stamp document %s: %v\n", report.ArtifactID, report.Err)
-			return 1
-		}
-	}
-	result, err := service.BackfillAnchorBlocks(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-anchor-blocks: %v\n", err)
-		return 1
-	}
-	writeAnchorBlockBackfillReport(out, result)
 	return 0
 }
 
@@ -584,22 +490,4 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
 		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
-}
-
-func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: comments=%d skipped=%d\n", result.Comments, result.Skipped)
-}
-
-func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {
-	switch {
-	case report.Err != nil:
-		fmt.Fprintf(out, "%s error (%v)\n", report.ArtifactID, report.Err)
-		return false
-	case report.Skipped != "":
-		fmt.Fprintf(out, "%s skipped (%s)\n", report.ArtifactID, report.Skipped)
-		return true
-	default:
-		fmt.Fprintf(out, "%s stamped=%d\n", report.ArtifactID, report.Stamped)
-		return true
-	}
 }
