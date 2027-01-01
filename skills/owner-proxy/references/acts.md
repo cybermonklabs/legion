@@ -2,7 +2,7 @@
 
 Only the item judge writes its act. Reload the config, principles and ledger before acting. Proceed for an `act` verdict in effective `decide` mode if the sample did not select the item and the ledger permits sending. With no live write grant, record the verdict in `shadow` and report the missing grant.
 
-The parent makes a facts packet and an argument packet for each item. The argument packet holds the asker's summary or argument for the question, the recommended option, and the asker's own comments on the item after it opened. The facts packet identifies each withheld piece by source, ID and field. Open the argument packet after the ledger confirms the first verdict and its hash.
+The parent makes a facts packet and an argument packet for each item. The argument packet holds the asker's summary or argument, all offered option labels and descriptions, and the asker's own comments on the item after it opened. The facts packet identifies each withheld piece by source, ID and field. Open the argument packet after the ledger confirms the first verdict and its hash.
 
 | Kind | Write and binding | Read before and after the write |
 | --- | --- | --- |

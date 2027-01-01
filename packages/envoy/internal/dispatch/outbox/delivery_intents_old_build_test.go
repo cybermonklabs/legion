@@ -116,7 +116,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	// A later event of the issue wakes the holder for another scan and another intent pass.
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word on the issue."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word on the issue."}},
 	})
 	waitFor(t, "the later event published", func() bool { return publishedAt(t, rig.database, later.ID) != nil })
 	atRest("the holder resting after the pass the later event woke")

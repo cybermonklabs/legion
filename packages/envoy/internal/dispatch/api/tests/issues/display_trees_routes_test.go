@@ -3,6 +3,9 @@
 package issues_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -14,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -28,7 +33,7 @@ func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
 }
 
 func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
-	return texttrees.ModeOfKind(string(core.ReplyBlockOwnerForTest(apitest.MemberString(holder, "node"))))
+	return texttrees.ModeOfKind(string(refs.ReplyBlockOwner(apitest.MemberString(holder, "node"))))
 }
 
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
@@ -104,8 +109,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "every read that answers an ask's answer", Only: nil},
 	{Row: model.AskResolution{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "every read that answers an ask's resolution", Only: nil},
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
-	{Row: core.RewriteWordingReadForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
-	{Row: api.OpenAskForTest{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
+	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
+	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
 	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
@@ -372,4 +377,67 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
+	t.Run("workflow_question_trees", func(t *testing.T) {
+		requireWorkflowQuestionTrees(t, world)
+	})
+}
+
+func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
+	t.Helper()
+	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
+	read := func(trees bool) map[string]any {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson)
+		if trees {
+			request.Header.Set(texttrees.Header, "1")
+		}
+		response := apitest.WantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), world.Rig.Serve(request), http.StatusOK)
+		return apitest.DecodeBody[map[string]any](t, response)
+	}
+	plain, shaped := read(false), read(true)
+	const question = "Which **branch** should ship?"
+	want := apitest.SameShape(t, json.RawMessage(`{
+		"type": "doc",
+		"content": [{"type": "paragraph", "content": [
+			{"type": "text", "text": "Which "},
+			{"type": "text", "text": "branch", "marks": [{"type": "strong", "attrs": {"marker": "*"}}]},
+			{"type": "text", "text": " should ship?"}
+		]}]
+	}`))
+	for _, variant := range []struct {
+		name  string
+		steps []string
+		wait  bool
+	}{
+		{"people_ask", []string{"people", "asks", apitest.ListStep}, false},
+		{"scoped_issue_ask", []string{"asks", apitest.ListStep}, true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			path := strings.Join(variant.steps, ".")
+			ask := func(answer map[string]any) map[string]any {
+				t.Helper()
+				var matches []map[string]any
+				apitest.EachPlace(answer, variant.steps, 0, nil, nil, func(_, _ map[string]any, value any) {
+					row, _ := value.(map[string]any)
+					if apitest.MemberString(row, "question") == question {
+						matches = append(matches, row)
+					}
+				})
+				if len(matches) != 1 {
+					t.Fatalf("%s contains %d asks with question %q, want one", path, len(matches), question)
+				}
+				return matches[0]
+			}
+			plainAsk, shapedAsk := ask(plain), ask(shaped)
+			if _, held := plainAsk["question_tree"]; held {
+				t.Errorf("%s.question_tree is present without Dispatch-Trees: 1", path)
+			}
+			if got := apitest.MustEncode(t, shapedAsk["question_tree"]); !bytes.Equal(got, want) {
+				t.Errorf("%s.question_tree = %s, want %s", path, got, want)
+			}
+			if wait, held := shapedAsk["wait"]; held != variant.wait || variant.wait && wait == nil {
+				t.Errorf("%s.wait = %v (present: %t), want a declared wait only on the scoped issue ask", path, wait, held)
+			}
+		})
+	}
 }

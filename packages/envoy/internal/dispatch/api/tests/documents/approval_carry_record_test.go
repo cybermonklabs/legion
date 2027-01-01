@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func approvalMembers(t *testing.T, handler http.Handler, target string) map[string]json.RawMessage {
@@ -333,7 +334,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 		{name: "explicit integer", change: func(approved map[string]any) { approved["carries_version"] = 42 }, stored: "42", read: "42"},
 		{name: "explicit null", change: func(approved map[string]any) { approved["carries_version"] = nil }, stored: "null", read: "null"},
 		{name: "another review", change: func(approved map[string]any) {
-			approved["version"], approved["at"], approved["by"] = original.Version, core.TimestampValueForTest(original.CreatedAt), original.Actor
+			approved["version"], approved["at"], approved["by"] = original.Version, apiform.Timestamp(original.CreatedAt), original.Actor
 		}, stored: "null", read: "null"},
 		{name: "unmatched", change: func(approved map[string]any) { approved["at"] = "2000-01-01T00:00:00Z" }, read: "null"},
 	} {
@@ -360,7 +361,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 				insert(t, id, initial)
 				if _, err := database.Pool.Exec(ctx, `
 					update asks a
-					set approval = $2, handed_back_reply_id = (select lr.id from (`+inboxsql.NewestReply+`) lr)
+					set approval = $2, handed_back_reply_id = (select lr.id from (`+askrows.NewestReply+`) lr)
 					where a.id = $1
 				`, id, encoded); err != nil {
 					t.Fatalf("the older build's hand-back update: %v", err)

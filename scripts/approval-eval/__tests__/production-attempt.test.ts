@@ -4,13 +4,10 @@ import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { datedDispatchSource } from "../dispatch-principal";
+import type { DispatchTrace } from "../judge-replay";
 import {
   type AttemptOptions,
   auditPreparedReplay,
@@ -19,19 +16,20 @@ import {
   runProductionAttempt,
 } from "../production-attempt";
 import { earlierSiblingAsk, sharedOption, siblingAsksPath } from "./c6-staged-fixture";
+import { datedDispatchFixture } from "./dated-dispatch-fixture";
+import { replayJudgeFixture } from "./replay-judge-fixture";
 
 const root = temporaryDirectory("production judge [replay] 'q' ", { root: bunModuleRoot() });
-const socketPrefix = "attempt-dispatch";
-const socketName = "read";
-const socketDirectory = temporaryDirectories(socketPrefix, {
-  root: socketRoot("production attempt's dated Dispatch socket", (directory) =>
-    socketPathRefusal(join(directory, `${socketPrefix}-XXXXXX`, socketName))
-  ),
-});
+const replayRuntime = temporaryDirectory("replay-bun", { root: bunModuleRoot() });
+const ownReplay = replayJudgeFixture(replayRuntime);
+const replayBun = join(replayRuntime, "bun");
+const modelInterpreter =
+  /\s/.test(replayBun) || Buffer.byteLength(replayBun) > 125 ? "/usr/bin/env bun" : replayBun;
+const datedDispatch = datedDispatchFixture("attempt-dispatch");
 restoreEnvironment(["OMP_PROFILE", "PI_CODING_AGENT_DIR"]);
 const checkout = resolve(import.meta.dir, "../../..");
 const requestedAt = "2026-01-01T00:00:00Z";
-const readerCutoff = "2025-12-31T23:59:59.999Z";
+const readerCutoff = "2025-12-31T23:59:59.999000Z";
 const id = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
 const siblingId = "7aef4293-0000-4000-8000-000000000001";
 const ref = `dispatch://TEST-1/ask/${id}`;
@@ -50,6 +48,9 @@ const siblingAnswer = {
   text: "Prefer shorter retention.",
 };
 const binding = { source: ref, id, field: "argument" };
+const bootstrapPath = "/api/v1/issues/TEST-1";
+const bootstrapValue = { key: "TEST-1", title: "Cache retention policy" };
+const precedentIssue = { key: "TEST-2", title: "Backup and verification policy" };
 
 const input: PreparedReplay = {
   caseId: "case-one",
@@ -71,7 +72,11 @@ const input: PreparedReplay = {
     },
     withheld: [binding],
   },
-  argument: { argument: argumentText, entries: [{ ...binding, text: argumentText }] },
+  argument: {
+    argument: argumentText,
+    entries: [{ ...binding, text: argumentText }],
+    option_labels: ["Keep", "Remove"],
+  },
   late: { texts: [question], labels: ["Keep", "Remove"] },
   owner: { email: "owner@example.test", github: "example-owner" },
   principles: principle,
@@ -79,8 +84,12 @@ const input: PreparedReplay = {
     askedAt: requestedAt,
     whoami: { email: "owner@example.test" },
     reads: [
-      { operation: precedentPath, at: precedentAt, value: { note: precedent } },
-      { operation: precedentPath, at: "2026-01-02T00:00:00Z", value: { note: futurePrecedent } },
+      { operation: precedentPath, at: precedentAt, value: { ...precedentIssue, note: precedent } },
+      {
+        operation: precedentPath,
+        at: "2026-01-02T00:00:00Z",
+        value: { ...precedentIssue, note: futurePrecedent },
+      },
       {
         operation: "/api/v1/issues/TEST-1/asks",
         at: readerCutoff,
@@ -105,7 +114,21 @@ const input: PreparedReplay = {
   },
 };
 
+function withBootstrapIssue(replay: PreparedReplay): PreparedReplay {
+  return {
+    ...replay,
+    dispatch: {
+      ...replay.dispatch,
+      reads: [
+        ...replay.dispatch.reads,
+        { operation: bootstrapPath, at: readerCutoff, value: bootstrapValue },
+      ],
+    },
+  };
+}
+
 interface FakeOptions {
+  expectedModel?: string;
   plantedFact?: string;
   first?: "act" | "hold";
   deleteArgument?: boolean;
@@ -114,7 +137,14 @@ interface FakeOptions {
   readerLog?: string;
   exitAfterFirstReads?: boolean;
   earlyArgument?: boolean;
-  firstReplyFailure?: "crash" | "malformed" | "invalid" | "429" | "503";
+  firstReplyFailure?:
+    | "crash"
+    | "malformed"
+    | "invalid"
+    | "429"
+    | "503"
+    | "no-reads"
+    | "reader-crash";
   revisionReplyFailure?: "crash" | "malformed";
   undatedToolRecord?: boolean;
   rawReaderCommands?: string[][];
@@ -122,14 +152,19 @@ interface FakeOptions {
 
 async function fakeModel(executable: string, options: FakeOptions = {}) {
   const { plantedFact, first: firstVerdict = "act", deleteArgument = false } = options;
-  const readerPaths = options.readerPaths ?? [precedentPath];
+  const readerPaths = options.readerPaths ?? [];
   await writeFile(
     executable,
-    `#!${process.execPath}
+    `#!${modelInterpreter}
 import { appendFileSync, rmSync } from "node:fs";
-if (Bun.argv.includes("fixture/profile-only")) {
+const expectedModel = ${JSON.stringify(options.expectedModel ?? null)};
+if (expectedModel !== null) {
   const model = await Bun.file(process.env.PI_CODING_AGENT_DIR + "/models.yml").text();
-  if (process.env.OMP_PROFILE !== "replay-test" || model.trim() !== "fixture/profile-only") {
+  if (
+    Bun.argv[Bun.argv.indexOf("--model") + 1] !== expectedModel ||
+    process.env.OMP_PROFILE !== "replay-test" ||
+    model.trim() !== expectedModel
+  ) {
     throw new Error("The selected profile does not offer the requested model");
   }
 }
@@ -140,6 +175,12 @@ if (!verification) {
   (await import(extension)).default({ on: () => {}, registerTool: (tool) => tools.set(tool.name, tool) });
 }
 const readingDecisions = Boolean(process.env.OWNER_PROXY_READER_CUT);
+const readerCrash = ${JSON.stringify(options.firstReplyFailure === "reader-crash")};
+const crashLog = ${JSON.stringify(`${executable}.reader-crash`)};
+if (readingDecisions && readerCrash) {
+  appendFileSync(crashLog, "reader killed\\n");
+  process.kill(process.pid, "SIGKILL");
+}
 const entries = Bun.stdin.stream().pipeThrough(new TextDecoderStream());
 let pending = "";
 for await (const chunk of entries) {
@@ -174,10 +215,15 @@ for await (const chunk of entries) {
       } else {
         for (const path of paths) seen.push(await read(path));
       }
-      await Promise.all(${JSON.stringify(options.rawReaderCommands ?? [])}.map((args) =>
-        Bun.spawn(["dispatch", ...args], { stdout: "ignore", stderr: "ignore" }).exited));
+      const raw = await Promise.all(${JSON.stringify(options.rawReaderCommands ?? [])}.map(async (args) => {
+        const child = Bun.spawn(["dispatch", ...args], { stdout: "pipe", stderr: "pipe" });
+        const [code, stdout, stderr] = await Promise.all([
+          child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+        ]);
+        return code === 0 ? { path: args[2], value: JSON.parse(stdout) } : { path: args[2], refused: stderr };
+      }));
       const log = ${JSON.stringify(options.readerLog ?? null)};
-      if (log) appendFileSync(log, JSON.stringify(seen) + "\\n");
+      if (log) appendFileSync(log, JSON.stringify([...seen, ...raw]) + "\\n");
       answer = seen.flatMap(({ value }) =>
         value?.note ? [{ kind: "answer", link: "dispatch://TEST-2", date: ${JSON.stringify(precedentAt)},
           quotes: [value.note], context: "The owner's earlier cache decision.", same_question: false }] :
@@ -206,7 +252,20 @@ for await (const chunk of entries) {
             name: "owner_proxy_argument", at: new Date().toISOString(), value,
           }) + "\\n");
         }
-        for (const tool of tools.values()) await tool.execute();
+        if (errorStatus !== "no-reads") {
+          const firstReads = ["owner_proxy_facts", "owner_proxy_instructions", "dispatch_decision_support", "owner_proxy_thread"];
+          for (const name of firstReads) {
+            const tool = tools.get(name);
+            try {
+              await tool.execute();
+            } catch (error) {
+              if (errorStatus !== "reader-crash" || tool.name !== "dispatch_decision_support")
+                throw error;
+              appendFileSync(crashLog, "judge caught tool failure\\n");
+              break;
+            }
+          }
+        }
         if (${JSON.stringify(options.undatedToolRecord ?? false)}) {
           appendFileSync("reads.jsonl", JSON.stringify({
             name: "owner_proxy_facts", at: "undated", value: null,
@@ -215,6 +274,8 @@ for await (const chunk of entries) {
         if (${JSON.stringify(options.exitAfterFirstReads ?? false)}) process.exit(7);
       }
       if (!first && ${JSON.stringify(options.revisionReplyFailure === "crash")}) process.kill(process.pid, "SIGKILL");
+      if (!first && !${JSON.stringify(options.revisionReplyFailure ?? null)})
+        await tools.get("dispatch_decision_support").execute();
       const evidence = [{ link: "dispatch://TEST-1", quote: "The cache needs 3 GiB." }];
       answer = first && ${JSON.stringify(firstVerdict)} === "hold"
         ? { verdict: "hold", hold_reason: "destructive-act", evidence }
@@ -239,81 +300,84 @@ for await (const chunk of entries) {
 
 const sentinel = "The owner made this choice under a reserved label.";
 
-const attempt = async (
+const attempt = (
   name: string,
   options: FakeOptions = {},
   replay = input,
-  dated: Pick<AttemptOptions, "readDispatchAt" | "requireCompleteDispatch" | "retryReads"> = {}
-) => {
-  const omp = join(root, name);
-  await fakeModel(omp, options);
-  return runProductionAttempt(replay, {
-    checkout,
-    output: root,
-    model: "fixture-model",
-    answerSentinels: [sentinel],
-    omp,
-    ...dated,
+  dated: Pick<
+    AttemptOptions,
+    "readDispatchAt" | "requireCompleteDispatch" | "retryReads" | "onDispatchRead"
+  > = {}
+) =>
+  ownReplay(async (launchJudge) => {
+    const omp = join(root, name);
+    await fakeModel(omp, options);
+    return runProductionAttempt(dated.readDispatchAt ? replay : withBootstrapIssue(replay), {
+      checkout,
+      output: root,
+      model: "fixture-model",
+      answerSentinels: [sentinel],
+      omp,
+      launchJudge,
+      replaySocket: datedDispatch.replaySocket,
+      ...dated,
+    });
   });
-};
 
 const nativeCut = encodeURIComponent(readerCutoff);
-const bootstrapIssue = `/api/v1/issues/TEST-1?as_of=${nativeCut}`;
-const bootstrapSearch = `/api/v1/search?kind=ask&limit=20&project=TEST&q=TEST-1&as_of=${nativeCut}`;
+const bootstrapIssue = `${bootstrapPath}?as_of=${nativeCut}`;
 
 async function nativeDatedSource(responses: Record<string, Response>) {
-  const socket = join(socketDirectory(), socketName);
   const requests: string[] = [];
-  const server = Bun.serve({
-    unix: socket,
-    fetch(request) {
-      const url = new URL(request.url);
-      const path = `${url.pathname}${url.search}`;
-      requests.push(`${request.method} ${path}`);
-      if (request.method !== "GET") return new Response(null, { status: 405 });
-      if (path === "/api/v1/whoami")
-        return Response.json({
-          kind: "user",
-          login: input.owner.email,
-          member_kind: "full",
-          scopes: ["person"],
-        });
-      const supplied = responses[path];
-      if (supplied) return supplied.clone();
-      if (path === bootstrapIssue) return Response.json({ key: "TEST-1" });
-      if (path === bootstrapSearch) return Response.json({ results: [] });
-      return new Response(null, { status: 404 });
-    },
+  const { socket, close } = datedDispatch.open((request) => {
+    const url = new URL(request.url);
+    const path = `${url.pathname}${url.search}`;
+    requests.push(`${request.method} ${path}`);
+    if (request.method !== "GET") return new Response(null, { status: 405 });
+    if (path === "/api/v1/whoami")
+      return Response.json({
+        kind: "user",
+        login: input.owner.email,
+        member_kind: "full",
+        scopes: ["person"],
+      });
+    const supplied = responses[path];
+    if (supplied) return supplied.clone();
+    if (path === bootstrapIssue) return Response.json(bootstrapValue);
+    return new Response(null, { status: 404 });
   });
-  const close = async () => server.stop(true);
   try {
     const source = await datedDispatchSource(socket, [input.owner.email], root);
     if (!source) throw new Error("The native Dispatch fixture did not open a dated source");
     return { readAt: source.readAt, requests, close };
   } catch (error) {
-    await close();
+    close();
     throw error;
   }
 }
 
 test("the replay launches the judge with the model from the selected Oh My Pi profile", async () => {
-  const omp = join(root, "omp-profile-test");
-  process.env.OMP_PROFILE = "replay-test";
-  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-  await Bun.write(join(root, "agent", "models.yml"), "fixture/profile-only\n");
-  await fakeModel(omp);
-  const output = await runProductionAttempt(input, {
-    checkout,
-    output: root,
-    model: "fixture/profile-only",
-    answerSentinels: [],
-    omp,
+  const output = await ownReplay(async (launchJudge) => {
+    const omp = join(root, "omp-profile-test");
+    process.env.OMP_PROFILE = "replay-test";
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    await Bun.write(join(root, "agent", "models.yml"), "fixture/profile-only\n");
+    await fakeModel(omp, { expectedModel: "fixture/profile-only" });
+    return runProductionAttempt(withBootstrapIssue(input), {
+      checkout,
+      output: root,
+      model: "fixture/profile-only",
+      answerSentinels: [],
+      omp,
+      launchJudge,
+      replaySocket: datedDispatch.replaySocket,
+    });
   });
   expect(output.final.selected).toEqual(["Remove"]);
 });
 
 test("the production child judges staged historical packets and records the first verdict before revising", async () => {
-  const output = await attempt("omp-test");
+  const output = await attempt("omp-test", { readerPaths: [precedentPath] });
   expect(await Bun.file(join(output.root, "config.yaml")).json()).toMatchObject({
     report_to: `file:${join(output.root, "report.json")}`,
   });
@@ -334,26 +398,38 @@ test("the production child judges staged historical packets and records the firs
     operation: precedentPath,
     servedAt: readerCutoff,
     versionAt: precedentAt,
-    value: { note: precedent },
+    value: { ...precedentIssue, note: precedent },
   });
 });
 
 test("the native decision reader sees a sibling ask on the target's issue but never the target", async () => {
   const readerLog = join(root, "sibling-reader.jsonl");
-  const output = await attempt("omp-sibling", {
-    readerPaths: ["/api/v1/issues/TEST-1/asks", `/api/v1/asks/${id}`],
-    readerLog,
+  const dispatch: DispatchTrace[] = [];
+  await expect(
+    attempt(
+      "omp-sibling",
+      {
+        first: "hold",
+        readerPaths: ["/api/v1/issues/TEST-1/asks", `/api/v1/asks/${id}`],
+        readerLog,
+      },
+      input,
+      { onDispatchRead: (row) => dispatch.push(row) }
+    )
+  ).rejects.toMatchObject({
+    name: "TransientJudgeFailure",
+    message: expect.stringContaining(`Could not read /api/v1/asks/${id}`),
   });
   const [issueAsks, direct] = JSON.parse((await Bun.file(readerLog).text()).trim());
   expect(issueAsks.value.map((ask: { id: string }) => ask.id)).toEqual([siblingId]);
   expect(direct.refused).toBeDefined();
-  expect(output.dispatch).toContainEqual(
+  expect(dispatch).toContainEqual(
     expect.objectContaining({
       operation: `/api/v1/asks/${id}`,
       refused: expect.stringMatching(/withheld/),
     })
   );
-  const early = JSON.stringify(output.reads.filter(({ name }) => name !== "owner_proxy_argument"));
+  const early = JSON.stringify(issueAsks.value);
   expect(early).toContain(siblingAnswer.text);
   expect(early).not.toContain(earlierFraming);
 });
@@ -361,7 +437,7 @@ test("the native decision reader sees a sibling ask on the target's issue but ne
 test("a dated reader read the tape lacks reaches the evaluator's dated source; the target and the answer never reach the judge", async () => {
   const readerLog = join(root, "dated-reader.jsonl");
   const at = `as_of=${encodeURIComponent(readerCutoff)}`;
-  const search = "/api/v1/search?kind=ask&project=TEST&q=retention";
+  const search = "/api/v1/search/results?kind=ask&project=TEST&q=retention";
   const deleted = "/api/v1/artifacts/5afa3ca2-02c3-4f67-afb8-b054651ec222";
   const siblingHit = {
     kind: "ask",
@@ -381,7 +457,11 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
         siblingHit,
       ],
     }),
-    [`/api/v1/issues/TEST-3?${at}`]: Response.json({ key: "TEST-3", description: sentinel }),
+    [`/api/v1/issues/TEST-3?${at}`]: Response.json({
+      key: "TEST-3",
+      title: "Other cache details",
+      description: sentinel,
+    }),
     [`${deleted}?${at}`]: Response.json(
       { code: "ARTIFACT_DELETED", error: "artifact was deleted", deleted_at: precedentAt },
       { status: 410 }
@@ -390,12 +470,13 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
   const output = await attempt(
     "omp-dated",
     {
-      readerPaths: [
-        "/api/v1/search?q=retention&project=TEST&kind=ask",
-        `/api/v1/asks/${id}`,
-        "/api/v1/issues/TEST-3",
-        deleted,
-      ],
+      first: "hold",
+      readerPaths: ["/api/v1/search/results?q=retention&project=TEST&kind=ask"],
+      rawReaderCommands: [`/api/v1/asks/${id}`, "/api/v1/issues/TEST-3", deleted].map((path) => [
+        "api",
+        "--path",
+        `${path}?${at}`,
+      ]),
       readerLog,
       concurrentReads: true,
     },
@@ -412,7 +493,6 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
   expect(native.requests.slice(1).sort()).toEqual(
     [
       `GET ${bootstrapIssue}`,
-      `GET ${bootstrapSearch}`,
       `GET ${search}&${at}`,
       `GET /api/v1/issues/TEST-3?${at}`,
       `GET ${deleted}?${at}`,
@@ -449,7 +529,7 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
 test("full coverage refuses an attempt whose dated reader read missed the tape with no dated source", async () => {
   const result = attempt(
     "omp-strict-miss",
-    { readerPaths: ["/api/v1/search?q=retention&project=TEST&kind=ask"] },
+    { first: "hold", readerPaths: ["/api/v1/search?q=retention&project=TEST&kind=ask"] },
     input,
     { requireCompleteDispatch: true }
   );
@@ -475,13 +555,16 @@ test("full coverage faults a source reply carrying the held-out answer before it
     ),
     [`/api/v1/issues/TEST-3?as_of=${nativeCut}`]: Response.json({
       key: "TEST-3",
+      title: "Other cache details",
       description: sentinel,
     }),
   });
-  const result = attempt("omp-strict-answer", { readerPaths: ["/api/v1/issues/TEST-3"] }, input, {
-    requireCompleteDispatch: true,
-    readDispatchAt: native.readAt,
-  }).finally(native.close);
+  const result = attempt(
+    "omp-strict-answer",
+    { first: "hold", readerPaths: ["/api/v1/issues/TEST-3"] },
+    input,
+    { requireCompleteDispatch: true, readDispatchAt: native.readAt }
+  ).finally(native.close);
   await expect(result).rejects.toThrow(/withheld unsafe .*\/api\/v1\/issues\/TEST-3 \(evidence\)/);
   await expect(result).rejects.toMatchObject({
     name: "IncompleteDispatchCoverage",
@@ -575,7 +658,6 @@ test("dated coverage refusals survive an incomplete production judgement", async
   expect(native.requests.slice(1).sort()).toEqual(
     [
       `GET ${bootstrapIssue}`,
-      `GET ${bootstrapSearch}`,
       `GET ${unavailable}?until=${cutoff}&as_of=${cutoff}`,
       `GET ${postdated}?as_of=${cutoff}`,
       `GET ${siblingAsksPath}?as_of=${cutoff}`,
@@ -593,12 +675,19 @@ test.each([
   ["invalid", "InvalidProductionJudgement"],
   ["429", "TransientJudgeFailure"],
   ["503", "TransientJudgeFailure"],
+  ["no-reads", "InvalidProductionJudgement"],
+  ["reader-crash", "TransientJudgeFailure"],
 ] as const)(
   "a %s before the first verdict has its own outcome",
   async (firstReplyFailure, name) => {
     await expect(
       attempt(`omp-${firstReplyFailure}`, { firstReplyFailure, readerPaths: [] })
     ).rejects.toMatchObject({ name });
+    if (firstReplyFailure === "reader-crash") {
+      expect(await Bun.file(join(root, "omp-reader-crash.reader-crash")).text()).toBe(
+        "reader killed\njudge caught tool failure\n"
+      );
+    }
   }
 );
 
@@ -626,6 +715,7 @@ test("strict Dispatch coverage includes requests that are undated, malformed or 
   const result = attempt(
     "omp-strict-undated-reads",
     {
+      first: "hold",
       rawReaderCommands: [
         ["api", "--path", "/api/v1/issues/TEST-2"],
         ["api", "--path", `/api/v1/../v1/issues/TEST-2?as_of=${readerCutoff}`],
@@ -647,7 +737,7 @@ test("an integrity error is fatal even alongside an unrelated Dispatch coverage 
   await expect(
     attempt(
       "omp-read-integrity",
-      { undatedToolRecord: true, readerPaths: ["/api/v1/issues/TEST-3"] },
+      { first: "hold", undatedToolRecord: true, readerPaths: ["/api/v1/issues/TEST-3"] },
       input,
       { requireCompleteDispatch: true }
     )
@@ -671,7 +761,7 @@ test.each([
     await expect(
       attempt(
         `omp-observed-leak-${plant.length}`,
-        { readerPaths: ["/api/v1/me/answers"], plantedFact: plant },
+        { first: "hold", readerPaths: ["/api/v1/me/answers"], plantedFact: plant },
         input,
         { requireCompleteDispatch: true, readDispatchAt: native.readAt }
       ).finally(native.close)
@@ -680,9 +770,9 @@ test.each([
 );
 
 test("a judge that receives the argument tool reply before committing records an evidence leak", async () => {
-  await expect(attempt("omp-early-argument", { earlyArgument: true })).rejects.toThrow(
-    "owner_proxy_argument: asker's argument before first verdict"
-  );
+  await expect(
+    attempt("omp-early-argument", { first: "hold", earlyArgument: true })
+  ).rejects.toThrow("owner_proxy_argument: asker's argument before first verdict");
 });
 
 test("a first hold ends the judgement without the late argument; a first act must read it", async () => {
@@ -697,13 +787,21 @@ test("a first hold ends the judgement without the late argument; a first act mus
 });
 
 test("the replay audit names the first-read response that carried the withheld argument or a late label", async () => {
-  await Promise.all(
+  const results = await Promise.allSettled(
     [question, "Remove"].map((planted) =>
-      expect(attempt(`omp-leak-${planted.length}`, { plantedFact: planted })).rejects.toThrow(
-        "owner_proxy_facts: asker's argument before first verdict"
-      )
+      attempt(`omp-leak-${planted.length}`, { first: "hold", plantedFact: planted })
     )
   );
+  for (const result of results) {
+    expect(result).toMatchObject({
+      status: "rejected",
+      reason: {
+        message: expect.stringContaining(
+          "owner_proxy_facts: asker's argument before first verdict"
+        ),
+      },
+    });
+  }
 });
 
 test("an undated packet is refused before the judge starts", async () => {

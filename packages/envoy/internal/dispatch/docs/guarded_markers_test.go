@@ -812,7 +812,7 @@ func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 
 func mustGuardedState(t *testing.T, kept, guarded []byte) []byte {
 	t.Helper()
-	state, err := stateWithGuarded(kept, guarded, maxUpdateItems)
+	state, err := stateWithGuarded(context.Background(), kept, guarded, maxUpdateItems)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1015,7 +1015,7 @@ func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback(context.Background())
-				if _, err := p.RebuildTx(context.Background(), tx, room, 2, 0, f.base); err != nil {
+				if _, err := p.RebuildTx(context.Background(), tx, room, 2, 0, f.base, judged(t, p, tx, room)); err != nil {
 					t.Fatal(err)
 				}
 				if err := tx.Commit(context.Background()); err != nil {

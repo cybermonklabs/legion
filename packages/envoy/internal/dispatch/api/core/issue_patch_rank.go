@@ -19,6 +19,7 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 const closeLockRetryWindow = 2 * time.Second
+
 const closeLockRetryDelay = 100 * time.Millisecond
 
 var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
@@ -29,6 +30,8 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	ctx = MarkDependencyWrites(ctx)
+	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -42,16 +45,11 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 		written, err := s.writeIssueWithRank(ctx, call)
 		switch {
 		case errors.Is(err, errCloseLocksContended):
-			delay := s.Clock().NewTimer(closeLockRetryDelay)
-			select {
-			case <-delay.C():
-			case <-retry.ctx.Done():
-			}
-			delay.Stop()
+			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
 		case errors.Is(err, ErrStaleCloseChecks):
 			changed++
 		default:
-			return written, err
+			return written, s.RefuseWriteConflict(ctx, err)
 		}
 		call.CloseRead = nil
 	}
@@ -151,7 +149,7 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}

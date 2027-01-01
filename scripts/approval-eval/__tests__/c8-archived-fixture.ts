@@ -4,9 +4,9 @@ import { join } from "node:path";
 import type { AgentTransport } from "../agent-process";
 import type { CaseRow } from "../build-corpus";
 import { rowForItem } from "../owner-evidence";
-import { digest, type OwnerRuntimeInputs, prepareOwnerRunInputs } from "../owner-runtime";
+import { digest, type OwnerRuntimeInputs } from "../owner-runtime";
 import { cachePath } from "../round-io";
-import { historicalSkillFixture } from "./historical-skill-fixture";
+import { type ArchivedSkillSnapshot, archivedSkillSnapshot } from "./historical-skill-fixture";
 import { yqFixture } from "./runtime-tools";
 
 const unknown =
@@ -43,29 +43,28 @@ export function archivedC8Fixture(directory: string) {
   beforeAll(async () => {
     const config = join(directory, "config");
     const executable = join(config, "agent");
+    const modelsPath = join(config, "models.yml");
+    const { BUN_RUNNER_RUNFILE_ONLY_ARCHIVED_SKILL: snapshot, TEST_SRCDIR: runfiles } = process.env;
+    if (runfiles && !snapshot) throw new Error("Bazel did not declare the archived skill snapshot");
     const [history, yq] = await Promise.all([
-      historicalSkillFixture(directory),
+      snapshot && runfiles
+        ? (Bun.file(join(runfiles, snapshot)).json() as Promise<ArchivedSkillSnapshot>)
+        : archivedSkillSnapshot(directory),
       yqFixture(directory),
-      Bun.write(join(config, "models.yml"), "providers: {}\n"),
-      Bun.write(
-        executable,
-        `#!/bin/sh\n[ "$1 $2" = "config path" ] || exit 78\nprintf "%s\\n" "\${0%/*}"\n`
-      ).then(() => chmod(executable, 0o700)),
+      Bun.write(modelsPath, "providers: {}\n"),
+      Bun.write(executable, "#!/bin/sh\nexit 78\n").then(() => chmod(executable, 0o700)),
     ]);
-    const previousSkill = `commit_id(${history.revision}):${history.path}`;
-    const inputs = await prepareOwnerRunInputs({
-      omp: executable,
-      previousSkill,
-      repository: history.repository,
-    });
+    const { previousSkill, files } = history;
     setup = {
       executable,
-      inputs,
+      inputs: {
+        options: { omp: executable, previousSkill },
+        modelsPath,
+        previousFiles: new Map(files),
+      },
       args: [
         "--previous-skill",
         previousSkill,
-        "--previous-repository",
-        history.repository,
         "--omp",
         executable,
         "--yq",

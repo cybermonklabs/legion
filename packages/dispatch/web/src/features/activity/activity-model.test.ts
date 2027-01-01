@@ -243,9 +243,9 @@ function commentDelivery(receipt: {
   };
 }
 
-test("a mention receipt says whether the mention reached its target", () => {
+test("a mention receipt says whether the mention was sent to its target", () => {
   expect(activityDescription(commentDelivery({ state: "sent" }))).toEqual([
-    "delivered a comment mention to session:planner",
+    "sent a comment mention to session:planner",
   ]);
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
     "could not deliver a comment mention to session:planner",
@@ -254,7 +254,7 @@ test("a mention receipt says whether the mention reached its target", () => {
     "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
   ]);
   expect(activityDescription(commentDelivery({ duplicate: true, state: "sent" }))).toEqual([
-    "already delivered a comment mention to session:planner",
+    "already sent a comment mention to session:planner",
   ]);
   expect(activityDescription(commentDelivery({ duplicate: true, state: "queued" }))).toEqual([
     "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
@@ -307,8 +307,10 @@ function messageDelivery(
   };
 }
 
-test("a message receipt says a queued message waits for the stopped session", () => {
-  expect(activityDescription(messageDelivery("sent"))).toEqual(["delivered a message"]);
+test("a message receipt says a sent message was sent, and a queued one waits for the stopped session", () => {
+  expect(activityDescription(messageDelivery("sent"))).toEqual([
+    "sent a message to session:planner",
+  ]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
     "queued a message for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
   ]);

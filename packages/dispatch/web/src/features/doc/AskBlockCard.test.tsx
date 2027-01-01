@@ -689,7 +689,7 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     await waitFor(() => expect(card.section.querySelector("form")).toBeNull());
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
-        ["true", "✓ShipRelease it"],
+        ["true", "ShipRelease it"],
         ["false", "Hold"],
       ])
     );
@@ -940,7 +940,7 @@ test("an answered decision hosts the shared record: who answered and when, the c
     expect(record).toHaveTextContent("Answered by bob");
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
-        ["true", "✓ShipRelease it"],
+        ["true", "ShipRelease it"],
         ["false", "Hold"],
       ])
     );
@@ -1066,7 +1066,7 @@ test("a read-only answered decision names who answered and when, ticks the chose
     await waitFor(() => expect(answered?.querySelector("time")?.textContent).toBe("2 hours ago"));
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
-        ["true", "✓ShipRelease it"],
+        ["true", "ShipRelease it"],
         ["false", "Hold"],
       ])
     );

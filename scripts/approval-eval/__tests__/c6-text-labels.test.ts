@@ -297,7 +297,7 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
     right: 0,
     valid: 2,
   });
-}, 30000);
+});
 
 test("C6 refuses an options-empty ACT question without a sourced settled label", async () => {
   const root = join(directory, "missing-label");

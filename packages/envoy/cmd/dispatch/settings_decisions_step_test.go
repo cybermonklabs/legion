@@ -23,7 +23,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		} else if got := decisionsStepInterval(boot); got != 30*time.Second {
 			t.Errorf("%s unset: startStoreLoops would tick every %v, want 30s", name, got)
 		}
-		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "100ms"})
+		boot := resolveWith(t, map[string]string{name: "100ms"})
 		if boot.DecisionsStepInterval != 100*time.Millisecond {
 			t.Errorf("%s: setting = %v, want 100ms", name, boot.DecisionsStepInterval)
 		}
@@ -31,7 +31,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s: startStoreLoops would tick every %v, want 100ms", name, got)
 		}
 		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+			refusedWith(t, map[string]string{name: invalid},
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 
@@ -61,7 +61,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		key := "FAST"
 		if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-			ProjectKey: &key, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]string{"key": key},
+			ProjectKey: &key, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
 		}); err != nil {
 			t.Fatal(err)
 		}

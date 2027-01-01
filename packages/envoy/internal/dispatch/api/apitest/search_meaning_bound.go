@@ -224,6 +224,18 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.Mu.Unlock()
 }
 
+func (s *StatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *StatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	s.Mu.Lock()
+	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: conn.PgConn().PID(), Sql: data.SQL, Err: data.Err})
+	s.Mu.Unlock()
+}
+
+func (s *StatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (s *StatementTrace) HoldStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := NewStatementTraceHold(t)

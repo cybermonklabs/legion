@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,6 +14,7 @@ import {
   dispatchAskTarget,
   type JudgeFacts,
 } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { requestBinding } from "../../skills/owner-proxy/scripts/lib/request-binding.ts";
 import { sameRetryRead } from "./c6-retry";
 import {
   type DispatchRefusal,
@@ -27,16 +27,25 @@ import {
   servedValue,
   verifyJudgeReads,
 } from "./judge-replay";
+import { type ReplayDispatchSocket, startReplayDispatchSocket } from "./replay-dispatch-socket";
+import { type LaunchReplayJudge, spawnReplayJudge } from "./replay-judge-process";
 import { ReplayRead } from "./replay-read";
 import { compareReplayTimes, legacyReplayEvidenceCut, type ReplayEvidenceCut } from "./replay-time";
 import type { FrozenSpecReads } from "./spec-round-input";
+
+export type { LaunchReplayJudge, ReplayJudgeLaunch } from "./replay-judge-process";
 
 type HistoricalItem = DispatchItem & { evidence_at: string };
 
 export interface PreparedReplay {
   caseId: string;
   facts: { item: HistoricalItem; facts: JudgeFacts; withheld: unknown[] };
-  argument: { argument: string; entries: { text: string }[] };
+  argument: {
+    argument: string;
+    entries: { text: string }[];
+    option_labels?: string[];
+    multiple?: boolean;
+  };
   dispatch: DispatchReplay;
   owner: { email: string; github: string };
   instructions?: string;
@@ -99,17 +108,6 @@ export class InvalidProductionJudgement extends Error {
   override readonly name = "InvalidProductionJudgement";
 }
 
-const INVALID_FIRST_VERDICT_REASONS: Record<string, true> = {
-  "A verdict must carry its evidence list": true,
-  "Evidence requires a link and a quotation": true,
-  "An act requires action, text and evidence": true,
-  "Selected options must be an array of labels": true,
-  "A hold must name a mandatory category or an always_ask entry": true,
-  "A cannot-judge verdict needs an established unreadable fact or deployment rule gap": true,
-  "Use act, hold or an established cannot_judge reason": true,
-  "The judge omitted a required first read": true,
-};
-
 function judgeReadError(error: unknown, root?: string) {
   const reason = error instanceof Error ? error.message : String(error);
   const message = root ? `${reason}. See ${root}` : reason;
@@ -130,6 +128,8 @@ export interface AttemptOptions {
   requireCompleteDispatch?: boolean;
   onDispatchRead?: (row: DispatchTrace) => void;
   retryReads?: readonly Pick<IncompleteDispatchRead, "operation" | "servedAt">[];
+  launchJudge?: LaunchReplayJudge;
+  replaySocket?: ReplayDispatchSocket;
 }
 
 interface Verdict {
@@ -279,19 +279,19 @@ async function runProductionLauncher(
   if (!(await Bun.file(launcher).exists()))
     throw new TransientJudgeFailure("The pinned checkout has no owner-proxy judge launcher");
   const root = await mkdtemp(join(resolve(opts.output), "attempt-"));
-  const bin = join(root, "bin");
   const ledger = join(root, "ledger.md");
   const config = join(root, "config.yaml");
   const packetDir = join(root, "packet");
   const trace = join(root, "dispatch.jsonl");
   const specPins = join(root, "spec-pins.json");
-  await mkdir(bin, { mode: 0o700 });
   await mkdir(packetDir, { mode: 0o700 });
-  const shim = `#!${process.execPath}\nimport { serveHistoricalDispatch } from ${JSON.stringify(pathToFileURL(import.meta.path).href)};\nawait serveHistoricalDispatch(Bun.argv.slice(2));\n`;
   await Promise.all([
-    writeFile(join(bin, "dispatch"), shim, { mode: 0o700 }),
     writeFile(join(packetDir, "facts.json"), JSON.stringify(input.facts), { mode: 0o600 }),
-    writeFile(join(packetDir, "argument.json"), JSON.stringify(input.argument), { mode: 0o600 }),
+    writeFile(
+      join(packetDir, "argument.json"),
+      JSON.stringify({ ...input.argument, binding: requestBinding(item) }),
+      { mode: 0o600 }
+    ),
     ...(opts.fixedSpec?.documents
       ? [
           writeFile(
@@ -366,13 +366,9 @@ async function runProductionLauncher(
       log: (row) => served.push(row),
     }
   );
-  const lane = await mkdtemp(join(tmpdir().length > 80 ? "/tmp" : tmpdir(), "owner-proxy-"));
-  const socket = join(lane, "s");
   const work = { ...item, mode: "shadow", entry_id: null, free_at: null, packetDir };
   const env: NodeJS.ProcessEnv = {
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
     XDG_STATE_HOME: root,
-    OWNER_PROXY_REPLAY_SOCKET: socket,
     ...(opts.fixedSpec && { OWNER_PROXY_REPLAY_GUIDANCE_AT: opts.fixedSpec.at }),
     ...(opts.fixedSpec?.documents && { OWNER_PROXY_REPLAY_SPEC_PINS: specPins }),
   };
@@ -394,13 +390,19 @@ async function runProductionLauncher(
   }
   if (opts.omp) env.OWNER_PROXY_OMP = resolve(opts.omp);
   let closeReplay: (() => Promise<void>) | undefined;
+  let lane: string | undefined;
+  let replaySocket = opts.replaySocket;
   let out: string;
   let code: number;
   let err: string;
   let signal: string | number | null;
   let timedOut: boolean;
   try {
-    closeReplay = await listenForReplay(socket, dated.serve, (args) => {
+    if (!replaySocket) {
+      lane = await mkdtemp(join(tmpdir().length > 80 ? "/tmp" : tmpdir(), "owner-proxy-"));
+      replaySocket = await startReplayDispatchSocket(join(lane, "s"));
+    }
+    const route = replaySocket.route(dated.serve, (args) => {
       const path = args[0] === "api" ? args[2] : undefined;
       const url = path?.startsWith("/") ? new URL(path, "https://example.invalid") : undefined;
       const servedAt =
@@ -414,38 +416,38 @@ async function runProductionLauncher(
         transient: true,
       });
     });
-    const timeoutMs = 21 * 60_000;
-    const deadline = performance.now() + timeoutMs;
-    const proc = Bun.spawn(
-      [process.execPath, launcher, "judge", "--config", config, "--work-json", "-"],
-      {
-        cwd: checkout,
-        env,
-        stdin: new Blob([JSON.stringify(work)]),
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: timeoutMs,
-      }
-    );
-    [out, err, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    signal = proc.signalCode;
-    timedOut = signal !== null && performance.now() >= deadline;
+    closeReplay = route.close;
+    env.PATH = `${replaySocket.bin}:${process.env.PATH ?? ""}`;
+    env.OWNER_PROXY_REPLAY_SOCKET = replaySocket.socket;
+    env.OWNER_PROXY_REPLAY_ROUTE = route.path;
+    ({ out, err, code, signal, timedOut } = await (opts.launchJudge ?? spawnReplayJudge)({
+      command: [process.execPath, launcher, "judge", "--config", config, "--work-json", "-"],
+      cwd: checkout,
+      env,
+      work: JSON.stringify(work),
+      timeoutMs: 21 * 60_000,
+    }));
     await writeFile(join(root, "launcher.stderr"), err, { mode: 0o600 });
   } finally {
-    await closeReplay?.();
-    const completed = served.filter(
-      (row) => !abandonedReads.some((abandoned) => sameRetryRead(abandoned, row))
-    );
-    served.splice(0, served.length, ...completed, ...abandonedReads);
-    for (const row of completed) opts.onDispatchRead?.(row);
-    await rm(lane, { recursive: true, force: true });
-    await writeFile(trace, served.map((row) => `${JSON.stringify(row)}\n`).join(""), {
-      mode: 0o600,
-    });
+    try {
+      await closeReplay?.();
+      const completed = served.filter(
+        (row) => !abandonedReads.some((abandoned) => sameRetryRead(abandoned, row))
+      );
+      served.splice(0, served.length, ...completed, ...abandonedReads);
+      for (const row of completed) opts.onDispatchRead?.(row);
+    } finally {
+      if (lane) {
+        try {
+          await replaySocket?.stop();
+        } finally {
+          await rm(lane, { recursive: true, force: true });
+        }
+      }
+      await writeFile(trace, served.map((row) => `${JSON.stringify(row)}\n`).join(""), {
+        mode: 0o600,
+      });
+    }
   }
   const uncovered = opts.requireCompleteDispatch
     ? served.flatMap(
@@ -499,7 +501,7 @@ async function runProductionLauncher(
   let result: ProductionAttempt;
   try {
     if (launcherFailure && !out.trim()) throw launcherFailure;
-    result = await readProductionResult(checkout, root, out, readContext, input.alwaysAsk ?? []);
+    result = await readProductionResult(checkout, root, out, readContext, input);
     if (launcherFailure) throw launcherFailure;
   } catch (error) {
     if (error instanceof JudgeEvidenceLeak || error instanceof JudgeReplayIntegrityError)
@@ -556,7 +558,7 @@ async function readProductionResult(
   root: string,
   out: string,
   readAudit: Omit<Parameters<typeof verifyJudgeReads>[0], "fixedAt" | "tools">,
-  alwaysAsk: readonly string[]
+  input: PreparedReplay
 ): Promise<ProductionAttempt> {
   const { session } = JSON.parse(out);
   if (typeof session !== "string" || !/^[a-f0-9-]{36}$/.test(session))
@@ -602,9 +604,17 @@ async function readProductionResult(
   if (!first || final?.type !== "verdict" || final.mode !== "shadow") {
     const reason = final?.type === "retry" && typeof final.reason === "string" ? final.reason : "";
     const message = `Production judge did not record a complete shadow judgement${reason ? `: ${reason}` : ""}. See ${root}`;
-    if (!first && transcript && Object.hasOwn(INVALID_FIRST_VERDICT_REASONS, reason)) {
-      completedReply(transcript, "judgement-1");
-      throw new InvalidProductionJudgement(message);
+    if (!first && final?.type === "retry" && transcript) {
+      const failure = await Bun.file(join(directory, "judge-failure.json"))
+        .json()
+        .catch(() => undefined);
+      if (
+        field(failure, "failure_class") === "invalid_judgement" &&
+        field(failure, "reason") === reason
+      ) {
+        completedReply(transcript, "judgement-1");
+        throw new InvalidProductionJudgement(message);
+      }
     }
     throw new TransientJudgeFailure(message);
   }
@@ -648,7 +658,12 @@ async function readProductionResult(
       pathToFileURL(join(checkout, "skills/owner-proxy/scripts/lib/judge-verdict.ts")).href
     );
     try {
-      parseVerdict(revision, alwaysAsk);
+      const { option_labels, multiple } = input.argument;
+      parseVerdict(revision, input.alwaysAsk ?? [], {
+        kind: input.facts.item.kind,
+        option_labels,
+        multiple,
+      });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new InvalidProductionJudgement(`Invalid revised verdict: ${reason}. See ${root}`);
@@ -674,91 +689,4 @@ async function readProductionResult(
     reads,
     dispatch: readAudit.dispatch,
   };
-}
-
-async function listenForReplay(
-  path: string,
-  serve: (args: string[]) => Promise<unknown>,
-  abandoned: (args: string[]) => void
-): Promise<() => Promise<void>> {
-  const pending = new Set<Promise<void>>();
-  const server = createServer((connection) => {
-    const chunks: Buffer[] = [];
-    let closed = false;
-    connection.on("error", () => {});
-    connection.on("close", () => {
-      closed = true;
-    });
-    connection.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
-      const received = Buffer.concat(chunks);
-      const end = received.indexOf(10);
-      if (end < 0) return;
-      connection.removeAllListeners("data");
-      const line = received.subarray(0, end).toString("utf8");
-      let args: string[];
-      try {
-        const parsed: unknown = JSON.parse(line);
-        args =
-          Array.isArray(parsed) && parsed.every((arg) => typeof arg === "string") ? parsed : [line];
-      } catch {
-        args = [line];
-      }
-      const answered = serve(args)
-        .then(
-          (value) => ({ value }),
-          (error) => ({ refused: error instanceof Error ? error.message : String(error) })
-        )
-        .then((reply) => {
-          if (closed) abandoned(args);
-          else connection.end(`${JSON.stringify(reply)}\n`);
-        });
-      pending.add(answered);
-      void answered.then(
-        () => pending.delete(answered),
-        () => {
-          pending.delete(answered);
-          abandoned(args);
-        }
-      );
-    });
-  });
-  const listening = Promise.withResolvers<void>();
-  server.once("error", listening.reject);
-  server.listen(path, () => listening.resolve());
-  await listening.promise;
-  return async () => {
-    server.close();
-    await Promise.all(pending);
-  };
-}
-
-async function requestHistoricalDispatch(args: string[]) {
-  const socket = process.env.OWNER_PROXY_REPLAY_SOCKET;
-  if (!socket) throw new Error("Historical Dispatch needs its private replay socket");
-  const answered = Promise.withResolvers<{ value?: unknown; refused?: string }>();
-  const chunks: Buffer[] = [];
-  const connection = createConnection(socket, () => {
-    connection.write(`${JSON.stringify(args)}\n`);
-  });
-  connection.on("data", (chunk: Buffer) => chunks.push(chunk));
-  connection.on("end", () => {
-    try {
-      answered.resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    } catch (error) {
-      answered.reject(error);
-    }
-  });
-  connection.on("error", answered.reject);
-  return answered.promise;
-}
-
-export async function serveHistoricalDispatch(args: string[]) {
-  const reply = await requestHistoricalDispatch(args);
-  if (reply.refused !== undefined) {
-    console.error(reply.refused);
-    process.exitCode = 1;
-    return;
-  }
-  console.log(typeof reply.value === "string" ? reply.value : JSON.stringify(reply.value));
 }

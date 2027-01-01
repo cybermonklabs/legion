@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -273,7 +273,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	searchItemsCommit(t, database, "queue a comment while the lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment a refused worker leaves.")})
 
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return api.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
@@ -313,7 +313,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 		insertSearchComment(uuid.NewString(), "A comment no batch can write."),
 	})
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return api.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
@@ -584,9 +584,8 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 			}
 			taken, _, _, err := worker.TryDrainSearchItemsQueue(failCtx, versions.HeadForm)
 			if phase == "try" {
-				var poison, refused *pgconn.PgError
-				if !errors.As(injected, &poison) || poison.Code != "22012" ||
-					!errors.As(err, &refused) || refused.Code != "25P02" {
+				if !store.ReadSQLState(injected).Is(pgerrcode.DivisionByZero) ||
+					!store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) {
 					t.Fatalf("the try's failed transaction answered %v after injection %v; want an aborted-transaction error after division by zero", err, injected)
 				}
 			} else if !errors.Is(err, failure) {

@@ -202,7 +202,6 @@ type tasksPod struct {
 	launches       []tasksPodLaunch
 	copies         map[string]podCopy
 	runs           []string
-	dropsBranch    bool
 	refusedResumes []string
 }
 
@@ -281,9 +280,6 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.dropsBranch {
-		branch = ""
-	}
 	dir, err := p.copyDir(token, branch)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
@@ -1059,8 +1055,8 @@ func (r *tasksRig) diagnose() string {
 	return out.String()
 }
 
-// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps, as
-// newLiveTasksRun does for one issue. The tasks rig's GitHub stand-in serves the repository alone.
+// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps.
+// The GitHub stand-in serves the repository alone.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

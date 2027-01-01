@@ -27,8 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(401 NO_IDENTITY for none).",
 		Handler:  (&server{Server: s}).listCoveredRepositories,
 		Resource: "covered-repositories", Kind: core.KindCollectionForAPI,
-		Query:    coveredRepositoriesQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
-		Refusals: core.ListRefusals(core.ServiceCallerRefusal),
+		Query:       coveredRepositoriesQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
+		Refusals:    core.ListRefusals(core.ServiceCallerRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

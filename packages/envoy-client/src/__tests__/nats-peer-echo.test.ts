@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect } from "@nats-io/transport-node";
 import { natsConnectionOptions } from "../nats-connection";
-import type { BrokerNatsCredential } from "../nats-credential";
 import { holdNatsTimers } from "./held-nats-timers";
+import { standIn } from "./nats-keeper-stand-ins";
 
 const streams = {
   log: "stdout",
@@ -62,20 +62,7 @@ describe("a peer that is no nats-server", () => {
         },
       },
     });
-    const broker: BrokerNatsCredential = {
-      ready: async () => {},
-      renew: async () => {},
-      expiresAt: () => new Date(Date.now() + 3_600_000),
-      needsReconnect: () => false,
-      tokenGeneration: () => 0,
-      tokenSession: () => undefined,
-      asksAgain: () => false,
-      awaitsAdmission: () => false,
-      refused: () => undefined,
-      admitted: () => {},
-      admissions: () => ({ count: 0, dialedAt: undefined }),
-      authenticator: () => ({ auth_token: token, sig: "the-proof" }),
-    };
+    const broker = standIn({ authenticator: () => ({ auth_token: token, sig: "the-proof" }) });
     const nats = holdNatsTimers();
     capture();
     try {

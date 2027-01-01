@@ -145,8 +145,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.infra_version != ''
         with:
-          name: envoy-infra-assets
-          path: infra-assets
+          pattern: envoy-infra-assets-*
+          path: infra-artifacts
+      - name: Require exactly both archives of every envoy-infra target
+        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        run: |
+          listed=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" infra-targets)
+          mapfile -t targets <<< "$listed"
+          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gather-assets infra-artifacts infra-assets envoy-infra-assets- \
+            "pulumi-resource-envoy-infra-v$VERSION-{}.tar.gz" "envoy-infra-{}.tar.gz" -- "${targets[@]}"; then
+            echo "::error::The build's artifacts are not exactly both archives of every target, so envoy-infra $VERSION is not published." >&2
+            exit 1
+          fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:

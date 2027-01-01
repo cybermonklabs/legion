@@ -30,6 +30,7 @@ type state struct {
 	Run          string            `json:"run,omitempty"`
 	Conversation Conversation      `json:"conversation,omitzero"`
 	Launch       Launch            `json:"launch,omitzero"`
+	WantsTask    bool              `json:"wants_task,omitempty"`
 	Open         *Turn             `json:"open,omitempty"`
 	Ended        map[string]uint64 `json:"ended,omitempty"`
 	Ends         []End             `json:"ends,omitempty"`
@@ -78,9 +79,12 @@ func (s *state) window(start time.Time) Window {
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
-	if s.Owed != nil && (kind != KindProgram || end.Reason == launcherwire.EndReasonStopped || len(end.Saved) > 0 ||
-		end.Conversation != s.Owed.End.Conversation) {
+	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
+		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil
+	}
+	if kind == KindCompact && end.Reason != launcherwire.EndReasonCompleted {
+		return
 	}
 	first := s.Owed == nil
 	switch end.Reason {
@@ -188,6 +192,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
+	next.WantsTask = next.WantsTask || j.asked
 	now := j.now().UTC()
 	if err := apply(&next, now); err != nil {
 		return err
@@ -206,7 +211,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	}
 	err = j.save(data)
 	if onDisk(err) {
-		j.state, j.data = written, data
+		j.state, j.data, j.asked = written, data, false
 	}
 	j.saved = err == nil
 	if err != nil {

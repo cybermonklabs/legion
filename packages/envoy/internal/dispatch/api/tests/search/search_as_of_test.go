@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -622,6 +623,51 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	}
 }
 
+// TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen: a document whose text
+// and whose issue's status both changed after the cut is found at it by the words it held then, under
+// the status its issue had then, and by neither the words nor the status it has now.
+func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASDS", "Splice the halyard", "The splicing notes.")
+	restate := func(status string) {
+		t.Helper()
+		apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"status": status}, "alice")
+	}
+	upload := func(text string) string {
+		t.Helper()
+		return apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "# Rigging\n\n"+text+"\n").ID
+	}
+	restate("backlog")
+	document := upload("The marlinspike lies aft.")
+	cut := w.Cut(t)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	upload("The belaying pin lies aft.")
+	restate("icebox")
+	w.Fill(t, cut)
+
+	for mode, words := range map[string]func(string) url.Values{"by keywords": apitest.Keywords, "by meaning": meaning} {
+		for _, search := range []struct {
+			word, status string
+			found        bool
+		}{
+			{"marlinspike", "", true}, {"marlinspike", "backlog", true}, {"marlinspike", "icebox", false}, {"belaying", "", false},
+		} {
+			query := words(search.word)
+			if search.status != "" {
+				query.Set("status", search.status)
+			}
+			at := w.searchAt(t, query, cut)
+			hit := at.hit("document", document)
+			if (hit != nil) != search.found {
+				t.Errorf("%s, the search at the cut for %s under the status %q finds the document: %t, want %t", mode, search.word, search.status, hit != nil, search.found)
+			}
+			if hit != nil && (!strings.Contains(hit.Snippet, "marlinspike") || hit.Owner.Status != "backlog") {
+				t.Errorf("%s, the search at the cut for %s shows the snippet %q under the status %s, want the text and the status then", mode, search.word, hit.Snippet, hit.Owner.Status)
+			}
+		}
+	}
+}
+
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
@@ -654,6 +700,29 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	at := w.searchAt(t, apitest.Keywords("varnish"), cut)
 	if hit := at.hit("message", message); hit == nil || strings.Contains(hit.Snippet, "!") {
 		t.Errorf("the keyword search at the cut finds the message as %+v, want it by its words with its text at the cut", hit)
+	}
+}
+
+// The cosine distance of a zero vector is NaN, which PostgreSQL ranks above every similarity and JSON
+// cannot hold. pgvector's index leaves such a vector out, and a comparison of every text reads it.
+func TestAPastTimeSearchLeavesOutATextWhoseVectorIsZero(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASZV", "Rig the schooner", "The rigging plan.")
+	near, zero := w.Message(t, "The keel needs fresh varnish"), w.Message(t, "The mast needs a new stay")
+	w.embedPost(t, "message", near, apitest.AngledVector(0.9, 2))
+	w.embedPost(t, "message", zero, make([]float32, embed.Dimension))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	for _, project := range []string{"", "ASZV"} {
+		query := meaning(searchAtCutQuery)
+		if project != "" {
+			query.Set("project", project)
+		}
+		at := w.searchAt(t, query, cut)
+		if at.hit("message", near) == nil || at.hit("message", zero) != nil || at.Degraded != "" {
+			t.Errorf("the search at the cut of the project %q answers %+v, degraded %q, want the message near the query and not the one with a zero vector", project, at.Results, at.Degraded)
+		}
 	}
 }
 

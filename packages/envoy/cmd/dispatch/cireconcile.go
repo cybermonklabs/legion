@@ -1,12 +1,9 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
 package main
 
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"strconv"
 	"sync/atomic"
@@ -40,7 +37,7 @@ func (r *registeredInstance) get() string {
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
-	requests *cistore.VerifyWatch, recordClock clock.Clock) (*cireconcile.Reconciler, error) {
+	requests *cistore.VerifyWatch, recordClock clock.Clock, log io.Writer) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -50,7 +47,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := logging.New("ci-reconcile")
+	logger := logging.NewWithWriter("ci-reconcile", log)
 	windowApp := ""
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
@@ -105,8 +102,8 @@ func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha stri
 
 const ciVerifyWatchEnd = 5 * time.Second
 
-func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+func newCIVerifyWatch(log io.Writer) *cistore.VerifyWatch {
+	return cistore.NewVerifyWatch(logging.NewWithWriter("ci-reconcile", log))
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

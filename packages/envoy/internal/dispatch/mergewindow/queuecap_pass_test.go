@@ -60,8 +60,8 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Pass()
-	unread := "Not judged: the merge queue of o/r"
-	w.require(t, "before a read of the queue", create(heads[1], "failure", unread), create(heads[2], "failure", unread), create(heads[3], "failure", unread))
+	unread := func(n int) string { return fmt.Sprintf("Not judged: #%d waits for the merge queue of o/r", n) }
+	w.require(t, "before a read of the queue", create(heads[1], "failure", unread(1)), create(heads[2], "failure", unread(2)), create(heads[3], "failure", unread(3)))
 
 	h.Reconcile()
 	h.Pass()

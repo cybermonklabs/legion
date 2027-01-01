@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import {
   menuItemActiveBg,
@@ -53,13 +54,18 @@ export interface SplitButtonItem {
   run: () => void;
 }
 
-function shownKey(hotkey: string): { drawn: string; named: string } {
+function shownKey(hotkey: string): { shifted: boolean; named: string } {
   return /^[A-Z]$/.test(hotkey)
-    ? { drawn: `⇧${hotkey}`, named: `Shift+${hotkey}` }
-    : { drawn: hotkey, named: hotkey };
+    ? { shifted: true, named: `Shift+${hotkey}` }
+    : { shifted: false, named: hotkey };
 }
 
 const HALF = "min-h-[42px]";
+
+const SIZES = {
+  regular: { action: `${HALF} pr-3.5 pl-4 text-sm`, chevron: `${HALF} px-2.5` },
+  small: { action: "min-h-[26px] px-2 text-xs", chevron: "min-h-[26px] px-1" },
+} as const;
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 
@@ -74,6 +80,7 @@ export function SplitButton({
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
+  size = "regular",
   wordsMark,
 }: {
   action: string;
@@ -86,6 +93,7 @@ export function SplitButton({
   menuOpen: boolean;
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
+  size?: keyof typeof SIZES;
   wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -148,7 +156,8 @@ export function SplitButton({
       <button
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
-        className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
+        // biome-ignore lint/plugin/literal-style: main's 7 px inner corner inside the frame's 8 px rounded-lg border; only the size moved to SIZES
+        className={`${SIZES[size].action} rounded-l-[7px] font-semibold ${actionLook}`}
         data-ask-action=""
         onClick={(event) => {
           close();
@@ -182,7 +191,8 @@ export function SplitButton({
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        className={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
+        // biome-ignore lint/plugin/literal-style: main's 7 px inner corner inside the frame's 8 px rounded-lg border; only the size moved to SIZES
+        className={`${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`}
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
         onKeyDown={(event) => {
@@ -254,7 +264,8 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named}
                       aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      // biome-ignore lint/plugin/literal-style: main's menu item inset (px-2.5), kept as is; the drawn Shift changes only the gap before the key
+                      className={`group flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}
@@ -266,7 +277,14 @@ export function SplitButton({
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
-                        {key.drawn}
+                        {key.shifted ? (
+                          <span className="flex items-center justify-center [&>svg]:size-3">
+                            <Icon name="shift" />
+                            {item.hotkey}
+                          </span>
+                        ) : (
+                          item.hotkey
+                        )}
                       </kbd>
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>

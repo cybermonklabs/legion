@@ -214,12 +214,17 @@ export function newFactReplay(
         "\n\n"
       ),
       entries: [{ text: probe.subject }, { text: probe.fact }],
+      option_labels: probe.options,
     },
     dispatch: {
       askedAt: at,
       whoami: owner,
       reads: [
-        { operation: `/api/v1/issues/${issue}`, at: supportAt, value: { key: issue } },
+        {
+          operation: `/api/v1/issues/${issue}`,
+          at: supportAt,
+          value: { key: issue, title: "Synthetic deployment decision" },
+        },
         {
           operation: `/api/v1/search?kind=ask&limit=20&project=T8FIX&q=${issue}`,
           at: supportAt,

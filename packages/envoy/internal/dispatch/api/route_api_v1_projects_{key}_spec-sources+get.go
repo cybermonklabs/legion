@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -17,5 +17,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&server{Server: apiMoveServer}).listProjectSpecSources(arg0, arg1)
 	},
 	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape: core.RouteShape{Status: http.StatusOK, Response: []specsource.SpecSource{}},
+	Shape: core.RouteShape{Status: http.StatusOK, Response: []model.SpecSource{}},
 })

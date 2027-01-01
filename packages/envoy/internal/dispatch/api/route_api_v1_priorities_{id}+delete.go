@@ -10,7 +10,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/priorities/{id}",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightUntilPrivateForAPI,
+	Sight:       core.SightOpenOnlyForAPI,
 	Description: "Delete a priority: its state is written gone and no row is removed, so the listing answers without it while its history still names who ended it and when. An id no priority carries is 404 PRIORITY_NOT_FOUND; 204 otherwise.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).deletePriority(arg0, arg1)

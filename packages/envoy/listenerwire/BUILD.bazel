@@ -3,9 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerwire",
     srcs = [
+        "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
+        "github_repository_cache.go",
         "legion_project_token_generated.go",
         "listenerwire.go",
         "moveback_sender.go",
@@ -51,6 +53,7 @@ go_test(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -24,12 +25,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			editDecodeCapDescription + ": 413 REQUEST_TOO_LARGE, and it writes nothing.",
+			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&server{Server: s}).editArtifactV2,
 		Resource: "edits", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.EditArtifactInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.EditArtifactResponse{}, Advice: core.WriteAdvice{},
+			Status: http.StatusOK, Response: core.EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{core.DocumentWriteAdvice{}},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
@@ -40,10 +41,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		WritesContent: true,
 		IDs:           v2DocumentIDs(),
-		Refusals: core.DocumentRefusals(
+		Refusals: core.DocumentWriteRefusals(core.PlanDocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
 			core.DeletedSinceReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
+			core.AnsweredAskKeptRefusal,
+			core.DocumentLiveRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},
 			apicode.Refusal{Condition: apicode.QuoteSpansBlocks, Code: apicode.TargetSpansBlocks},
@@ -52,7 +55,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
-		),
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
 
@@ -60,4 +64,5 @@ var editDecodeCapDescription = core.RouteDescriptionNumbers.Sprintf("A live docu
 	"deleted, so an edit can leave a live state past the %d items ygo decodes in one update even with small text. When "+
 	"no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps "+
 	"saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or "+
-	"another rebuild of the document runs, the edit is refused with the cause and the next step", docs.MaxUpdateItems())
+	"another rebuild of the document runs, the edit is refused with the cause and the next step. An unanswered or "+
+	"refused room question returns 409 DOCUMENT_LIVE and writes nothing.", docs.MaxUpdateItems())

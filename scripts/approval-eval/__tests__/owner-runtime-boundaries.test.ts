@@ -285,7 +285,7 @@ test("private scorer packets stay outside arm homes and config uses the actual p
       )
     ).length
   ).toBeGreaterThan(0);
-}, 15000);
+});
 
 test("retrieval strips an unbalanced quote and broadens its short all-words query", async () => {
   const prior = evidence.rowForItem(

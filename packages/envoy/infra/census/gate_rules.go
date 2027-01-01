@@ -1,6 +1,10 @@
 package census
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
+)
 
 // GateSourceLive and GateSourceOutput are a CensusGate's two sources: its own census through Start,
 // or the envelope an earlier `envoy-infra census read` printed.
@@ -106,9 +110,9 @@ func GateInputRefusal(fields GateFields, apply bool) *InputRefusal {
 }
 
 // ProvenanceRefusal is the one rule for a census's provenance, which the census command and a
-// CensusGate both apply: runId is decimal text, attempt positive decimal text and commit a full
-// 40-character lowercase hexadecimal commit. It names the first field that breaks it; where required
-// is false an empty field passes.
+// CensusGate both apply: runId is decimal text, attempt positive decimal text and commit a whole
+// lowercase commit id. It names the first field that breaks it; where required is false an empty
+// field passes.
 func ProvenanceRefusal(provenance Provenance, required bool) *InputRefusal {
 	for _, field := range []struct {
 		name, value, message string
@@ -116,7 +120,7 @@ func ProvenanceRefusal(provenance Provenance, required bool) *InputRefusal {
 	}{
 		{"runId", provenance.RunID, "runId must be decimal text", decimal},
 		{"attempt", provenance.Attempt, "attempt must be positive decimal text", positiveDecimal},
-		{"commit", provenance.Commit, "commit must be a full 40-character lowercase hexadecimal commit", fullCommit},
+		{"commit", provenance.Commit, "commit must be a whole commit id: " + commitid.Words, commitid.Valid},
 	} {
 		if field.value == "" && !required {
 			continue
@@ -130,18 +134,6 @@ func ProvenanceRefusal(provenance Provenance, required bool) *InputRefusal {
 
 func positiveDecimal(value string) bool {
 	return decimal(value) && strings.TrimLeft(value, "0") != ""
-}
-
-func fullCommit(value string) bool {
-	if len(value) != 40 {
-		return false
-	}
-	for index := range len(value) {
-		if (value[index] < '0' || value[index] > '9') && (value[index] < 'a' || value[index] > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // JudgeOutput is a CensusGate's judgement of source=output: output is the envelope `envoy-infra census

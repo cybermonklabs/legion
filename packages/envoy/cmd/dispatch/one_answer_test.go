@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -281,7 +282,7 @@ func askNodeHolds(t *testing.T, ctx context.Context, database *pgx.Conn, askID s
 			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = any($2)
 			order by kind, case when to_kind = 'value' then '' else to_id end, seq desc) newest
 		where asserted
-	`, askID, append(asks.AnswerKinds(), "invalid"))
+	`, askID, append(askrows.AnswerKinds(), "invalid"))
 	if err != nil {
 		t.Fatalf("read the node of ask %s: %v", askID, err)
 	}

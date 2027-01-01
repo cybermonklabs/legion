@@ -29,7 +29,8 @@ if [ "${#packages[@]}" -eq 0 ]; then
 	echo "race-unit.sh: go list ./... listed no package" >&2
 	exit 1
 fi
-go_test=(go test "${flags[@]}" -race "${packages[@]}")
+mapfile -t stamp < <(../scripts/nats-server-stamp.sh)
+go_test=(go test "${stamp[@]}" "${flags[@]}" -race "${packages[@]}")
 if [ "$1" = compile ]; then
 	exec "${go_test[@]}"
 fi

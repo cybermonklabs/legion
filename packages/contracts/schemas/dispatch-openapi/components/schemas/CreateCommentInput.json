@@ -10,6 +10,13 @@
         }
       ]
     },
+    "after": {
+      "description": "With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "anchor": {
       "anyOf": [
         {
@@ -76,6 +83,13 @@
         "string"
       ]
     },
+    "responds_to": {
+      "description": "The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this comment, dispatch://KEY/ask/\u003cid\u003e or dispatch://KEY/comment/\u003cid\u003e: the row this comment responds to. Without under the comment is written under that same node, and without after it stands after that row and the rows that respond to it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "suggestion": {
       "properties": {
         "replace_with": {
@@ -88,6 +102,13 @@
       ]
     },
     "turn": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "under": {
+      "description": "The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment.",
       "type": [
         "null",
         "string"

@@ -7,10 +7,8 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { askItem } from "../../../skills/owner-proxy/scripts/kinds/dispatch/shape.ts";
-import {
-  dispatchAskTarget,
-  dispatchItemRoot,
-} from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
+import { dispatchAskTarget } from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
+import { dispatchItemRoot } from "../../../skills/owner-proxy/scripts/lib/dispatch-item-evidence.ts";
 import {
   dispatchArgument,
   dispatchFacts,
@@ -40,6 +38,8 @@ import { PrinciplesHistory } from "../owner-principles";
 import { auditPreparedReplay } from "../production-attempt";
 import { answeredRoundDraws, verifyRoundSamples } from "../spec-round-samples";
 import { precedentPath, replay } from "./c6-staged-fixture";
+import { datedDispatchFixture } from "./dated-dispatch-fixture";
+import { replayJudgeFixture } from "./replay-judge-fixture";
 
 const owner = { email: "owner@example.test", github: "example-owner" };
 const ownerPrincipal: DispatchPrincipal = {
@@ -265,7 +265,8 @@ const commandRoot = temporaryDirectory("c8 packets [x] 'q' ", { root: bunModuleR
 const productionDirectory = temporaryDirectories("c8 round", {
   root: bunModuleRoot({ outsideRepository: true }),
 });
-const socketDirectory = temporaryDirectories("c8 dated source", { root: "/tmp" });
+const ownReplay = replayJudgeFixture();
+const datedDispatch = datedDispatchFixture("c8-dated-source");
 
 test("an edited question keeps earlier owner words, seals the dated request, and leaves its framing late", async () => {
   const { row, routes } = questionFixture();
@@ -1210,7 +1211,7 @@ async function runApprovalRound(
       )
     ),
   ]);
-  const code = await runProductionRound([
+  const argv = [
     "--cases",
     cases,
     "--labels",
@@ -1230,7 +1231,10 @@ async function runApprovalRound(
     "--question-minimum",
     "1",
     ...options,
-  ]);
+  ];
+  const code = await ownReplay((launchJudge) =>
+    runProductionRound(argv, { replaySocket: datedDispatch.replaySocket, launchJudge })
+  );
   return { code, report: await Bun.file(join(out, "production-round.json")).json() };
 }
 
@@ -1277,24 +1281,20 @@ const agentPrincipal = {
 
 function approvalRoundSocket(whoami: () => Response) {
   const requests: string[] = [];
-  const socket = join(socketDirectory(), "read");
-  const server = Bun.serve({
-    unix: socket,
-    fetch(request) {
-      const url = new URL(request.url);
-      requests.push(`${request.method} ${url.pathname}`);
-      if (request.method !== "GET") return new Response(null, { status: 405 });
-      if (url.pathname === "/api/v1/whoami" && !url.search) return whoami();
-      if (
-        url.pathname === precedentPath &&
-        url.searchParams.get("as_of") === replay.dispatch.askedAt
-      ) {
-        return Response.json({ note: "Earlier approval criteria." });
-      }
-      return new Response(null, { status: 500 });
-    },
+  const fixture = datedDispatch.open((request) => {
+    const url = new URL(request.url);
+    requests.push(`${request.method} ${url.pathname}`);
+    if (request.method !== "GET") return new Response(null, { status: 405 });
+    if (url.pathname === "/api/v1/whoami" && !url.search) return whoami();
+    if (
+      url.pathname === precedentPath &&
+      url.searchParams.get("as_of") === replay.dispatch.askedAt
+    ) {
+      return Response.json({ note: "Earlier approval criteria." });
+    }
+    return new Response(null, { status: 500 });
   });
-  return { socket, server, requests };
+  return { ...fixture, requests };
 }
 
 test.each([
@@ -1311,7 +1311,7 @@ test.each([
     ],
   ],
 ] as const)("C8 production rejects a tape with %s even with an owner socket", async (_, docket) => {
-  const { socket, server, requests } = approvalRoundSocket(() => Response.json(ownerPrincipal));
+  const { socket, close, requests } = approvalRoundSocket(() => Response.json(ownerPrincipal));
   const directory = productionDirectory();
   try {
     await expect(
@@ -1324,7 +1324,7 @@ test.each([
     expect(await Bun.file(join(directory, "judge-started")).exists()).toBe(false);
     expect(await Bun.file(join(directory, "out", "production-round.json")).exists()).toBe(false);
   } finally {
-    await server.stop(true);
+    close();
   }
 });
 
@@ -1371,7 +1371,7 @@ test.each([
 ] as const)(
   "C8 production round refuses a dated socket with %s before running the judge",
   async (_, whoami, visibleProjects) => {
-    const { socket, server, requests } = approvalRoundSocket(whoami);
+    const { socket, close, requests } = approvalRoundSocket(whoami);
     const directory = productionDirectory();
     try {
       await expect(
@@ -1398,13 +1398,13 @@ test.each([
         });
       }
     } finally {
-      await server.stop(true);
+      close();
     }
   }
 );
 
 test("C8 production round scores a covered case and records its dated source", async () => {
-  const { socket, server, requests } = approvalRoundSocket(() => Response.json(ownerPrincipal));
+  const { socket, close, requests } = approvalRoundSocket(() => Response.json(ownerPrincipal));
   const directory = productionDirectory();
   try {
     const { code, report } = await runApprovalRound(directory, ["--dispatch-read-socket", socket]);
@@ -1447,6 +1447,6 @@ test("C8 production round scores a covered case and records its dated source", a
     expect(attempts.dispatchCoverage).toEqual(report.dispatchCoverage);
     expect(JSON.stringify(report)).not.toContain(socket);
   } finally {
-    await server.stop(true);
+    close();
   }
 });

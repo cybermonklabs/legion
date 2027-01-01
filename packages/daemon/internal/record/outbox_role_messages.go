@@ -37,7 +37,7 @@ func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 
 func (p PhaseEnded) Message(issue string) string {
 	return fmt.Sprintf("%s: the daemon ended your %s phase, and the issue is in %s now: it waits on its open Dispatch children, and no task of yours follows."+
-		" A completion of %s is refused (HANDOFF_NOT_CURRENT_PHASE)."+
+		" A completion of %s is refused."+
 		" Stop work on %s. Push deliverable work to your assigned branch if safe and permitted. "+
 		"If you cannot safely push your own work there and want to keep it, save it on a new recovery branch."+
 		" The daemon gives the issue its next task once its children are finished."+

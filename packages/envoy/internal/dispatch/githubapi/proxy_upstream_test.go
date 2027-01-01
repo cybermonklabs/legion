@@ -25,9 +25,15 @@ const (
 	keptETag     = `"pull-7"`
 )
 
-// proxyReadSequence scripts GitHub's repo read, independently of installation and token calls.
-// The private cache's clock measures age without sleeping or moving the client's token clock.
 func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
+	t.Helper()
+	return proxyReadSequenceLimitedBy(t, func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "47") }, statuses...)
+}
+
+// proxyReadSequenceLimitedBy scripts GitHub's repo read, independently of installation and token
+// calls, and answers each 403 with limit. The private cache's clock measures age without sleeping
+// or moving the client's token clock.
+func proxyReadSequenceLimitedBy(t *testing.T, limit func(http.ResponseWriter), statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
 	client, fake := newProxyRig(t)
 	now := time.Now()
@@ -50,7 +56,7 @@ func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.Response
 			}
 			w.WriteHeader(status)
 		case http.StatusForbidden:
-			githubtest.WriteSecondaryLimit(w, "47")
+			limit(w)
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
@@ -203,8 +209,8 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 		t.Errorf("GitHub reads %d, want 1: a held read sends nothing", n)
 	}
 	warnings := logged.Lines("level=WARN")
-	if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy served a kept answer") || !strings.Contains(warnings, "limit=") || !strings.Contains(warnings, "age_seconds=40") {
-		t.Errorf("WARN lines %q, want one kept-answer line naming the limit and an age of 40 s", warnings)
+	if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy served a kept answer") || !strings.Contains(warnings, "rate_limit_held=true") || !strings.Contains(warnings, "age_seconds=40") {
+		t.Errorf("WARN lines %q, want one kept-answer line naming the held limit and an age of 40 s", warnings)
 	}
 
 	left := func() float64 {
@@ -316,9 +322,9 @@ func TestEach5xxAndEachKeptAnswerLogsOneWarn(t *testing.T) {
 	}{
 		{"no app key", 0, false, "has no App key", nil},
 		{"upstream 5xx", 504, false, "read failed", []string{"status=504"}},
-		{"rate limit", 403, false, "answered a rate limit", []string{"limit="}},
+		{"rate limit", 403, false, "answered a rate limit", []string{"rate_limit_wait_ms="}},
 		{"kept after 5xx", 504, true, "served a kept answer", []string{"status=504", "age_seconds=30"}},
-		{"kept after rate limit", 403, true, "served a kept answer", []string{"limit=", "age_seconds=30"}},
+		{"kept after rate limit", 403, true, "served a kept answer", []string{"rate_limit_wait_ms=", "age_seconds=30"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var read func() *httptest.ResponseRecorder

@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type DocsTestOptions struct {
-	DocumentTestHooks     bool
+	LeavesOwedSettlements bool
+	DocumentTestHooks     docs.TestHooks
 	DeferBlockIndexBlocks int
 	Persistence           func(*store.Store) docs.VersionedStore
 	DocumentSocket        bool
@@ -21,6 +23,10 @@ type DocsTestOptions struct {
 	BrowserPeers          bool
 	NoCompactionQueue     bool
 	DocumentRoomIdle      time.Duration
+	Rooms                 roombus.Transport
+
+	AfterConditionalEditAdmission func(artifactID string)
+	AfterSettleVersionWrite       func(room string) error
 }
 
 func DocsTestPersistence(options DocsTestOptions, database *store.Store) docs.VersionedStore {
@@ -43,5 +49,15 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
+	deps.Rooms = options.Rooms
 	return deps
+}
+
+func DocsTestServiceHooks(options DocsTestOptions, service *docs.Service) {
+	if options.AfterConditionalEditAdmission != nil {
+		service.AfterConditionalEditAdmissionForTest(options.AfterConditionalEditAdmission)
+	}
+	if options.AfterSettleVersionWrite != nil {
+		service.AfterSettleVersionWriteForTest(options.AfterSettleVersionWrite)
+	}
 }

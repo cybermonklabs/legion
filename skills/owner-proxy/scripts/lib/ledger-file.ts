@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { datedDays, insertInDay } from "./entry-format.ts";
-import type { InsertResult, LedgerBackend } from "./ledger.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
+import type { InsertResult, LedgerBackend, LedgerInsert } from "./ledger.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 async function read(path: string): Promise<string> {
+  checkWakeDeadline();
   try {
     return await readFile(path, "utf8");
   } catch (error) {
@@ -16,18 +19,21 @@ async function read(path: string): Promise<string> {
 async function insertFile(
   path: string,
   token: string,
-  day: string,
-  section: string,
-  rendered: string
+  inserts: readonly LedgerInsert[]
 ): Promise<InsertResult> {
   const current = await read(path);
   if (current !== token) return { status: "stale" };
   const temporary = `${path}.${randomUUID()}.new`;
   const file = await open(temporary, "wx", 0o600);
   try {
-    await file.writeFile(insertInDay(current, day, section, rendered));
+    const markdown = inserts.reduce(
+      (text, { day, section, rendered }) => insertInDay(text, day, section, rendered),
+      current
+    );
+    await file.writeFile(markdown);
     await file.sync();
     await file.close();
+    checkWakeDeadline();
     await rename(temporary, path);
     const directory = await open(dirname(path), "r");
     try {
@@ -44,16 +50,23 @@ async function insertFile(
   }
 }
 
-if (import.meta.main) {
-  const path = process.argv[2] as string;
-  const input = JSON.parse(await Bun.stdin.text());
-  console.log(
-    JSON.stringify(await insertFile(path, input.token, input.day, input.section, input.rendered))
-  );
-}
-
 export function fileBackend(ref: string): LedgerBackend {
   const path = resolve(ref);
+  const insertBatch: NonNullable<LedgerBackend["insertBatch"]> = async (snapshot, inserts) => {
+    checkWakeDeadline();
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const lock = await open(`${path}.lock`, "a", 0o600);
+    try {
+      if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
+        return { status: "rejected", reason: "The ledger file lock stayed busy" };
+      return await insertFile(path, snapshot.token, inserts);
+    } catch (error) {
+      if (error instanceof WakeDeadlineExceeded) throw error;
+      return { status: "ambiguous", reason: String(error) };
+    } finally {
+      await lock.close();
+    }
+  };
   return {
     dated: true,
     async days() {
@@ -63,37 +76,9 @@ export function fileBackend(ref: string): LedgerBackend {
       const markdown = await read(path);
       return { token: markdown, markdown };
     },
-    async insert(snapshot, day, section, rendered) {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const child = Bun.spawn(
-        [
-          "flock",
-          "--exclusive",
-          "--wait",
-          "5",
-          "--conflict-exit-code",
-          "75",
-          "--no-fork",
-          `${path}.lock`,
-          process.execPath,
-          import.meta.path,
-          path,
-        ],
-        {
-          stdin: new Blob([JSON.stringify({ token: snapshot.token, day, section, rendered })]),
-          stdout: "pipe",
-          stderr: "pipe",
-        }
-      );
-      const [end, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
-      return end === 0
-        ? (JSON.parse(stdout) as InsertResult)
-        : { status: "ambiguous", reason: stderr.trim() };
+    insert(snapshot, day, section, rendered) {
+      return insertBatch(snapshot, [{ day, section, rendered }]);
     },
+    insertBatch,
   };
 }

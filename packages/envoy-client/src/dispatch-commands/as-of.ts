@@ -57,6 +57,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "children/*/plan_needs": "what each child's plan needs of other issues",
   plan_needed_by: "the tasks of other issues that need the issue",
   referenced_by_count: "how many nodes reference each item now",
+  conversation_nodes: "whether the issue's conversation holds a requirement or a check",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
   revision: "the revision of each ask's parts",

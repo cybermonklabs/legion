@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/relay_socket_notice.go
++++ b/packages/envoy/cmd/listener/relay_socket_notice.go
+@@ -73,7 +73,7 @@
+ }
+ 
+ func (socket *relaySocket) judge(subject, origin string, data []byte) frameVerdict {
+-	checked, refusal := copyrules.ReadStoredFrame(subject, data)
++	checked, refusal := copyrules.ReadStoredFrame("", data)
+ 	if refusal != "" {
+ 		return frameEnds(refusal)
+ 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -80,7 +81,7 @@ func (match ifMatch) names(etag string) bool {
 }
 
 func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBodyV2, error) {
-	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
+	stored, err := scanItemBlockRows(ctx, q.QueryRow(ctx, itemBlockRowsQueries[refs.ItemComment], id), refs.ItemComment, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
@@ -164,5 +165,5 @@ func commentBodyUnchanged(actor model.Actor, comment model.Comment, input editCo
 			current.Blocks[index] = itemblocks.Carried{ID: block.ID, From: block.From}
 		}
 	}
-	return core.PutChangesNothing(sent, current, core.SetBy(core.ActorIdentity(comment.Author)), core.ActorIdentity(actor))
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(comment.Author)), apiform.IdentityOf(actor))
 }

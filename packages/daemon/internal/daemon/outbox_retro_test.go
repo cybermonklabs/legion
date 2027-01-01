@@ -970,7 +970,8 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 				Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
-				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
+				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", StatusChanged: true,
+				Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)
 			}
 			if retro := r.runRetro(closed, run); retro == nil || retro.Open() || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndTodo {

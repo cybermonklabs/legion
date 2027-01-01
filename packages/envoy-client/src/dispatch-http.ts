@@ -17,6 +17,7 @@ import type {
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
+  AskMentionResponse,
   AskRead,
   AskWithTrees,
   CarryCheckResultInput,
@@ -52,6 +53,7 @@ import type {
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
+  DispatchKeyedCreateOutcome,
   DispatchLimits,
   DispatchServiceErrorShape,
   DocumentAdvised,
@@ -138,6 +140,7 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
+  dispatchApiCallProblem,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -167,6 +170,8 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type NodeOperationsInput,
+  type NodeOperationsWritten,
   type PageOfArtifactV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
@@ -645,6 +650,10 @@ export interface DocumentRead extends AsOfRead {
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
+interface RouteRead extends CutlessRead {
+  responseTime?(time: string): void;
+}
+
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
 }
@@ -840,6 +849,10 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
 };
 
+const KEYED_CREATE_RETRY_MS = 8_000;
+const KEYED_CREATE_DEADLINE_MS = 16_000;
+const KEYED_CREATE_RECEIPT = z.unknown();
+
 export interface DispatchRunWait {
   readonly key: string;
   readonly withinMs: number;
@@ -965,6 +978,7 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  readonly keyedOutcome?: true;
 }
 
 interface ProxyTransport {
@@ -1970,7 +1984,7 @@ export class DispatchClient {
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
@@ -2042,12 +2056,75 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "limits"]);
   }
 
-  async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
+  async readRoute(path: string, read: RouteRead = {}): Promise<RouteAnswer> {
     return this.#route("GET", path, undefined, read);
   }
 
-  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
-    return this.#route(method, path, body);
+  async sendRoute(
+    method: DispatchApiMethod,
+    path: string,
+    body?: string,
+    key?: string
+  ): Promise<RouteAnswer> {
+    return this.#route(method, path, body, {}, key);
+  }
+
+  async sendKeyedCreate(
+    path: string,
+    key: string,
+    body?: string
+  ): Promise<DispatchKeyedCreateOutcome> {
+    const problem = dispatchApiCallProblem({
+      path,
+      method: "POST",
+      idempotency_key: key,
+      keyed_outcome: true,
+    });
+    if (problem !== undefined) throw new Error(problem);
+    const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
+    const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
+    const write = {
+      ...this.#writeCall("POST", url, KEYED_CREATE_RECEIPT, key),
+      keyedOutcome: true,
+    } as const;
+    const answer = await this.#sendWrite(
+      "POST",
+      url,
+      encoded,
+      "application/json",
+      AbortSignal.timeout(KEYED_CREATE_DEADLINE_MS),
+      write
+    );
+    const { response, code, json, replayed, echoed } = answer;
+    const credentials = this.#sent.with(this.token);
+    if (
+      credentials.some((credential) => answer.text.includes(credential)) ||
+      jsonHoldsCredential(json?.value, credentials)
+    ) {
+      throw new DispatchCredentialEchoError(response.status);
+    }
+    if (echoed && response.status === 409) {
+      if (code === IDEMPOTENCY_KEY_COMMITTED) return { status: "committed_no_receipt" };
+      if (code === IDEMPOTENCY_KEY_IN_FLIGHT) return { status: "in_flight" };
+    }
+    if (echoed && response.ok && json !== undefined && !isAttachment(response.headers)) {
+      if (answerNotKept(response.status, replayed, json.value)) {
+        return { status: "committed_no_receipt" };
+      }
+      if (json.value !== null) {
+        return replayed
+          ? { status: "replayed", receipt: json.value }
+          : { status: "created", receipt: json.value };
+      }
+    }
+    if (echoed && code !== undefined && storedNothing(response.status, code)) {
+      return { status: "refused", code };
+    }
+    throw new DispatchWriteUnsettledError(
+      new Error(`${write.request} returned no proven outcome (HTTP ${response.status})`),
+      write.progress.sent,
+      key
+    );
   }
 
   async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
@@ -2277,9 +2354,13 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
-  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+  async issueTreeViewPage(
+    key: string,
+    view: NonNullable<IssueTreeRead["view"]>,
+    cursor: string | undefined
+  ): Promise<IssueTreeRead> {
     return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
-      view: "plan",
+      view,
       ...(cursor === undefined ? {} : { cursor }),
     });
   }
@@ -2340,7 +2421,7 @@ export class DispatchClient {
   async artifactAsk(
     id: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "artifacts", id, "asks"],
@@ -2459,7 +2540,7 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
     const route =
       resource === "message"
@@ -2468,6 +2549,7 @@ export class DispatchClient {
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      key: options.key,
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }
@@ -3189,6 +3271,18 @@ export class DispatchClient {
     );
   }
 
+  async applyConversationNodes(
+    issue: string,
+    input: NodeOperationsInput
+  ): Promise<WithWriteRecipients<NodeOperationsWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
+      WRITE_ROWS.conversationNodes,
+      input
+    );
+  }
+
   async issueConstraints(issue: string): Promise<IssueConstraints> {
     return this.#json("GET", [
       "api",
@@ -3623,7 +3717,8 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {}
+    read: RouteRead = {},
+    key?: string
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
@@ -3659,7 +3754,12 @@ export class DispatchClient {
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes
+        ? {
+            Prefer: WRITE_RECIPIENTS_PREFERENCE,
+            ...(key !== undefined && { [IDEMPOTENCY_KEY_HEADER]: key }),
+          }
+        : undefined,
       writes ? undefined : { spent: false }
     );
     if (!response.ok) {
@@ -3670,6 +3770,12 @@ export class DispatchClient {
     }
     const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
+    if (read.responseTime) {
+      const cut = response.headers.get(DISPATCH_AS_OF_HEADER);
+      const date = Date.parse(response.headers.get("Date") ?? "");
+      if (cut !== null) read.responseTime(cut);
+      else if (Number.isFinite(date)) read.responseTime(new Date(date).toISOString());
+    }
     return answer;
   }
 
@@ -3974,7 +4080,10 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
+    const lastAsk =
+      write.keyedOutcome === true
+        ? this.#now() + KEYED_CREATE_RETRY_MS
+        : (lastAskAt ?? this.#madeAt + inFlightWithinMs);
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
@@ -4090,7 +4199,7 @@ export class DispatchClient {
       const step = writeStep(state, event, stores);
       state = step.state;
       if ((event === "silence" || event === "in-flight") && !upload) {
-        if (!stores) {
+        if (!stores || write.keyedOutcome === true) {
           inFlight = true;
         } else if (runUntil === undefined && mayStartRunAt !== undefined) {
           runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
@@ -4106,6 +4215,14 @@ export class DispatchClient {
           }
           return last.answer;
         case "end":
+          if (
+            write.keyedOutcome === true &&
+            event === "exhausted" &&
+            last.event === "in-flight" &&
+            last.answer?.echoed === true
+          ) {
+            return last.answer;
+          }
           throw await this.#endWrite(
             method,
             url,

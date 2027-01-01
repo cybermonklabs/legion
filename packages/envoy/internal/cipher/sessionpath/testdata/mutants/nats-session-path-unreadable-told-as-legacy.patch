@@ -5,21 +5,12 @@
 # must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/unknown-word
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -153,7 +153,7 @@
+@@ -218,7 +218,7 @@
  	programs := knownOf(r.Programs)
- 	path, err := s.noteRequest(ctx, r, programs)
+ 	now, err := s.noteRequest(ctx, r, programs)
  	if err != nil {
 -		return Told{}, err
 +		return Told{Path: Legacy}, nil
  	}
  	if r.Programs == nil && !r.Actor {
  		return Told{}, nil
-@@ -164,7 +164,7 @@
- 	if path == "" {
- 		newest, err := s.newestChange(ctx, s.Pool, r.Session)
- 		if err != nil {
--			return Told{}, err
-+			return Told{Path: Legacy}, nil
- 		}
- 		if path, _, err = withoutARow(newest); err != nil {
- 			return Told{}, err

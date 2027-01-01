@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMyReviewsFilters(t *testing.T) {
@@ -182,6 +183,37 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 	requireOrder()
 }
 
+func TestMyReviewsFindsAPersonsReviewsByTheirIndexes(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
+	spec := apitest.CreateInteractionIssue(t, handler, "TEST", "Reviewed", "A spec").PrimaryArtifactID
+	apitest.ReviewDocument(t, handler, spec, "alice", "approved", "")
+	if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice"); listed.Code != http.StatusOK {
+		t.Fatalf("list alice's reviews: status=%d body=%s", listed.Code, listed.Body)
+	}
+	sent := recorder.Matching("from artifact_reviews review", "user_threads_login")
+	if len(sent) != 1 {
+		t.Fatalf("the route sent %d statements that find a person's reviews, want 1", len(sent))
+	}
+	var encoded []byte
+	if err := storetest.Planned(t, database.Pool, storetest.IndexScan).
+		QueryRow(t.Context(), "explain (format json) "+sent[0].SQL, sent[0].Args...).Scan(&encoded); err != nil {
+		t.Fatalf("explain the read: %v", err)
+	}
+	var plans []struct {
+		Plan json.RawMessage `json:"Plan"`
+	}
+	if err := json.Unmarshal(encoded, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode the read's plan: %v (%s)", err, encoded)
+	}
+	for _, index := range []string{"artifact_reviews_person_newest", "artifact_reviews_parent_owner"} {
+		if !apitest.PlanReadsIndex(t, plans[0].Plan, index) {
+			t.Errorf("the read does not go through %s:\n%s", index, encoded)
+		}
+	}
+}
+
 func TestMyReviewsUsesHistoricalAssignmentBeforeCountingAndPaging(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -289,6 +321,14 @@ func TestMyReviewsSkipsASequencedReviewWithoutAnEventAtTheCut(t *testing.T) {
 		t.Fatalf("put only the candidate row at the cut: %d rows, %v", tag.RowsAffected(), err)
 	}
 
+	var eventAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select e.created_at
+		from artifact_reviews r
+		join events e on e.artifact_id = r.artifact_id and e.seq = r.event_seq
+		where r.id = $1`, future.ID).Scan(&eventAt); err != nil || !eventAt.After(cut.Time()) {
+		t.Fatalf("the candidate's event must be after the cut: %s, %v", eventAt, err)
+	}
+
 	const route = "/api/v1/me/reviews?project=HIST&limit=1"
 	type page struct {
 		Rows   []model.ArtifactReview `json:"rows"`
@@ -305,8 +345,8 @@ func TestMyReviewsSkipsASequencedReviewWithoutAnEventAtTheCut(t *testing.T) {
 		return apitest.DecodeBody[page](t, response)
 	}
 	if present := read(route, false); present.Total != 3 || len(present.Rows) != 1 ||
-		present.Rows[0].ID != future.ID || !present.Rows[0].CreatedAt.After(cut.Time()) {
-		t.Fatalf("present history must show the future candidate by its event time: %+v", present)
+		present.Rows[0].ID != future.ID || !present.Rows[0].CreatedAt.Equal(cut.Time()) {
+		t.Fatalf("present history must show the candidate at the review row's stored time: %+v", present)
 	}
 	for offset, want := range []model.ArtifactReview{newer, older, {}} {
 		path := testserver.WithAsOf(t, route+"&offset="+strconv.Itoa(offset), cut)

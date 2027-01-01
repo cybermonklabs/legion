@@ -145,7 +145,11 @@ func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWr
 }
 
 func authorizeRootDisplayStatus(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep, session, status string) error {
-	if writer.Actor.Proven && CredentialProvesSession(writer.Actor) && session == writer.Actor.ID && !writer.ProvesProjectDaemon(step.Project) {
+	if writer.ProvesProjectDaemon(step.Project) {
+		if tasks, err := RunsTaskWorkflow(ctx, q, step.Key); err != nil || !tasks {
+			return err
+		}
+	} else if writer.Actor.Proven && CredentialProvesSession(writer.Actor) && session == writer.Actor.ID {
 		holder, err := ReadIssueActorRole(ctx, q, step.Key, writer.Actor)
 		if err != nil {
 			return err
@@ -161,7 +165,7 @@ func (s *Server) AuthorizeManagementWrite(ctx context.Context, q Queryer, writer
 	if step.fold {
 		return authorizeChildFold(ctx, q, writer, step)
 	}
-	changesStatus, changesParent := step.changesStatus(), step.changesParent()
+	changesStatus, changesParent := step.ChangesStatus(), step.ChangesParent()
 	rootDisplay := changesStatus && (*step.StatusAfter == "testing" || *step.StatusAfter == "needs_review") &&
 		(step.ParentBefore == nil || changesParent && step.ParentAfter == nil)
 	listedProject := s.Deps.ParentStatusRule.Holds(step.Project)

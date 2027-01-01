@@ -24,7 +24,19 @@ const AT = { asOf: "2026-11-10T12:00:00Z" };
 
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
-  issuePlanPage: (client) => client.issuePlanPage("DSP-1", "next-page"),
+  applyConversationNodes: (client) =>
+    client.applyConversationNodes("DSP-1", {
+      actor,
+      ops: [
+        {
+          op: "create",
+          kind: "requirement",
+          under: "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
+          text: "A reload keeps every saved row.",
+        },
+      ],
+    }),
+  issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
@@ -69,6 +81,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
   sendRoute: (client) => client.sendRoute("POST", "/api/v1/issues/DSP-1/comments", "{}"),
+  sendKeyedCreate: (client) =>
+    client.sendKeyedCreate("/api/v1/issues/DSP-1/asks", "fixture:ask-create", "{}"),
   myInbox: (client) => client.myInbox(AT),
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),

@@ -27,16 +27,15 @@ const asks = [
 test("C6 scores each actual ask with the unchanged label and counts one case only", async () => {
   const root = join(directory, "bundle"),
     out = join(root, "out"),
-    config = join(root, "config"),
+    modelsFile = join(root, "config/models.yml"),
     calls = join(root, "calls.jsonl"),
     executable = join(root, "agent.js");
-  await Bun.write(join(config, "models.yml"), "{}");
+  await Bun.write(modelsFile, "{}");
   await Bun.write(
     executable,
-    `#!/usr/bin/env bun
+    `#!${process.execPath}
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
-if (process.argv[2] === 'config') { console.log(${JSON.stringify(config)}); process.exit(0); }
 const prompt = await Bun.stdin.text();
 let text;
 if (prompt.startsWith('Compare two answers for substantive agreement.')) {
@@ -126,6 +125,8 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     "test-model",
     "--omp",
     executable,
+    "--models-file",
+    modelsFile,
     "--yq",
     await yqFixture(root),
     "--max-cases",
@@ -229,4 +230,4 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
       expect.objectContaining({ code: "too_small", path: ["decision", "asks"], minimum: 2 }),
     ],
   });
-}, 30000);
+});

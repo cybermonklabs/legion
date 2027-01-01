@@ -3,11 +3,19 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func windowBodyEnvelope(t *testing.T, delivery, kind, event string, body map[string]any) *contracts.Envelope {
@@ -165,52 +173,95 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A body that names its repository and pull request but whose view does not decode (labels as a
-// string, where GitHub sends objects) is malformed: no delivery of it can apply it, so it is parked
-// as a gap of the repository its subject names, which owes acme/widgets a cold start, and its
-// delivery's merge_window claim is recorded with it; route answers no error, so the envelope is
-// acknowledged only once the park has committed.
-//
-// Fails where the view's failure loses the source's repository: the park records nothing.
-func TestAMalformedBodyIsParkedAsAGapOfItsRepository(t *testing.T) {
+func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, ref, before, after, want string
+	}{
+		{"a branch deleted", "refs/heads/release", "4", "0", "release uncertain=true"},
+		{"a tag deleted", "refs/tags/release", "4", "0", ""},
+		{"a tag made", "refs/tags/release", "0", "5", ""},
+	} {
+		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
+			t.Run(tc.name+", "+format, func(t *testing.T) {
+				t.Parallel()
+				r, _, in := windowRepairTestRig(t)
+				after := strings.Repeat(tc.after, digits)
+				body := windowPushBody(strings.Repeat(tc.before, digits), after)
+				body["ref"], body["created"] = tc.ref, tc.before == "0"
+				head := after
+				if tc.after == "0" {
+					head = ""
+					body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
+				}
+				input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-ref", Body: body, EventID: "event-ref", TraceID: "trace-ref"}
+				marker := contracts.GithubBodyMarker(contracts.GithubEnvelope(input), input, 2<<20, "past max_payload")
+				if got := marker.GithubBodyOmitted.HeadSha; got != head {
+					t.Errorf("the marker names head %q, want %q", got, head)
+				}
+				if _, err := in.route(t.Context(), nil, &marker); err != nil {
+					t.Fatalf("route the marker: %v", err)
+				}
+				var moved string
+				if err := r.pool.QueryRow(t.Context(), `
+					select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text, ', ' order by base_ref), '')
+					from merge_window_base_force_pushes where repo = 'acme/widgets'`).Scan(&moved); err != nil {
+					t.Fatal(err)
+				}
+				if moved != tc.want {
+					t.Errorf("bases marked as moved = %q, want %q", moved, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestAMalformedBodyReturnsItsWindowSourceWithoutParking(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := &contracts.Envelope{EventID: "delivery-bad-labels", Source: "github", SourceEventID: "delivery-bad-labels",
 		Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.7", GithubEvent: "pull_request",
 		GithubBody: `{"action":"labeled","number":7,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":7,"labels":"bug"}}`}
-	if handled, err := in.route(ctx, nil, envelope); err != nil || handled {
-		t.Fatalf("route of a body whose view does not decode = %t, %v; want not handled and no error", handled, err)
+	handled, failures := in.route(ctx, nil, envelope)
+	err := joined(failures)
+	var window *windowDeliveryError
+	if handled || !errors.Is(err, errWindowMalformed) || !errors.As(err, &window) {
+		t.Fatalf("route of a body whose view does not decode = %t, %v; want not handled and its malformed source", handled, err)
 	}
-	if got := windowGapsRecorded(t, ctx, pool); got != 1 {
-		t.Errorf("%d gaps recorded after a body whose view does not decode, want one of acme/widgets", got)
+	if window.source.repo != "acme/widgets" || window.source.number != 7 {
+		t.Fatalf("the malformed body returned source %+v, want acme/widgets#7", window.source)
 	}
-	var repo string
-	if err := pool.QueryRow(ctx, `select coalesce(string_agg(coalesce(repo, '(every)'), ','), '') from merge_window_event_gaps`).Scan(&repo); err != nil {
-		t.Fatal(err)
+	if got := windowGapsRecorded(t, ctx, pool); got != 0 {
+		t.Errorf("%d gaps recorded before the delivery settles, want none", got)
 	}
-	if repo != "acme/widgets" {
-		t.Errorf("the gap names %q, want acme/widgets", repo)
-	}
-	if effects := appliedEffects(t, ctx, pool, "delivery-bad-labels"); effects["merge_window"] != 1 {
-		t.Errorf("the malformed body's delivery claimed %v, want the window's effect once", effects)
+	if effects := appliedEffects(t, ctx, pool, "delivery-bad-labels"); effects["merge_window"] != 0 {
+		t.Errorf("the malformed body's delivery claimed %v, want no window effect", effects)
 	}
 }
 
-// An event whose window write failed in every delivery allowed is parked on a context of its own
-// (parkPastCap), so a write that failed because the message's context ended, as one whose handler
-// used the whole deadline does, still has its pull request owe one read, with the delivery's claim;
-// deliver then acknowledges the envelope rather than hand it back to hold one of the durable's few
-// in-flight places again (windowNotRecorded).
-//
-// Fails where the park runs on the message's ended context: no debt and no claim.
 func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	ended, cancel := context.WithCancel(withDeliveryID(ctx, "delivery-slow"))
-	cancel()
-	in.parkPastCap(ended, contracts.GithubTopicPrefix+"acme.widgets.pr.7", errWindowNotRecorded)
+	seedWindowRepository(t, ctx, pool)
+	client := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	gate, message := storetest.NewStatementGate(), clocktest.New(time.Now())
+	in := newIntake(tuning, client, storetest.Traced(t, pool, gate, nil), deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	in.windowRepos, in.clock = []string{deliveryRepo}, message
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return writesWindowFacts.MatchString(data.SQL) }, func(ctx context.Context, _ *pgx.Conn) {
+		message.Advance(tuning.messageTimeout)
+		<-ctx.Done()
+	})
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	if err := client.Publish(*windowBodyEnvelope(t, "delivery-slow", "pr.7", "pull_request",
+		windowPullRequestBody("opened", 7, "head-7", "2026-09-03T12:02:00Z", 3, 40, 2))); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
 	var owed string
 	if err := pool.QueryRow(ctx, `select coalesce(string_agg(number || ' ' || reason, ', '), '') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
 		t.Fatal(err)
@@ -220,5 +271,12 @@ func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-slow"); effects["merge_window"] != 1 {
 		t.Errorf("the parked event's delivery claimed %v, want the window's effect once", effects)
+	}
+	var position uint64
+	if err := pool.QueryRow(ctx, `select stream_seq from merge_window_event_positions where repo = 'acme/widgets'`).Scan(&position); err != nil {
+		t.Fatal(err)
+	}
+	if last := streamLastSeq(t, client); position != last {
+		t.Errorf("the window stands at the stream's message %d after the park, want the parked event's %d", position, last)
 	}
 }

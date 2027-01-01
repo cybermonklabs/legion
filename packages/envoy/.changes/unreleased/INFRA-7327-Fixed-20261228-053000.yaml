@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A write whose body arrives late, and an event stream, no longer go on after the credential that opened them ended.
+  A write whose body ends after a sign-out, a token's revoke or its expiry is refused as the credential's next request is, on `/api/v1` and `/api/v2`, uploads and repeats under an `Idempotency-Key` included: it writes nothing and claims no key.
+  So is a write on the broker token of a person's pod whose session moved to another Sandbox before the body ended.
+  Before, a client that held a body open could write under a revoked credential for as long as it held it.
+  A write's body asks for its credential again only where bytes come a second or more after it last asked, so a fast write costs no more than it did, and a slow upload under a live credential is still stored.
+  The event streams of a definition, a Rewrite, an answer and a command run end once their caller no longer resolves, with no `end` event, also between two frames of one read.
+  The RUM forward and the completion of a GitHub account link judge their person after the request's body, and the link again before it is recorded; a link refused there has GitHub revoke the token it gave, also where the link's own time is up.
+  `DELETE /api/v1/projects/{key}/legion/daemon`, and its `/api/v2` route, no longer delete the setting when the request's body cannot be read.
+time: 2026-12-28T05:30:00Z

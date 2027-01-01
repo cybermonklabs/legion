@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -50,20 +50,35 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 }
 
 type countedEvidence struct {
-	inner cievents.Reader
+	inner cievents.HeadsReader
 	err   error
 	mu    sync.Mutex
 	reads map[string]int
+	calls int
 }
 
 func (c *countedEvidence) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	c.mu.Lock()
+	c.calls++
 	c.reads[repo+"@"+sha]++
 	c.mu.Unlock()
 	if c.err != nil {
 		return cievents.Head{}, c.err
 	}
 	return c.inner.Read(ctx, repo, sha)
+}
+
+func (c *countedEvidence) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	c.mu.Lock()
+	c.calls++
+	for _, ref := range refs {
+		c.reads[ref.Repo+"@"+ref.SHA]++
+	}
+	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.inner.ReadHeads(ctx, refs)
 }
 
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {
@@ -397,6 +412,31 @@ func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T)
 	}
 }
 
+// TestTheGateReadsFormerHeadsOnlyForAWaiver: the gate reads the pull request's former heads
+// (pullHeadsOf) only where it would waive a check (NoBranchNoResult). With that read failed
+// (GateReader.faults), a read where k1 passes at the head still answers with nothing failing, and
+// a read where k1 has no result at the head answers the planted error and nothing else, so the bot
+// waives nothing.
+func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
+	t.Parallel()
+	planted := errors.New("the former heads read failed")
+	passing := newGateRig(t, gateCheck)
+	passing.Pass(t, "k1", apitest.HeadCommit)
+	(*api.GateReaderFaultsForTest(passing.gate)) = map[string]error{"former heads": planted}
+	if got, err := passing.gate.ResultsAt(t.Context(), passing.issue, apitest.HeadCommit, passing.repo, passing.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
+		t.Fatalf("with k1 passing at the head the gate answers %+v (%v); want a read with nothing failing", got, err)
+	}
+	waived := newGateRig(t, gateCheck)
+	if got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70); err != nil || !slices.Equal(got.NoBranchNoResult, []string{"k1"}) {
+		t.Fatalf("without a failed read the gate answers %+v (%v); want k1 waived", got, err)
+	}
+	(*api.GateReaderFaultsForTest(waived.gate)) = map[string]error{"former heads": planted}
+	got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70)
+	if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the former heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
+	}
+}
+
 // TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim: #70's stored head names another issue
 // by its branch, and the merge bot's claim of #70 names the rig's issue in its body alone. The gate
 // takes #70 for the rig's issue from that explicit claim (gateOpenHeads), so c1, a check CI proves
@@ -465,12 +505,12 @@ type countedRecords struct {
 	reads map[string]int
 }
 
-func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	c.mu.Lock()
 	c.reads[fmt.Sprintf("%s/%s#%s@%s", owner, repo, number, sha)]++
 	c.mu.Unlock()
 	if c.err != nil {
-		return cistore.State{}, false, c.err
+		return cirecord.State{}, false, c.err
 	}
 	return c.inner.Head(ctx, owner, repo, number, sha)
 }
@@ -642,9 +682,9 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 			if undecided := row.reason == core.PassStandsReasonRecordUndecidedForTest; undecided != slices.Equal(got.RecordUndecided, []string{"c1"}) {
 				t.Errorf("the gate's record_undecided checks are %v; want c1 named %t", got.RecordUndecided, undecided)
 			}
-			wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
+			wantKeys := []string{cirecord.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
 			if row.infraHit {
-				wantKeys = append(wantKeys, cistore.RevisionKey("acme", "infra", "9", apitest.HeadCommit))
+				wantKeys = append(wantKeys, cirecord.RevisionKey("acme", "infra", "9", apitest.HeadCommit))
 			}
 			if keys := slices.Sorted(slices.Values(got.RecordKeys)); !slices.Equal(keys, slices.Sorted(slices.Values(wantKeys))) {
 				t.Errorf("the gate's read folded the records %v; want %v", keys, wantKeys)

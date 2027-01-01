@@ -117,8 +117,11 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
           if (error.code !== "EEXIST") throw error;
         }
       }
-      for (const [name, tool] of tools) {
-        if (invalid && name === "owner_proxy_instructions") continue;
+      const requiredReads = ["owner_proxy_facts", "owner_proxy_instructions", "dispatch_decision_support", "owner_proxy_thread"];
+      for (const name of requiredReads) {
+        const tool = tools.get(name);
+        if (!tool) continue;
+        if (invalid && name === "owner_proxy_instructions") break;
         const result = await tool.execute();
         if (tool.name === "owner_proxy_instructions") guide = result.details.skill;
       }
@@ -135,6 +138,8 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
         ? { verdict: "act", action: "approve", evidence: [] }
         : first;
     } else {
+      if (typeof frame.message === "string" && frame.message.includes("Call dispatch_decision_support again"))
+        await tools.get("dispatch_decision_support").execute();
       answer = first;
     }
     const text = JSON.stringify(answer);

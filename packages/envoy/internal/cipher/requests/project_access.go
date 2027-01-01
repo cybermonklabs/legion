@@ -135,12 +135,12 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 // maps to: a pod of no person the one project its operator's entry maps its service account to
 // (exchange.Set.MappedProjects), checked against that entry's person, and so does a person's pod
 // that acts for no person now — but only while that entry names the issuer whose token enrolled
-// the pod (exchange.Set.Listed, oidc.NamesIssuer), since the same account name in another cluster
-// is another ServiceAccount, whose token the exchange refuses too. The enrollment records that
-// issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName): one
-// recording none was enrolled before enrollments recorded one, under the first issuer, and a URL
-// the setting no longer holds is no issuer's, so such a pod names no project. A machine's own
-// session names the one its fleet's Google account maps to; anything else names none. A job entry
+// the pod (exchange.Set.MappedProjectsFrom), and the exchange refuses another issuer's token too.
+// The enrollment records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers,
+// oidc.IssuerName): one recording none was enrolled before enrollments recorded one, under the
+// first issuer, and a URL the setting no longer holds is no issuer's, so such a pod names no
+// project. A machine's own session names the one its fleet's Google account maps to; anything else
+// names none. A job entry
 // (BROKER_EXCHANGE_JOB_ACCOUNTS for a pod, BROKER_VM_EXCHANGE_JOB_ACCOUNTS for a machine) maps its
 // identity to its whole list and no person: a named list's one project, or a public list's private
 // projects, the list its token carries. A pod's job entry gives that list only while it names the
@@ -158,11 +158,7 @@ func (m *Machine) credentialProjects(principal SessionPrincipal, e enrollmentRow
 		if !known {
 			return "", nil
 		}
-		principal := m.Subjects.PodPrincipal(*e.Subject)
-		if listing, listed := m.Exchange.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
-			return "", nil
-		}
-		person, projects, _ := m.Exchange.MappedProjects(principal)
+		person, projects, _ := m.Exchange.MappedProjectsFrom(m.Subjects.PodPrincipal(*e.Subject), issuer)
 		return person, projects
 	case e.Kind == "session":
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
@@ -660,14 +656,10 @@ func UnderJudgeDispatch(ctx context.Context) bool {
 // the client already holds an answer for is still answered, and only a question Dispatch would
 // have to be asked now fails. The answer is deterministic whatever order
 // the questions end in (maySeeAnswer): false when any project hides the row; else
-// ErrProjectAccessUnavailable, with the failure of the first project in sorted order that Dispatch
-// did not answer for, when any did not, a project no read answered being one; else true. So a
-// project Dispatch could not be asked about hides the row it is named by, failing closed, and
-// never shows it. A question that panics is that project's failure (recoverRead), so the row fails
-// closed in the same way. Each question is asked under projectaccess.OrKept: where Dispatch does
-// not answer, a project is answered from the answer the broker kept for that person and project
-// (project_standing), so a person Dispatch last showed a project keeps seeing its rows through an
-// outage, and one it never answered for that project still fails closed.
+// ErrProjectAccessUnavailable, with the failure of the first project in sorted order whose read
+// failed or that no read answered, when there is one, an answer the client kept being an answer;
+// else true.
+// A question that panics is that project's failure (recoverRead), so the row fails closed.
 func (m *Machine) maySee(ctx context.Context, login string, projects []string, reason string) (bool, time.Time, error) {
 	if m.Projects == nil {
 		return true, time.Time{}, nil

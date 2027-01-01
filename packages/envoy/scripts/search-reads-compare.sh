@@ -2,8 +2,8 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout>\n' "$0"
-  printf 'Compares the shared buffers that a full search'"'"'s two statements read, base checkout against this one, on one corpus copy.\n'
+  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<database> %s <base-checkout>\n' "$0"
+  printf 'Compares the shared buffers that a full search'"'"'s two statements read, base checkout against this one, on one corpus database.\n'
   printf 'Both builds run this checkout'"'"'s TestSearchReadsOnCorpus, but a base that keeps its API tests in the api package runs its own.\n'
   printf 'It prints numbers, query classes and salted query hashes only.\n'
   printf 'Exit 1 when this checkout reads more blocks than the base for any statement and query, or the two read different queries.\n'
@@ -16,10 +16,12 @@ if (($# != 1)); then
   usage >&2
   exit 2
 fi
-: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a corpus copy (corpus-copy.sh)}"
+: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a disposable corpus database, seeded (cmd/dispatch-seed) or restored}"
 readonly base_envoy="$1/packages/envoy"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/nats-server.sh
+. "${head_envoy}/../../scripts/e2e/lib/nats-server.sh"
 readonly search_tests=internal/dispatch/api/tests/search
 readonly probe=search_reads_corpus_test.go
 [[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
@@ -51,8 +53,8 @@ if [[ "$base_package" == "$search_tests" ]]; then
   restore=yes
   cp "${head_envoy}/${search_tests}/${probe}" "$base_probe"
 fi
-(cd "$base_envoy" && go test -tags testhooks -c -o "${workdir}/base.test" "./${base_package}")
-(cd "$head_envoy" && go test -tags testhooks -c -o "${workdir}/head.test" "./${search_tests}")
+(cd "$base_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/base.test" "./${base_package}")
+(cd "$head_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/head.test" "./${search_tests}")
 
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT

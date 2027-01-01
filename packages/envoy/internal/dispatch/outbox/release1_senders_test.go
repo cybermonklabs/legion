@@ -69,7 +69,7 @@ var laterPlanSizes = []int{1000, 16000}
 // writes or relays as it found it - no send, no settle, no claim, no renewal of a claim, no
 // adoption - and none of them holds back a row of this build behind it on its lane.
 //
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
+// The later release's rows are written by SQL, comments_one_owner_or_session dropped in the test's own
 // database and T-1 routed to s-edited, each with an intent of this build behind it on its lane
 // where it has an intent, and each comment intent of that release on a post with a message side
 // under the message's own key (model.MessageIdempotencyKey), as that release commits it:
@@ -206,7 +206,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		ctx := context.Background()
 		rig := newRelayRig(t, newStandInListener(t, map[string]string{laterDirect: answersStored}, nil))
 		db := rig.database
-		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 		seedLaterDirectPost(t, db)
 		thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the replies answer.", laterCarried)
 		seedLaterRetriedByBoth(t, db, rig, thread, laterTaken, "s-taken, a reply in the moved thread that both builds retried.",
@@ -268,7 +268,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	listener := newStandInListener(t, answers, nil)
 	rig := newRelayRig(t, listener)
 	db := rig.database
-	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	_, keptLanes := streamClient(t)
 	laterExec(t, db, "T-1's route to the session the edit mentions",
 		`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
@@ -815,7 +815,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			}
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, holders))
 			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 			laterExec(t, db, "T-1's route to s-paired",
 				`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
 			if row.role {

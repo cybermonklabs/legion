@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { encodeEntryId } from "../../skills/owner-proxy/scripts/lib/entry.ts";
 import type { HistoricalRoundReceipt } from "../../skills/owner-proxy/scripts/lib/spec-round-receipt.ts";
 import type { PolicyRound } from "./policy-round";
 import type { SpecComparisonEvidence } from "./spec-round";
@@ -155,7 +154,14 @@ export function readRoundMetrics(measured: MeasuredRound): Reading[] {
 
 function scheduledRoundId(kind: string, at: string, platformRun: string): string {
   const entropy = createHash("sha256").update(`${kind}\n${at}\n${platformRun}`).digest("hex");
-  return encodeEntryId(new Date(at), entropy.slice(0, 20));
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  let value = (BigInt(new Date(at).valueOf()) << 80n) | BigInt(`0x${entropy.slice(0, 20)}`);
+  let id = "";
+  for (let index = 0; index < 26; index++) {
+    id = alphabet[Number(value & 31n)] + id;
+    value >>= 5n;
+  }
+  return id;
 }
 
 export function makeRoundReceipt(

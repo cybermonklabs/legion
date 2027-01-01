@@ -75,7 +75,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -109,6 +109,8 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
 . "$root/scripts/e2e/lib/target-go.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
@@ -118,7 +120,9 @@ require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
 target_go_dir=$scratch/target-go
 trap 'rm -rf -- "$scratch"' EXIT
-if [[ -z "$evidence" ]]; then evidence=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-evidence.XXXXXXXX"); fi
+if [[ -z "$evidence" ]]; then
+  evidence=$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR:-${TMPDIR:-/tmp}}/composed-workflows-evidence.XXXXXXXX")
+fi
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 [[ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 ! -name output.log -print -quit)" ]] ||
@@ -181,11 +185,12 @@ install_holds_overlay() {
 }
 
 build_holds_driver() {
-  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() daemon_package
+  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() stamp=() daemon_package
   [[ "${LEGION_E2E_RACE:-}" != 1 ]] || race=(-race)
   daemon_package=$(go -C "$checkout/packages/daemon" list -f '{{.ImportPath}}' ./internal/daemon) || return 1
-  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" \
-    -ldflags "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision" \
+  mapfile -t stamp < <(nats_server_stamp "$checkout/packages/envoy" \
+    "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision")
+  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" "${stamp[@]}" \
     -o "$output" ./internal/daemon
 }
 
@@ -450,7 +455,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

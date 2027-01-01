@@ -130,8 +130,9 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 		return nil, err
 	}
 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
+	served := active.Load()
+	if typ, typed := served.types[e.NodeName]; typed {
+		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
 	}
 	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
 	if err != nil {

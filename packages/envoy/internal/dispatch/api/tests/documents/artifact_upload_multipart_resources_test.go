@@ -14,8 +14,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
@@ -86,11 +88,11 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 	_, err := api.RepeatedUploadActorForTest(r, core.ArtifactUploadMediaTypeForTest(r))
-	var refusal *core.ApiErrorForTest
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
 	}
-	code, status, _ := core.CodePairForTest(core.ApiV1ForTest, core.ApiErrorCodeForTest(refusal))
+	code, status, _ := apirefusal.VersionPair(apirefusal.V1, refusal.Code)
 	if status != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
 		t.Errorf("metadata inspection=%d %s, want 413 CAP_EXCEEDED", status, code)
 	}

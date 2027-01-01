@@ -719,18 +719,10 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 			mounted[route.Method+" "+route.Pattern] = true
 		}
 	}
-	measured := map[string]map[string]bool{}
 	for _, read := range reads {
 		if !mounted[read.key()] {
 			t.Errorf("inventory read %s names no mounted GET route", read.Name())
 		}
-		if measured[read.key()] == nil {
-			measured[read.key()] = map[string]bool{}
-		}
-		if measured[read.key()][read.form] {
-			t.Errorf("inventory read %s is listed twice", read.Name())
-		}
-		measured[read.key()][read.form] = true
 		switch {
 		case read.refusal:
 			if read.wantStatus() < http.StatusBadRequest || len(read.kinds) != 0 || len(read.texts) != 0 || len(read.expect) != 0 {

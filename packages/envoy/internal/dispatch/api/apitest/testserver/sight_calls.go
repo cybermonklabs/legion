@@ -139,6 +139,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/near-copy-checks":
+		return []string{"project=" + of.Key}
 	case strings.HasSuffix(pattern, "/changes"):
 		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}
@@ -146,6 +148,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
 	case strings.HasSuffix(pattern, "/reference-reads"):
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.Comment, "/api/v1/issues/" + of.Issue + "/summary"}}.Encode()}
+	case strings.HasSuffix(pattern, "/reference-rows"), strings.HasSuffix(pattern, "/reference-row-count"):
+		return []string{apitest.ReferenceRowsQuery("dispatch://"+of.Issue, "header").Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.Key == apitest.SightHidden {

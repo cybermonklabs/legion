@@ -15,6 +15,7 @@ import {
   scorePolicyRound,
 } from "./policy-round";
 import {
+  type AttemptOptions,
   type PreparedReplay,
   type ProductionAttempt,
   runProductionAttempt,
@@ -62,7 +63,10 @@ comparison. Use --spec-comparison with the sample journal to score both approved
 the same checkout and eligible cases.
 `;
 
-export async function runProductionRound(argv: string[]) {
+export async function runProductionRound(
+  argv: string[],
+  runtime: Pick<AttemptOptions, "launchJudge" | "replaySocket"> = {}
+) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -297,6 +301,7 @@ export async function runProductionRound(argv: string[]) {
         try {
           readings[input.caseId][repeat] = await runProductionAttempt(input, {
             ...judgeOptions,
+            ...runtime,
             output: destination,
             fixedSpec,
             readDispatchAt: datedSource?.readAt,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -16,6 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func listenerEventLines(t *testing.T, output string) []map[string]any {
@@ -69,6 +73,28 @@ func requireKeys(t *testing.T, line map[string]any, keys ...string) {
 func number(line map[string]any, key string) uint64 {
 	value, _ := line[key].(float64)
 	return uint64(value)
+}
+
+func TestARoleSendUnderNoCredentialIsOfTheClassOther(t *testing.T) {
+	t.Parallel()
+	const sender = "ses_lines_open_sender"
+	r := &linesRun{ledger: &linesLedger{}}
+	_, r.uri = testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
+	r.listener = listenertest.Start(t, listenertest.Options{Binary: eventLinesBinary(t), NATSURL: r.uri, MachineID: linesMachine,
+		Env: []string{"ENVOY_INSTANCE_ID=" + linesReplica}})
+	(&listenerProcess{Process: r.listener.Process, port: r.listener.Port}).waitHealthy(t)
+	r.publish(t, func(*testing.T, *http.Request) {}, contracts.RoleTopicPrefix+linesUnheldRole, "agent", sender, "role under no credential", http.StatusAccepted,
+		&linesRoleSend{"publish", linesUnheldRole, "other", sender})
+	written := regexp.MustCompile(`"event":"envoy\.role_send"[^\n]*\n(?s:.*)"event":"envoy\.mark"[^\n]*\n`)
+	testwait.Eventually(t, "a mark after the role send's line", func() bool { return written.MatchString(r.listener.Output.String()) })
+	output := r.listener.Output.String()
+	var got []linesRoleSend
+	for _, line := range linesOf(listenerEventLines(t, output[:strings.LastIndex(output, "\n")+1]), "envoy.role_send", nil) {
+		got = append(got, linesRoleSend{line["path"].(string), line["role"].(string), line["caller_class"].(string), line["caller"].(string)})
+	}
+	if !slices.Equal(got, r.ledger.roleSends) {
+		t.Errorf("the role sends are %+v, want %+v", got, r.ledger.roleSends)
+	}
 }
 
 func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
@@ -305,13 +331,14 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		var got []map[string]any
-		for _, caller := range []string{"Client.ConsumerInfoWithTime", "refusalReads.AddConsumer", "durableInfo"} {
-			got = append(got, linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller})...)
+		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2}
+		got := map[string]int{}
+		for caller := range want {
+			got[caller] = len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
 		}
-		if len(got) != answers {
-			t.Errorf("the listener's reads of its missing durable wrote %d lines, want one for each of its %d answers of no such consumer (the answers went to %v): %v",
-				len(got), answers, clients, errorsGot)
+		if !maps.Equal(got, want) {
+			t.Errorf("the listener's reads of its missing durable wrote these lines by caller: %v, want %v, one for each of its %d answers of no such consumer (the answers went to %v): %v",
+				got, want, answers, clients, errorsGot)
 		}
 		for _, line := range errorsGot {
 			if line["family"] == "DIRECT.GET" {
@@ -458,9 +485,27 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	}
 	stream := readStream(t, r.publisher)
 	var stored []linequery.StoredMessage
+	noticed := map[string][]uint64{}
 	for _, m := range stream {
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(m.Data, &envelope); err != nil {
+			t.Fatalf("decode stored envelope %d: %v", m.Sequence, err)
+		}
+		var notice string
+		switch {
+		case isDeadLetter(envelope):
+			notice = "dead_letter"
+		case envoyReceipt(envelope):
+			notice = "receipt"
+		}
+		if notice != "" {
+			noticed[notice] = append(noticed[notice], m.Sequence)
+		}
 		stored = append(stored, linequery.StoredMessage{Seq: m.Sequence, Time: m.Time.UTC(), Subject: m.Subject,
-			Family: eventline.SubjectFamily(m.Subject), DataBytes: uint64(len(m.Data))})
+			Family: eventline.SubjectFamily(m.Subject), DataBytes: uint64(len(m.Data)), SenderNotice: notice})
+	}
+	if want := map[string][]uint64{"dead_letter": {r.ledger.deadLetter}}; !maps.EqualFunc(noticed, want, slices.Equal) {
+		t.Fatalf("the stream's notices to a sender are %v, want %v", noticed, want)
 	}
 	r.requireMinuteReads(t, stored, windowEnd)
 	consumers := r.minuteReads()
@@ -490,6 +535,12 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	type recipientsKey struct{ family, kind string }
 	recipients := map[recipientsKey]int{}
 	messages := map[string]int{}
+	fanoutMessages := map[string]int{}
+	type histogramKey struct {
+		family     string
+		recipients int
+	}
+	histogram := map[histogramKey]int{}
 	sessionRecipients := map[string]int{}
 	bytesTimes := map[string]int{}
 	dataBytes := map[string]int{}
@@ -502,22 +553,30 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	var unmodeled []string
 	for _, m := range stored {
 		messages[m.Family]++
-		dataBytes[m.Family] += int(m.DataBytes)
 		recipients[recipientsKey{m.Family, "durable"}]++
 		caused := ledger.recipients[m.Seq]
 		if len(caused) == 0 && (m.Family == "agent" || m.Family == "team") && !strings.HasPrefix(m.Subject, linesUnfollowed) {
 			unmodeled = append(unmodeled, fmt.Sprintf("%d %s", m.Seq, m.Subject))
 		}
+		messageSessions := 0
 		for _, recipient := range caused {
 			recipients[recipientsKey{m.Family, recipient.kind}]++
-			sessionRecipients[m.Family]++
-			bytesTimes[m.Family] += int(m.DataBytes)
+			if recipient.kind == "session" {
+				messageSessions++
+			}
 			if recipient.kind == "role" && m.Family == "agent" {
 				holder := strings.TrimPrefix(m.Subject, contracts.AgentTopicPrefix)
 				if consumer, _ := bus.SessionConsumerName(holder); matchedBy(m, consumers, consumer) {
 					roleHolders[holder]++
 				}
 			}
+		}
+		if m.SenderNotice != "dead_letter" {
+			fanoutMessages[m.Family]++
+			dataBytes[m.Family] += int(m.DataBytes)
+			sessionRecipients[m.Family] += messageSessions
+			bytesTimes[m.Family] += messageSessions * int(m.DataBytes)
+			histogram[histogramKey{m.Family, messageSessions}]++
 		}
 		for _, name := range otherDurablesOf(m, consumers, durable) {
 			switch {
@@ -542,6 +601,12 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		t.Parallel()
 		got := run(t, "recipients.sql")
 		var want []map[string]any
+		for _, k := range slices.SortedFunc(maps.Keys(histogram), func(a, b histogramKey) int {
+			return cmp.Or(strings.Compare(a.family, b.family), cmp.Compare(a.recipients, b.recipients))
+		}) {
+			want = append(want, map[string]any{"part": "histogram", "family": k.family, "recipient_kind": nil,
+				"messages": float64(histogram[k]), "recipients": float64(k.recipients), "consumer": nil, "reason": nil})
+		}
 		for _, k := range slices.SortedFunc(maps.Keys(leftOut), func(a, b [2]string) int {
 			return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
 		}) {
@@ -566,8 +631,8 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		t.Parallel()
 		got := run(t, "fanout_bytes.sql")
 		var want []map[string]any
-		for _, family := range slices.Sorted(maps.Keys(messages)) {
-			want = append(want, map[string]any{"family": family, "messages": float64(messages[family]), "data_bytes": float64(dataBytes[family]),
+		for _, family := range slices.Sorted(maps.Keys(fanoutMessages)) {
+			want = append(want, map[string]any{"family": family, "messages": float64(fanoutMessages[family]), "data_bytes": float64(dataBytes[family]),
 				"session_recipients": float64(sessionRecipients[family]), "bytes_times_recipients": float64(bytesTimes[family])})
 		}
 		requireRows(t, "fanout_bytes.sql", got, want)

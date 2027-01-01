@@ -418,19 +418,59 @@ test("dated owner answers may omit an unset waiter and unknown token scopes", as
 
 test("a native dated ask needs the exact cutoff and refuses missing wording", async () => {
   const route = `/api/v1/asks/${sibling}`;
-  const value = { ask: { id: sibling, issue_key: "TEST-1", created_at: earlierInstant } };
+  const value = {
+    ask: {
+      id: sibling,
+      issue_key: "TEST-1",
+      created_at: earlierInstant,
+      question: "Keep the cache?",
+      options: [{ label: "Keep" }],
+      answer: { text: "Keep", answered_at: earlierInstant },
+    },
+  };
   expect((await readDatedSocket(route, Response.json(value))).trace).toMatchObject({
     refusal: "unavailable",
     refused: expect.stringContaining("did not confirm"),
   });
-  const headers = { "Dispatch-As-Of": socketCut, "Dispatch-As-Of-Absent": "/route_holder" };
+  const metadata = [
+    "/ask/answer/id",
+    "/ask/options/*/id",
+    "/ask/referenced_by_count",
+    "/ask/revision",
+    "/ask/rewrite",
+    "/ask/waiting_on_person",
+    "/route_holder",
+  ];
+  const headers = { "Dispatch-As-Of": socketCut, "Dispatch-As-Of-Absent": metadata.join(",") };
   expect((await readDatedSocket(route, Response.json(value, { headers }))).outcome).toEqual({
     value,
   });
-  headers["Dispatch-As-Of-Absent"] = "/ask/question,/route_holder";
+  headers["Dispatch-As-Of-Absent"] = [...metadata, "/ask/question"].join(",");
   expect((await readDatedSocket(route, Response.json(value, { headers }))).trace).toMatchObject({
     refusal: "unavailable",
     refused: expect.stringContaining("/ask/question"),
+  });
+});
+
+test("native dated issue asks may omit row metadata but must give their options", async () => {
+  const route = "/api/v1/issues/TEST-1/asks";
+  const value = [{ id: sibling, question: "Keep the cache?", options: [{ label: "Keep" }] }];
+  const metadata = [
+    "/*/options/*/id",
+    "/*/referenced_by_count",
+    "/*/revision",
+    "/*/rewrite",
+    "/*/thread/route_status_reason",
+    "/*/waiting_on_person",
+  ];
+  const headers = { "Dispatch-As-Of": socketCut, "Dispatch-As-Of-Absent": metadata.join(",") };
+  expect((await readDatedSocket(route, Response.json(value, { headers }))).outcome).toEqual({
+    value,
+  });
+  headers["Dispatch-As-Of-Absent"] = [...metadata, "/*/options"].join(",");
+  expect((await readDatedSocket(route, Response.json(value, { headers }))).trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringMatching(/\/\*\/options$/),
   });
 });
 

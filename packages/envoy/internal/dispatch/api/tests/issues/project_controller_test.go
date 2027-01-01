@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
 func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.T) {
@@ -465,6 +466,9 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	}
 
 	bound := bind(t)
+	payloadcases.RequireNewest(t, rig.Database.Pool, apitest.RecordedPayloads+"project.controller_changed-writer-first-controller.json", map[string]any{
+		"session": apitest.BrokerTestSession, "written_at": bound.WrittenAt,
+	})
 	for _, refused := range []struct {
 		name string
 		send clearRequest
@@ -512,12 +516,15 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 			if cleared.revised {
 				revision++
 			}
-			record := apitest.DecodeBody[apitest.ControllerAPIRecord](t, answer)
+			record := apitest.DecodeBody[api.ProjectControllerRecordForTest](t, answer)
 			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
 				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
 			}
+			payloadcases.RequireNewest(t, rig.Database.Pool, apitest.RecordedPayloads+"project.controller_changed-writer-cleared.json", map[string]any{
+				"previous_session": apitest.BrokerTestSession, "written_at": record.WrittenAt,
+			})
 			stored := rig.StoredControllerWrittenAt(t, project)
-			requireControllerRecord(t, record, nil, stored, new(revision))
+			requireControllerRecord(t, apitest.ControllerAPIRecord(record), nil, stored, new(revision))
 			requireControllerRecord(t, rig.ReadController(t, project), nil, stored, new(revision))
 			if after := rig.ControllerChanges(t, project); after != before+1 {
 				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)

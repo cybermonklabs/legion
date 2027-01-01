@@ -26,6 +26,21 @@ func ServeDelegationForTest(options *ciphertoken.Options) {
 	}
 }
 
+func DelegationWireAnswer(t *testing.T, jkt, session string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"active": true, "sub": session, "session": session,
+		"act":    map[string]any{"sub": "legion-daemon:ACME"},
+		"person": "alice", "project_scope": "delegated", "projects": []string{"ACME"},
+		"scope": "", "exp": time.Now().Add(time.Hour).Unix(),
+		"client_id": ciphertoken.ExchangeClientID, "jkt": jkt, "valid_for": 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
 func DelegationListener(t *testing.T, roles *RoleRouteListener) (string, *atomic.Int64) {
 	t.Helper()
 	sends := new(atomic.Int64)

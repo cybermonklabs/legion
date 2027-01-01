@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -102,6 +103,7 @@ func (plan statusChangePlan) dryRunAnswer() core.StatusChangeAnswer {
 func (s *server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (statusChangePlan, error) {
+	core.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return statusChangePlan{}, err
@@ -140,31 +142,9 @@ func (s *server) planStatusChangeUnderLocks(
 func (s *server) planStatusChangeOn(
 	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, held []string, resumed *core.StatusChangeRecovery, readViewer *model.Viewer,
 ) (statusChangePlan, *core.StatusChangeRead, error) {
-	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
-	callerProject := writer.CallerProject
-	var credential access.Credential
-	if callerProject != "" {
-		credential = core.ListedCredential(ctx, callerProject)
-		project, private, err := core.IssueProject(ctx, q, key)
-		if err != nil {
-			return statusChangePlan{}, nil, err
-		}
-		if project == "" || !access.CredentialCovers(credential, project, private) {
-			return statusChangePlan{}, nil, core.OutsideProjectScopeError(callerProject)
-		}
-	}
-	named, err := s.LoadIssue(ctx, q, key)
+	named, err := s.loadStatusChangeIssue(ctx, q, key, change, writer, resumed)
 	if err != nil {
 		return statusChangePlan{}, nil, err
-	}
-	if change.ExpectedSeq != nil {
-		if resumed != nil {
-			if err := resumed.Fence(*change.ExpectedSeq).RefuseForeignEvents(ctx, q, key); err != nil {
-				return statusChangePlan{}, nil, err
-			}
-		} else if *change.ExpectedSeq != int64(named.LastSeq) {
-			return statusChangePlan{}, nil, core.ErrIssueChanged()
-		}
 	}
 	if named.ClosedAt != nil && change.Status == "done" && !resumed.Holds(key) {
 		return statusChangePlan{}, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
@@ -177,11 +157,56 @@ func (s *server) planStatusChangeOn(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
+	steps, writes, err := visibleStatusChangeSteps(ctx, q, writer, again, steps)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
+	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
+		for _, step := range steps {
+			if step.Key != key && !readViewer.Reads(step.Project) {
+				return statusChangePlan{}, nil, core.ErrStepTargetUnreadable
+			}
+		}
+	}
+	plan, err := s.judgeStatusChangePlan(ctx, q, named, change, writer, steps, writes, resumed)
+	return plan, nil, err
+}
+
+func (s *server) loadStatusChangeIssue(
+	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
+) (model.Issue, error) {
+	if writer.CallerProject != "" {
+		project, private, err := core.IssueProject(ctx, q, key)
+		if err != nil {
+			return model.Issue{}, err
+		}
+		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, writer.CallerProject), project, private) {
+			return model.Issue{}, core.OutsideProjectScopeError(writer.CallerProject)
+		}
+	}
+	named, err := s.LoadIssue(ctx, q, key)
+	if err != nil || change.ExpectedSeq == nil {
+		return named, err
+	}
+	if resumed != nil {
+		return named, resumed.Fence(*change.ExpectedSeq).RefuseForeignEvents(ctx, q, key)
+	}
+	if *change.ExpectedSeq != int64(named.LastSeq) {
+		return model.Issue{}, core.ErrIssueChanged()
+	}
+	return named, nil
+}
+
+func visibleStatusChangeSteps(
+	ctx context.Context, q core.Queryer, writer core.IssueWriter, read core.StatusChangeRead, steps []core.StatusChangeStep,
+) ([]core.StatusChangeStep, core.IssueWritePlan, error) {
+	callerProject := writer.CallerProject
+	credential := core.ListedCredential(ctx, callerProject)
 	viewer, _ := core.ViewerFrom(ctx)
 	hides := core.ViewerHidesRows(ctx)
 	var keys []string
 	if callerProject != "" || hides {
-		keys = again.Walked()
+		keys = read.Walked()
 	} else {
 		keys = make([]string, 0, len(steps))
 		for _, step := range steps {
@@ -190,38 +215,37 @@ func (s *server) planStatusChangeOn(
 	}
 	rows, err := core.ReadIssueWriteRows(ctx, q, keys)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return nil, core.IssueWritePlan{}, err
 	}
 	var leftOut map[string]bool
 	if callerProject != "" || hides {
-		leftOut = again.LeftOut(func(key string) bool {
+		leftOut = read.LeftOut(func(key string) bool {
 			row := rows[key]
 			return callerProject != "" && !access.CredentialCovers(credential, row.Project, row.Private) ||
 				hides && !slices.Contains(viewer.Sees, row.Project)
 		})
 	}
 	writes := core.IssueWritePlan{Steps: make([]core.IssueWriteStep, 0, len(steps))}
-	planned := steps[:0]
+	planned := make([]core.StatusChangeStep, 0, len(steps))
 	for _, step := range steps {
 		if leftOut[step.Key] {
 			continue
 		}
 		row := rows[step.Key]
-		step.Title, step.Project, step.LastSeq = row.Title, row.Project, row.LastSeq
+		step.Title, step.Project, step.LastSeq, step.ProvenSessions = row.Title, row.Project, row.LastSeq, row.ProvenSessions
 		planned = append(planned, step)
 		writes.Steps = append(writes.Steps, step.IssueWriteStep)
 	}
-	steps = planned
-	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
-		for _, write := range writes.Steps {
-			if write.Key != key && !core.ViewerReads(*readViewer, write.Project) {
-				return statusChangePlan{}, nil, core.ErrStepTargetUnreadable
-			}
-		}
-	}
-	for _, write := range writes.Steps {
-		if _, err := s.AuthorizeManagementWrite(ctx, q, writer, write, rows[write.Key].ProvenSessions, nil, false); err != nil {
-			return statusChangePlan{}, nil, err
+	return planned, writes, nil
+}
+
+func (s *server) judgeStatusChangePlan(
+	ctx context.Context, q core.Queryer, named model.Issue, change core.StatusChange, writer core.IssueWriter,
+	steps []core.StatusChangeStep, writes core.IssueWritePlan, resumed *core.StatusChangeRecovery,
+) (statusChangePlan, error) {
+	for _, step := range steps {
+		if _, err := s.AuthorizeManagementWrite(ctx, q, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
+			return statusChangePlan{}, err
 		}
 	}
 	var holds func(string) bool
@@ -232,24 +256,24 @@ func (s *server) planStatusChangeOn(
 	}
 	conflict, err := core.ParentStatusConflictOf(ctx, q, writes, holds, writer.CallerProject)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, err
 	}
 	var reopens []core.StatusChangeEntry
-	if rule := s.Deps.ParentStatusRule; named.ClosedAt != nil && change.Status != "done" && rule.On() && !resumed.Holds(key) {
+	if rule := s.Deps.ParentStatusRule; named.ClosedAt != nil && change.Status != "done" && rule.On() && !resumed.Holds(named.Key) {
 		var above []string
 		if above, err = refs.IssueAncestors(ctx, q, named.Key); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, err
 		}
 		if err = rule.RequireChildReopenAuthority(ctx, q, writer, named, above); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, err
 		}
 		if change.DryRun {
 			if reopens, err = previewReopenAbove(ctx, q, writer, rule, above); err != nil {
-				return statusChangePlan{}, nil, err
+				return statusChangePlan{}, err
 			}
 		}
 	}
-	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
+	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil
 }
 
 type statusChangeRun struct {
@@ -352,9 +376,9 @@ func (run *statusChangeRun) sweep() {
 	case run.named.Closed:
 		s.SweepClosedIssueAsks(run.outliving, run.key, run.named.Withdrawn, run.writer.Actor)
 	case run.resumed.Closes(run.key):
-		withdrawn := make([]model.Ask, 0, len(run.resumed.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(run.resumed.Withdrawn))
 		for _, id := range run.resumed.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, run.key, withdrawn, run.writer.Actor)
 	}

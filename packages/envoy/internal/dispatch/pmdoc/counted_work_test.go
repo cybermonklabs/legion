@@ -112,6 +112,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
 	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
+	"TestParseIsLinearInLinkTitlesAndFootnoteLabels":                                     linkTitleShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,

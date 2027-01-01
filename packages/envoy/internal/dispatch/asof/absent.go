@@ -41,7 +41,6 @@ import (
 //go:fix inline
 type AbsentField = absent.Field
 
-// Reasons a past-time answer can leave out a field.
 const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
@@ -92,6 +91,7 @@ const (
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
+	// ReasonReviewHashFill applies to content hashes pinned by the fill at boot.
 	ReasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.

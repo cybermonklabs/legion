@@ -13,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestTaskBriefFollowsSelectedDocumentVersion(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	const role, agent, modelName = "prober", "probe-team", "fixture-unavailable"
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", fmt.Sprintf(`:::plan_role{#observer type="testing"}

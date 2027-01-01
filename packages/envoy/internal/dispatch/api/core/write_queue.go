@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -53,26 +52,6 @@ func (s *Server) QueueLoggedEventOn(
 		refs.QueueStamp(b, fromKind, fromID)
 	}
 	return nil
-}
-
-func (s *Server) QueueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
-	ctx = ledger.ReadContext(ctx)
-	held, err := refs.AskBlockHeld(ctx, tx, ask)
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	document := refs.PendingAskDocument(ask)
-	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.Deps.Origins, document)
-	indexed := refs.AskIndexedText(ask, held)
-	located := reader.Mentions(indexed.Question)
-	replacement, changes, err := PlanFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	if err := QueueReplacement(ledger, replacement); err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	return s.QueueAskParts(ctx, ledger, ask, indexed, document, ask.CreatedAt, true, changes)
 }
 
 func (s *Server) queueItemReferences(ctx context.Context, tx pgx.Tx, queue WriteQueue, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool, read *itemReads) (model.ReferenceChanges, error) {
@@ -162,21 +141,6 @@ func (r *itemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID
 		return r.held, nil
 	}
 	return refs.HeldTargets(ctx, tx, fromKind, fromID)
-}
-
-func QueueReplacement(queue WriteQueue, replacement refs.Replacement) error {
-	return queue.Queue(func(b *store.WriteBatch) error {
-		replacement.Queue(b)
-		return nil
-	})
-}
-
-func PlanFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
-	held, err := refs.HeldTargets(ctx, tx, fromKind, fromID)
-	if err != nil {
-		return refs.Replacement{}, model.ReferenceChanges{}, err
-	}
-	return planHeldReferences(ctx, tx, held, fromKind, fromID, found, moved)
 }
 
 func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {

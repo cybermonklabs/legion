@@ -488,3 +488,110 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 		})
 	}
 }
+
+func TestSuggestionDecisionSurvivesThreadStateChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		decision           string
+		reopen             bool
+		noRetainedDecision bool
+	}{
+		{name: "reject then resolve", decision: "reject"},
+		{name: "reject then reopen then resolve", decision: "reject", reopen: true},
+		{name: "accept then reopen then resolve", decision: "accept", reopen: true},
+		{name: "rejected suggestion with no retained decision event", decision: "reject", noRetainedDecision: true},
+		{name: "ordinary resolve"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, handler, database := testserver.BrowserDocumentService(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", tc.name, "The quick brown fox")
+			apitest.SeedPeople(t, database, "bob", "carol")
+			apitest.SeedExec(t, database, "make the suggestion's project private", `
+				update projects set owner = 'alice', visibility = 'private' where key = 'TEST'
+			`)
+			apitest.SeedExec(t, database, "grant Bob access to the suggestion's project", `
+				insert into project_access (project_key, principal_kind, principal, added_by)
+				values ('TEST', 'person', 'bob', '{"kind":"user","id":"alice"}')
+			`)
+
+			input := map[string]any{"body": "Use the other wording.", "anchor": map[string]any{"artifact": "spec", "quote": "quick"}}
+			if tc.decision != "" {
+				input["suggestion"] = map[string]string{"replace_with": "slow"}
+			}
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
+			change := func(action, login string) model.Comment {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, nil, login)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s as %s: status=%d body=%s", action, login, response.Code, response.Body.String())
+				}
+				return apitest.DecodeBody[model.Comment](t, response)
+			}
+			var decidedAt string
+			readPath := "/api/v2/comments/" + comment.ID
+			check := func(stage, login, resolver string) {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, readPath, nil, login)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s read as %s: status=%d body=%s", stage, login, response.Code, response.Body.String())
+				}
+				row := apitest.DecodeBody[struct {
+					model.Comment
+					Decision *struct {
+						Actor model.Actor `json:"actor"`
+						At    string      `json:"at"`
+					} `json:"suggestion_decision"`
+				}](t, response)
+				if row.ID != comment.ID || row.Author.ID != "alice" || row.Resolved != (resolver != "") {
+					t.Fatalf("%s read as %s: got comment %s from %s, resolved=%t", stage, login, row.ID, row.Author.ID, row.Resolved)
+				}
+				if resolver == "" {
+					if row.ResolvedBy != nil || row.ResolvedAt != nil {
+						t.Errorf("%s reopened thread still has resolution metadata: %s", stage, response.Body.String())
+					}
+				} else if row.ResolvedBy == nil || row.ResolvedBy.ID != resolver || row.ResolvedAt == nil {
+					t.Errorf("%s resolution does not identify %s: %s", stage, resolver, response.Body.String())
+				}
+				if tc.decision != "" && (tc.noRetainedDecision || decidedAt != "") &&
+					(row.Suggestion == nil || row.Suggestion.Accepted == nil || *row.Suggestion.Accepted != (tc.decision == "accept")) {
+					t.Errorf("%s lost the suggestion outcome: %s", stage, response.Body.String())
+				}
+				if decidedAt == "" {
+					if row.Decision != nil {
+						t.Errorf("%s gives attribution without a retained decision: %s", stage, response.Body.String())
+					}
+				} else if row.Decision == nil || row.Decision.Actor.Kind != "user" || row.Decision.Actor.ID != "bob" || row.Decision.At != decidedAt {
+					t.Errorf("%s did not preserve Bob's decision at %s: %s", stage, decidedAt, response.Body.String())
+				}
+			}
+			if tc.noRetainedDecision {
+				apitest.SeedExec(t, database, "give the old suggestion its recorded outcome", `
+					update comments set suggestion = suggestion || '{"accepted":false}'
+					where id = $1
+				`, comment.ID)
+				check("the old rejected suggestion", "bob", "")
+			} else if tc.decision != "" {
+				written := change(tc.decision, "bob")
+				if written.ResolvedAt == nil {
+					t.Fatal("decision did not record a timestamp")
+				}
+				decidedAt = *written.ResolvedAt
+				check("after the decision", "alice", "bob")
+			}
+			if tc.reopen {
+				change("reopen", "alice")
+				check("after reopening", "bob", "")
+			}
+			change("resolve", "alice")
+			check("after resolving", "alice", "alice")
+			check("after resolving", "bob", "alice")
+
+			denied := apitest.DispatchRequest(t, handler, http.MethodGet, readPath, nil, "carol")
+			if denied.Code != http.StatusNotFound || strings.Contains(denied.Body.String(), "suggestion_decision") ||
+				strings.Contains(denied.Body.String(), `"bob"`) || strings.Contains(denied.Body.String(), "other wording") {
+				t.Errorf("Carol's private suggestion read was not hidden: status=%d body=%s", denied.Code, denied.Body.String())
+			}
+		})
+	}
+}

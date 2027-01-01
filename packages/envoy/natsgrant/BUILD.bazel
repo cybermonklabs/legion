@@ -24,6 +24,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natsgrant",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -42,6 +43,7 @@ go_test(
     name = "natsgrant_test",
     size = "small",
     srcs = [
+        "acp_relay_test.go",
         "audit_test.go",
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",
@@ -67,6 +69,7 @@ go_test(
         "kv_read_test.go",
         "lanes_test.go",
         "level_test.go",
+        "listener_account_reply_test.go",
         "listener_fixture_test.go",
         "move_rows_test.go",
         "natsgrant_jsapi_live_test.go",
@@ -75,6 +78,7 @@ go_test(
         "privacy_answer_live_test.go",
         "private_projects_live_test.go",
         "private_projects_test.go",
+        "private_records_grant_test.go",
         "privatehub_test.go",
         "protected_server_test.go",
         "protected_test.go",
@@ -82,9 +86,11 @@ go_test(
         "room_subjects_test.go",
         "session_access_live_test.go",
         "session_fixture_test.go",
+        "session_use_grants_live_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
         "task_bucket_test.go",
+        "waiting_items_live_test.go",
         "webhook_ci_stream_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -92,6 +98,7 @@ go_test(
     ],
     embed = [":natsgrant"],
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",

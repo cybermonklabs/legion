@@ -363,21 +363,6 @@ func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey stri
 	}
 }
 
-func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := documentService.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
-		return err
-	}
-	return ledger.Commit(ctx)
-}
-
 // not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
 func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -404,7 +389,7 @@ func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 		{name: "a pointer at a pinned part of an ask", serves: ask + "@v1", wants: []string{`"serves"`, ask + "@v1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
+			err := apitest.InsertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
 			if err == nil {
 				t.Fatal("the write was accepted, want it refused")
 			}
@@ -436,7 +421,7 @@ func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 		})
 	}
 
-	if err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
+	if err := apitest.InsertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
 		t.Fatalf("a pointer at a requirement: %v, want the write accepted", err)
 	}
 	want := before + "\n" + claimMarkdown("c2", checks+"#b-r2")
@@ -644,11 +629,16 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 			"name": name, "precondition": apitest.UploadBaseNamed(t, handler, path, name), "content": markdown,
 		}, author)
 	}
+	restoreSeeding := pmdoc.CreateStagedForTest()
+	t.Cleanup(restoreSeeding)
 	targetPlan := ":::plan_task{#build role=\"implementer\"}\nBuild it.\n:::\n\n" +
 		":::requirement{#rule}\nThe build works.\n:::\n"
 	for _, issue := range []model.Issue{target, private} {
 		apitest.WantStatus(t, "publish the target plan", publish(issue, "plan.md", targetPlan, "alice"), http.StatusCreated)
 	}
+	apitest.WantStatus(t, "publish the plan that the current reader edits",
+		publish(source, "reader.md", ":::plan_task{#work role=\"implementer\"}\nUse the dependency.\n:::\n", "bob"), http.StatusCreated)
+	restoreSeeding()
 	apitest.SeedExec(t, database, "make the hidden project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 
 	task := func(role, attribute, value string) string {
@@ -661,7 +651,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	for _, need := range []string{block, whole, defaultTask} {
 		t.Run("reader refuses "+need, func(t *testing.T) {
 			apitest.ExpectRefusal(t, "the current reader cannot introduce a qualified need",
-				publish(source, "plan.md", task(authored, "needs", need), "bob"),
+				publish(source, "reader.md", task(authored, "needs", need), "bob"),
 				http.StatusBadRequest, "INVALID_MARKDOWN", "cannot introduce")
 		})
 	}

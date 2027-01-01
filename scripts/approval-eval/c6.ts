@@ -274,6 +274,7 @@ export async function runC6(args: string[]): Promise<number> {
     model: values.model,
     thinking: values.thinking,
     omp: values.omp ?? Bun.which("omp") ?? "omp",
+    modelsFile: values["models-file"],
     yq: values.yq,
     homesRoot: values["homes-root"],
     owner,

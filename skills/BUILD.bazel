@@ -33,7 +33,10 @@ filegroup(
         "dispatch-decision-support/SKILL.md",
         "using-dispatch/SKILL.md",
     ],
-    visibility = ["//scripts/owner-proxy:__pkg__"],
+    visibility = [
+        "//scripts/approval-eval:__pkg__",
+        "//scripts/owner-proxy:__pkg__",
+    ],
 )
 
 filegroup(

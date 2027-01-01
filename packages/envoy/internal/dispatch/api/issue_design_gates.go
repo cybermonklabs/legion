@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type issueDesignGates struct {
@@ -58,7 +59,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 			strings.Join(model.GatedStepsKnown, ", ")))
 		return
 	}
-	gates, err := validDesignGates(r, *input.Gates)
+	gates, err := designGatesOf(*input.Gates, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -92,12 +93,6 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	stored.Issue, stored.Gates = issue, gates
 	core.WriteJSON(w, http.StatusOK, stored)
-}
-
-func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]core.IssueDesignGate, error) {
-	return designGatesOf(published, func(field string, values ...string) {
-		core.WarnOfALoneCR(r, field, values...)
-	})
 }
 
 func designGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {

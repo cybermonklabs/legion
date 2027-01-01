@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -25,7 +27,7 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 		wait   bool
 		says   string
 	}{
-		{name: "its statement runs past its bound", says: `cause=` + strconv.Quote(ErrCoverageTimedOut.Error()) + ` sqlstate=57014`, broken: func(t *testing.T, database *store.Store) *store.Store {
+		{name: "its statement runs past its bound", says: `cause=` + strconv.Quote(ErrCoverageTimedOut.Error()) + ` sqlstate=` + pgerrcode.QueryCanceled, broken: func(t *testing.T, database *store.Store) *store.Store {
 			t.Cleanup(ShortenCoverageBoundForTest(50 * time.Millisecond))
 			hold, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -44,6 +46,10 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			seedComponentsArchitecture(t, database.Pool, "QUILLHID", 905)
 			insertComponent(t, database.Pool, "QUILLHID", "vault", 905)
 			foldCounts(t, database)
+			return database
+		}},
+		{name: "the search upkeep has not filled its counts", says: `cause=` + strconv.Quote(ErrCoverageNotFilled.Error()), broken: func(t *testing.T, database *store.Store) *store.Store {
+			mustExec(t, database.Pool, kepttriggers.DropSQL)
 			return database
 		}},
 		{name: "its database refuses the connection", says: `cause="no connection to the database"`, broken: func(t *testing.T, database *store.Store) *store.Store {
@@ -65,7 +71,7 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			t.Cleanup(release)
 			return stalled
 		}},
-		{name: "its database refuses the read in words that quote a key", says: `cause="the database refused the read" sqlstate=22P02`, broken: func(t *testing.T, database *store.Store) *store.Store {
+		{name: "its database refuses the read in words that quote a key", says: `cause="the database refused the read" sqlstate=` + pgerrcode.InvalidTextRepresentation, broken: func(t *testing.T, database *store.Store) *store.Store {
 			mustExec(t, database.Pool, `alter table search_coverage_deltas rename to kept_search_coverage_deltas`)
 			mustExec(t, database.Pool, `
 				create function refused_search_coverage_deltas() returns setof kept_search_coverage_deltas language plpgsql as $$

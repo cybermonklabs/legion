@@ -1,7 +1,5 @@
-// Package metrics computes the Legion measures — work time to merge, phase time by worker type,
-// rework, and splitting and follow-ups (dispatch://INFRA-1077, the spec's "The four Legion
-// metrics" and "Rule details"), and slot wait and idle time by role (dispatch://INFRA-2916, D3):
-// each issue's facts, and the six folds over the day parts built from those facts (folds.go).
+// Package metrics computes work time to merge, phase time by worker type, rework,
+// splitting, slot wait and idle time from each issue's facts and their day parts.
 //
 // It is split the way api/delivery_pipeline.go is split: ReadProject and ReadIssues make every
 // database read a computation needs, and ProjectFactsClosed and ProjectFilings turn that
@@ -11,11 +9,11 @@
 // Two disciplines run through it:
 //
 //   - The daemon's state is read loosely. What Dispatch holds of it is legion_observations, whose
-//     fields are legion/state.go's; a field a daemon never sent is a field this package has no
+//     fields are legion/observations.go's; a field a daemon never sent is a field this package has no
 //     observation of, never an assumption, and one it stopped sending has a `null` observation
 //     from the read that no longer carried it. An issue's tree comes from the daemon's own `tree`
-//     where a read carried one (dispatch://INFRA-980 adds it) and from the parent chain
-//     otherwise, so nothing here takes a slot holder for a root.
+//     where a read carried one and from the parent chain otherwise, so nothing here takes a
+//     slot holder for a root.
 //   - The precedence of the phase-time segments lives in exactly one ordered list, segments.go's
 //     `precedence`, and each segment is one function.
 package metrics

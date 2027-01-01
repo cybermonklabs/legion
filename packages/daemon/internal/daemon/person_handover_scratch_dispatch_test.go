@@ -383,6 +383,7 @@ func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissio
 	if board.natsURL == "" {
 		t.Fatal("newPersonHandoverRigOn was given no NATS server, and the daemon reads Dispatch's events off one")
 	}
+	board.env = append(slices.Clone(createsStaged), board.env...)
 	return newProjectRigOn(t, startScratchDispatchOn(t, board), board.natsURL, "P"+randomSuffix(t)[:9], "acme/widgets", admissionCap)
 }
 

@@ -1,5 +1,5 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -7,6 +7,19 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
     "TestStatementTimings",
+]
+
+# The references page's and count's access guards, in parts of size small, since CI runs only
+# small tests before a merge; refs_test skips them.
+# keep
+COUNT_DOCUMENT_PROJECT = [
+    "TestEverySourceKindOfTheListAnswersTheAccessRule",
+    "TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead",
+]
+
+# keep
+COUNT_DELETED_DOCUMENT = [
+    "TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold",
 ]
 
 go_library(
@@ -23,6 +36,7 @@ go_library(
         "blocks_respelled.go",
         "catalogue_nodes.go",
         "closure.go",
+        "comment_anchor_spelling.go",
         "comment_nodes.go",
         "comment_scopes.go",
         "decision_nodes.go",
@@ -41,18 +55,21 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
+        "nohooks_reindex.go",
         "one_source_seed.go",
         "pending.go",
         "prefix.go",
         "project_repositories.go",
-        "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
+        "question_source.go",
         "reader_access.go",
         "reasoning_nodes.go",
         "rebuild.go",
+        "referenced_by.go",
         "refs.go",
         "reply_blocks.go",
+        "reply_blocks_of.go",
         "repos.go",
         "resolver.go",
         "result_nodes.go",
@@ -67,6 +84,7 @@ go_library(
         "status_comments.go",
         "target_prefixes.go",
         "target_texts.go",
+        "testhooks_reindex.go",
         "typed_facts.go",
         "version_nodes.go",
         "version_texts.go",
@@ -78,6 +96,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",
@@ -85,10 +104,12 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_sync//singleflight",
@@ -103,6 +124,7 @@ go_test(
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
         "ask_answer_cases_test.go",
+        "ask_block_held_hooks_test.go",
         "ask_block_held_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
@@ -118,6 +140,7 @@ go_test(
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
         "block_text_reads_test.go",
+        "block_text_store_test.go",
         "blocks_test.go",
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
@@ -128,6 +151,9 @@ go_test(
         "closure_in_targets_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
+        "closure_oracle_test.go",
+        "closure_planted_test.go",
+        "closure_shape_fixture_test.go",
         "closure_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
@@ -135,11 +161,13 @@ go_test(
         "document_windows_owed_test.go",
         "edges_block_ref_probe_test.go",
         "edges_six_readers_test.go",
+        "event_post_marks_test.go",
         "excerpt_marking_test.go",
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",
         "excerpt_owed_test.go",
         "excerpt_statement_plans_test.go",
+        "excerpt_window_test.go",
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
@@ -164,14 +192,27 @@ go_test(
         "lock_waits_test.go",
         "moment_seams_test.go",
         "node_access_test.go",
+        "node_loads_one_trip_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",
+        "preview_tuple_count_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
+        "question_blocks_schema_install_test.go",
         "reader_access_test.go",
         "rebuild_race_test.go",
+        "referenced_by_access_test.go",
+        "referenced_by_builders_test.go",
+        "referenced_by_check_test.go",
+        "referenced_by_count_probe_test.go",
+        "referenced_by_count_test.go",
+        "referenced_by_fixture_test.go",
+        "referenced_by_kinds_test.go",
+        "referenced_by_oracle_test.go",
+        "referenced_by_schema_kinds_test.go",
+        "referenced_by_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
@@ -182,12 +223,15 @@ go_test(
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
+        "reindex_schema_install_test.go",
+        "reply_blocks_cost_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
         "scope_evidence_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
         "short_card_sources_test.go",
+        "source_access_test.go",
         "statement_access_test.go",
         "statement_bounds_test.go",
         "statement_reads_test.go",
@@ -198,12 +242,14 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "visibility_comparison_test.go",
+        "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "writes_mention_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(MEASUREMENTS),
+        anchored(MEASUREMENTS + COUNT_DOCUMENT_PROJECT + COUNT_DELETED_DOCUMENT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -214,6 +260,7 @@ go_test(
     ],
     embed = [":refs"],
     embedsrcs = [
+        "testdata/enqueue_each_window.sql",
         "testdata/refs_one_source_seed_sample.sql",
         "testdata/unbatched_one_source_seed.sql",
     ],
@@ -230,6 +277,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -238,9 +286,13 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
@@ -253,6 +305,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -267,6 +320,34 @@ go_test_by_hand(
     tests = MEASUREMENTS,
 )
 
+# keep
+go_test_part(
+    name = "refs_count_document_project_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DOCUMENT_PROJECT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "refs_count_deleted_document_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DELETED_DOCUMENT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
 # The file the Bun tests of //packages/contracts read by relative path
 # (src/github-repository-names.test.ts holds the TypeScript table to it), named in their data.
 # keep
@@ -274,6 +355,16 @@ filegroup(
     name = "reads_contracts",
     srcs = ["testdata/github-repository-names.json"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The shapes of production's links that web/src/features/refs/referenced-by-source-keys.test.ts and
+# the e2e tests of //packages/dispatch read, through e2e/referenced-by-source-shapes.ts and
+# e2e/preview-links-seed/production-shapes.ts.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/referenced-by-source-shapes.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

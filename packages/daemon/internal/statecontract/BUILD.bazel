@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "statecontract",
+    srcs = ["schema.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/statecontract",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/stateevent",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+    ],
+)
+
+go_test(
+    name = "statecontract_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["schema_test.go"],
+    data = ["//packages/contracts:files_fixtures_daemon_api_any"],  # keep
+    deadline = 60,  # keep
+    embed = [":statecontract"],
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/apifixture",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/stateevent",
+        "//packages/daemon/internal/supervise",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+    ],
+)

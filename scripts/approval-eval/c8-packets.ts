@@ -5,10 +5,8 @@ import { parseArgs } from "node:util";
 import type { WireKind } from "../../skills/owner-proxy/scripts/kinds/dispatch/shape.ts";
 import type { SourceItem } from "../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { captureCommand } from "../../skills/owner-proxy/scripts/lib/commands.ts";
-import type {
-  dispatchAskTarget,
-  dispatchItemRoot,
-} from "../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
+import type { dispatchAskTarget } from "../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
+import type { dispatchItemRoot } from "../../skills/owner-proxy/scripts/lib/dispatch-item-evidence.ts";
 import type {
   DispatchItem,
   JudgeFacts,
@@ -94,9 +92,17 @@ async function loadSealingPacketBuilder(
 ): Promise<SealingPacketBuilder> {
   const root = resolve(checkout);
   const packet = await loadPacketBuilder(root, revision);
-  const { dispatchAskTarget, dispatchItemRoot } = await import(
+  const asks = await import(
     pathToFileURL(join(root, "skills/owner-proxy/scripts/lib/dispatch-ask.ts")).href
   );
+  const { dispatchAskTarget } = asks;
+  const dispatchItemRoot =
+    asks.dispatchItemRoot ??
+    (
+      await import(
+        pathToFileURL(join(root, "skills/owner-proxy/scripts/lib/dispatch-item-evidence.ts")).href
+      )
+    ).dispatchItemRoot;
   if (typeof dispatchAskTarget !== "function" || typeof dispatchItemRoot !== "function")
     throw new Error("The pinned checkout cannot resolve Dispatch ask targets and roots");
   return {
@@ -348,7 +354,11 @@ export async function prepareCase(
     sealedWith: production.revision,
     principles,
     facts: { ...factsPacket, withheld: argument ? [binding] : [] },
-    argument: { argument, entries: argument ? [{ ...binding, text: argument }] : [] },
+    argument: {
+      argument,
+      entries: argument ? [{ ...binding, text: argument }] : [],
+      ...(row.kind === "question" && { option_labels: offered, multiple: ask.multiple === true }),
+    },
     late: {
       texts: [question, ...options.map(({ description }) => description ?? "")].filter(Boolean),
       labels: offered.filter((label) => !holdsPhrase(early, label)),

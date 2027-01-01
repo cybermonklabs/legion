@@ -22,12 +22,15 @@ type ServerResultsState struct {
 	ResultsClaimed         func(ctx context.Context, repo, sha string)                     `json:"-" dispatch:"private"`
 	ResultsStored          func(ctx context.Context, repo, sha string)                     `json:"-" dispatch:"private"`
 	StoredHeadsReadContext func(ctx context.Context, repo, sha string) context.Context     `json:"-" dispatch:"private"`
+	ResultsLearningWait    func(ctx context.Context, issue string)                         `json:"-" dispatch:"private"`
 	Branches               delivery.Branches                                               `json:"-" dispatch:"private"`
 	CommitPulls            delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
 	CheckStatesSchedule    CheckStatesSchedule                                             `json:"-" dispatch:"private"`
 	CheckStatesHooks       CheckStatesHooks                                                `json:"-" dispatch:"private"`
 	ResultsReads           chan struct{}                                                   `json:"-" dispatch:"private"`
 	ResultsReadsOnce       sync.Once                                                       `json:"-" dispatch:"private"`
+	resultsLearningMu      sync.Mutex
+	resultsLearning        map[string]chan struct{}
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
@@ -47,6 +50,41 @@ func (s *Server) TakeResultsRead(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// The commit-pull prefetch runs before discoveries are stored. Let the next writer
+// of this issue start with the stored answers, without sharing a reader or a response.
+func (s *Server) takeResultsLearning(ctx context.Context, issue string) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.resultsLearningMu.Lock()
+		learning := s.resultsLearning[issue]
+		if learning == nil {
+			if s.resultsLearning == nil {
+				s.resultsLearning = make(map[string]chan struct{})
+			}
+			done := make(chan struct{})
+			s.resultsLearning[issue] = done
+			s.resultsLearningMu.Unlock()
+			return sync.OnceFunc(func() {
+				s.resultsLearningMu.Lock()
+				delete(s.resultsLearning, issue)
+				close(done)
+				s.resultsLearningMu.Unlock()
+			}), nil
+		}
+		s.resultsLearningMu.Unlock()
+		if s.ResultsLearningWait != nil {
+			s.ResultsLearningWait(ctx, issue)
+		}
+		select {
+		case <-learning:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 

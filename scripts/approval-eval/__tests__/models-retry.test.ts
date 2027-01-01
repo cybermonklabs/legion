@@ -48,4 +48,4 @@ test("a call the endpoint answered 408 is tried again, and the second answer is 
     if (held.key === undefined) delete process.env.TYPESAFE_API_KEY;
     else process.env.TYPESAFE_API_KEY = held.key;
   }
-}, 20_000);
+});

@@ -58,7 +58,7 @@ test("a live fallback-model answer is a recorded fault and retried rather than s
   expect(first.violations).toEqual(["/private/label"]);
   expect(await runtime.ask("skill", "live", 0, "Packet", [], [])).toEqual(result);
   expect(await Bun.file(calls).text()).toBe("2");
-}, 30000);
+});
 
 test("an earlier accepted fallback-model cache entry is rejected and retained as a fault", async () => {
   const { runtime, calls } = await fixture("cached", false);
@@ -84,7 +84,7 @@ test("an earlier accepted fallback-model cache entry is rejected and retained as
   expect(rejected.failure).toContain("asked test-model");
   expect(rejected.failure).toContain("fallback-model");
   expect((await Bun.file(join(cache, "attempt-1.json")).json()).model).toBe("fallback-model");
-}, 30000);
+});
 
 test.each([
   ["model-gateway/claude-opus-5-5", "claude-opus-4-6", true, "claude-opus-5-5"],
@@ -119,7 +119,7 @@ test("a provider-qualified live request accepts the same bare model id without r
   expect(result.model).toBe("claude-opus-5-5");
   expect(result.attempts).toBe(1);
   expect(await Bun.file(calls).text()).toBe("1");
-}, 30000);
+});
 
 test("a provider-qualified request reuses a bare-model cache entry without rejecting or replacing it", async () => {
   const { runtime, calls } = await fixture(
@@ -136,4 +136,4 @@ test("a provider-qualified request reuses a bare-model cache entry without rejec
   expect(await Bun.file(calls).exists()).toBe(false);
   expect(await Bun.file(join(cache, "rejected-answer-1.json")).exists()).toBe(false);
   expect(await Bun.file(join(cache, "answer.json")).json()).toEqual(saved);
-}, 30000);
+});

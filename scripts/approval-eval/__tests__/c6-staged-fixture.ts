@@ -50,6 +50,12 @@ export const replay: PreparedReplay = {
   dispatch: {
     askedAt: requestedAt,
     whoami: { email: "owner@example.test" },
-    reads: [{ operation: precedentPath, at: precedentAt, value: { note: precedent } }],
+    reads: [
+      {
+        operation: precedentPath,
+        at: precedentAt,
+        value: { key: "TEST-2", title: "Small spec review", note: precedent },
+      },
+    ],
   },
 };

@@ -31,11 +31,35 @@ _DATA = glob(["*.ts"]) + [
     "//skills:all_files",
 ]
 
-_ARCHIVED_C8_ANSWERS = "__tests__/c8-archived-answers.test.ts"
+_REPLAY_DISPATCH = "//tools/replay-dispatch"
 
-_ARCHIVED_C8_REQUESTS = "__tests__/c8-archived-requests.test.ts"
+_REPLAY_DISPATCH_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_REPLAY_DISPATCH": "$(rlocationpath %s)" % _REPLAY_DISPATCH,
+}
 
-_ARCHIVED_C8_DATA = glob(["*.ts"]) + [
+_PRODUCTION_DATA = _DATA + [
+    _REPLAY_DISPATCH,
+    "__tests__/dated-dispatch-fixture.ts",
+    "__tests__/replay-judge-fixture.ts",
+    "__tests__/replay-judge-worker.ts",
+]
+
+_ARCHIVED_C8_TEST = "__tests__/c8-answer-scoring.test.ts"
+
+_ARCHIVED_C8_SKILL = ":archived_c8_skill"
+
+_RUNTIME_TESTS = {
+    "bun_test_c6_multi_ask": "__tests__/c6-multi-ask.test.ts",
+    "bun_test_c6_text_labels": "__tests__/c6-text-labels.test.ts",
+    "bun_test_c8_answer_scoring": _ARCHIVED_C8_TEST,
+    "bun_test_models_retry": "__tests__/models-retry.test.ts",
+    "bun_test_owner_null_redirection": "__tests__/owner-null-redirection.test.ts",
+    "bun_test_owner_runtime": "__tests__/owner-runtime.test.ts",
+    "bun_test_owner_runtime_boundaries": "__tests__/owner-runtime-boundaries.test.ts",
+    "bun_test_owner_served_model": "__tests__/owner-served-model.test.ts",
+}
+
+_RUNTIME_DATA = glob(["*.ts"]) + [
     "__tests__/c8-archived-fixture.ts",
     "__tests__/historical-skill-fixture.ts",
     "__tests__/runtime-tools.ts",
@@ -81,9 +105,10 @@ bun_test(
     size = "small",
     srcs = [_C8_PACKETS_TEST],
     bun_args = ["scripts/approval-eval/" + _C8_PACKETS_TEST],
-    data = _DATA,
+    data = _PRODUCTION_DATA,
     deadline = 60,
     directory = "",
+    env = _REPLAY_DISPATCH_ENV,
     overlay = API_GENERATED,
     script = None,
     tools = ["git"],
@@ -94,9 +119,13 @@ bun_test(
     size = "small",
     srcs = [_PRODUCTION_ATTEMPT_TEST],
     bun_args = ["scripts/approval-eval/" + _PRODUCTION_ATTEMPT_TEST],
-    data = _DATA,
+    data = [file for file in _PRODUCTION_DATA if file != "//skills:all_files"] + [
+        "//skills:owner_proxy_files",
+        "//skills:owner_proxy_reader_skills",
+    ],
     deadline = 60,
     directory = "",
+    env = _REPLAY_DISPATCH_ENV,
     overlay = API_GENERATED,
     script = None,
     tools = ["git"],
@@ -110,35 +139,41 @@ test_suite(
     ],
 )
 
-bun_test(
-    name = "bun_test_archived_c8_requests",
-    size = "small",
-    srcs = [_ARCHIVED_C8_REQUESTS],
-    bun_args = ["scripts/approval-eval/" + _ARCHIVED_C8_REQUESTS],
-    data = _ARCHIVED_C8_DATA,
-    directory = "",
-    overlay = API_GENERATED,
-    script = None,
+genrule(
+    name = "archived_c8_skill",
+    testonly = True,
+    srcs = ["__tests__/historical-skill-fixture.ts"],
+    outs = ["archived-c8-skill.json"],
+    cmd = """
+        PATH="$$PWD/$$(dirname '$(execpath //bazel/tools:jj)'):$$PATH" \
+            '$(execpath @bun//:bun)' '$(location __tests__/historical-skill-fixture.ts)' '$@'
+    """,
     tools = [
-        "git",
-        "jj",
+        "//bazel/tools:jj",
+        "@bun",
     ],
 )
 
-bun_test(
-    name = "bun_test_archived_c8_answers",
-    size = "small",
-    srcs = [_ARCHIVED_C8_ANSWERS],
-    bun_args = ["scripts/approval-eval/" + _ARCHIVED_C8_ANSWERS],
-    data = _ARCHIVED_C8_DATA,
-    directory = "",
-    overlay = API_GENERATED,
-    script = None,
-    tools = [
-        "git",
-        "jj",
-    ],
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test],
+        bun_args = ["scripts/approval-eval/" + test],
+        data = _RUNTIME_DATA + ([_ARCHIVED_C8_SKILL] if test == _ARCHIVED_C8_TEST else []),
+        directory = "",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ARCHIVED_SKILL": "$(rlocationpath %s)" % _ARCHIVED_C8_SKILL,
+        } if test == _ARCHIVED_C8_TEST else {},
+        overlay = API_GENERATED,
+        script = None,
+        tools = [
+            "git",
+            "jj",
+        ] if name == "bun_test_owner_runtime" else ["git"],
+    )
+    for name, test in _RUNTIME_TESTS.items()
+]
 
 [
     bun_script_test(
@@ -149,11 +184,13 @@ bun_test(
             "scripts/approval-eval/" + test,
         ],
         data = _DATA + [
+            _REPLAY_DISPATCH,
             "__tests__/c6-staged-proof-fixture.ts",
             test,
         ],
         deadline = 60,
         directory = "",
+        env = _REPLAY_DISPATCH_ENV,
         overlay = API_GENERATED,
         tools = ["git"],
     )

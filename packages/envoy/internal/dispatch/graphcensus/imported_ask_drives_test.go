@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -42,16 +43,16 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	const decided = "DECIDE"
 	const removalText = "# Removal\n\nContext.\n\n:::ask{#" + removedBlock + "}\nWhich block does a person remove?\n:::\n"
 	return []graphcensus.StoreDrive{{
-		Name: "api/ask_transitions.go#closeAskTx, answering", Database: r.database,
-		Sites: []string{"api/ask_transitions.go#closeAskTx", "asks/settle.go#Queue"},
+		Name: "an answer to an ask", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/asks/"+r.ask+"/answer",
 				map[string]any{"text": "The node store.", "expected_edited_at": nil}, "alice", http.StatusOK)
 		},
 		Counts: answerCounted,
 	}, {
-		Name: "api/issue_ask_lifecycle.go#recordWithdrawnAsksTx", Database: r.database,
-		Sites: []string{"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx", "asks/settle.go#Queue"},
+		Name: "the close of an issue", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue"},
 		Ready: func(t *testing.T) {
 			closing = decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "SIZE", "title": "What a close withdraws", "force": true,
@@ -67,8 +68,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 		Counts: resolutionCounted,
 	}, {
-		Name: "api/issue_ask_lifecycle.go#queueRestoredAskEvents", Database: r.database,
-		Sites: []string{"api/issue_ask_lifecycle.go#queueRestoredAskEvents", "asks/settle.go#Queue"},
+		Name: "the reopen of an issue", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPatch, "/api/v1/issues/"+closing, map[string]any{"status": "todo"}, "alice", http.StatusOK)
 		},
@@ -123,11 +124,9 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			}, "", http.StatusCreated)
 		},
 		Counts: merged(objectNodeCounted(graphstore.KindArtifact), sessionNodeCounted, map[graphcensus.StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-			{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
-			{refs.BlockNodeKind, graphstore.TupleDecidedBy}:      {"decision"},
+			{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+			{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
+			{refs.BlockNodeKind, graphstore.TupleDecidedBy}: {"decision"},
 		}),
 	}, {
 		Name: "docs/ask_blocks.go#claimCopies", Database: r.database,
@@ -172,8 +171,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindAsk, "invalid"}: {"ask_invalid"}},
 	}, {
-		Name: "docs/approval_carry.go#answerApprovalAsk", Database: r.database,
-		Sites: []string{"docs/approval_carry.go#answerApprovalAsk", "asks/settle.go#Queue", "docs/settlement.go#appendEvents", "refs/blocks.go#Queue"},
+		Name: "a carried approval", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue", "docs/settlement.go#appendEvents", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			carried = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -443,7 +442,7 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the decisions document's first version: %v", err)
 	}
-	if _, err := graphcensus.BackfillAsks(ctx, r.database); err != nil {
+	if _, err := graphcensus.BackfillObjects(ctx, r.database); err != nil {
 		t.Fatalf("write the node of the decisions document as the first phase does: %v", err)
 	}
 	return document
@@ -454,7 +453,7 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	server := httptest.NewServer(r.documents)
 	t.Cleanup(server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + version
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
 	if _, err := peer.AwaitAuthentication(t, version); err != nil {
 		t.Fatalf("authenticate alice's browser: %v", err)

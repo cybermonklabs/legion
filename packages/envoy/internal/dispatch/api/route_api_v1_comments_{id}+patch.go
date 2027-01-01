@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -34,5 +35,5 @@ var routePatchV1CommentsId = core.DeclareRoute(core.RouteDecl{
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
-	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.ShapedComment{}, Request: editCommentInput{}},
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: editCommentInput{}},
 })

@@ -1,10 +1,12 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -20,14 +22,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"the newest comment on the ask, or null if it has no replies. Dispatch batches thread and answer " +
 		"reads across the returned rows. Without thread=1, the unpaged list omits thread. A nonempty thread " +
 		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).listIssueAsks(arg0, arg1)
-	},
+	Handler:   askRoute((*askroutes.Routes).ListOfIssue),
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/asks"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut. ?thread=1 gives each thread as it stood at the cut. " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: []core.IssueAskRow{}, Params: issueAsksQuery{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: askThreadPage{}}},
+		Status: http.StatusOK, Response: []displaymodel.IssueAskRow{}, Params: issueAsksQuery{},
+		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: askroutes.AskThreadPage{}}},
 	},
 	AbsentFields: slices.Concat(asof.AskFields("/*"), asof.RouteReachFields("/*/thread"), asof.CommentFields("/*/thread/replies/*")),
 })

@@ -109,9 +109,9 @@ func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID str
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s production check", func() bool {
 		return !readProductionCheck(t, r.st.Pool(), r.records, r.key).Open()
 	})
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, func() bool {
-		return string(r.d.state().Issues[r.key].Phase) == string(phase.Done)
-	})
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, r.d.stateMeets(func(s api.State) bool {
+		return string(s.Issues[r.key].Phase) == string(phase.Done)
+	}))
 }
 
 const productionOutboxSweep = 100 * time.Millisecond

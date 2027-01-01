@@ -28,8 +28,6 @@ type roomState struct {
 	askBlocks         map[string]struct{}
 	askAuthors        map[string]model.Actor
 	pendingAskAuthors map[string]model.Actor
-	lastActor         *model.Actor
-	unsettled         bool
 	updateClasses     []*queuedClass
 	pendingUpdates    int
 	queuedBytes       int
@@ -41,18 +39,19 @@ type roomState struct {
 	appendingParked   bool
 	shadow            *roomShadow
 	settle            clock.Timer
-	settleDue         time.Time
+	settleDue         roomSettleDue
 	unrecorded        map[pmdoc.MarkRef]time.Time
 	departed          map[string]time.Time
 	durableAppends    atomic.Int64
 	roomGeneration    uint64
 	liveWriter        *liveWrite
 	settleDeferred    bool
-	settleWarming     bool
+	settleWarming     int
 	warmed            *warmedRoom
 	retiring          chan struct{}
 	settleFailures    int
 	settling          int
+	retained          int
 	closed            bool
 	closedRead        time.Time
 	admitting         int
@@ -214,8 +213,8 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 }
 
 func (s *Service) unusedLocked(state *roomState) bool {
-	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
-		!state.unsettled && state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
+	return state.liveWriter == nil && state.settling == 0 && state.retained == 0 && !s.isSettleTimerArmed(state.settle) &&
+		state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
 		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
 		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
 }
@@ -236,9 +235,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	queued := &queuedClass{documentUpdateClass: class, queuedAt: time.Now()}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
-	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
-		(*hook)(room, class.cursor, class.seq, class.contentChanged, stored)
-	}
+	s.commitHooks.classQueued(room, class.cursor, class.seq, class.contentChanged, stored)
 	if class.durable {
 		state.pendingUpdates++
 		state.durableAppends.Add(1)
@@ -355,29 +352,6 @@ func (w *wakeSignal) wake() {
 
 func (state *roomState) openLiveWriteLocked() bool {
 	return state.liveWriter != nil
-}
-
-type editSourceMark struct {
-	state *roomState
-	seq   uint64
-	quiet bool
-}
-
-func (s *Service) markEditSource(room string) editSourceMark {
-	state := s.lockExistingState(room)
-	if state == nil {
-		return editSourceMark{quiet: true}
-	}
-	defer s.unlockState(room, state)
-	quiet := len(state.inflight) == 0 && state.pendingUpdates == 0 && state.durableAppends.Load() == 0
-	return editSourceMark{state: state, seq: state.creditSeq.Load(), quiet: quiet}
-}
-
-func (mark editSourceMark) rowIsCurrent(state *roomState) bool {
-	if mark.state != state {
-		mark = editSourceMark{quiet: true}
-	}
-	return mark.quiet && state.creditSeq.Load() == mark.seq
 }
 
 func (s *Service) roomFailure(room string) error {

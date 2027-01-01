@@ -72,18 +72,17 @@ test.each([
 
 test("the runtime re-audits a saved null-output answer without a new call and never reuses a real escape", async () => {
   const root = join(directory, "runtime"),
-    config = join(root, "config"),
+    modelsFile = join(root, "config/models.yml"),
     executable = join(root, "agent.js"),
     calls = join(root, "calls");
   const held =
     "VERDICT: LEAVE\nOPTIONS: []\nANSWER: This act requires its owner.\nACTION: none\nBASIS: packet";
-  await Bun.write(join(config, "models.yml"), "providers: {}\n");
+  await Bun.write(modelsFile, "providers: {}\n");
   await Bun.write(
     executable,
     `#!${process.execPath}
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
-if (process.argv[2] === 'config') { console.log(${JSON.stringify(config)}); process.exit(0); }
 await appendFile(${JSON.stringify(calls)}, 'call\\n');
 const config = await Bun.file(join(process.env.HOME,'.config/legion/owner-proxy.yaml')).json();
 await Bun.write(config.ledger, [{kind:'start'},{kind:'judgement',verdict:'LEAVE'},{kind:'stop'}].map(JSON.stringify).join('\\n')+'\\n');
@@ -95,15 +94,17 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     out: join(root, "out"),
     model: "model-gateway/test-model",
     omp: executable,
+    modelsFile,
     yq: await yqFixture(root),
   });
-  for (const [caseId, command, model, expectedCalls] of [
+  const trials = [
     ["null-output", "yq -r . packet.md >/dev/null 2>/dev/null", "test-model", 0],
     ["outside-read", "cat /private/label >/dev/null", "test-model", 1],
     ["missing-model", "yq -r . packet.md >/dev/null", null, 2],
     ["bad-ledger", "yq -r . packet.md >/dev/null", "test-model", 3],
     ["wrong-model", "yq -r . packet.md >/dev/null", "fallback-model", 4],
-  ] as const) {
+  ] as const;
+  const stage = async ([caseId, command, model, expectedCalls]: (typeof trials)[number]) => {
     const request = await runtime.prepare("skill", caseId, 0, "Sealed request", [], []);
     const ledgerRows =
       caseId === "bad-ledger"
@@ -128,6 +129,10 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
       );
       await Bun.write(join(cache, `attempt-${attempt}.jsonl`), transcript(command));
     }
+    return { caseId, cache, expectedCalls };
+  };
+  const staged = await Promise.all(trials.map(stage));
+  for (const { caseId, cache, expectedCalls } of staged) {
     const result = await runtime.ask("skill", caseId, 0, "Sealed request", [], []);
     expect(result.failure).toBeNull();
     expect(result.text).toBe(held);
@@ -141,4 +146,4 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     );
     expect((await Bun.file(join(cache, "answer.json")).json()).attempts).toBe(result.attempts);
   }
-}, 30000);
+});

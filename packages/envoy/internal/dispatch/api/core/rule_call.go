@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -136,8 +136,8 @@ func (step RuleStep) MemberSent(member string) bool {
 	return sent
 }
 
-func (step RuleStep) LeftOutRefusal(err error) *ApiError {
-	var refusal *ApiError
+func (step RuleStep) LeftOutRefusal(err error) *apicode.Refused {
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) || refusal.Input == "" || step.Decoded == nil || step.Decoded.Body == nil || step.MemberSent(refusal.Input) {
 		return nil
 	}

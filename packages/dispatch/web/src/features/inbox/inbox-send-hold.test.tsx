@@ -28,7 +28,7 @@ import {
   dismissedThreadsQuery,
   inboxQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -677,10 +677,10 @@ function renderInboxReply(
       },
     });
     useQuery({
-      ...myRepliesCountQuery(),
+      ...myInboxCountQuery(),
       queryFn: async () => {
         countReads += 1;
-        return 0;
+        return { asks_waiting: 0, by_type: {}, needs_you: 0, threads_unread: 0 };
       },
     });
     return null;

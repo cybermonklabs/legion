@@ -68,6 +68,10 @@ bun scripts/approval-eval/c8-packets.ts --corpus "$R/corpus" \
   --roster "$R/roster.json" --principles "$R/principles-history.json" \
   --owner-github '<login>' --out "$R/sealed" \
   --checkout '<production checkout>' --revision '<full commit>'
+
+bazel build --show_result=1 //tools/replay-dispatch
+export OWNER_PROXY_REPLAY_DISPATCH_BIN="$(realpath -e '<dispatch output path printed by Bazel>')"
+
 bun scripts/approval-eval/c8-production.ts --cases "$R/sealed/cases.json" \
   --labels "$R/sealed/labels.json" --checkout '<production checkout>' \
   --revision '<full commit>' --cut '<ISO time>' --model '<model>' \

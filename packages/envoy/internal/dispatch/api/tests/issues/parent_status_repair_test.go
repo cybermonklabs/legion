@@ -74,7 +74,7 @@ type repairRig struct {
 func newRepairRig(t *testing.T) repairRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := newRuleRig(t, false)
+	rig := testserver.NewRuleRig(t, false)
 	apitest.CreateTestProject(t, rig.Handler, "ZETA")
 	data, err := os.ReadFile(filepath.Join("../../testdata", "parent-status-repair", "chains.jsonl"))
 	if err != nil {
@@ -339,6 +339,10 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 			fields = []string{"child_key"}
 		case "child.status":
 			fields = []string{"child_key", "from", "to"}
+		}
+		if event.kind != "issue.updated" && len(event.payload) != len(fields) {
+			t.Errorf("the stored %s of %s holds the members %v, want %v and no other",
+				event.kind, event.issue, slices.Sorted(maps.Keys(event.payload)), fields)
 		}
 		line := event.kind + " " + event.issue
 		for _, field := range fields {

@@ -50,6 +50,7 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
 // the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
 }
@@ -149,6 +150,7 @@ func browserRefusedLater(route core.ApiRoute, human bool) bool {
 
 func (s *server) sightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
+		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && core.ReadsExclusionRoster(caller, s.Deps.ExclusionRosterReaders[key]) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
@@ -192,9 +194,6 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = core.RequestWithViewer(r, reader.actor)
 	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
-		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
-			return r, model.Viewer{}, false, socketCheckRefusal(ended)
-		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer})), viewer, true, nil

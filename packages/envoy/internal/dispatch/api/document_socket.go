@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,13 +25,13 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+core.DocumentSocketPattern, s.documentSocketViewer, s.WriteAuthenticationError,
+	room := s.holdUntilPrivate("GET "+core.DocumentSocketPattern, s.documentSocketViewer, s.writeSocketRefusal,
 		s.seenDocumentSocket(planDocumentSocket{documentSocket: socket, server: s}))
 	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
-	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(core.DocumentSocketPattern, observeUpgradeAuth(checks)))
+	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(core.DocumentSocketPattern, checks))
 	decide := s.decideBrokerToken(trackTransactions(s.socketGate(core.DocumentSocketPattern, caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
-	return accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares)
+	return NameCaller(accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 type documentSocketReaderKey struct{}
@@ -39,12 +41,7 @@ type documentSocketReader struct {
 	caller     docs.SocketCaller
 	credential socketProjectCredential
 	admitted   admittedCredential
-	handOff    *roomHandOff
-}
-
-type roomHandOff struct {
-	done chan struct{}
-	at   time.Time
+	handOff    chan time.Time
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -54,11 +51,11 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canWriteRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, caller: caller, credential: credential, admitted: admissionOf(core.PageCaller{Caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
+		actor: actor, caller: caller, credential: credential, admitted: admissionOf(core.PageCaller{Caller: actor}), handOff: make(chan time.Time, 1),
 	}), nil
 }
 
-func roomReadsFrom(r *http.Request) *roomHandOff {
+func roomReadsFrom(r *http.Request) <-chan time.Time {
 	if reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader); decided {
 		return reader.handOff
 	}
@@ -73,7 +70,7 @@ type planDocumentSocket struct {
 func (socket planDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	reader := ctx.Value(documentSocketReaderKey{}).(documentSocketReader)
-	if room := r.PathValue("room"); !reader.caller.ReadOnly && canonicalUUID(room) {
+	if room := r.PathValue("room"); !reader.caller.ReadOnly && apiform.CanonicalUUID(room) {
 		protected, err := managedPlanRoom(ctx, socket.server.Deps.Store.Pool, room)
 		if err != nil {
 			socket.server.WriteHandlerError(w, r, err)
@@ -108,20 +105,13 @@ func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	room := r.PathValue("room")
 	allowed, err := reader.credential.canReadRoom(r.Context(), s.Deps.Store.Pool, room)
 	if err != nil {
-		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+		s.Log().Error("dispatch: read the project of a document socket's room", append([]any{"room", room}, apirefusal.LogFields(err)...)...)
 		return err
 	}
 	if !allowed {
 		return core.Errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", room)
 	}
 	return nil
-}
-
-func observeUpgradeAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		core.AuthTimeOf(r.Context()).Observe()
-		next(w, r.WithContext(context.WithValue(r.Context(), core.AuthTimeKey{}, (*core.AuthTime)(nil))))
-	}
 }
 
 func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.HandlerFunc {

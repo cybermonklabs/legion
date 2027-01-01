@@ -264,6 +264,20 @@ func (s projectRecords) EnqueueID(ctx context.Context, tx pgx.Tx, row record.Out
 	return id, nil
 }
 
+func (s projectRecords) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row record.OutboxRow) (bool, error) {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return false, nil
+	}
+	queued, err := s.Store.EnqueueUnder(ctx, tx, id, row)
+	if err != nil {
+		return false, err
+	}
+	if queued {
+		s.wakeOnCommit(ctx, row)
+	}
+	return queued, nil
+}
+
 func (s projectRecords) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (bool, error) {
 	if !s.ownsKey(row.Kind, row.Issue) {
 		return false, nil

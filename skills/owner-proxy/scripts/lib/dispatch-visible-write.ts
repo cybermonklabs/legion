@@ -29,9 +29,12 @@ const brokerWorkers = [
   "./datadog-monitoring.ts",
   "../kinds/github/transport.ts",
 ].map((path) => new URL(path, import.meta.url).pathname);
-const lockedWorkers = ["./act.ts", "./learning-command.ts", "./learning-file.ts"].map(
-  (path) => new URL(path, import.meta.url).pathname
-);
+const lockedWorkers = [
+  "./act.ts",
+  "./learning-command.ts",
+  "./learning-daily-command.ts",
+  "./learning-file.ts",
+].map((path) => new URL(path, import.meta.url).pathname);
 
 function knownWorker(cmd: readonly string[], paths: readonly string[]): boolean {
   return cmd[0] === process.execPath && typeof cmd[1] === "string" && paths.includes(cmd[1]);
@@ -40,6 +43,19 @@ function knownWorker(cmd: readonly string[], paths: readonly string[]): boolean 
 export function checkProcessCommand(cmd: readonly string[]): void {
   const executable = basename(cmd[0] ?? "");
   if (directCommands.has(executable)) return;
+  if (
+    executable === "tq" &&
+    cmd.length === 15 &&
+    cmd[1] === "sql" &&
+    cmd[2] === "--format" &&
+    cmd[3] === "JSONEachRow" &&
+    cmd[14] === "-" &&
+    ["owner", "from", "to", "after", "head"].every(
+      (name, index) =>
+        cmd[4 + index * 2] === "--param" && cmd[5 + index * 2]?.startsWith(`${name}=`)
+    )
+  )
+    return;
   if (executable === "agent-secrets") {
     const separator = cmd.indexOf("--");
     if (separator < 0 && (cmd[1] === "self" || cmd[1] === "request")) return;
@@ -74,8 +90,19 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
   if (basename(command[0] ?? "") !== "dispatch") return;
   const [, subcommand, ...args] = command;
   if (subcommand && nonInboxCommands.has(subcommand)) return;
+  if (
+    subcommand === "api" &&
+    args.some((argument) => argument === "--method-file" || argument.startsWith("--method-file="))
+  )
+    throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
+  if (
+    subcommand === "api" &&
+    method === "POST" &&
+    option(args, "--path") === "/api/v1/markdown/round-trip"
+  )
+    return;
   return (
     option(args, "--ref") ??
     option(args, "--issue") ??
@@ -90,7 +117,6 @@ export class DispatchDestinationRefused extends Error {
     super(refusal.reason);
   }
 }
-export class DispatchPostOmitted extends Error {}
 
 export async function refuseDispatchDestination(
   destination: string,

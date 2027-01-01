@@ -141,7 +141,7 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 		t.Run(test.term, func(t *testing.T) {
 			t.Parallel()
 			tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-			issue := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", carrySpec("Dispatch keeps each message."))
+			issue := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", apitest.CarrySpec("Dispatch keeps each message."))
 			verification := testserver.UploadFormDocument(t, tree.Handler, issue.Key, "verification.md",
 				"# Verification\n\n## Terms\n\n- "+apitest.TermLine(test.term, apitest.OtherLease)+"\n")
 			apitest.ReviewDocument(t, tree.Handler, issue.PrimaryArtifactID, "alice", "approved", "")

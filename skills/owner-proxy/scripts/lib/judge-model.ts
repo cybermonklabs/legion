@@ -3,8 +3,13 @@ import { appendFileSync, closeSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { field, parseModelReply, stringField } from "./json.ts";
-import type { JudgeVerdict, ProposedRevision } from "./judge-stages.ts";
-import { parseVerdict } from "./judge-verdict.ts";
+import type { LateJudgement, ProposedRevision } from "./judge-stages.ts";
+import {
+  InvalidJudgement,
+  type LateVerdictContext,
+  parseLateVerdict,
+  UnrecognizedHold,
+} from "./judge-verdict.ts";
 
 export { ATTRIBUTION, FIRST_PROMPT, parseVerdict } from "./judge-verdict.ts";
 
@@ -147,9 +152,17 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
         throw new Error(stringField(frame, "error") || "Oh My Pi refused the prompt");
       }
       if (type !== "prompt_result" || field(frame, "id") !== id) continue;
-      if (field(frame, "status") !== "completed" || !answer)
+      if (field(frame, "status") !== "completed")
         throw new Error("Judgement produced no completed response");
-      return parseModelReply(answer);
+      if (!answer) throw new InvalidJudgement("Judgement produced no completed response");
+      if (verification) return parseModelReply(answer);
+      try {
+        return parseModelReply(answer);
+      } catch (error) {
+        throw new InvalidJudgement(error instanceof Error ? error.message : String(error), {
+          cause: error,
+        });
+      }
     }
   }
   return {
@@ -169,18 +182,36 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
 
 export async function readRevisionJudgement(
   prompt: () => Promise<unknown>,
-  before: JudgeVerdict,
-  alwaysAsk: readonly string[]
-) {
+  alwaysAsk: readonly string[],
+  late: LateVerdictContext
+): Promise<LateJudgement> {
+  const unreadable = "The late judgement response was unreadable or incomplete";
+  const incomplete = "The late judgement response did not complete";
+  let output: unknown;
   try {
-    const output = await prompt();
-    return {
-      verdict: parseVerdict(output, alwaysAsk),
-      new_fact: stringField(output, "new_fact"),
-      new_fact_span: stringField(output, "new_fact_span"),
-    };
-  } catch {
-    return { verdict: before };
+    output = await prompt();
+  } catch (error) {
+    const malformed =
+      error instanceof SyntaxError ||
+      (error instanceof InvalidJudgement && error.cause instanceof SyntaxError);
+    if (malformed || error instanceof InvalidJudgement)
+      throw new InvalidJudgement(malformed ? unreadable : incomplete, { cause: error });
+    throw new Error(incomplete, { cause: error });
+  }
+  try {
+    const verdict = parseLateVerdict(output, alwaysAsk, late);
+    const newFact = field(output, "new_fact");
+    const newFactSpan = field(output, "new_fact_span");
+    if (
+      (newFact !== undefined && typeof newFact !== "string") ||
+      (newFactSpan !== undefined && typeof newFactSpan !== "string")
+    ) {
+      throw new Error("A proposed fact and its excerpt must be text");
+    }
+    return { verdict, new_fact: newFact, new_fact_span: newFactSpan };
+  } catch (error) {
+    if (error instanceof UnrecognizedHold) throw error;
+    throw new InvalidJudgement(unreadable, { cause: error });
   }
 }
 

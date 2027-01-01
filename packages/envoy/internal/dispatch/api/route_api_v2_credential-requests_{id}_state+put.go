@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -35,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dismissal: only a person whose list holds it may dismiss it, " +
 			"and a caller Dispatch calls a restricted member dismisses only their own machine logins; a request " +
 			"already dismissed is answered the dismissal the broker holds, and nothing is written. A caller the " +
-			"broker does not let decide or dismiss a request is 403 NOT_APPROVER, saying why; a request that can " +
+			"broker does not let decide or dismiss a request is 403 NOT_APPROVER, with Dispatch's own message for that code; a request that can " +
 			"still be decided is 409 RECORD_PENDING to a dismissal, and one that was decided, or cancelled before " +
 			"its deadline, is 409 RECORD_TERMINAL to a decision and a dismissal alike; and while the broker cannot " +
 			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member within the " +
@@ -54,9 +55,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + core.BrokerRelayText + ".",
 		Handler:  (&server{Server: s}).putCredentialRequestStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"approved": credentialRequestStateV2Input{}, "denied": credentialRequestStateV2Input{},
-			"dismissed": credentialRequestDismissV2Input{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"approved": reflect.TypeFor[credentialRequestStateV2Input](), "denied": reflect.TypeFor[credentialRequestStateV2Input](),
+			"dismissed": reflect.TypeFor[credentialRequestDismissV2Input](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: wire.RecordResponse{},
@@ -72,5 +73,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:                   core.ScopeDeploymentForAPI,
 		IDs:                     &core.IdRoute{Reason: "a credential request id"},
 		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
+		RefusalForm:             core.RefusalProblem,
 	}
 })

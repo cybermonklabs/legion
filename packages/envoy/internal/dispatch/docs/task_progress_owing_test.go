@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -483,16 +484,22 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
 	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(tx.Conn().PgConn().PID()) }
-	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
+	parkBefore, parkAfter := rig.parkUntilIdleEnds(t, beforeWrite), rig.parkUntilIdleEnds(t, afterWrite)
+	var publishing *pgconn.PgConn
+	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) {
+		publishing = tx.Conn().PgConn()
+		parkBefore(publishing)
+	}
+	rig.test.publishWritten = func(context.Context, uint32) { parkAfter(publishing) }
 	returned := reconcileInTheBackground(t, rig.service)
-	for _, point := range []struct {
+	points := []struct {
 		where string
 		park  *parkOnce
 	}{
 		{"between its owner locks and its write", beforeWrite},
 		{"after its write, before its commit", afterWrite},
-	} {
+	}
+	for _, point := range points {
 		pid := testwait.Receive(t, "the publish to park "+point.where, point.park.parked)
 		requireTaskOwed(t, database, "while the publish is parked "+point.where+",", keys...)
 		awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the session of the publish parked "+point.where)
@@ -508,5 +515,6 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	requireCounted(t, database, keys[0], 1, 2, 1)
 	requireCounted(t, database, keys[1], 2, 3, 1)
 	requireTaskOwed(t, database, "once the retry counted the issues,")
-	rig.requireEndedInTime(t, "publishes parked past the idle bound")
+	records := rig.requireEndedInTime(t, "publishes parked past the idle bound")
+	rig.requireEndedByTheIdleBound(t, records, len(points))
 }

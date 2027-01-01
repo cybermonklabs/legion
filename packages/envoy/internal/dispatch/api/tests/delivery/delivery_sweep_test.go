@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,8 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1176,14 +1175,13 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			if err := testwait.Receive(t, "the interrupted settlement to roll back", done); err != nil {
 				t.Fatal(err)
 			}
-			var pgErr *pgconn.PgError
 			select {
 			case err = <-lockResult:
 			default:
 				t.Fatal("pgx did not trace Postgres' answer to the blocked owner lock")
 			}
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Message, "due to lock timeout") {
-				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (55P03)", err)
+			if state := store.ReadSQLState(err); !state.Is(pgerrcode.LockNotAvailable) || !strings.Contains(state.PgError().Message, "due to lock timeout") {
+				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
 			}
 			if err := wall.Sleep(ctx, api.SweepCutoffAtForTest(&cutoff).Sub(wall.Now())); err != nil {
 				t.Fatal(err)
@@ -1324,9 +1322,8 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 	}
 	select {
 	case err := <-readFailure:
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
-			t.Fatalf("the read of the stopped Defines answered %v; want 42703 for its renamed column", err)
+		if !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+			t.Fatalf("the read of the stopped Defines answered %v; want %s for its renamed column", err, pgerrcode.UndefinedColumn)
 		}
 	default:
 		t.Fatal("the pass never read the stopped Defines, so the failure this test makes never came")

@@ -46,6 +46,27 @@ func TestARecordCoversAMessageOnlyBehindAnUnsettledOneOfItsSet(t *testing.T) {
 	}
 }
 
+func TestMessagesThatAskDifferentlyOfTheirReaderAreDifferentSets(t *testing.T) {
+	t.Parallel()
+	sets := func() []ExpiryAccessFacts {
+		var facts []ExpiryAccessFacts
+		for _, asks := range []*ExpiryAsks{
+			nil, {}, {Unplaced: true}, {Unplaced: true, Quote: true}, {Results: []string{"PRIV"}}, {Results: []string{"PRIV"}, ResultsUnread: "unread"}, {Undelivered: []string{"PRIV"}},
+		} {
+			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: asks})
+		}
+		return facts
+	}
+	for i, owed := range sets() {
+		record := &KnownExpiry{Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 3, AccessFacts: owed}}}
+		for j, next := range sets() {
+			if got := record.Covers(ExpiryCandidate{StreamID: "stream-a", Sequence: 7, AccessFacts: next}); got != (i == j) {
+				t.Errorf("a message that asks %+v covers one that asks %+v: %t, want %t", owed.Asks, next.Asks, got, i == j)
+			}
+		}
+	}
+}
+
 func storeAheadOfCopy(t *testing.T, known *KnownSessions, record KnownSession, unknown map[string]json.RawMessage) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -105,12 +126,13 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 				Confirmed: []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
 				Notices:   []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
 				Reports:   []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
+				ToldUnder: time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC),
 				Told:      true, Stopped: true, Judged: ExpiryKey{StreamID: "stream-a", Sequence: 11},
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}
 			registered := func(sessionID, principal string) KnownSession {
 				return KnownSession{SessionID: sessionID, Title: "registered again", Capabilities: []string{"aside"}, Topics: layout.topics,
-					Principal: principal, Scope: NewKnownScope(principal, []string{"INFRA"})}
+					Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}})}
 			}
 			claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 7}
 			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
@@ -136,7 +158,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 					return register(t, known, registered(sessionID, "person:grace@example.com"))
 				}},
 				{"a role claim's scope", "ses_claim", func(sessionID string) error {
-					return known.RecordClaimScopeWithin(ctx, sessionID, []string{"PRIV"}, claim, func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }, nil)
+					return known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }, nil)
 				}},
 				{"a clean stop's scope", "ses_stop", func(sessionID string) error {
 					return known.RecordStopScopeWithin(ctx, sessionID, standing(entry, true), nil)
@@ -150,7 +172,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			} {
 				before := storeAheadOfCopy(t, known, KnownSession{SessionID: writer.sessionID, Title: "stored", Capabilities: []string{"aside"}, Topics: layout.topics,
 					LastSeen: at.Add(-knownSessionTouchAge - time.Hour).UnixMilli(), Principal: principal, PrincipalRecorded: true,
-					Scope: NewKnownScope(principal, []string{"INFRA"}), Expiry: &expiry}, unknown)
+					Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}}), Expiry: &expiry}, unknown)
 				if err := writer.write(writer.sessionID); err != nil {
 					t.Fatalf("%s: %v", writer.name, err)
 				}
@@ -554,7 +576,7 @@ func TestAWriteOverARecordThatCannotBeReadOwesItsSessionOneNotice(t *testing.T) 
 			if err != nil {
 				t.Fatalf("admit a registration over the damaged record: %v", err)
 			}
-			if admission.Holds(nil, "") {
+			if admission.Holds(TokenProjects{}, false, "") {
 				t.Error("the admission holds a record that could not be read, so an unchanged heartbeat leaves it damaged")
 			}
 			if err := row.write(t, ctx, known); err != nil {

@@ -3,11 +3,14 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -120,7 +123,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(stored)
+	_, blocks, err := docs.VersionBlocks(document.ArtifactID, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +143,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			for _, pointer := range pointers {
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
-					return nil, Errorf(apicode.RunReportConflict, "the selected task has an unreadable requirements reference")
+					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)
 				}
 				cited[block.ID] = append(cited[block.ID], ref)
 			}
@@ -211,7 +214,7 @@ func ReadTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string
 	where version in (
 		select review.version from authorized review
 		where review.state = 'approved' or exists (
-			select 1 from asks a, jsonb_array_elements(a.approval->'documents') d
+			select 1 from `+askrows.Unchecked(askrows.ID, askrows.Approval)+` a, jsonb_array_elements(a.approval->'documents') d
 			where a.id = review.ask_id and d->>'artifact_id' = $1::uuid::text
 				and d->>'requested_version' = review.version::text
 		)
@@ -375,6 +378,19 @@ func ReadTaskPlanHolder(ctx context.Context, q store.Queryer, issue string) (Tas
 func TaskPlanHasCustody(ctx context.Context, q store.Queryer, issue string) (bool, error) {
 	held, err := ReadTaskPlanHolder(ctx, q, issue)
 	return held.Recorded, err
+}
+
+// RunsTaskWorkflow reports whether issue runs by tasks with attempts: its plan task holds custody,
+// or its newest plan defines such tasks.
+func RunsTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+	if held, err := TaskPlanHasCustody(ctx, q, issue); err != nil || held {
+		return held, err
+	}
+	selected, err := workflowstore.NewestPlan(ctx, q, issue)
+	if err != nil {
+		return false, err
+	}
+	return selected.TaskForm(), nil
 }
 
 func requireTaskPlanWrite(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt string) error {

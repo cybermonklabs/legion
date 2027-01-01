@@ -44,6 +44,10 @@ func ForAnswerRun(asking *http.Request) Origin {
 	return of(asking, AnswererSource)
 }
 
+func ForStoredRun(callerKind, callerID, client string) Origin {
+	return Origin{source: AnswererSource, callerKind: callerKind, callerID: callerID, client: client}
+}
+
 func of(r *http.Request, source string) Origin {
 	kind, id := Caller(r.Context())
 	return Origin{source: source, callerKind: kind, callerID: id, client: keep(r.UserAgent())}

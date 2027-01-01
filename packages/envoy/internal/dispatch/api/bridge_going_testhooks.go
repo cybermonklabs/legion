@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -25,6 +26,8 @@ type CreateGoingRequestInputForTest = createGoingRequestInput
 var EdgeFamiliesForTest = edgeFamilies
 
 var ErrGoingRunGoneForTest = errGoingRunGone
+
+const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
@@ -59,6 +62,8 @@ const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
 
+func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
+
 var GoingToolRoutesForTest = goingToolRoutes
 
 var GoingToolsLeftOutForTest = goingToolsLeftOut
@@ -70,6 +75,8 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
+
+var ReleaseShortCardForTest = releaseShortCard
 
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
 
@@ -83,14 +90,15 @@ var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
+var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
+
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 
+var ServerHoldShortCardForTest = (*server).holdShortCard
+
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
-
-var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
-
 var V2DecoderArmOfForTest = (*v2Decoder).armOf

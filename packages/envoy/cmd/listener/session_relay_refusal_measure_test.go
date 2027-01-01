@@ -485,10 +485,12 @@ func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.
 
 func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRefusalRig(t, time.Hour)
+	rig, _ := newRefusalRigUnowned(t, time.Hour)
 	sessionID, standIn := startRefusalSession(t, rig, "ses_refusal_refused_")
 	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	leaveUnconfirmed(t, rig.consumers, sessionID, 2)
+	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first, second)
 	held, marker := frames[0], frames[1]

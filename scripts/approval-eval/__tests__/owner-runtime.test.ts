@@ -140,7 +140,7 @@ test("ledger words without structured startup, judgement and stop rows never cou
   const runtime = await runtimeFixture("ledger");
   const result = await runtime.ask("skill", "bad-ledger", 0, "Judge");
   expect(result.failure).toContain("ledger");
-}, 15000);
+});
 
 test("a malformed judgement is retried instead of cached as a valid answer", async () => {
   const runtime = await runtimeFixture("malformed");
@@ -182,7 +182,7 @@ test("the previous arm stages the supplied revision and directory instead of a f
   expect(await Bun.file(join(request.directory, history.otherPath, "SKILL.md")).text()).toBe(
     history.otherSkill
   );
-}, 30000);
+});
 
 test("explicit previous-skill input stages synthetic bytes and uses content-based cache identity", async () => {
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -237,4 +237,4 @@ test("explicit previous-skill input stages synthetic bytes and uses content-base
     JSON.stringify(cached)
   );
   expect(await runtime.ask("previous", "synthetic", 0, "Judge", [], [])).toEqual(cached);
-}, 30000);
+});

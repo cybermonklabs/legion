@@ -916,7 +916,13 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
+        void this.#files.get(kept.key).then((file) => {
+          if (this.#login === undefined || this.#login === login) {
+            this.#resume(kept, kind, detail, now, file);
+          } else {
+            this.#kept.forget(kept.key);
+          }
+        });
       } else {
         this.#resume(kept, kind, detail, now, undefined);
       }
@@ -1337,6 +1343,7 @@ export class Writes {
         if (!endedWithoutVerdict(write.refusal)) continue;
         entry.outdated = true;
         this.#forget(entry);
+        this.#show(entry, { ...write, stored: false });
       }
     }
   }
@@ -1424,7 +1431,8 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
-    if (write.stored !== kept) entry.write = { ...write, stored: kept };
+    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
+    if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
       takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];

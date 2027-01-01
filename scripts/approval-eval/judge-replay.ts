@@ -12,6 +12,7 @@ import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 
 const OWNER_HISTORY_ROUTE = /^\/api\/v1\/me\/(?:answers|reviews)(?:\?|$)/;
 const ASK_ROUTE = /^\/api\/v1\/asks\/[a-f0-9-]{36}$/;
+const ISSUE_ASKS_ROUTE = /^\/api\/v1\/issues\/[A-Z][A-Z0-9]*-\d+\/asks$/;
 
 type DatedRead = { operation: string; at: string; value: unknown };
 export interface DispatchReplay {
@@ -115,10 +116,26 @@ function acknowledgedCut(reported: string | null, requested: string | null) {
   );
 }
 
+const ASK_AS_OF_METADATA =
+  /^\/(?:referenced_by_count|revision|rewrite|waiting_on_person|options\/\*\/id|answer\/id)$/;
+const ROUTE_AS_OF_METADATA = /^\/route_(?:holder|status|status_reason)$/;
+
 function optionalAsOfOmission(path: string, pointer: string) {
   if (path === "/api/v1/me/answers")
     return /^\/rows\/\*\/(?:waiting_on_person|through_token\/scopes)$/.test(pointer);
-  return ASK_ROUTE.test(path) && /^\/route_(?:holder|status|status_reason)$/.test(pointer);
+  if (ASK_ROUTE.test(path))
+    return (
+      ROUTE_AS_OF_METADATA.test(pointer) ||
+      (pointer.startsWith("/ask/") && ASK_AS_OF_METADATA.test(pointer.slice("/ask".length)))
+    );
+  if (ISSUE_ASKS_ROUTE.test(path) && pointer.startsWith("/*/")) {
+    const member = pointer.slice("/*".length);
+    return (
+      ASK_AS_OF_METADATA.test(member) ||
+      (member.startsWith("/thread/") && ROUTE_AS_OF_METADATA.test(member.slice("/thread".length)))
+    );
+  }
+  return false;
 }
 function itemMismatch(path: string, value: unknown) {
   const row = asObject(value);
