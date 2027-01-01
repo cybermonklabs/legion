@@ -129,7 +129,7 @@ type pendingRankOrder struct {
 func (s *Server) readPendingRankOrder(ctx context.Context, project string) (pendingRankOrder, error) {
 	ctx = store.WithSystemWork(ctx)
 	pending := pendingRankOrder{project: project}
-	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.underLock(ctx, project, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `select coalesce(array_agg(writer), '{}') from delivery_rank_order_wakes
 			where project_key = $1 and advanced`, project).Scan(&pending.writers); err != nil || len(pending.writers) == 0 {
 			return err
@@ -139,6 +139,21 @@ func (s *Server) readPendingRankOrder(ctx context.Context, project string) (pend
 		return err
 	})
 	return pending, err
+}
+
+func (s *Server) underLock(ctx context.Context, project string, read func(pgx.Tx) error) error {
+	tx, err := s.Deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+		return err
+	}
+	if err := read(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Server) publishRankOrder(ctx context.Context, pending pendingRankOrder) error {
