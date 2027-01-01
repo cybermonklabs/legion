@@ -120,7 +120,8 @@ type ordinaryGradeProviderAnswer struct {
 
 // ordinaryGradeGET reads one GitHub answer of target with bearer. A 404 is errOrdinaryGradeNotFound.
 // Any other failure is unknown evidence that names the path it read and its cause: GitHub's
-// status, the transport's error without the URL, or an answer over maxBytes or empty.
+// status, the class of a transport failure (secrets.TransportFailure), never the error itself,
+// which can carry a URL, or an answer over maxBytes or empty.
 func ordinaryGradeGET(ctx context.Context, client *http.Client, target, bearer string, maxBytes int64) (ordinaryGradeProviderAnswer, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -132,7 +133,7 @@ func ordinaryGradeGET(ctx context.Context, client *http.Client, target, bearer s
 	req.Header.Set("Cache-Control", "no-cache")
 	answer, err := client.Do(req)
 	if err != nil {
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step, ordinarygrade.WithoutURL(err))
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step, errors.New(secrets.TransportFailure(ctx, err)))
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode == http.StatusNotFound {
@@ -147,7 +148,7 @@ func ordinaryGradeGET(ctx context.Context, client *http.Client, target, bearer s
 	body, err := io.ReadAll(io.LimitReader(answer.Body, maxBytes+1))
 	switch {
 	case err != nil:
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step+": read the answer", ordinarygrade.WithoutURL(err))
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step+": read the answer", errors.New(secrets.TransportFailure(ctx, err)))
 	case len(body) == 0:
 		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step+": the answer is empty", nil)
 	case int64(len(body)) > maxBytes:

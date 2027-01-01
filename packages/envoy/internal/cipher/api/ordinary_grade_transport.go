@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -157,12 +158,12 @@ func (a *ordinaryGradeHTTPAttempt) githubResponse(req *http.Request, transport h
 		defer func() {
 			if closeErr := resp.Body.Close(); closeErr != nil {
 				a.cancel()
-				err = ordinarygrade.UnknownEvidence(step+": close the answer", ordinarygrade.WithoutURL(closeErr))
+				err = ordinarygrade.UnknownEvidence(step+": close the answer", ordinaryGradeTransportFailure(req.Context(), closeErr))
 			}
 		}()
 	}
 	if transportErr != nil {
-		return ordinarygrade.ForwardResponse{}, nil, nil, ordinarygrade.UnknownEvidence(step, ordinarygrade.WithoutURL(transportErr))
+		return ordinarygrade.ForwardResponse{}, nil, nil, ordinarygrade.UnknownEvidence(step, ordinaryGradeTransportFailure(req.Context(), transportErr))
 	}
 	if resp == nil {
 		return ordinarygrade.ForwardResponse{}, nil, nil, ordinarygrade.UnknownEvidence(step+": the transport gave no answer", nil)
@@ -198,13 +199,21 @@ func (a *ordinaryGradeHTTPAttempt) githubResponse(req *http.Request, transport h
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	switch {
 	case readErr != nil:
-		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": read the answer", ordinarygrade.WithoutURL(readErr))
+		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": read the answer", ordinaryGradeTransportFailure(req.Context(), readErr))
 	case len(body) == 0:
 		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": the answer is empty", nil)
 	case int64(len(body)) > limit:
 		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: the answer is over %d bytes", step, limit), nil)
 	}
 	return ordinarygrade.ForwardResponse{Status: resp.StatusCode, Header: header, Body: body}, nil, reading, nil
+}
+
+// ordinaryGradeTransportFailure is err, of a transport, a body read or a close, as its class alone
+// (secrets.TransportFailure), such as "could not be reached" or "did not answer in time": the
+// error itself can carry a host, a signed query or a token, and the line that a 503 or a roster
+// logs must carry none of them.
+func ordinaryGradeTransportFailure(ctx context.Context, err error) error {
+	return errors.New(secrets.TransportFailure(ctx, err))
 }
 
 func followOrdinaryGradeDownload(ctx context.Context, budget ordinaryGradeBudgetStore, installationID int64, forward *ordinarygrade.Forward, permit ordinarygrade.ForwardPermit, redirect *http.Response, transport http.RoundTripper) (answer ordinarygrade.ForwardResponse, err error) {

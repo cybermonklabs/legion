@@ -21,8 +21,9 @@ var (
 )
 
 // UnknownEvidence is ErrForwardUnknown with the step that failed and, when there is one, its
-// cause, such as GitHub's status, the mint's own error, or a transport's error without its URL
-// (WithoutURL), so that the line a 503 or a roster logs tells one failure from another. A cause
+// cause, such as GitHub's status, the mint's own error, the secret store's error without a URL
+// (WithoutURL), or the class of a transport failure, so that the line a 503 or a roster logs
+// tells one failure from another. A cause
 // that is unknown evidence already names its own step and is returned as it is. The cause must
 // never carry a token, a signed URL or an answer's body.
 func UnknownEvidence(step string, cause error) error {
