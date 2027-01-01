@@ -83,14 +83,9 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 	}
 	ctx = asof.WithoutCut(ctx)
 	untargeted := readMessageTargets(ctx, s.Database(), readers, attempts)
-	targets := make([]string, 0, len(attempts))
-	for _, attempt := range attempts {
-		targets = append(targets, attempt.target)
-	}
-	sight, unsighted := core.RoleSights(ctx, s.Database(), targets)
 	untold := func(attempt answeredAttempt) bool {
 		return attempt.untargeted() || slices.ContainsFunc(readers, func(reader model.Viewer) bool {
-			return !access.ReadsDelivery(reader, sight(attempt.target), attempt.session)
+			return !access.ReadsDelivery(reader, attempt.target, attempt.session)
 		})
 	}
 	var failed []core.RoleAttempt
@@ -99,12 +94,12 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 			failed = append(failed, attempt.roleAttempt())
 		}
 	}
-	refused, unchecked := core.StoredRefusals(ctx, s.Database(), readers, failed, sight)
+	refused, unchecked := core.StoredRefusals(ctx, s.Database(), readers, failed)
 	waits := func(attempt answeredAttempt) bool {
 		return untold(attempt) && !(attempt.refused() && refused(attempt.roleAttempt()))
 	}
 	hidesReasons, unasked := s.hiddenReasons(ctx, readers, slices.DeleteFunc(slices.Clone(attempts), waits))
-	if err := errors.Join(unread, untargeted, unsighted, unchecked, unasked); err != nil {
+	if err := errors.Join(unread, untargeted, unchecked, unasked); err != nil {
 		s.Log().WarnContext(ctx, "dispatch: an answer leaves without what became of its deliveries, since it could not be read which agents or which roles its caller sees",
 			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		header.Del("ETag")

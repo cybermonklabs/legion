@@ -9,9 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -37,20 +35,17 @@ const storedRefusalsSQL = `with asked as (
 	join message_deliveries d on d.message_id = asked.post::uuid and d.attempt = asked.attempt
 	join messages m on m.id = d.message_id and m.target = asked.target`
 
-// StoredRefusals answers which of attempts every reader of readers reads as stored, where access.ReadsDelivery, judging the spelling
-// of its target that sight gives (RoleSights), would give it the form of one that Dispatch keeps for the role. That is an attempt to
-// a Legion role that failed with the listener's no-holder text (listenerwire.NoRoleHolderError) and reached no session, whose
-// author's person (access.RecordedViewer) may not read what became of it, for readers that are all that person. An attempt holds
-// that text where Dispatch refused the send before any send, as where the writer rule of a Legion role refuses its writer or the
-// role is no Legion role that Dispatch holds, whether or not the role's issue part names the post's own project: the writer reads
-// its own refused send as failed (the spec's R3). A reader that is another person, an attempt that holds anything else, and every
-// attempt where a read fails keep the kept form.
-func StoredRefusals(
-	ctx context.Context, q store.Queryer, readers []model.Viewer, attempts []RoleAttempt, sight func(string) string,
-) (func(RoleAttempt) bool, error) {
+// StoredRefusals answers which of attempts every reader of readers reads as stored, where access.ReadsDelivery would give it the
+// form of one that Dispatch keeps for the role. That is an attempt to a Legion role that failed with the listener's no-holder text
+// (listenerwire.NoRoleHolderError) and reached no session, whose author's person (access.RecordedViewer) may not read what became
+// of it, for readers that are all that person. An attempt holds that text where Dispatch refused the send before any send, as
+// where the writer rule of a Legion role refuses its writer or the role is no Legion role that Dispatch holds, whether or not the
+// role's issue part names the post's own project: the writer reads its own refused send as failed (the spec's R3). A reader that
+// is another person, an attempt that holds anything else, and every attempt where a read fails keep the kept form.
+func StoredRefusals(ctx context.Context, q store.Queryer, readers []model.Viewer, attempts []RoleAttempt) (func(RoleAttempt) bool, error) {
 	kept := func(RoleAttempt) bool { return false }
 	untold := func(target string) func(model.Viewer) bool {
-		return func(reader model.Viewer) bool { return !access.ReadsDelivery(reader, sight(target), "") }
+		return func(reader model.Viewer) bool { return !access.ReadsDelivery(reader, target, "") }
 	}
 	var posts, targets []string
 	var numbers []int64
@@ -108,48 +103,6 @@ func StoredRefusals(
 		}
 	}
 	return func(attempt RoleAttempt) bool { return shown[attempt] }, nil
-}
-
-// RoleSights answers the spelling of each of targets that access.ReadsDelivery is to judge. A Legion role that Dispatch holds
-// (legion.HeldRoleProject) whose project part is not the key of the Dispatch project it is a role of, as where its project's
-// daemon reports another token, is spelt with that key in lower case: legion-<key>-<issue>-<role> for a role of an issue, and
-// legion-<key>-controller for a project's controller. Who may read what became of a delivery to it is then who reads that
-// project, as for a send that Dispatch took for a role of that project. Every other target, a role that Dispatch does not hold
-// among them, keeps its spelling, so the projects that its name gives decide. Where a read fails, every target keeps its
-// spelling, and the error says which read failed.
-func RoleSights(ctx context.Context, q store.Queryer, targets []string) (func(string) string, error) {
-	spelt, asked := map[string]string{}, map[string]bool{}
-	for _, target := range targets {
-		token, routed := strings.CutPrefix(target, "role:")
-		if !routed || asked[target] {
-			continue
-		}
-		asked[target] = true
-		var keyed func(project string) string
-		if _, controller := legionclaim.CutControllerToken(token); controller {
-			keyed = func(project string) string { return "legion-" + strings.ToLower(project) + "-controller" }
-		} else if part, issue, role, claim := legionclaim.CutClaimToken(token); claim {
-			if project, ok := contracts.IssueProject(issue); !ok || part == strings.ToLower(project) {
-				continue
-			}
-			keyed = func(project string) string { return legionclaim.RoleToken(strings.ToLower(project), issue, role) }
-		} else {
-			continue
-		}
-		project, held, err := legion.HeldRoleProject(ctx, q, token)
-		if err != nil {
-			return func(target string) string { return target }, fmt.Errorf("read the Dispatch project of Legion role %s: %w", token, err)
-		}
-		if held && keyed(project) != token {
-			spelt[target] = "role:" + keyed(project)
-		}
-	}
-	return func(target string) string {
-		if sight, ok := spelt[target]; ok {
-			return sight
-		}
-		return target
-	}, nil
 }
 
 func legionRole(target string) bool {
