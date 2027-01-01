@@ -255,7 +255,7 @@ export function useMarginSheet(
   );
   const {
     actionFailures,
-    answeredAsksError,
+    answeredAsksFailure,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -273,7 +273,6 @@ export function useMarginSheet(
     pinnedConversations,
     pinnedIds,
     resolvedThreads,
-    retryAnsweredAsk,
     retryComments,
     retryItem,
     threads,
@@ -724,7 +723,6 @@ export function useMarginSheet(
       onUnpin: unpin,
       onUnpinConversation: removePin,
       onRetryAction: retryItem,
-      onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
       onRetryIssue: () => issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
@@ -733,7 +731,7 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailures,
-      answeredAsksError,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsError,

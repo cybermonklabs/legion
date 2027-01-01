@@ -20,6 +20,11 @@ export interface PinnedAsksStatus {
   readonly retrying: boolean;
 }
 
+export interface AnsweredAsksFailure {
+  readonly error: Error;
+  readonly retry: () => Promise<unknown>;
+}
+
 interface AsksRead {
   readonly queryKey: readonly unknown[];
   readonly queryFn: () => Promise<AskWithTrees[]>;

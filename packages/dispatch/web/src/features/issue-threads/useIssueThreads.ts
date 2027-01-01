@@ -437,10 +437,12 @@ export function useIssueThreads(
     [messages, messageRead.queryKey],
     [asks, askRead.queryKey],
   ]);
-  const firstPageLost = (read: PostRead) => {
+  const firstPageError = (read: PostRead) => {
     const queryKey = readKeys.get(read);
-    return read.isRefetchError || (queryKey !== undefined && lostFirstPages.has(hashKey(queryKey)));
+    return queryKey === undefined ? undefined : lostFirstPages.get(hashKey(queryKey));
   };
+  const firstPageLost = (read: PostRead) =>
+    read.isRefetchError || firstPageError(read) !== undefined;
   const stale =
     reads.some(firstPageLost) ||
     (section === "agents" && handoffs.isRefetchError) ||
@@ -497,7 +499,11 @@ export function useIssueThreads(
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
-    failure: errorWorthRetry(failedReads.map((read) => read.error)),
+    failure: errorWorthRetry(
+      [...reads.map(firstPageError), ...failedReads.map((read) => read.error)].filter(
+        (error) => error != null
+      )
+    ),
     left: olderUnread ? undefined : drawnLeft,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
@@ -515,9 +521,9 @@ export function useIssueThreads(
   };
 }
 
-const NO_HASHES: ReadonlySet<string> = new Set();
+const NO_HASHES: ReadonlyMap<string, Error> = new Map();
 
-function useLostFirstPages(): ReadonlySet<string> {
+function useLostFirstPages(): ReadonlyMap<string, Error> {
   const client = useQueryClient();
   const [lost, setLost] = useState(NO_HASHES);
   useEffect(
@@ -532,10 +538,12 @@ function useLostFirstPages(): ReadonlySet<string> {
           return;
         }
         if (action.type === "error" && query.state.data !== undefined) {
-          setLost((was) => (was.has(hash) ? was : new Set([...was, hash])));
+          setLost((was) =>
+            was.get(hash) === action.error ? was : new Map(was).set(hash, action.error)
+          );
         } else if (action.type === "success" && action.manual !== true) {
           setLost((was) =>
-            was.has(hash) ? new Set([...was].filter((each) => each !== hash)) : was
+            was.has(hash) ? new Map([...was].filter(([each]) => each !== hash)) : was
           );
         }
       }),

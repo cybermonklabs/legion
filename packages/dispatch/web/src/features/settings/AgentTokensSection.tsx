@@ -353,6 +353,7 @@ export function AgentTokensSection(): ReactNode {
         );
   const callerRefusal = me.isError
     ? {
+        error: me.error,
         message: CALLER_UNREAD,
         onRetry: () => me.refetch(),
         retrying: me.isFetching,

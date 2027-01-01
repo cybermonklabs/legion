@@ -26,12 +26,14 @@ export interface ConversationTreeRead {
   retry(): void;
 }
 
-function invalidQuery(error: unknown): boolean {
+export class StalePlaceError extends ApiError {}
+
+function invalidQuery(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
 }
 
 export function treeReadError(error: Error | undefined): Error | undefined {
-  return invalidQuery(error) ? undefined : error;
+  return error instanceof StalePlaceError ? undefined : error;
 }
 
 export function treeRetry(failureCount: number, error: Error): boolean {
@@ -57,7 +59,8 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error) || restarts >= CURSOR_RESTARTS) throw error;
+      if (cursor === null || !invalidQuery(error)) throw error;
+      if (restarts >= CURSOR_RESTARTS) throw new StalePlaceError(error.status, error.body);
     }
   }
 }

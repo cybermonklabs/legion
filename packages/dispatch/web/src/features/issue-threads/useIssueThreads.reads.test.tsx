@@ -2439,7 +2439,7 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
     });
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-    await act(async () => refreshed.reject(absent()));
+    await act(async () => refreshed.reject(unavailable()));
     await rowDrawn("reply:c-2");
     const asked = reads.mock.calls.map(([, input]) => input?.before ?? "first");
     expect(asked.at(-1), "the waiting press read the older page").toBe(CURSOR);
@@ -2485,6 +2485,46 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
     viewport.restore();
   }
 });
+
+for (const [refresh, older, retries] of [
+  ["refused", "answered", 0],
+  ["failed", "refused", 1],
+  ["refused", "failed", 1],
+] as const) {
+  test(`after a refresh of the cached list that was ${refresh} and an older page that was ${older}, the line ${retries === 1 ? "offers" : "offers no"} Retry`, async () => {
+    const answers = { failed: unavailable, refused: absent };
+    const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
+      if (input?.before === undefined) throw answers[refresh]();
+      if (older !== "answered") throw answers[older]();
+      return { before: null, remaining: 0, threads: [commentThread("c-2", 2)] };
+    });
+    try {
+      const client = seededClient({
+        comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
+        more: true,
+      });
+      readSeeds(client);
+      drawThreads(client);
+      await rowDrawn("reply:c-4");
+      const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+      await act(() => client.invalidateQueries({ queryKey: key }));
+      const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
+        "[role=alert]"
+      ) as HTMLElement;
+      act(() => screen.getByRole("button", { name: /^Show more/u }).click());
+      await waitFor(() =>
+        expect(reads.mock.calls.some(([, input]) => input?.before === CURSOR)).toBe(true)
+      );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      if (older === "answered") await rowDrawn("reply:c-2");
+      await waitFor(() =>
+        expect(inside(line).queryAllByRole("button", { name: "Retry" })).toHaveLength(retries)
+      );
+    } finally {
+      reads.mockRestore();
+    }
+  });
+}
 
 test("a reader who leaves after a failed refresh and a loaded older page, and comes back, gets the first page read again, with no read mark before it answers and Retry if it fails", async () => {
   const viewport = installIntersectionObserver();

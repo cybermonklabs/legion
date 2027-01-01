@@ -252,7 +252,6 @@ function detailsModel(): MarginSheetModel {
       onEdit: async () => undefined,
       onEditingChange: () => {},
       onRetryAction: () => {},
-      onRetryAnsweredAsk: undefined,
       onRetryComments: async () => {},
       onRetryIssue: async () => {},
       onToggleResolved: () => {},
@@ -264,7 +263,7 @@ function detailsModel(): MarginSheetModel {
     filter: { blockId: undefined, clear: () => {} },
     items: {
       actionFailures: new Map(),
-      answeredAsksError: undefined,
+      answeredAsksFailure: undefined,
       answeredAsksPending: false,
       arriving: false,
       commentsError: undefined,

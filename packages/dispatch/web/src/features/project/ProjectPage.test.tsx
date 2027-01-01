@@ -1842,6 +1842,22 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
   } finally {
     failed.restore();
   }
+
+  const refused = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(403, {}));
+  try {
+    const alert = await screen.findByText(/^Could not check for an architecture\./);
+    expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const { queryKey } = projectArchitectureSourcesQuery("CORE");
+    refused.listProjectArchitectureSources.mockImplementation(() => new Promise(() => {}));
+    await act(async () => {
+      void refused.queryClient.refetchQueries({ queryKey });
+      await afterFrameAndTasks();
+    });
+    expect(refused.queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    refused.restore();
+  }
 });
 
 test.each([

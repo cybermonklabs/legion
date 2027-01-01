@@ -27,7 +27,7 @@ import {
 } from "./CommentsTab";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
-import type { PinnedAsksStatus } from "./useAnsweredAsks";
+import type { AnsweredAsksFailure, PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
@@ -55,7 +55,6 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
     onRetryComments: () => Promise<unknown>;
     onRetryIssue: () => Promise<unknown>;
     onToggleThread: (key: string) => void;
@@ -65,7 +64,7 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailures: ReadonlyMap<string, CommentActionFailure>;
-    answeredAsksError: Error | undefined;
+    answeredAsksFailure: AnsweredAsksFailure | undefined;
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsError: Error | undefined;
@@ -150,7 +149,7 @@ export function MarginSheet({
     composer,
     items: {
       actionFailures,
-      answeredAsksError,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -468,7 +467,7 @@ export function MarginSheet({
           visibleArtifact !== undefined ? (
             <CommentsTab
               actionFailures={actionFailures}
-              answeredAsksError={answeredAsksError}
+              answeredAsksFailure={answeredAsksFailure}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
@@ -491,7 +490,6 @@ export function MarginSheet({
               onAction={actions.onAction}
               onEdit={actions.onEdit}
               onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onRetryComments={actions.onRetryComments}
               onSelectCard={(id, blockId) => {
                 threadCard.pressed(id);

@@ -40,6 +40,7 @@ import {
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
+import { StalePlaceError } from "./useConversationTree";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1167,7 +1168,8 @@ test("a first read of the tree that fails shows the error in the tree's place wi
 });
 
 for (const [named, refusal, retries] of [
-  ["whose cursor was refused to the last", new ApiError(400, { code: "INVALID_QUERY" }), 1],
+  ["whose cursor was refused to the last", new StalePlaceError(400, { code: "INVALID_QUERY" }), 1],
+  ["whose first page was refused", new ApiError(400, { code: "INVALID_QUERY" }), 0],
   ["that Dispatch refuses the reader", new ApiError(403, { code: "FORBIDDEN" }), 0],
 ] as const) {
   test(`a read of the tree ${named} ${retries === 1 ? "offers Retry" : "offers no Retry"}, in the tree's place and above its rows`, async () => {

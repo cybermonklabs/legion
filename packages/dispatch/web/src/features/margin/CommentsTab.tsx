@@ -23,6 +23,7 @@ import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
+import type { AnsweredAsksFailure } from "./useAnsweredAsks";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import type {
   DecisionMarginItem,
@@ -42,7 +43,7 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailures: ReadonlyMap<string, CommentActionFailure>;
-  answeredAsksError: Error | undefined;
+  answeredAsksFailure: AnsweredAsksFailure | undefined;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -65,7 +66,6 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
   onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
@@ -258,13 +258,12 @@ export function CommentsTab({
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
   const {
-    answeredAsksError,
+    answeredAsksFailure,
     commentsError,
     decisions,
     foldedAskCount,
     historicalAsks,
     needsYou,
-    onRetryAnsweredAsk,
     resolvedThreads,
     threads,
   } = drawn;
@@ -308,11 +307,11 @@ export function CommentsTab({
         onPointerDownCapture={holdThroughPress}
       >
         {askRows}
-        {onRetryAnsweredAsk === undefined ? null : (
+        {answeredAsksFailure === undefined ? null : (
           <QueryError
-            error={answeredAsksError}
+            error={answeredAsksFailure.error}
             message="Could not load this document's asks."
-            onRetry={onRetryAnsweredAsk}
+            onRetry={answeredAsksFailure.retry}
             retrying={answeredAsksPending}
           />
         )}

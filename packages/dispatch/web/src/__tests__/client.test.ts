@@ -8,6 +8,7 @@ import {
   ApiError,
   apiErrorMessage,
   askSnoozeRequest,
+  canReadAgain,
   commentBodyRequest,
   createApiClient,
   errorWorthRetry,
@@ -611,6 +612,15 @@ test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server
   const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
   expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
   expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("a second try can help after a lost answer, a busy server, a sign-in that ended and a release in progress", () => {
+  const helps = (status: number) => canReadAgain(new ApiError(status, { error: "no" }));
+  expect([400, 401, 403, 404, 408, 409, 422, 429, 500, 503].filter(helps)).toEqual([
+    401, 408, 429, 500, 503,
+  ]);
+  expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
+  expect(canReadAgain(notOfferedYetError())).toBe(true);
 });
 
 test("of several failed reads, one that a second try can help decides", () => {

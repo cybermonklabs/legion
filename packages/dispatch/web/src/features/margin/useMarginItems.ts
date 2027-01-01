@@ -693,7 +693,7 @@ export function useMarginItems(
 
   return {
     actionFailures,
-    answeredAsksError: answeredAsks.failure?.error,
+    answeredAsksFailure: answeredAsks.failure,
     answeredAsksPending: answeredAsks.pending,
     commentsError,
     commentsFetching: comments.isFetching,
@@ -713,7 +713,6 @@ export function useMarginItems(
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk: answeredAsks.failure?.retry,
     retryComments: () => comments.refetch(),
     retryItem,
     threads,
