@@ -651,6 +651,11 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
+	return startRigWith(t, extra, clock, nil, args...)
+}
+
+func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Config), args ...string) *rig {
+	t.Helper()
 	dir := t.TempDir()
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
@@ -667,6 +672,9 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
 	cfg.TempDir = testtmp.Dir(t, InboxLongestPath)
+	if configure != nil {
+		configure(&cfg)
+	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -706,7 +714,8 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 func rigEnviron() []string {
 	return slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
-		return name == "LEGION_DAEMON_URL" || name == "LEGION_BOOT_TOKEN_FILE" || name == "LEGION_GENERATION"
+		return name == "LEGION_DAEMON_URL" || name == "LEGION_BOOT_TOKEN_FILE" || name == "LEGION_GENERATION" ||
+			name == "DISPATCH_URL" || name == "DISPATCH_TOKEN_FILE"
 	})
 }
 

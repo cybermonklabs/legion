@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type Config struct {
@@ -18,6 +20,7 @@ type Config struct {
 	DaemonURL     string
 	BootTokenFile string
 	Generation    uint64
+	Dispatch      func() (*dispatch.HTTPClient, error)
 	Stdin         io.Reader
 	Stdout        io.Writer
 	Log           io.Writer

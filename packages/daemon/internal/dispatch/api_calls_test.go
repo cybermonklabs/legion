@@ -677,6 +677,14 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
 		routes:      []string{"POST /api/v2/issues/{key}/comments"},
 	},
+	"ReportHeldMessages": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReportHeldMessages(ctx, "ses_tester", dispatch.HeldMessages{Count: 3, Reason: dispatch.HeldTurnRunning})
+		},
+		dropsAnswer: true,
+		refusals:    []string{"INVALID_BODY"},
+		routes:      []string{"PATCH /api/v2/agents/{session_id}"},
+	},
 	"ReplyInThread": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ReplyInThread(ctx, callIssue, callUUID, "ses_tester", "body")

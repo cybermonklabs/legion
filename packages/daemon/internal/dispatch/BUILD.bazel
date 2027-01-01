@@ -16,6 +16,7 @@ go_library(
     srcs = [
         "client.go",
         "close.go",
+        "held_messages.go",
         "keyed.go",
         "keyed_generated.go",
         "lists.go",
