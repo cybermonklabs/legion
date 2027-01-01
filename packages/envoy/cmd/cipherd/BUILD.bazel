@@ -130,7 +130,6 @@ go_binary(
     name = "cipherd_test_time_unit",
     testonly = True,
     embed = [":cipherd_lib"],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
     x_defs = {"main.testTimeUnitFlag": "enabled"},
 )
 
@@ -594,9 +593,11 @@ go_test(
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/ciphertest/brokercontract",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
         "//packages/envoy/internal/cipher/closer",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/dispatchread/dispatchreadtest",
         "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
@@ -1231,4 +1232,10 @@ go_test_part(
         ]),
     },
     tools = ["bun"],
+)
+
+# keep
+exports_files(
+    ["testdata/judge-dispatch-check-answers.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
 )
