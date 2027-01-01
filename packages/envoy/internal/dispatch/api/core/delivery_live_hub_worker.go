@@ -242,13 +242,7 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
-	read.issues = board.issueKeys()
-	trees := board.reportedTrees()
-	climbed := slices.AppendSeq(slices.Sorted(maps.Keys(read.issues)), maps.Keys(trees))
-	if read.ancestors, err = delivery.IssueAncestors(ctx, h.Server.Deps.Store.Pool, climbed, ParentDepthCap); err != nil {
-		return nil, err
-	}
-	maps.Copy(read.ancestors, trees)
+	read.issues, read.ancestors = board.issueKeys(), board.ancestors()
 	computing := time.Now()
 	body := LegionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)

@@ -191,7 +191,6 @@ ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squaw
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
 KNOWN_FAILURES = {
-    '//packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test',
 }
 
 
@@ -421,10 +420,10 @@ def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
 
 
 def owners(base, head):
-    """The changed packages before and after, the changed vetted modules, the vetted trees, the head's paths, and
-    whether a required selection reads the graph of the small tests of packages/dispatch."""
-    before, packages, modules, native, paths, old_tree, *_, dispatch_inputs, _ = changed_inputs(base, head)
-    return before, packages, modules, native, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
+    """The changed packages, the changed vetted modules, the head's paths, and whether a required selection reads the
+    graph of the small tests of packages/dispatch."""
+    before, packages, modules, _, paths, old_tree, *_, dispatch_inputs, _ = changed_inputs(base, head)
+    return packages, modules, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
 
 
 def within(package, tree):
