@@ -431,8 +431,6 @@
           "^packages/dispatch/web/src/features/search/useBarScope\\.tsx$",
           "^packages/dispatch/web/src/features/search/useTieredSearch\\.ts$",
           "^packages/dispatch/web/src/features/settings/ArchitectureSourcesSection\\.tsx$",
-          "^packages/dispatch/web/src/features/settings/classes\\.ts$",
-          "^packages/dispatch/web/src/features/settings/dispatch-scope-choices\\.ts$",
           "^packages/dispatch/web/src/features/shell/AppDialog\\.tsx$",
           "^packages/dispatch/web/src/features/shell/DeploymentResilience\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ErrorBoundary\\.tsx$",

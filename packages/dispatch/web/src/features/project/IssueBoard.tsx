@@ -48,6 +48,7 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
 import { usePageAddress } from "../../lib/page-address";
 import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -80,8 +81,6 @@ import {
   type BoardColumn,
   type BoardLane,
   dropTarget,
-  type IssueStatus,
-  issueStatuses,
   laneColumnId,
   laneDropTarget,
   laneFromKey,
@@ -89,7 +88,6 @@ import {
   laneLabel,
   type PriorityLane,
   priorityLanes,
-  statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";

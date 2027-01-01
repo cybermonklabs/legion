@@ -41,6 +41,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
@@ -56,7 +57,6 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";

@@ -19,6 +19,7 @@ import {
 import { ControlRow } from "../../components/list/ControlRow";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
+import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
@@ -27,7 +28,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { AllInContext } from "./issues-table-columns";

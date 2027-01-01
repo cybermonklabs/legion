@@ -2,8 +2,8 @@ import { type ReactNode, useState } from "react";
 
 import type { Project } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
+import { settingsFieldLabel } from "../../theme/settings-classes";
 import { dangerText } from "../../theme/shell-classes";
-import { settingsFieldLabel } from "./classes";
 
 export function ProjectSelect({
   disabled,
