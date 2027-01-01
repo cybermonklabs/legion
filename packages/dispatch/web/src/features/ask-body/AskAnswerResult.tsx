@@ -9,6 +9,8 @@ import { Timestamp } from "../../components/list/age";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { askAnswerBand } from "../../theme/classes";
 import { approvalAnswer } from "../inbox/ask-approval-answer";
+import { PlainText } from "../refs/plain-text";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { askTextSource } from "../refs/text-references";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskOptionList } from "./AskOptionList";
@@ -126,13 +128,15 @@ export function AskAnswerResult({
             {named === undefined ? null : (
               <>
                 {" "}
-                {renderText({
-                  markdown: named.label,
-                  source,
-                  surface: "ask-option-text",
-                  tree: named.label_tree,
-                  variant: "inline",
-                })}
+                <PlainText
+                  markdown={named.label}
+                  source={source}
+                  surface="ask-option-text"
+                  taskComments={WHOLE_TEXT}
+                  tree={named.label_tree}
+                >
+                  {(words) => words}
+                </PlainText>
               </>
             )}
           </p>

@@ -191,6 +191,41 @@ test("the card's own Change answer puts the focus on the form it opens, by key a
   }
 });
 
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): Seed an answered ask, then walk its card by Tab.
+  test(`at ${width} px a link in the chosen label is one link and one Tab stop, in the list of choices`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Linked choice" });
+    const label = "[Read rollout plan](https://example.com/rollout-plan)";
+    const ask = await createAsk(
+      issue.key,
+      {
+        options: [{ description: "Follow the plan.", label }, { label: "Wait" }],
+        question: "Which path?",
+      },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+    await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+
+    await openAnswered(page, ask.id);
+    const card = answerCard(page, ask.id);
+    await expect(card.locator("[data-ask-result-headline]")).toHaveText(
+      "You chose Read rollout plan"
+    );
+    const link = card.getByRole("link", { name: "Read rollout plan", exact: true });
+    await expect(link).toHaveCount(1);
+
+    await card.locator("[data-ask-result] [data-ask-change-answer]").focus();
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(card.getByRole("button", { name: "Agree", exact: true })).toBeFocused();
+  });
+}
+
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
 test("a Safari pointer Change answer focuses its form when the press left focus on its row", async ({
   page,

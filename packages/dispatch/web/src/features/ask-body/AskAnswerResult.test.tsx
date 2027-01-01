@@ -292,6 +292,37 @@ test("a choice with no instruction is its label alone, across both columns", asy
   }
 });
 
+test("a chosen label with a link reads as words in the headline; only the list keeps the link", async () => {
+  const label = "[Read rollout plan](https://example.com/rollout-plan) with `flags` and *care*";
+  const view = draw(
+    answeredAsk({
+      answer: { at: AT, selected: [label], text: null, user: "alice" },
+      options: [
+        { description: "Follow the plan.", label },
+        { description: "Wait a day.", label: "Hold" },
+      ],
+      question: "Which path?",
+    }),
+    "alice",
+    () => undefined
+  );
+  try {
+    await waitFor(() =>
+      expect(words(part("headline"))).toBe("You chose Read rollout plan with flags and care")
+    );
+    expect(within(part("headline")).queryByRole("link")).toBeNull();
+    const list = within(result()).getByRole("list", { name: "Options" });
+    await waitFor(() =>
+      expect(within(list).getAllByRole("link", { name: "Read rollout plan" })).toHaveLength(1)
+    );
+    expect(within(view.container).getAllByRole("link", { name: "Read rollout plan" })).toHaveLength(
+      1
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("several choices count what was chosen of all, and tick each one", async () => {
   const view = draw(
     answeredAsk({
