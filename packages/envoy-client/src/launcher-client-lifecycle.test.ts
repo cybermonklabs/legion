@@ -8,7 +8,6 @@ import {
   ConversationWatcher,
   createLauncherClient,
   LauncherSocket,
-  type LauncherWireLine,
   requestStop,
   TurnDelivery,
 } from "./launcher-client";
@@ -786,7 +785,6 @@ import {
   LauncherTurnRequestSchema,
   LauncherTurnStartedSchema,
   LauncherVersionRefusedSchema,
-  LauncherWaitAnsweredSchema,
   LauncherWaitRefusedSchema,
   LauncherWaitSavedSchema,
 } from "@legion/contracts/launcher";
@@ -810,7 +808,6 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   NoTask: LauncherNoTaskSchema,
   VersionRefused: LauncherVersionRefusedSchema,
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
-  WaitAnswered: LauncherWaitAnsweredSchema,
   WaitSaved: LauncherWaitSavedSchema,
   WaitRefused: LauncherWaitRefusedSchema,
   SavedReport: LauncherSavedReportSchema,
@@ -831,7 +828,7 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(51);
+    expect(fixtureData.lines.length).toBe(52);
     expect(fixtureData.refused.length).toBe(26);
   });
 

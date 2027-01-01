@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { createServer as createUnixServer, type Server as NetServer } from "node:net";
+import { createServer } from "node:http";
+import { createServer as createUnixServer } from "node:net";
 import { join } from "node:path";
 import { LauncherSavedReportSchema } from "@legion/contracts/launcher";
 import { runReportCommand } from "../dispatch-launcher-cli";

@@ -6,7 +6,6 @@ import {
   ConversationWatcher,
   createLauncherClient,
   LauncherSocket,
-  type LauncherWireLine,
   TurnDelivery,
 } from "./launcher-client";
 import { setup, until } from "./launcher-client-test-support";
