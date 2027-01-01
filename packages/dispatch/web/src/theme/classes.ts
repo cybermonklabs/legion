@@ -768,7 +768,7 @@ export const pageComposer = {
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
   targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-md px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -782,7 +782,7 @@ export const pageRowOption =
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
-export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
+export const pageMenuItem = "cursor-default! rounded-md! font-medium";
 
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in
