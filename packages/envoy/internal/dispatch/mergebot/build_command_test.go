@@ -17,9 +17,16 @@ import (
 
 // fakeBazel stands in for Bazel in the plan's command. It logs each call to FAKE_LOG where that is
 // set, and like Bazel it refuses a --platforms label that provides no PlatformInfo, such as one of
-// rules_go's go/platform config settings.
+// rules_go's go/platform config settings. Like Bazel on the repository, its cquery runs out of
+// memory (exit 33) unless a startup option gives the server a heap of 4 GiB or more: the
+// workspace's .bazelrc gives 1 GiB.
 const fakeBazel = `#!/usr/bin/env bash
 [[ -z ${FAKE_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_LOG"
+heap=1g
+while [[ $1 == --* ]]; do
+	case $1 in --host_jvm_args=-Xmx*) heap=${1#--host_jvm_args=-Xmx} ;; esac
+	shift
+done
 for arg; do
 	case $arg in
 	--platforms=@rules_go//go/platform:*)
@@ -83,6 +90,14 @@ JSON
 	fi
 	;;
 cquery)
+	case $heap in
+	[4-9]g | [1-9][0-9]g) ;;
+	*)
+		echo 'FATAL: bazel ran out of memory and crashed. Printing stack trace:' >&2
+		echo 'java.lang.OutOfMemoryError: Java heap space' >&2
+		exit 33
+		;;
+	esac
 	file="" expr="" platform=""
 	for arg; do
 		case $arg in --query_file=*) file=${arg#*=} ;; --starlark:expr=*) expr=${arg#*=} ;; --platforms=*) platform=${arg#*=} ;; esac
@@ -100,6 +115,7 @@ esac
 
 const bazelWithoutBaseHook = `#!/usr/bin/env bash
 set -euo pipefail
+while [[ $1 == --* ]]; do shift; done
 for arg; do
 	case $arg in
 		--config=ci|--repo_env=LEGION_BASE_*) echo "unexpected repository option: $arg" >&2; exit 2 ;;
@@ -334,6 +350,45 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 // go/platform config settings, the old defaults, on the repository.
 func TestBuildPlanQueriesPlatformsThatBazelAccepts(t *testing.T) {
 	t.Parallel()
+	var platforms []string
+	for _, call := range planCommandCalls(t) {
+		_, command, args := splitBazelCall(call)
+		if command != "cquery" {
+			continue
+		}
+		platform := ""
+		for _, arg := range args {
+			if value, ok := strings.CutPrefix(arg, "--platforms="); ok {
+				platform = value
+			}
+		}
+		platforms = append(platforms, platform)
+	}
+	if want := []string{"", DefaultBuildArmPlatform}; !slices.Equal(platforms, want) {
+		t.Fatalf("the plan's cquery platforms = %q, want Bazel's default and then %q", platforms, DefaultBuildArmPlatform)
+	}
+}
+
+// Each Bazel command of the plan Job starts Bazel's server with the heap that main's CI gives the
+// full CI graph. On the repository, the plan's cquery ran out of memory (exit 33) with the 1 GiB
+// heap of the workspace's .bazelrc, and the fake's cquery does the same.
+func TestBuildPlanGivesBazelTheHeapOfMainsCI(t *testing.T) {
+	t.Parallel()
+	calls := planCommandCalls(t)
+	if len(calls) == 0 {
+		t.Fatal("control: the plan command ran no Bazel command")
+	}
+	for _, call := range calls {
+		if startup, command, _ := splitBazelCall(call); !slices.Equal(startup, []string{"--host_jvm_args=-Xmx4g"}) {
+			t.Errorf("the plan's bazel %s has the startup options %q, want only --host_jvm_args=-Xmx4g", command, startup)
+		}
+	}
+}
+
+// planCommandCalls runs the plan command of the arm fixture with fakeBazel and gives each Bazel
+// call it logged.
+func planCommandCalls(t *testing.T) []string {
+	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("no %s on PATH", tool)
@@ -372,22 +427,20 @@ func TestBuildPlanQueriesPlatformsThatBazelAccepts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var platforms []string
-	for _, call := range strings.Split(string(calls), "\n") {
-		if !strings.HasPrefix(call, "cquery ") {
-			continue
-		}
-		platform := ""
-		for _, arg := range strings.Fields(call) {
-			if value, ok := strings.CutPrefix(arg, "--platforms="); ok {
-				platform = value
-			}
-		}
-		platforms = append(platforms, platform)
+	return strings.FieldsFunc(string(calls), func(r rune) bool { return r == '\n' })
+}
+
+// splitBazelCall splits the arguments of one Bazel call into its startup options, its command and
+// the command's arguments.
+func splitBazelCall(call string) (startup []string, command string, args []string) {
+	fields := strings.Fields(call)
+	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
+		startup, fields = append(startup, fields[0]), fields[1:]
 	}
-	if want := []string{"", DefaultBuildArmPlatform}; !slices.Equal(platforms, want) {
-		t.Fatalf("the plan's cquery platforms = %q, want Bazel's default and then %q", platforms, DefaultBuildArmPlatform)
+	if len(fields) == 0 {
+		return startup, "", nil
 	}
+	return startup, fields[0], fields[1:]
 }
 
 func planCommandOnCheckout(t *testing.T, tc planCommandCase) {

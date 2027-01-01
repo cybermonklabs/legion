@@ -29,9 +29,11 @@ const OtherLabel = "//pkg:other_test"
 // when SPECIMEN_OTHER is true. //:gazelle_test depends on //:tree where the checkout has the base
 // hook, and fails with the attempts of SPECIMEN_ATTEMPTS, or with the build failure
 // SPECIMEN_FAILURE. When SPECIMEN_OOM_KILL is true, its test run raises the out-of-memory kill
-// count in the proc/vmstat of MB_TEST_OOM_ROOT from 0 to 1.
+// count in the proc/vmstat of MB_TEST_OOM_ROOT from 0 to 1. Where SPECIMEN_BAZEL_LOG is set, it
+// appends each call's arguments there, one call to a line.
 const Bazel = `#!/usr/bin/env bash
 set -euo pipefail
+[[ -z ${SPECIMEN_BAZEL_LOG:-} ]] || printf '%s\n' "$*" >>"$SPECIMEN_BAZEL_LOG"
 labels=(//:gazelle_test)
 if [[ ${SPECIMEN_OTHER:-} == true ]]; then labels+=(//pkg:other_test); fi
 while [[ $1 == --* ]]; do shift; done
