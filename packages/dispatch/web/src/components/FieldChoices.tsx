@@ -261,7 +261,6 @@ export function FieldChoices({
       {field.kind !== "many" || !drawsFoot ? null : (
         <FieldClear
           disabled={false}
-          inline
           label={field.label}
           onClickCapture={undefined}
           onPress={field.onClear ?? (() => field.onChange([]))}
