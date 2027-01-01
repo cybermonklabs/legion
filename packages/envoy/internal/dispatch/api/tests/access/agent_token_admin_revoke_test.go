@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -106,6 +107,16 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/tokens/"+id, token, nil))
 		}
 	}
+	boxSignInThat := func(how string, limit func(*ciphertoken.Introspection)) revoke {
+		caller := testserver.NewBrokerCaller(t)
+		token, answer := "the administrator's box sign-in "+how, apitest.SignInApproveAnswer(caller.Jkt)
+		answer.Person, answer.Session = apitest.AccessAdmin, "ses_revoke_"+strings.ReplaceAll(how, " ", "_")
+		limit(&answer)
+		rig.Broker.Says(token, answer)
+		return func(t *testing.T, id string) *httptest.ResponseRecorder {
+			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/tokens/"+id, token, nil))
+		}
+	}
 	approveOnly := func(person string) revoke {
 		caller := testserver.NewBrokerCaller(t)
 		token, answer := person+"'s approve-only token", apitest.ApproveOnlyAnswer(caller.Jkt)
@@ -172,12 +183,17 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 			})
 		}
 	}
-	for what, revokes := range map[string]revoke{
-		"a token that lists a project": personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove),
-		"an approve-only token":        approveOnly(apitest.AccessAdmin),
+	for what, own := range map[string]struct {
+		person  string
+		revokes revoke
+	}{
+		"a person with a token that lists a project":         {apitest.AccessFull, personToken(apitest.AccessFull, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove)},
+		"an administrator with a token that lists a project": {apitest.AccessAdmin, personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove)},
+		"an administrator with an approve-only token":        {apitest.AccessAdmin, approveOnly(apitest.AccessAdmin)},
 	} {
-		t.Run("an administrator with "+what+" revokes their own token", func(t *testing.T) {
-			own := mint(t, apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson)
+		t.Run(what+" revokes their own token for that project", func(t *testing.T) {
+			person, revokes := own.person, own.revokes
+			own := mint(t, person, []string{"LISTED"}, model.ScopePerson)
 			apitest.WantAccess(t, "the revoke", revokes(t, own.ID), http.StatusNoContent, apicode.Code{})
 			apitest.WantAccess(t, "the token's next request", whoami(t, own.Token), http.StatusUnauthorized, apicode.TokenRevoked)
 		})
@@ -319,10 +335,16 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 		"another person's confirmed box sign-in":                        {boxSignIn(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's token that lists a project":                 {personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's confirmed box sign-in that lists a project": {boxSignIn(apitest.AccessAdmin, "LISTED"), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"an administrator's token without approve":                      {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
-		"an administrator's approve-only token":                         {approveOnly(apitest.AccessAdmin), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"an administrator's read-only token":                            {personToken(apitest.AccessAdmin, nil, model.ScopeRead, model.ScopePerson), http.StatusForbidden, apicode.ReadOnlyToken},
-		"the shared token, which acts for nobody":                       {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
+		"an administrator's box sign-in that is bound to one project": {boxSignInThat("bound to one project", func(answer *ciphertoken.Introspection) {
+			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"LISTED"}
+		}), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's box sign-in whose listed projects are all gone": {boxSignInThat("that lost its projects", func(answer *ciphertoken.Introspection) {
+			answer.Projects, answer.IssuedProjects = []string{}, []string{"LISTED"}
+		}), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's token without approve": {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
+		"an administrator's approve-only token":    {approveOnly(apitest.AccessAdmin), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's read-only token":       {personToken(apitest.AccessAdmin, nil, model.ScopeRead, model.ScopePerson), http.StatusForbidden, apicode.ReadOnlyToken},
+		"the shared token, which acts for nobody":  {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
 	} {
 		t.Run(name+" revokes nobody's token", func(t *testing.T) { refuses(t, refused.revokes, refused.status, refused.code) })
 	}
