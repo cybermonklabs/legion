@@ -1333,12 +1333,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/PaneDivider.tsx",
-    "to": "packages/dispatch/web/src/features/margin/margin-width.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/PhoneReadingView.tsx",
     "to": "packages/dispatch/web/src/features/doc/readers-place.ts",
     "owner": "INFRA-7732"
