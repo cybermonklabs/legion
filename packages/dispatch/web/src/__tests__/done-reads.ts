@@ -64,14 +64,16 @@ export interface DoneServer {
   readonly wholes: URLSearchParams[];
 }
 
-const PROJECT = {
+const projectOf = (key: string, name: string) => ({
   created_at: "2026-09-10T00:00:00Z",
   gated_steps: [],
-  key: "CORE",
-  name: "Core",
+  key,
+  name,
   open_asks: 0,
   proven_sessions: false,
-};
+});
+const CORE = projectOf("CORE", "Core");
+const OPS = projectOf("OPS", "Operations");
 
 const inWindow = (at: string | null, from: string | null, to: string | null) =>
   (from === null || (at !== null && Date.parse(at) >= Date.parse(from))) &&
@@ -100,7 +102,8 @@ export function answerDoneReads(
     projectReads: [],
     wholes: [],
   };
-  const refusal = () => {
+  const refusal = (params: URLSearchParams) => {
+    if (params.get("project") !== CORE.key) return undefined;
     if (server.failing) return Response.json({ code: "BROKEN", error: "broken" }, { status: 400 });
     return typeof server.access === "object"
       ? Response.json({ code: "PROJECT_NOT_FOUND", error: "no" }, { status: server.access.status })
@@ -109,10 +112,12 @@ export function answerDoneReads(
   const readable = (params: URLSearchParams) => {
     const statuses = params.getAll("status");
     const keys = params.getAll("key");
+    const project = params.get("project");
     return server.access === "hidden"
       ? []
       : server.issues.filter(
           ({ key, status }) =>
+            key.startsWith(`${project}-`) &&
             (statuses.length === 0 || statuses.includes(status)) &&
             (keys.length === 0 || keys.includes(key)) &&
             (params.get("open") !== "true" || status !== "done")
@@ -122,7 +127,7 @@ export function answerDoneReads(
     http.get("/api/v1/projects", async () => {
       server.projectReads.push(Date.now());
       await server.hold.projects;
-      return Response.json(server.access === "granted" ? [PROJECT] : []);
+      return Response.json(server.access === "hidden" ? [OPS] : [CORE, OPS]);
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
@@ -139,7 +144,7 @@ export function answerDoneReads(
       const params = new URL(request.url).searchParams;
       server.wholes.push(params);
       return (
-        refusal() ??
+        refusal(params) ??
         Response.json(
           readable(params)
             .filter(({ closed_at: at }) =>
@@ -164,7 +169,7 @@ export function answerDoneReads(
       const limit = Number(params.get("limit") ?? 50);
       const offset = Number(params.get("offset") ?? 0);
       return (
-        refusal() ??
+        refusal(params) ??
         Response.json({
           items: matching
             .slice(offset, offset + limit)

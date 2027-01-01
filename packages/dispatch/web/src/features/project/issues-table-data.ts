@@ -102,7 +102,6 @@ export function useIssueTableItems(
   }
 ) {
   const queryClient = useQueryClient();
-  const ofDone = done !== undefined;
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
   const openIssues = useListingRead(
@@ -121,14 +120,14 @@ export function useIssueTableItems(
   const family = useMemo(() => (beside === undefined ? all : [...beside, ...all]), [all, beside]);
   const walksParents = done === undefined ? issues.allIn : done.readsEpics && openIssues.allIn;
   const missingParents = useMemo(() => {
-    if (ofDone && !walksParents) return [];
+    if (!walksParents) return [];
     const keys = new Set(family.map((issue) => issue.key));
     return [
       ...new Set(
         family.flatMap((issue) => (issue.parent && !keys.has(issue.parent) ? [issue.parent] : []))
       ),
     ];
-  }, [family, ofDone, walksParents]);
+  }, [family, walksParents]);
   const ancestry = useQuery({
     queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
     enabled: missingParents.length > 0 && walksParents,

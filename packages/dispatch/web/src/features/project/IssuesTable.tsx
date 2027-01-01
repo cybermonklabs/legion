@@ -36,6 +36,7 @@ import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
+import { stopUnlessPressed, useHandOn } from "../../hooks/useFocusHandOff";
 import {
   addressPath,
   copyAddress,
@@ -181,6 +182,20 @@ const TABLES = {
   },
 } as const;
 
+function FocusBeforeRemoval({
+  onRemoval,
+}: {
+  onRemoval: (focused: HTMLElement) => void;
+}): ReactNode {
+  useLayoutEffect(
+    () => () => {
+      if (document.activeElement instanceof HTMLElement) onRemoval(document.activeElement);
+    },
+    [onRemoval]
+  );
+  return null;
+}
+
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
@@ -214,8 +229,6 @@ export function IssuesTable({
    *  Needs you nor Unread: that its listing holds no issue, in its caller's words. Unset, or once
    *  the reader narrowed it, it says no issues match these filters. */
   empty?: string;
-  /** Which of a project's two views the table draws: its open issues, or its done ones with the
-   *  facts of their runs. */
   issuesView?: IssuesView;
   /** What this list is called, for a reader who cannot see where it sits; by its listing when
    *  unset: a project's issues, or the issues advancing one priority. */
@@ -245,10 +258,7 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
-  /** Hears how many issues the view lists under its filters, and `undefined` while that waits on
-   *  a read. Given, the pager names no total. */
   onCount?: (count: number | undefined) => void;
-  /** Called when a read of Done says that the project is gone or is not the reader's. */
   onNotReadable?: () => void;
   openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
@@ -298,10 +308,10 @@ export function IssuesTable({
         actions,
         ownLayout?.pins
       );
-  // One stored layout per view of a project, one per layout a caller names, and one for every other scoped
-  // table: the work advancing any priority is one table, so a reader who drags a column on it
-  // drags it for every priority, and not once per priority.
   const project = "project" in listing ? listing.project : undefined;
+  // One stored layout per view of a project, one per layout a caller names, and one for every
+  // other scoped table: the work advancing any priority is one table, so a reader who drags a
+  // column on it drags it for every priority, and not once per priority.
   const layout = useTableLayout(
     tableStorageKey(inDone ? `${project}:done` : (ownLayout?.key ?? project ?? SCOPED_LAYOUT_KEY)),
     columnsLayout
@@ -550,6 +560,9 @@ export function IssuesTable({
   // React bubbles a column filter's portalled list's events to it too.
   const sectionRef = useRef<HTMLElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
+  const handFocusOn = useHandOn<HTMLElement>((left) =>
+    left.isConnected ? undefined : stopUnlessPressed(left, sectionRef.current)
+  );
   const noteFocus = useFocusPlace(
     (element) => {
       const section = sectionRef.current;
@@ -711,11 +724,11 @@ export function IssuesTable({
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
+  // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
+  // of rows names rows the first page may not reach.
   const pagesIn =
     done.serverPage !== undefined ||
     ((!wantsDone || everyIssue.data !== undefined) && issues.allIn);
-  // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
-  // of rows names rows the first page may not reach.
   useEffect(() => {
     if (pagesIn && pagination.pageIndex >= Math.max(pageCount, 1))
       table.setPageIndex(Math.max(pageCount - 1, 0));
@@ -910,6 +923,7 @@ export function IssuesTable({
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
+          <FocusBeforeRemoval onRemoval={handFocusOn} />
           <OpenedLabelsContext.Provider value={openedLabels}>
             <PlanFactsContext.Provider value={planFacts.facts}>
               <DataTable

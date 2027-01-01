@@ -7,6 +7,7 @@ import { ApiError, api, isReadRefusal } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled, projectIssuesQueryKey } from "./queries";
 import { queryRetry } from "./query-client";
+import { sameRead } from "./read-purpose";
 
 const PART_ROWS = 50;
 const ASK_AGAIN_MS = 60_000;
@@ -53,11 +54,10 @@ export const issueCountQuery = (project: string, statuses: readonly string[]) =>
     ...ofOneProject,
     queryKey: [...projectIssuesQueryKey(project, []), "count", ...statuses],
     queryFn: async (context) => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
-      const { total } = await readIssues(
-        project,
-        { limit: 1, status: [...statuses] },
-        context.signal
+      const { total } = await same(() =>
+        readIssues(project, { limit: 1, status: [...statuses] }, context.signal)
       );
       return total;
     },
@@ -72,22 +72,25 @@ export const donePageQuery = (
     ...ofOneProject,
     queryKey: [...doneIssuesKey(project), "page", windowEnds(window), limit, offset],
     queryFn: async (context): Promise<DonePage> => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
       const { from, to } = windowEnds(window);
       const parts = await Promise.all(
         partsOf(limit).map((start) =>
-          readIssues(
-            project,
-            {
-              closed_from: from,
-              closed_to: to,
-              include: ["plan_facts"],
-              limit: Math.min(PART_ROWS, limit - start),
-              offset: offset + start,
-              sort: "-closed_at",
-              status: ["done"],
-            },
-            context.signal
+          same(() =>
+            readIssues(
+              project,
+              {
+                closed_from: from,
+                closed_to: to,
+                include: ["plan_facts"],
+                limit: Math.min(PART_ROWS, limit - start),
+                offset: offset + start,
+                sort: "-closed_at",
+                status: ["done"],
+              },
+              context.signal
+            )
           )
         )
       );
@@ -101,14 +104,17 @@ export const everyDoneIssueQuery = (project: string, window: ClosedWindow | unde
     ...ofOneProject,
     queryKey: [...doneIssuesKey(project), "every", windowEnds(window)],
     queryFn: async (context) => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
       const { from, to } = windowEnds(window);
-      return api.listIssues({
-        closed_before: to,
-        closed_since: from,
-        project,
-        status: ["done"],
-      });
+      return same(() =>
+        api.listIssues({
+          closed_before: to,
+          closed_since: from,
+          project,
+          status: ["done"],
+        })
+      );
     },
   });
 

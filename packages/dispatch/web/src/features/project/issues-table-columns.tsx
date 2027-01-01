@@ -479,39 +479,38 @@ export function useIssueTableColumns(
       place: places.get(id),
       title: priorityTitles?.get(id),
     });
-    const registered = COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
-      (column): ColumnDef<Item> => {
-        const picks = column.filter?.kind === "picks" ? column.filter : undefined;
-        const cell = cells?.[column.id];
-        return {
-          ...rendering[column.id],
-          ...(cell === undefined ? {} : { cell }),
-          id: column.id,
-          size: column.size,
-          minSize:
-            (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
-            layout.minimums?.[column.id] ??
-            COLUMN_MIN[column.id],
-          enableResizing: column.id !== "select",
-          enableSorting: column.sortable !== false,
-          enableColumnFilter: column.filter !== undefined,
-          enableGrouping: picks?.group !== undefined,
-          ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
-          ...(column.filter === undefined
-            ? {}
-            : { filterFn: column.filter.kind === "text" ? "includesString" : inFilter }),
-          meta: {
-            ...(column.filter?.kind === "text" ? { text: true } : {}),
-            ...(column.filter?.kind === "range" ? { range: true, show: rangeWords } : {}),
-            ...(picks?.order === undefined ? {} : { order: picks.order }),
-            ...(picks?.show === undefined ? {} : { show: picks.show }),
-            ...(picks?.always === undefined ? {} : { always: picks.always }),
-            ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
-            ...(column.id === "select" ? { fillsByTouch: true } : {}),
-          },
-        };
-      }
-    );
+    const held = COLUMNS.filter(({ id }) => layout.ids.includes(id));
+    const registered = held.map((column): ColumnDef<Item> => {
+      const picks = column.filter?.kind === "picks" ? column.filter : undefined;
+      const cell = cells?.[column.id];
+      return {
+        ...rendering[column.id],
+        ...(cell === undefined ? {} : { cell }),
+        id: column.id,
+        size: column.size,
+        minSize:
+          (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
+          layout.minimums?.[column.id] ??
+          COLUMN_MIN[column.id],
+        enableResizing: column.id !== "select",
+        enableSorting: column.sortable !== false,
+        enableColumnFilter: column.filter !== undefined,
+        enableGrouping: picks?.group !== undefined,
+        ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
+        ...(column.filter === undefined
+          ? {}
+          : { filterFn: column.filter.kind === "text" ? "includesString" : inFilter }),
+        meta: {
+          ...(column.filter?.kind === "text" ? { text: true } : {}),
+          ...(column.filter?.kind === "range" ? { range: true, show: rangeWords } : {}),
+          ...(picks?.order === undefined ? {} : { order: picks.order }),
+          ...(picks?.show === undefined ? {} : { show: picks.show }),
+          ...(picks?.always === undefined ? {} : { always: picks.always }),
+          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(column.id === "select" ? { fillsByTouch: true } : {}),
+        },
+      };
+    });
     const listing = LISTING_COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
       (column): ColumnDef<Item> => ({
         ...column.rendering(priorityOf),

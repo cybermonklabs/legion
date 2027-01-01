@@ -175,10 +175,16 @@ function ProjectPageContent(): ReactNode {
         ? "always"
         : true,
   });
-  const project = projects.data?.find((candidate) => candidate.key === route?.project);
   const projectsReadAt = projects.dataUpdatedAt;
-  const [refusedRead, setRefusedRead] = useState<number>();
-  const onNotReadable = useCallback(() => setRefusedRead(projectsReadAt), [projectsReadAt]);
+  const [refused, setRefused] = useState<{ project: string | undefined; readAt: number }>();
+  const onNotReadable = useCallback(
+    () => setRefused({ project: projectKey, readAt: projectsReadAt }),
+    [projectKey, projectsReadAt]
+  );
+  const project =
+    refused?.project === projectKey && refused?.readAt === projectsReadAt
+      ? undefined
+      : projects.data?.find((candidate) => candidate.key === projectKey);
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
@@ -237,7 +243,7 @@ function ProjectPageContent(): ReactNode {
   if (projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
-  if (project === undefined || refusedRead === projectsReadAt) {
+  if (project === undefined) {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {

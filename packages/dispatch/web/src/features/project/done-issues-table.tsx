@@ -15,9 +15,7 @@ function doneLayout(): LayoutColumns {
     {
       closed: { min: 108, size: 108 },
       key: { min: 108, size: 108 },
-      plan: { min: 110, size: 110 },
       priority: { min: 97, size: 97 },
-      retro: { min: 104, size: 104 },
       title: { min: 276, size: 276 },
     },
     0,

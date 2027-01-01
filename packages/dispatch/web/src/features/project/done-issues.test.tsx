@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { answerBoardReads } from "../../__tests__/board-reads";
@@ -53,8 +53,11 @@ afterEach(() => {
   }
 });
 
+let goTo: NavigateFunction;
+
 function LocationProbe() {
   const { pathname, search } = useLocation();
+  goTo = useNavigate();
   return <output data-testid="location">{`${pathname}${search}`}</output>;
 }
 
@@ -88,6 +91,8 @@ const rowOf = (key: string) => {
   if (row === null) throw new Error(`${key} has no row`);
   return row;
 };
+const rowShown = (key: string) => waitFor(() => rowOf(key));
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const pagesAsked = (server: ReturnType<typeof answerDoneReads>) =>
   pagesWithFacts(server).map((params) => [params.get("offset"), params.get("limit")]);
 
@@ -211,7 +216,9 @@ const noWordOfTheProject = () => {
 test.each([403, 404] as const)(
   "a %i of a read of Done shows Page not found, and nothing of the project",
   async (status) => {
-    const server = answerDoneReads({ issues: doneIssues(2) });
+    const server = answerDoneReads({
+      issues: [...doneIssues(2), doneIssue(1, { key: "OPS-1" })],
+    });
     const client = openProject();
     await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
 
@@ -220,6 +227,10 @@ test.each([403, 404] as const)(
     await screen.findByRole("heading", { name: "Page not found" });
     noWordOfTheProject();
     expect(screen.queryByRole("heading", { name: "Core" })).toBeNull();
+    expect(document.title).not.toContain("Core");
+
+    act(() => goTo("/projects/OPS/issues?view=done"));
+    await waitFor(() => expect(keysShown()).toEqual(["OPS-1"]));
   }
 );
 
@@ -294,7 +305,9 @@ test("the tabs change the view, and an unknown view is the open issues", async (
 test("the Board picked in Done opens the Board of the open issues", async () => {
   answerBoardReads([]);
   answerDoneReads({ issues: doneIssues(1) });
-  openProject();
+  openProject("/projects/CORE/issues?view=done", (client) =>
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" })
+  );
   const user = userEvent.setup();
   await doneTable();
   await user.click(screen.getByRole("button", { name: "Board" }));
@@ -352,4 +365,61 @@ test("the facts come when the deployment has one build again", async () => {
       );
     })
   );
+});
+
+test("the focus stays in the page when a lost connection clears the rows under it", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  const client = openProject();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
+  const held = Promise.withResolvers<void>();
+  server.hold = { pages: held.promise };
+  act(() => screen.getByRole("button", { name: /Next/ }).focus());
+
+  act(() => refreshQueries(client, accessSensitiveReads));
+  await waitFor(() => expect(keysShown()).toEqual([]));
+  expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+
+  act(() => screen.getByRole("tab", { name: /^Done/ }).focus());
+  held.resolve();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
+  act(() => refreshQueries(client, accessSensitiveReads));
+  await waitFor(() => expect(keysShown()).toEqual([]));
+  expect(screen.getByRole("tab", { name: /^Done/ })).toHaveFocus();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
+});
+
+test("a failed read of the facts leaves the rows, and a retry that succeeds clears it", async () => {
+  const server = answerDoneReads({ issues: doneIssues(30) });
+  openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+  const user = userEvent.setup();
+  expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+
+  server.failing = true;
+  await user.click(screen.getByRole("button", { name: /Next/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load plans and ratings.");
+  await rowShown("CORE-30");
+  server.failing = false;
+  await user.click(screen.getByRole("button", { name: "Retry loading plans and ratings" }));
+  expect(await within(rowOf("CORE-30")).findByText("30m")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("the last 7 days are one instant for as long as the page shows them", async () => {
+  const server = answerDoneReads({ issues: [doneIssue(1, { closed_at: daysAgo(3) })] });
+  const client = openProject("/projects/CORE/issues?view=done&f.closed=7d");
+  await rowShown("CORE-1");
+  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+  await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(2));
+  const [first, second] = pagesWithFacts(server).map((params) => params.get("closed_from"));
+  expect(second).toBe(first);
+  expect(first?.slice(0, 10)).toBe(daysAgo(7).slice(0, 10));
+});
+
+test("a range of days that ends before it starts lists nothing and asks nothing", async () => {
+  const server = answerDoneReads({ issues: doneIssues(1) });
+  openProject("/projects/CORE/issues?view=done&f.closed=2026-12-20..2026-12-01");
+  expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Done 0" })).toBeVisible();
+  expect(pagesWithFacts(server)).toEqual([]);
+  expect(server.wholes).toEqual([]);
 });
