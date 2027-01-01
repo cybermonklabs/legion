@@ -43,7 +43,7 @@ const reported = new TextDecoder().decode(version.stdout).trim();
 if (
   version.exitCode !== 0 ||
   (pin !== undefined &&
-    !reported.split(/[\s/@]+/).some((word) => word === pin || word === `v${pin}`))
+    !reported.split(/[\s/@]+/).some((word) => word.replace(/^v/, "").split("-")[0] === pin))
 )
   throw new Error(`The omp executable is not the pinned release ${pin}: ${reported}`);
 
@@ -118,7 +118,7 @@ const argv = [
   "--no-rules",
   "--no-lsp",
   "--no-title",
-  "--no-skills",
+  ...(launch.skills ? [] : ["--no-skills"]),
   "--tools",
   ["envoy_subscribe", "envoy_role_set", ...launch.tools].join(","),
   ...[...launch.extensionsBefore, plugin].flatMap((path: string) => ["--extension", path]),
