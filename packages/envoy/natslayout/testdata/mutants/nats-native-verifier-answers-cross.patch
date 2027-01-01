@@ -1,0 +1,16 @@
+# nats-native-verifier-answers-cross: an answer of the server may cross to a session.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/clients-stream-answers
+# must fail: TestTheVerifierRefusesEachHoleAtNative/clients-stream-answers-under-another-name
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-account-answers
+# must fail: TestTheVerifierRefusesEachHoleAtNative/an-answer-by-its-exact-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -69,7 +69,6 @@
+ 	callerShared,
+ 	writesAndAnswers,
+ 	sessionServerCall,
+-	sessionAnswer,
+ 	liveMailSender,
+ 	daemonAnswers,
+ 	auditReports,

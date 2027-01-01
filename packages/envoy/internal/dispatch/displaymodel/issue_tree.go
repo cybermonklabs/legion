@@ -87,8 +87,8 @@ type IssueTreeDocumentNode struct {
 // message's uuid, a document's ref_key, and a block's address in its document, `<ref_key>#<block
 // id>` (refs.BlockAddress); BlockID is a block's id within its document alone, which another
 // document's block may share. Supertag is a typed block's type, and every other node's kind. Role
-// is `tree` for a node of the tree and `context` for a node the page answers because a node of
-// the page names it, as its parent or at a tuple's far end.
+// is `tree` for a node of the tree, `query` for a Plan task or role, and `context` for a node the
+// page answers because a node of the page names it, as its parent or at a tuple's far end.
 //
 // Parent is the node it stands under, its store kind and id, its supertag and the first line of
 // its words, null on the issue's own node and on a context node. A message stands under the
@@ -113,6 +113,10 @@ type IssueTreeDocumentNode struct {
 // issue's title, an ask's question, conversation prose, or a typed block's Markdown. Context uses
 // an edge's words, except for a source whose own read supplies complete text. TextTree is present
 // only for `Dispatch-Trees: 1` and uses the source read's display mode and footnote definitions.
+// AttributeTrees is present under the same header for known non-empty prose attributes alone:
+// constraints' standard, reference, measurement, value and taken_where; risks' heading,
+// early_warning and prevention; lenses' verdict; and lens_kind and interaction words. These
+// attributes use the latest display mode their own source reads use.
 //
 // Document is where a typed block stands. The branch reads the node's own text;
 // the ask and decisions reads supply the option and decision details.
@@ -120,6 +124,9 @@ type IssueTreeDocumentNode struct {
 //
 // The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
 // requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
+// WordsRevision on a comment that is not deleted and on an open ask but an approval request, the
+// revision of its words that an edit of them names (refs.WordsRevisionSQL), which is no revision
+// that a move of it names;
 // Serves on a check, the address of each requirement it serves; InformedBy on a requirement, the
 // canonical address of each ask, comment, message (`dispatch://<ISSUE>/<kind>/<id>`) or constraint
 // (`dispatch://constraint/<id>`) its writer named as informing it beside the source it stands
@@ -132,7 +139,10 @@ type IssueTreeDocumentNode struct {
 // may not see that node; and RespondsTo on an ask or a comment whose writer said it responds to an
 // earlier ask or comment of the issue that stood under the same node (graphstore.TupleRespondsTo),
 // that row's canonical address (`dispatch://<ISSUE>/ask/<id>` or `dispatch://<ISSUE>/comment/<id>`),
-// absent where it holds no link and where the reader may not see that row. A requirement or a
+// absent where it holds no link and where the reader may not see that row. FailedDeliveries is on
+// a comment that is not deleted: for each target its delivery attempts name, the newest attempt
+// where that attempt failed, as the comment's own read gives it, and absent where no target's
+// newest attempt failed. A requirement or a
 // check that is gone has State rejected, with RejectedBy and RejectedAt from the write that made it
 // gone, and keeps its place and what stands under it;
 // one that its writer made gone itself, a withdrawal, has State withdrawn, with WithdrawnBy and
@@ -145,48 +155,51 @@ type IssueTreeDocumentNode struct {
 // are its current values but its text, its rank and its node's state, visibility, project and
 // parties: a check's are its check fields.
 type IssueTreeNode struct {
-	ChildCount     int                  `json:"child_count"`
-	ChildrenCursor *string              `json:"children_cursor,omitempty"`
-	Child          *model.IssueChild    `json:"child,omitempty"`
-	Kind           string               `json:"kind"`
-	ID             string               `json:"id"`
-	BlockID        string               `json:"block_id,omitempty"`
-	Supertag       string               `json:"supertag"`
-	Role           string               `json:"role" enum:"tree,context,query"`
-	Parent         *IssueTreeParent     `json:"parent"`
-	RepliesToBlock *IssueTreeEnd        `json:"replies_to_block,omitempty"`
-	Rank           *string              `json:"rank"`
-	Author         []model.Actor        `json:"author" nullable:"false"`
-	State          string               `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn,deleted"`
-	Visibility     string               `json:"visibility" enum:"project,author"`
-	MadeAt         *time.Time           `json:"made_at"`
-	PlacementSeq   *int64               `json:"placement_seq,omitempty"`
-	EditedAt       *time.Time           `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time           `json:"deleted_at,omitempty"`
-	DeletedBy      *model.Actor         `json:"deleted_by,omitempty"`
-	RejectedAt     *time.Time           `json:"rejected_at,omitempty"`
-	RejectedBy     *model.Actor         `json:"rejected_by,omitempty"`
-	WithdrawnAt    *time.Time           `json:"withdrawn_at,omitempty"`
-	WithdrawnBy    *model.Actor         `json:"withdrawn_by,omitempty"`
-	Attributes     map[string]string    `json:"attributes" nullable:"false"`
-	Text           string               `json:"text"`
-	TextTree       DisplayTree          `json:"text_tree,omitempty"`
-	Document       *IssueTreeDocument   `json:"document,omitempty"`
-	Issue          string               `json:"issue,omitempty"`
-	PlanPosition   *int                 `json:"plan_position,omitempty"`
-	PlanStart      *int                 `json:"plan_start,omitempty"`
-	PlanDone       *int                 `json:"plan_done,omitempty"`
-	PlanCycle      []string             `json:"plan_cycle,omitempty"`
-	Converted      *bool                `json:"converted,omitempty"`
-	Documents      *IssueTreeDocuments  `json:"documents,omitempty"`
-	Answer         *IssueTreeAnswer     `json:"answer,omitempty"`
-	Resolution     *IssueTreeResolution `json:"resolution,omitempty"`
-	Revision       string               `json:"revision,omitempty"`
-	Serves         []string             `json:"serves,omitempty"`
-	InformedBy     []string             `json:"informed_by,omitempty"`
-	On             *IssueTreeOn         `json:"on,omitempty"`
-	Under          string               `json:"under,omitempty"`
-	RespondsTo     string               `json:"responds_to,omitempty"`
+	ChildCount       int                     `json:"child_count"`
+	ChildrenCursor   *string                 `json:"children_cursor,omitempty"`
+	Child            *model.IssueChild       `json:"child,omitempty"`
+	Kind             string                  `json:"kind"`
+	ID               string                  `json:"id"`
+	BlockID          string                  `json:"block_id,omitempty"`
+	Supertag         string                  `json:"supertag"`
+	Role             string                  `json:"role" enum:"tree,context,query"`
+	Parent           *IssueTreeParent        `json:"parent"`
+	RepliesToBlock   *IssueTreeEnd           `json:"replies_to_block,omitempty"`
+	Rank             *string                 `json:"rank"`
+	Author           []model.Actor           `json:"author" nullable:"false"`
+	State            string                  `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn,deleted"`
+	Visibility       string                  `json:"visibility" enum:"project,author"`
+	MadeAt           *time.Time              `json:"made_at"`
+	PlacementSeq     *int64                  `json:"placement_seq,omitempty"`
+	EditedAt         *time.Time              `json:"edited_at,omitempty"`
+	DeletedAt        *time.Time              `json:"deleted_at,omitempty"`
+	DeletedBy        *model.Actor            `json:"deleted_by,omitempty"`
+	RejectedAt       *time.Time              `json:"rejected_at,omitempty"`
+	RejectedBy       *model.Actor            `json:"rejected_by,omitempty"`
+	WithdrawnAt      *time.Time              `json:"withdrawn_at,omitempty"`
+	WithdrawnBy      *model.Actor            `json:"withdrawn_by,omitempty"`
+	Attributes       map[string]string       `json:"attributes" nullable:"false"`
+	AttributeTrees   map[string]DisplayTree  `json:"attribute_trees,omitempty"`
+	Text             string                  `json:"text"`
+	TextTree         DisplayTree             `json:"text_tree,omitempty"`
+	Document         *IssueTreeDocument      `json:"document,omitempty"`
+	Issue            string                  `json:"issue,omitempty"`
+	PlanPosition     *int                    `json:"plan_position,omitempty"`
+	PlanStart        *int                    `json:"plan_start,omitempty"`
+	PlanDone         *int                    `json:"plan_done,omitempty"`
+	PlanCycle        []string                `json:"plan_cycle,omitempty"`
+	Converted        *bool                   `json:"converted,omitempty"`
+	Documents        *IssueTreeDocuments     `json:"documents,omitempty"`
+	Answer           *IssueTreeAnswer        `json:"answer,omitempty"`
+	Resolution       *IssueTreeResolution    `json:"resolution,omitempty"`
+	Revision         string                  `json:"revision,omitempty"`
+	WordsRevision    string                  `json:"words_revision,omitempty"`
+	Serves           []string                `json:"serves,omitempty"`
+	InformedBy       []string                `json:"informed_by,omitempty"`
+	On               *IssueTreeOn            `json:"on,omitempty"`
+	Under            string                  `json:"under,omitempty"`
+	RespondsTo       string                  `json:"responds_to,omitempty"`
+	FailedDeliveries []model.CommentDelivery `json:"failed_deliveries,omitempty"`
 }
 
 // IssueTreeOn is the place in a document's text a comment was written on: the document's address
@@ -203,15 +216,17 @@ type IssueTreeOn struct {
 // gave it for them in By's act, when (At, the time of its latest change), the labels of the options
 // it chose, [] for none, and its words, null for none. FirstAt is the time of the first answer the
 // ask holds since it last held none: equal to At where the answer never changed, and the time of
-// the new first answer where the ask opened again and was answered anew. TextTree is the words'
-// display tree under `Dispatch-Trees: 1`.
+// the new first answer where the ask opened again and was answered anew. Under
+// `Dispatch-Trees: 1`, SelectedTrees holds each label's display tree, in the order of Selected, and
+// TextTree is the words' display tree.
 type IssueTreeAnswer struct {
-	By       model.Actor `json:"by"`
-	At       time.Time   `json:"at"`
-	FirstAt  time.Time   `json:"first_at"`
-	Selected []string    `json:"selected" nullable:"false"`
-	Text     *string     `json:"text"`
-	TextTree DisplayTree `json:"text_tree,omitempty"`
+	By            model.Actor   `json:"by"`
+	At            time.Time     `json:"at"`
+	FirstAt       time.Time     `json:"first_at"`
+	Selected      []string      `json:"selected" nullable:"false"`
+	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
+	Text          *string       `json:"text"`
+	TextTree      DisplayTree   `json:"text_tree,omitempty"`
 }
 
 // IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer

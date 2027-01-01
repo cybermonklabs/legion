@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,6 +36,7 @@ var propagatedKeyRuns = map[string]string{
 	"comments_watermark":                    comparesItsColumns,
 	"meaning_vectors_embedding_clear_stmt":  comparesItsColumns,
 	"messages_scope_marks":                  comparesItsColumns,
+	"note_search_items_unwritten":           "asks PostgreSQL whether the change gave an index an entry, finds that it gave none, and writes nothing",
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
 	"search_upkeep_embedding_rows":          comparesItsColumns,
@@ -49,6 +51,7 @@ type keyWork struct{ ran, written, notified []string }
 func TestAPropagatedKeyDoesNoOtherWork(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	columns := propagatedColumns(t, database)
 	beginKeyFills(t, database)
 	seedContentProjects(t, database)

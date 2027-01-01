@@ -62,7 +62,7 @@ type legionIssueRead struct {
 }
 
 func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.Issue) (LegionIssueResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return LegionIssueResponse{}, err
 	}
@@ -87,7 +87,12 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		return LegionIssueResponse{}, err
 	default:
 		answer.Configured = true
-		read, err := readDaemonRead(ctx, tx, answer.Project)
+		misses, err := CallerMissesProject(ctx, tx)
+		if err != nil {
+			return LegionIssueResponse{}, err
+		}
+		viewer, _ := ViewerFrom(ctx)
+		read, err := readDaemonRead(ctx, tx, answer.Project, viewer, misses)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
@@ -195,12 +200,14 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 			state.WaitingLine = &legionIssueWaitingLine{Place: place + 1, Length: len(line)}
 		}
 	}
-	if state.WaitingOn != nil && state.WaitingOn.Ask != "" {
-		sees, err := askSeen(ctx, q, state.WaitingOn.Ask)
+	if state.WaitingOn != nil {
+		viewer, _ := ViewerFrom(ctx)
+		wait := &legion.WaitDetail{Ask: state.WaitingOn.Ask, ArtifactID: state.WaitingOn.ArtifactID}
+		waitSeen, err := LegionWaitsSeen(ctx, q, viewer, []*legion.WaitDetail{wait})
 		if err != nil {
 			return err
 		}
-		if !sees {
+		if !waitSeen(wait) {
 			state.WaitingOn = nil
 		}
 	}

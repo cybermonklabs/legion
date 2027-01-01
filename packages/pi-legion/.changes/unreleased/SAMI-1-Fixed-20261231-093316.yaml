@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The architect's text on ending a child no longer says that Legion keeps the merged child's
+    production check when the child leaves the workflow, or that a move out of `done` ends an open
+    production check. The daemon opens and runs no production check, so only an open retro is kept.
+    The legion tool no longer tells a checker to give `wake_at` with a pending production check
+    report: each report closes the check, a pending one as not run.
+time: 2026-12-31T09:33:16Z
+custom:
+    Issue: SAMI-1

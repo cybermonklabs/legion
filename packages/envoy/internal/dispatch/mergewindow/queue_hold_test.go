@@ -339,8 +339,8 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			pull(3, issueAt("ACME", 40), queued),
 		)
 		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(shared, headOf(3))...)).Heads
-		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #3", 3)
-		requireKind(t, verdicts, 2, mergewindow.Held, "Held by #3", 3)
+		requireHeadKind(t, verdicts, 1, "failure", mergewindow.Held, "Held by #3", 3)
+		requireHeadKind(t, verdicts, 2, "failure", mergewindow.Held, "Held by #3", 3)
 	})
 	t.Run("a queued pull request stays queued when another queued pull request conflicts with it", func(t *testing.T) {
 		s := window(pull(1, issueAt("ACME", 20), queued), pull(2, issueAt("ACME", 40), queued))

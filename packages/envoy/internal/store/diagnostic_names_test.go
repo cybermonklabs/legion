@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 )
 
 func TestDiagnosticName(t *testing.T) {
@@ -41,6 +44,14 @@ func TestDiagnosticName(t *testing.T) {
 				t.Errorf("DiagnosticName(%d bytes) = %q, want the original byte count after the kept text", len(row.input), got)
 			}
 		})
+	}
+}
+
+func TestADiagnosticNameIsMaskedBeforeItIsCut(t *testing.T) {
+	t.Parallel()
+	upToTheMark := strings.Repeat("a", diagnosticNameBytes-len(" "+credentialform.Mark)) + " "
+	if got, want := DiagnosticName(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("DiagnosticName of a credential across the cut = %q, want %q", got, want)
 	}
 }
 

@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -60,10 +61,10 @@ func presentPageStatement(parameters core.SearchParametersForTest, meaning bool)
 	case until:
 		return core.SearchStatementsMeaningJoinedUntilForTest(statements)
 	case several:
-		statement, _ := core.MeaningStatementForSeveralForTest(statements, core.SearchParametersFilteredForTest(parameters))
+		statement, _ := core.MeaningStatementForSeveralForTest(core.SearchStatementsSearchMeaningFormsForTest(statements), core.SearchParametersFilteredForTest(parameters))
 		return statement
 	}
-	statement, _ := core.MeaningStatementForForTest(statements, (*core.SearchParametersProjectForTest(&parameters)), core.SearchParametersFilteredForTest(parameters))
+	statement, _ := core.MeaningStatementForForTest(core.SearchStatementsSearchMeaningFormsForTest(statements), (*core.SearchParametersProjectForTest(&parameters)), core.SearchParametersFilteredForTest(parameters))
 	return statement
 }
 
@@ -375,10 +376,10 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 }
 
 // Every transaction a search opens, keyword or meaning, at the present or at a cut, and a
-// related-item check's, is REPEATABLE READ and read only (beginSearchScan): its statements share one
-// snapshot, and Postgres refuses a write in one of the present (SQLSTATE 25006). The cut decorator
-// itself makes a transaction at a cut read only. The control is a transaction the pool opens with no options,
-// which the same reads must see as READ COMMITTED and writable.
+// related-item check's, is a store Snapshot (beginSearchScan): it is REPEATABLE READ and read only, and its
+// statements share one snapshot. A lock, and a write that its text shows, are refused before they are sent,
+// and Postgres refuses a write that its text does not show (SQLSTATE 25006). The control is a transaction the
+// pool opens with no options, which the same reads must see as READ COMMITTED and writable.
 // If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
@@ -424,12 +425,21 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			if isolation != scan.isolation || readOnly != scan.readOnly {
 				t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
 			}
-			if scan.readOnly != "on" || strings.HasSuffix(scan.name, " at a cut") {
+			if scan.readOnly != "on" {
 				return
 			}
-			_, err = tx.Exec(ctx, `update issues set title = title where false`)
+			var refused *store.SnapshotError
+			if !strings.HasSuffix(scan.name, " at a cut") {
+				if _, err := tx.Exec(ctx, `update issues set title = title where false`); !errors.As(err, &refused) {
+					t.Errorf("a write in the transaction answered %v, want the Snapshot's refusal", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(7304)`); !errors.As(err, &refused) || refused.Class != store.Lock {
+				t.Errorf("a lock in the transaction answered %v, want the Snapshot's refusal of Lock", err)
+			}
+			_, err = tx.Exec(ctx, `select nextval(pg_get_serial_sequence('events', 'id'))`)
 			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
-				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
+				t.Errorf("a write that its text does not show answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}
 		})
 	}

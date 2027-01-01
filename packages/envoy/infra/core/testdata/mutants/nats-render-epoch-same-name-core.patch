@@ -3,7 +3,7 @@
 # must fail: TestNoMessageReachesTwoServiceImports/context-rows
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -107,6 +107,9 @@
+@@ -139,6 +139,9 @@
  			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
  			if i.Alias != "" {
  				imported = append(imported, Field{"to", i.Alias})
@@ -11,5 +11,5 @@
 +					imports = append(imports, Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}})
 +				}
  			}
- 			imports = append(imports, imported)
- 		}
+ 			if i.Share {
+ 				imported = append(imported, Field{"share", true})

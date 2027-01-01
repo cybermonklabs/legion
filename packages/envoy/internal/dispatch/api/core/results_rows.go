@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,19 +20,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const CheckResultSelect = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
-	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
+const checkResultColumnsBeforeObserved = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
+	check_version, check_sha256, role, surface, run, `
+
+const checkResultColumnsAfterObserved = `, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,
 	check_results.recorded_at, run_branch, check_subject, check_program,
 	carried_from, ci_absent, ci_superseded, ci_superseding_run_id,
+	check_results.request_id, check_results.attempt_id, check_results.ran,
 	coalesce(earlier_result_id::text, ''), coalesce(reason, ''), recorded_by,
 	coalesce(earlier_context, '{}'::jsonb), coalesce(later_context, '{}'::jsonb),
 	coalesce(legacy_branches_attested, false),
 	coalesce(check_result_supersessions.created_at, check_results.created_at)
 	from check_results left join check_result_supersessions on later_result_id = id`
 
+const CheckResultSelect = checkResultColumnsBeforeObserved + `observed` + checkResultColumnsAfterObserved
+
+const checkResultSelectWithoutObserved = checkResultColumnsBeforeObserved + `''` + checkResultColumnsAfterObserved
+
 func LoadCheckResults(ctx context.Context, q Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, CheckResultSelect+`
+	return loadCheckResults(ctx, q, artifactID, CheckResultSelect)
+}
+
+func loadCheckResults(ctx context.Context, q Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
+	rows, err := q.Query(ctx, selected+`
 		where check_artifact_id = $1::uuid
 		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
 	`, artifactID)
@@ -56,6 +68,32 @@ func LoadCheckResults(ctx context.Context, q Queryer, artifactID string) (map[st
 	return results, nil
 }
 
+func loadObserved(ctx context.Context, q Queryer, checks []displaymodel.CheckBlock) error {
+	recorded := map[string]*displaymodel.CheckResult{}
+	for index := range checks {
+		for i := range checks[index].Results {
+			if result := &checks[index].Results[i]; !strings.HasPrefix(result.ID, CiResultIDPrefix) {
+				recorded[result.ID] = result
+			}
+		}
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select id::text, observed from check_results where id = any($1::uuid[])`, slices.Collect(maps.Keys(recorded)))
+	if err != nil {
+		return fmt.Errorf("read the observed texts of %d results: %w", len(recorded), err)
+	}
+	var id, observed string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &observed}, func() error {
+		recorded[id].Observed = observed
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the observed texts of %d results: %w", len(recorded), err)
+	}
+	return nil
+}
+
 func ScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 	var result displaymodel.CheckResult
 	var supersession displaymodel.CheckResultSupersession
@@ -69,6 +107,7 @@ func ScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
 		&recordedAt, &result.RunBranch, &result.CheckSubject, &result.CheckProgram,
 		&result.CarriedFrom, &result.CIAbsent, &result.CISuperseded, &result.CISupersedingRunID,
+		&result.RequestID, &result.AttemptID, &result.Ran,
 		&supersession.Supersedes, &supersession.Reason, &supersessionActor,
 		&supersession.EarlierContext, &supersession.LaterContext,
 		&supersession.LegacyBranchesAttested, &supersession.CreatedAt,
@@ -329,6 +368,9 @@ func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 		check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions, int16(run.outcome), run.Id)
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
+	}
+	if err := docs.CheckTransactionSchema(ctx); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

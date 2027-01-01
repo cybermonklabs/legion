@@ -1,0 +1,14 @@
+# nats-native-verifier-crossings-unneeded: a crossing that no right needs passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-crossing-that-no-right-needs
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-stream-that-no-right-needs
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -63,7 +63,6 @@
+ 	closedListCrossed,
+ 	reviewedCrossing,
+ 	rightWithoutCrossing,
+-	crossingWithoutRight,
+ 	exactCrossing,
+ 	serverCallAlias,
+ 	callerShared,

@@ -7,7 +7,8 @@ The envoy image carries it as `/usr/local/bin/envoy-probe`.
 
 ## Settings
 
-Every setting is a variable of its environment; the probe takes no command-line argument.
+Every setting is a variable of its environment.
+The probe starts with no command-line argument, and refuses any but its one command, [`role-send`](#role-send).
 
 | Variable | Meaning |
 | --- | --- |
@@ -120,6 +121,8 @@ A probe with a session on the native path serves three more, with no `path`:
 | `envoy_probe_native_heartbeats_total` | counter | Each heartbeat, by `result`: `stands`, `refused`, `unanswered`, or `other` for an answer that cannot be read and for a heartbeat whose connection ended, or that the session gave up, while it waited. |
 | `envoy_probe_native_changes_total` | counter | Each change of what the probe says of the session, by `state`: `stands`, `lost`, `refused`, `not_offered`, or `other`, which the probe never writes. |
 
+A fleet reading adds each of the two counters.
+
 `testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
 
 ## Standard output
@@ -152,6 +155,53 @@ A login that the hub ends shows as `lost` with the code `connection` and `stands
 
 The probe exits 0 at SIGTERM or an interrupt.
 With a session on the native path it first tells the read service that the session ends and waits for the answer, for up to 5 s more.
+
+## `role-send`
+
+`envoy-probe role-send` sends one message to a role through the role service and prints the service's answer.
+It proves the whole path after a deployment: the auth service's grant, the role service, the hand-over to a listener and the listener's answer.
+It starts no probe, serves nothing and reads no `ENVOY_PROBE_` setting.
+
+Run it in the environment of a session.
+It sends as that session, with the sign-in that the session's own clients use: the broker that `AGENT_SECRETS_URL` names, the identity that `AGENT_SECRETS_MACHINE_IDENTITY` and its own variables name, the session `AGENT_SECRETS_SESSION`, and in a pod the key in `AGENT_SECRETS_KEY_DIR`.
+A session whose tokens its runtime renews in a file (`token-file`) cannot run it.
+`NATS_URLS` names the hub, and a hub on another machine needs `ENVOY_ALLOW_REMOTE_NATS=1`, as for the probe.
+No flag takes a secret, and the command prints none.
+
+| Flag | Meaning |
+| --- | --- |
+| `--project` | Required. The project of the role, or `_` for a role of no project. |
+| `--role` | Required. The role, as its topic names it after the project. |
+| `--text` | The message. Without it, the text says that this is a test send. |
+| `--id` | The `publication_id` of an earlier send, to make the same send again. Without it, the command makes a new one. An empty one is refused, since a script with an empty variable would send a second message. |
+
+**The message is real.** A holder of the role gets it in its conversation, and a role with no holder keeps it for the next one.
+So name a role whose holder expects it, or one that nobody uses.
+
+Standard output holds one JSON object: `publication_id`, `outcome`, `reason` and `event_id`, each empty where the answer has none, and `holder`, the session that got the message, where the answer names it.
+Everything else goes to standard error, the id among it before the message is sent.
+
+```console
+$ envoy-probe role-send --project EXAMPLE --role reviewer
+envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as session example-worker-session
+{"publication_id":"publish.6a5e0007d684146c0b8148abbd12f177","outcome":"stored","reason":"","event_id":"b5c624654ef311a5642f4b0c54bb3cb9"}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | `delivered` or `stored`, and nothing else. |
+| 2 | Nothing was sent: a wrong argument or setting, `--help`, a sign-in that failed, or a session that may not send. An auth service of an earlier release gives no session the right, and the command says to upgrade it. |
+| 3 | The role service answered something else. `outcome` is `refused` with its `reason`; `unavailable`, with the reason `maybe_stored` where nobody can tell whether the message is stored; `ended`, where the first message under this id has ended unread, so do not send it again; or `error`, where the service refused the request itself and `reason` is its status and text. |
+| 4 | No answer came: the hub cannot be reached, it has no role service, or the wait of 12 seconds ended, which is 3 seconds longer than the role service waits for a listener. `outcome` is empty. |
+
+`refused` with `forbidden_caller` means that the role service did not take the rights that the session stated, which is a fault of the setup and not of the message: bring this program, the auth service and the role service to releases that know the same members of `authority`.
+
+**A repeat with the same `--id` is the same message.** The stream drops the second copy, and the answer names the event id of the first.
+So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.
+That holds for 72 hours after the first send, after which the stream no longer knows the id.
+A message that was kept for the role's next holder is an exception: once it has been handed over or has expired, a repeat to a role with no live holder is kept as a new message with an event id of its own.
+If another session took the role in between, that session gets the message too, with an event id of its own, unless it is the sender itself.
+An id that another session's message holds is refused with `key_taken`.
 
 ## The observation build
 

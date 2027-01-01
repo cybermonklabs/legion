@@ -1,0 +1,14 @@
+# nats-native-verifier-exact-names: a call may cross by its exact name past a login that may not send it.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-call-by-its-exact-name
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-key-by-its-exact-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -64,7 +64,6 @@
+ 	reviewedCrossing,
+ 	rightWithoutCrossing,
+ 	crossingWithoutRight,
+-	exactCrossing,
+ 	serverCallAlias,
+ 	callerShared,
+ 	writesAndAnswers,

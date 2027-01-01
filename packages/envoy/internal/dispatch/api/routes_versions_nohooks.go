@@ -2,10 +2,14 @@
 
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/core"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
-func (s *server) servedDeclarations() []core.RegisteredDecl {
-	return s.Registries().SortedDeclarations()
+func (*server) servedDeclarations(declared []core.RegisteredDecl) []core.RegisteredDecl {
+	return declared
 }
 
-func testHookRoutes(*server, core.RouteDecl) []core.ApiRoute { return nil }
+func testHookRoutes(_ core.RouteDecl, atV1 core.ApiRoute) []core.ApiRoute {
+	return []core.ApiRoute{atV1}
+}

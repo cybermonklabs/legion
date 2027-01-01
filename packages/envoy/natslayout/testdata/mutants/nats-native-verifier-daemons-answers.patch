@@ -1,0 +1,13 @@
+# nats-native-verifier-daemons-answers: each login in CLIENTS may hear a daemon's answers.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-login-hears-a-daemons-answers
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -71,7 +71,6 @@
+ 	sessionServerCall,
+ 	sessionAnswer,
+ 	liveMailSender,
+-	daemonAnswers,
+ 	auditReports,
+ }
+ 

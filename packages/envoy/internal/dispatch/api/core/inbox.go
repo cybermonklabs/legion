@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -62,4 +64,20 @@ func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskRea
 		reader.ShapeAsk(&asks[index].ShapedAsk)
 	}
 	return asks
+}
+
+func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
+	var ask InboxAsk
+	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
+	if read.SnoozedUntil != nil {
+		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
+	}
+	if issue := read.Issue; issue != nil {
+		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
+		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, ShownIssueKey(ctx, issue.PriorityFrom)
+	}
+	if read.Document != nil {
+		ask.Document = new(displaymodel.InboxDocument(*read.Document))
+	}
+	return ask
 }

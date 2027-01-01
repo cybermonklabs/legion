@@ -1,0 +1,14 @@
+# nats-native-verifier-hidden-callers: nobody judges whether an import tells who asks.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-call-that-hides-who-asks
+# must fail: TestTheVerifierRefusesEachHoleAtNative/mail-that-names-who-sends
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -66,7 +66,6 @@
+ 	crossingWithoutRight,
+ 	exactCrossing,
+ 	serverCallAlias,
+-	callerShared,
+ 	writesAndAnswers,
+ 	sessionServerCall,
+ 	sessionAnswer,

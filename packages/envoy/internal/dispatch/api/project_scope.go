@@ -7,6 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,13 +25,11 @@ func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 	case core.ProjectPathAskForAPI:
 		return s.projectOfAsk, true
 	case core.ProjectPathCommentForAPI:
-		return s.projectOfComment, true
+		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
 	case core.ProjectPathMessageForAPI:
 		return s.projectOfMessage, true
 	case core.ProjectPathResultForAPI:
 		return s.projectOfCheckResult, true
-	case core.ProjectPathMarkedDocument:
-		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
@@ -43,7 +43,7 @@ func pathObjectOf(collection, wildcard string) core.ProjectPathForAPI {
 
 func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
 	if route.ProjectOf == core.ProjectPathResultForAPI {
-		return projectOfRetractedCheck
+		return checks.ProjectOfRetractedCheck
 	}
 	return nil
 }
@@ -72,13 +72,6 @@ func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bo
 	`, id))
 }
 
-func (s *server) projectOfMarkedDocument(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	if path.PathValue("kind") != "document" {
-		return "", false, nil
-	}
-	return artifactProject(ctx, q, path.PathValue("id"))
-}
-
 func (s *server) projectOfAsk(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	return askProject(ctx, q, path.PathValue("id"))
 }
@@ -93,24 +86,6 @@ func askProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 		from `+askrows.Judged(askrows.ID, askrows.ProjectKey)+` a
 		left join projects p on p.key = a.project_key
 		where a.id = $1
-	`, id))
-}
-
-func (s *server) projectOfComment(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return commentProject(ctx, q, path.PathValue("id"))
-}
-
-func commentProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := access.CanonicalID(id)
-	if !ok {
-		return "", false, nil
-	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from comments c
-		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+askrows.OwnerProjectJoin+`
-		where c.id = $1
 	`, id))
 }
 
@@ -204,7 +179,9 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	credential := callerProject.Credential((token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly)
+	reader := reads
+	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
+	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()

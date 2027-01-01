@@ -56,6 +56,41 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 		}
 	},
+	"ENVOY_MESSAGE_ID_KEY_FILE": func(t *testing.T) {
+		path := writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
+		key, err := envoybustest.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": path}).lookup)
+		if err != nil || key == nil {
+			t.Fatalf("configured key: key present = %t, err = %v", key != nil, err)
+		}
+		if got := key.Fingerprint(); got != "ffe054fe7ae0" {
+			t.Errorf("configured key fingerprint = %q, want the public fixture's fingerprint", got)
+		}
+		key, err = envoybustest.LoadMessageIDKey(envGetter(nil).lookup)
+		if err != nil || key != nil {
+			t.Errorf("unset: key present = %t, err = %v; want no key and no error", key != nil, err)
+		}
+		malformed := strings.Repeat("!", 64)
+		for _, disabled := range []string{"", "1"} {
+			nats := map[string]string{"DISPATCH_NATS_DISABLED": disabled}
+			for _, accepted := range []map[string]string{nil, {"ENVOY_MESSAGE_ID_KEY_FILE": path}} {
+				if boot := resolveWith(t, withOverrides(nats, accepted)); boot.NATSDisabled != (disabled == "1") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q with a key setting %t: NATSDisabled = %t", disabled, accepted != nil, boot.NATSDisabled)
+				}
+			}
+			for name, broken := range map[string]string{
+				"empty path": "",
+				"missing":    filepath.Join(t.TempDir(), "missing-key"),
+				"malformed":  writeFile(t, "malformed-key", malformed),
+			} {
+				_, err := resolveBootConfig(bootEnvironment(withOverrides(nats, map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": broken})))
+				if err == nil || !strings.Contains(err.Error(), "ENVOY_MESSAGE_ID_KEY_FILE") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: boot err = %v, want a refusal naming the setting", disabled, name, err)
+				} else if broken != "" && strings.Contains(err.Error(), broken) || strings.Contains(err.Error(), malformed) {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: the refusal holds the key path or contents", disabled, name)
+				}
+			}
+		}
+	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
 			t.Errorf("unset: NATSReplicas = %d, want 1", boot.NATSReplicas)
@@ -214,8 +249,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
 			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}
-		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
-			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		for id, refusal := range map[string]string{
+			"dispatch.*":  " holds a wildcard",
+			`host"1`:      " holds a double quote",
+			"host\u200b1": " holds a double quote, a character that does not print",
+			"host%2e1":    " holds '%'",
+			"ci-repairs":  " makes the durable name listener-ci-repairs, which the CI repair reader owns",
+		} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+refusal)
+		}
+		boot := resolveWith(t, map[string]string{roleDeliverySetting: "service", machineIDSetting: " a/b "})
+		if got, want := boot.RoleCaller.Subject, "envoy.roles.v1.send.dispatch.a/b"; got != want {
+			t.Errorf("%s: Dispatch asks the role service on %q, want %q", machineIDSetting, got, want)
+		}
+	},
+	roleDeliverySetting: func(t *testing.T) {
+		for value, want := range map[string]string{"": roleDeliveryListener, "listener": roleDeliveryListener, "service": roleDeliveryService} {
+			if boot := resolveWith(t, map[string]string{roleDeliverySetting: value, machineIDSetting: "dispatch"}); boot.RoleDelivery != want {
+				t.Errorf("%s=%q: RoleDelivery = %q, want %q", roleDeliverySetting, value, boot.RoleDelivery, want)
+			}
 		}
 	},
 })

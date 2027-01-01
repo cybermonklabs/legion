@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -52,7 +53,14 @@ const (
 	windowRepairMergeable     = "mergeable"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
+const windowRepairNextGeneration = `merge_window_repairs.owed_at + interval '1 microsecond'`
+
+const windowRepairOwedAgain = `on conflict (repo, number) do update set
+	owed_at = ` + windowRepairNextGeneration + `,
+	mergeability_owed_at = case
+		when merge_window_repairs.mergeability_owed_at = merge_window_repairs.owed_at
+			and excluded.mergeability_owed_at = excluded.owed_at then ` + windowRepairNextGeneration + `
+	end,
 	reason = case when excluded.reason = '` + windowRepairMergeable + `' then excluded.reason else merge_window_repairs.reason end`
 
 type streamSeqKey struct{}
@@ -114,6 +122,13 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
+	switch envelope.GithubEvent {
+	case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
+		// The window reads no issue, comment or sub-issue change, so the body or marker the listener
+		// adds to one for ctx-memory is not decoded: the envelope is taken as one with no body, and a
+		// body the window could not decode records no gap, which would owe a read from GitHub.
+		return windowPayloadSource(repos, payload, fields), nil
+	}
 	malformed := func(err error) (windowSource, error) {
 		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
 		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
@@ -136,8 +151,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": marker.ObjectName,
-				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
+			ref := marker.ObjectName
+			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
+			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
+				p["after"] = payload["after"]
+				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
+					p[contracts.GithubPushForcedField] = forced
+				}
+				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
+					p["pushed_at"] = payload["pushed_at"]
+				}
+			}
+			return windowSource{repo: repo, p: p}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
@@ -190,6 +215,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{}, nil
 	}
 	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
+}
+
+func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
+	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
+	if !ok || fieldsRepo != repo || payload["kind"] != "push" || payload["ref"] != ref || marker.Before == "" || payload["before"] != marker.Before {
+		return false
+	}
+	after := payload["after"]
+	if marker.HeadSha == "" {
+		return commitid.Zero(after) && len(after) == len(marker.Before)
+	}
+	return after == marker.HeadSha
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -499,8 +536,9 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 		return nil
 	}
 	_, err = tx.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at)
-		select f.repo, f.number, $3, clock_timestamp() from pull_request_window_facts f
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_repairs (repo, number, reason, owed_at, mergeability_owed_at)
+		select f.repo, f.number, $3, stamp.at, stamp.at from pull_request_window_facts f cross join stamp
 		where f.repo = $1 and f.number = $2
 			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
 			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
@@ -536,8 +574,10 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
-		`+windowRepairOwedAgain, repo, number, reason)
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_repairs (repo, number, reason, owed_at, mergeability_owed_at)
+		select $1, $2, $3, stamp.at, case when $3 = $4 then stamp.at end from stamp
+		`+windowRepairOwedAgain, repo, number, reason, windowRepairMergeable)
 	return err
 }
 

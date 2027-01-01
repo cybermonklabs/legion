@@ -2,11 +2,13 @@ package natsproof_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -224,7 +226,7 @@ func TestLiveAccountsDifferWhereTwoReadingsShowTheSame(t *testing.T) {
 				if row.ends && *readings == len(row.readings) {
 					end()
 				}
-				return servers, err
+				return slices.DeleteFunc(servers, func(server natscensus.ServerAccounts) bool { return server.Name == "" }), err
 			}
 			_, err := natsproof.Compare(ctx, hub)
 			require.Equal(t, len(row.readings), *readings, "%v", err)
@@ -298,6 +300,27 @@ func TestLiveAccountsAreNotProvedByAReadingThatTheTimeCutsOff(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An error of the reader itself is named, also where the caller's time ends at that moment.
+func TestLiveAccountsNameTheReadersOwnErrorAtTheEndOfTheTime(t *testing.T) {
+	t.Parallel()
+	ctx, end := context.WithCancel(testwait.Context(t))
+	defer end()
+	hub, readings := answeringHub(t, openFile(t), func(_ int, servers []natscensus.ServerAccounts) {
+		servers[1].Before.ID, servers[1].After.ID = "", ""
+	})
+	read := hub.Read
+	hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+		servers, err := read(ctx)
+		if *readings == 2 {
+			end()
+			return nil, errors.New("example: no way in")
+		}
+		return servers, err
+	}
+	require.Contains(t, refusal(t, ctx, hub, false), "could not compare: read the servers' accounts: example: no way in")
+	require.Equal(t, 2, *readings)
 }
 
 // What two looks showed stays named where the hub's file cannot be read again.
@@ -380,6 +403,23 @@ func TestLiveAccountsHoldTheEntriesOfTheServerItselfInTheirExactForm(t *testing.
 	require.ErrorContains(t, err, `"n3" (nats-server 1.2.3) in the account "EXAMPLE_C" lacks 1 service import of the file, has 1`)
 }
 
+// An import that says who asks is another one than the same import that does not.
+func TestLiveAccountsDifferWhereAnImportHidesWhoAsks(t *testing.T) {
+	t.Parallel()
+	file := named(t, configMap, replacedOnce(t, openText(t), firstImport, with(firstImport, `"share": true`)))
+	hub, _ := answeringHub(t, file, func(_ int, servers []natscensus.ServerAccounts) {
+		raw := string(servers[2].Accounts["EXAMPLE_B"])
+		at := strings.Index(raw, `"subject":"example.project-7.one"`)
+		require.Positive(t, at)
+		shared := strings.Index(raw[at:], `"share":true`)
+		require.Positive(t, shared)
+		servers[2].Accounts["EXAMPLE_B"] = json.RawMessage(raw[:at+shared] + `"share":false` + raw[at+shared+len(`"share":true`):])
+	})
+	_, err := natsproof.Compare(testwait.Context(t), hub)
+	require.ErrorIs(t, err, natsproof.ErrDiffers)
+	require.ErrorContains(t, err, `"EXAMPLE_B" lacks 1 service import of the file, has 1`)
+}
+
 // The form of an answer says nothing: a reader of the monitoring port gets it with line breaks. Nor does
 // the count of the leaf nodes, which a hub with a link to another one has.
 func TestLiveAccountsAreComparedByTheirValues(t *testing.T) {
@@ -454,26 +494,31 @@ func TestLiveAccountsOfAReaderWithOtherServersAreNotCompared(t *testing.T) {
 	for name, row := range map[string]struct {
 		change func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts
 		named  string
+		err    error
 	}{
-		"one left out": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts { return servers[:2] }, `"n3" did not answer`},
+		"one left out": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts { return servers[:2] }, `"n3" did not answer`, nil},
 		"one twice": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
 			return append(servers, onNoFile(servers[0]))
-		}, `"n1" answered twice`},
+		}, `"n1" answered twice`, nil},
 		"one more": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
 			more := onNoFile(servers[0])
 			more.Name = "n4"
 			return append(servers, more)
-		}, `"n4" answered and is no server of the hub`},
+		}, `"n4" answered and is no server of the hub`, nil},
+		"one more beside a silent one": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
+			servers[2].Name = "n4"
+			return servers
+		}, `"n4" answered and is no server of the hub`, natscensus.ErrServerSilent},
 		"one without an id": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
 			servers[1].Before.ID, servers[1].After.ID = "", ""
 			return servers
-		}, `"n2" gave no id`},
+		}, `"n2" gave no id`, nil},
 		"one that said another thing of itself": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
 			servers[1].After.Metadata = maps.Clone(servers[1].After.Metadata)
 			servers[1].After.Metadata["region"] = "example"
 			delete(servers[1].Accounts, "EXAMPLE_A")
 			return servers
-		}, `"n2" said another thing of itself`},
+		}, `"n2" said another thing of itself`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -486,7 +531,7 @@ func TestLiveAccountsOfAReaderWithOtherServersAreNotCompared(t *testing.T) {
 				if *readings == 2 {
 					end()
 				}
-				return row.change(servers), err
+				return row.change(servers), cmp.Or(row.err, err)
 			}
 			require.Contains(t, refusal(t, ctx, hub, false), row.named)
 			require.Equal(t, 2, *readings)
@@ -530,8 +575,9 @@ func TestLiveAccountsAreNotComparedWithAFileThatChanges(t *testing.T) {
 			defer end()
 			read := hub.Read
 			hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
-				defer end()
-				return read(ctx)
+				servers, err := read(ctx)
+				end()
+				return servers, errors.Join(err, ctx.Err())
 			}
 			refused := refusal(t, ctx, hub, false)
 			require.Contains(t, refused, "changed")
@@ -612,4 +658,43 @@ func TestLiveAccountsAreNotProvedByAnythingButADigest(t *testing.T) {
 		require.False(t, ok, "%q", text)
 		require.NoError(t, natsproof.Write(t.Context(), store, version, digest))
 	}
+}
+
+// A deploy that changes the servers takes both proofs away, and a run that began before it cannot write.
+func TestAccountGateCompareWithdrawalTakesBothProofsAndStopsARunInFlight(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("a", 64)
+	for name, data := range map[string]map[string]string{
+		"both":       {natsproof.LayoutKey: digest, natsproof.ApartKey: digest, "other": "kept"},
+		"the first":  {natsproof.LayoutKey: digest, "other": "kept"},
+		"the second": {natsproof.ApartKey: digest, "other": "kept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			held := &proofs{data: data}
+			require.NoError(t, natsproof.Withdraw(t.Context(), held))
+			require.NotContains(t, held.data, natsproof.LayoutKey)
+			require.NotContains(t, held.data, natsproof.ApartKey)
+			require.Equal(t, "kept", held.data["other"])
+		})
+	}
+	t.Run("a run in flight", func(t *testing.T) {
+		t.Parallel()
+		held := &proofs{data: map[string]string{}}
+		version, err := natsproof.Remove(t.Context(), held)
+		require.NoError(t, err)
+		require.NoError(t, natsproof.Withdraw(t.Context(), held))
+		require.ErrorContains(t, natsproof.Write(t.Context(), held, version, digest), "another run may have begun")
+		require.NotContains(t, held.data, natsproof.LayoutKey)
+	})
+	t.Run("nothing to take away", func(t *testing.T) {
+		t.Parallel()
+		held := &proofs{data: map[string]string{"other": "kept"}, refused: errors.New("example: no write")}
+		require.NoError(t, natsproof.Withdraw(t.Context(), held))
+	})
+	t.Run("no way in", func(t *testing.T) {
+		t.Parallel()
+		held := &proofs{data: map[string]string{natsproof.LayoutKey: digest}, refused: errors.New("example: no write")}
+		require.ErrorContains(t, natsproof.Withdraw(t.Context(), held), natsproof.ProofsConfigMap+": example: no write")
+	})
 }

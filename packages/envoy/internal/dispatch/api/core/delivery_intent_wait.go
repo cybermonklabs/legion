@@ -63,16 +63,16 @@ func (n *SettleNotices) Connected() {
 	}
 }
 
-func (s *Server) runAfterDeliveryCommit(ctx context.Context, write DeliveryWrite) {
-	if s.AfterDeliveryCommit != nil {
-		s.AfterDeliveryCommit(ctx, write)
-	}
+type DeliveryWrite struct {
+	PostKind  string
+	PostID    string
+	IntentIDs []string
 }
 
 func (s *Server) AwaitRelayOutcome(
 	ctx context.Context, write DeliveryWrite, intents []string, read func(context.Context) (bool, error),
 ) {
-	s.runAfterDeliveryCommit(ctx, write)
+	s.Hooks.afterDeliveryCommit(ctx, write)
 	if s.SettleNotices == nil || len(intents) == 0 || ctx.Err() != nil {
 		return
 	}

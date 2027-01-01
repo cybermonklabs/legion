@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -51,17 +52,18 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
+			apicode.ShuttingDown,
 		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
-		Report:     routePolicyReport,
+		Hooks:      routePolicyHooks(),
 	}
 }
 
 func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
+	if policy == nil || !apigoing.GoingWriteRoute(route.Method, route.Pattern) {
 		return policy
 	}
 	planned := *policy
@@ -74,5 +76,3 @@ func withinHandlerScope(handler http.HandlerFunc) http.HandlerFunc {
 		handler(w, r.WithContext(apirefusal.WithHandlerScope(r.Context())))
 	}
 }
-
-var routePolicyReport func(apirefusal.Violation)
