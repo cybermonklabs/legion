@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -uo pipefail
+if ! command -v bazel >/dev/null; then
+  . .github/scripts/ci-tools.sh
+  tools=$(mktemp -d)
+  ci_tools_fetch bazel "$tools/bazel" || exit "$?"
+  chmod +x "$tools/bazel"
+  export PATH="$tools:$PATH"
+fi
+bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m run --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 --spawn_strategy=local //:gazelle
+rc=$?
+printf 'F4_CASES_GAZELLE_EXIT %d\n' "$rc"
+if [ "$rc" = 0 ]; then
+  git diff -- packages/envoy/cmd/cipherd/BUILD.bazel packages/envoy/internal/login/people/BUILD.bazel
+fi
+bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m shutdown
+exit "$rc"
