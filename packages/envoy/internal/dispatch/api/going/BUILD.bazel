@@ -23,6 +23,7 @@ go_library(
         "going_card_coordination.go",
         "going_card_sources.go",
         "going_carry.go",
+        "going_carry_calls.go",
         "going_catalogue.go",
         "going_conversations.go",
         "going_decider.go",
