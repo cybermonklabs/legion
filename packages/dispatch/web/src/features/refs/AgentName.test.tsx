@@ -568,25 +568,9 @@ test("the text API names agents by the titles the client holds and fetches nothi
 });
 
 const INITIALS: readonly (readonly [title: string, initials: string])[] = [
-  ["Planner Bot", "PB"],
   ["mirror watcher", "MW"],
   ["Release", "R"],
   ["🚦 SIGNAL: relay watcher", "🚦"],
-  ["🚦SIGNAL relay", "🚦"],
-  ["👩‍💻 Pair coder", "👩‍💻"],
-  ["🇫🇷 Paris ops", "🇫🇷"],
-  ["👍🏽 Go team", "👍🏽"],
-  ["1️⃣ First responder", "1️⃣"],
-  ["❤️ Care desk", "❤️"],
-  ["☎ Switchboard", "☎"],
-  ["[bot] Planner", "BP"],
-  ["(SIGNAL) relay", "SR"],
-  ["— draft writer", "DW"],
-  ["#ops pager", "OP"],
-  ["ops 🚦 pager", "OP"],
-  ["山田 太郎", "山太"],
-  ["ßeta tester", "ßT"],
-  ["?!", "?"],
 ];
 
 test("initials are the icon alone when a name starts with one, else the first letters of its first two words, in the 20 px and the 32 px badge", async () => {

@@ -121,6 +121,77 @@ test("a kind, an author and a day stand on one 12 px line, each sign 12 px wide"
   }
 });
 
+interface LettersReading {
+  readonly bottom: number;
+  readonly cut: readonly string[];
+  readonly drawn: string;
+  readonly left: number;
+  readonly right: number;
+  readonly round: boolean;
+  readonly size: number;
+  readonly top: number;
+}
+
+function readLetters(badges: Element[]): LettersReading[] {
+  return badges.map((badge) => {
+    const text = badge.querySelector("svg") === null ? badge.firstChild : null;
+    if (!(text instanceof Text)) throw new Error(`No letters in ${badge.outerHTML}`);
+    const box = badge.getBoundingClientRect();
+    const characters = [...new Intl.Segmenter().segment(text.data)].map(({ index, segment }) => {
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + segment.length);
+      return { rect: range.getBoundingClientRect(), segment };
+    });
+    const drawn = characters.filter(({ rect }) => rect.top < box.bottom);
+    return {
+      bottom: Math.max(...drawn.map(({ rect }) => rect.bottom)) - box.top,
+      cut: drawn
+        .filter(({ rect }) => rect.left < box.left - 0.1 || rect.right > box.right + 0.1)
+        .map(({ segment }) => segment),
+      drawn: drawn.map(({ segment }) => segment).join(""),
+      left: Math.min(...drawn.map(({ rect }) => rect.left)) - box.left,
+      right: box.right - Math.max(...drawn.map(({ rect }) => rect.right)),
+      round: getComputedStyle(badge).borderTopLeftRadius !== "6px",
+      size: box.width,
+      top: Math.min(...drawn.map(({ rect }) => rect.top)) - box.top,
+    };
+  });
+}
+
+test("a badge draws both initials where they fit and the first whole character where two would be cut", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const readings = await page
+      .getByTestId("badge-letters")
+      .locator("[data-person-avatar]")
+      .evaluateAll(readLetters);
+    expect(readings.map(({ drawn }) => drawn)).toEqual([
+      ...["M", "MW", "M", "MW"],
+      ...["W", "WW", "W", "WW"],
+      ...["LI", "LI", "LI", "LI"],
+      ...["MR", "MR", "M", "MR"],
+      ...["W\u030A", "W\u030AW\u030A", "W\u030A", "W\u030AW\u030A"],
+      ...["E\u0301A", "E\u0301A", "E\u0301A", "E\u0301A"],
+    ]);
+    for (const reading of readings) {
+      const { bottom, cut, drawn, left, right, round, size, top } = reading;
+      const which = `${scheme}: ${drawn} in the ${size} px ${round ? "round" : "square"} badge`;
+      expect.soft(cut, `${which}: characters it cuts`).toEqual([]);
+      expect.soft(Math.abs(left - right), `${which}: off the middle across`).toBeLessThan(0.6);
+      expect.soft(Math.abs(top - (size - bottom)), `${which}: off the middle down`).toBeLessThan(2);
+      if (round) {
+        const capitals = 12 * 0.73;
+        expect
+          .soft(size - left - right, `${which}: as wide as the circle at the capitals' corners`)
+          .toBeLessThanOrEqual(Math.sqrt(size ** 2 - capitals ** 2) + 0.1);
+      }
+    }
+  }
+});
+
 test("the general Row folds without overflow at desktop and phone widths", async ({
   page,
 }, info) => {
