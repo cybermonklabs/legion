@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller Dispatch calls a restricted member is no approver of a secret or of a service's machine login, " +
 			"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
-			"full member within the hour. Needs the person scope. " +
+			"full member. Needs the person scope. " +
 			BrokerPageText + ". " + BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
