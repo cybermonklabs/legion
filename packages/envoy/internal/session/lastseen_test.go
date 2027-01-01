@@ -462,8 +462,9 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 // A registration write that a newer write replaced before its read back records nothing: the read
 // by key finds the newer revision, and that write records its own time. The newer write's own
 // read back records it.
+//
+//nolint:paralleltest // runs before the package's parallel tests, whose NATS servers on a loaded box outlast its writes' wait.
 func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
-	t.Parallel()
 	const sessionID = "ses_replaced"
 	client := setupNATS(t)
 	var logs syncBuffer
@@ -564,7 +565,7 @@ func (w *heldSeenWrite) Update(ctx context.Context, key string, value []byte, re
 
 const (
 	seenOrderSession = "ses_seen_order"
-	seenOrderBudget  = 5 * time.Minute
+	seenOrderBudget  = 30 * time.Second
 	seenOrderTries   = 4
 )
 
@@ -713,8 +714,8 @@ func pastMilli(t *testing.T, at int64) {
 	})
 }
 
+//nolint:paralleltest // runs before the package's parallel tests, whose NATS servers on a loaded box outlast seenOrderBudget.
 func TestAStalledLastSeenWriteNeverMovesANewerTimeBack(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		earlier bool
@@ -748,8 +749,8 @@ func TestAStalledLastSeenWriteNeverMovesANewerTimeBack(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // runs before the package's parallel tests, whose NATS servers on a loaded box outlast seenOrderBudget.
 func TestANewerLastSeenWriteThatLostItsRevisionToAnOlderOneReadsAgainAndLands(t *testing.T) {
-	t.Parallel()
 	r := newSeenOrderRig(t)
 	first, second := r.pod("the first pod"), r.pod("the second pod")
 	olderHeld, older, olderDone := r.stall(second, 4242)
@@ -824,8 +825,9 @@ func (unansweredLeaderKV) NewestFromLeader(context.Context, string) (natsgo.KeyV
 // from the stream's leader, which holds every write, and records the server's time of this write,
 // with no WARN. A leader read that gets no answer either records nothing and is the WARN that
 // names the read back.
+//
+//nolint:paralleltest // runs before the package's parallel tests, whose NATS servers on a loaded box outlast its writes' wait.
 func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *testing.T) {
-	t.Parallel()
 	client := setupNATS(t)
 	var logs syncBuffer
 	state := lastSeenBucket(t, client.Conn)
