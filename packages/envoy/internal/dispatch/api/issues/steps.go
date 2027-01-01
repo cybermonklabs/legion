@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
@@ -351,19 +352,27 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		after, sessions, err := s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		if err == nil && after != r.Context() {
+			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
+				return
+			}
+			read, err = s.ReadIssueSteps(after, key)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		read.ConversationSessions = sessions
 	}
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.Restricted {
-		return nil, err
+// stepConversationSessions names the sessions of tasks that have a conversation to open. The context that it returns is
+// another one than ctx where it waited, for the pod bindings or for a live replay.
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) (context.Context, []string, error) {
+	if named, err := s.namesConversations(ctx); err != nil || !named {
+		return ctx, nil, err
 	}
 	var sessions []string
 	for _, task := range tasks {
@@ -375,7 +384,7 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 	}
 	handoffs, err := s.readHandoffSummaries(ctx, key)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	for _, handoff := range handoffs {
 		if handoff.StepSession != nil {
@@ -383,16 +392,16 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 		}
 	}
 	if len(sessions) == 0 {
-		return nil, nil
+		return ctx, nil, nil
 	}
 
 	historical, recorded, err := s.recordedConversations(ctx, sessions)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	if len(recorded) == 0 {
 		slices.Sort(historical)
-		return historical, nil
+		return ctx, historical, nil
 	}
 
 	roster := s.RouteRosterOrUnknown(ctx)
@@ -406,20 +415,37 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 	}
 	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
-		return nil, err
+		return after, nil, err
 	}
 	if after != ctx {
+		if named, err := s.namesConversations(after); err != nil || !named {
+			return after, nil, err
+		}
 		if historical, _, err = s.recordedConversations(after, sessions); err != nil {
-			return nil, err
+			return after, nil, err
 		}
 	}
 	readable, err := s.sessionsWithReadableContent(after, slices.Collect(maps.Keys(visible.Seen)))
 	if err != nil {
-		return nil, err
+		return after, nil, err
 	}
-	historical = append(historical, s.sessionsWithLiveReplay(after, readable)...)
+	live, waited := s.sessionsWithLiveReplay(after, readable)
+	if waited {
+		if after, err = s.CallerAfterWait(after); err != nil {
+			return after, nil, err
+		}
+		if named, err := s.namesConversations(after); err != nil || !named {
+			return after, nil, err
+		}
+	}
+	historical = append(historical, live...)
 	slices.Sort(historical)
-	return historical, nil
+	return after, slices.Compact(historical), nil
+}
+
+func (s *Server) namesConversations(ctx context.Context) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	return err == nil && !viewer.Restricted, err
 }
 
 // recordedConversations parts sessions into those with a conversation that the caller of ctx may read, and the others.
@@ -454,10 +480,10 @@ func (s *Server) recordedConversations(ctx context.Context, sessions []string) (
 	return historical, recorded, nil
 }
 
-func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
+func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) (live []string, waited bool) {
 	source := s.Deps.AgentStream
 	if source == nil || len(ids) == 0 {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -467,19 +493,19 @@ func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []str
 		if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
 			continue
 		}
+		waited = true
 		probes.Go(func() {
 			_, err := source.Replay(ctx, id)
 			answers[i] = err == nil
 		})
 	}
 	probes.Wait()
-	var live []string
 	for i, id := range ids {
 		if answers[i] {
 			live = append(live, id)
 		}
 	}
-	return live
+	return live, waited
 }
 
 // sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule

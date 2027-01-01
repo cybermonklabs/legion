@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,38 +28,50 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	againLeaves, againStays, againUnplaced = "session-of-SEEN-0001", "session-of-OTHER-0001", "session-of-no-project"
+	againLeaves, againUnplaced, againTwice = "session-of-SEEN-0001", "session-of-no-project", "session-of-SEEN-and-HIDDEN"
+	againStays                             = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa20"
 	againLeavingPod, againStayingPod       = "example-pod-a", "example-pod-b"
-	againRole                              = "legion-seen-tester"
+	againRole, againOtherIssue             = "legion-seen-tester", "OTHER-1"
 )
 
 const fileOfSession = `insert into artifacts (session_id, slug, name, kind, created_by)
 	values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`
 
-// newAgainRig lists a session of SEEN, one of OTHER and one that no project is recorded for, which makes each read of them
-// ask for the pod bindings. turn makes SEEN private.
+// newAgainRig lists a session of SEEN, one of OTHER, one of SEEN that also worked in HIDDEN, and one that no project is
+// recorded for, which makes each read of them ask for the pod bindings. turn makes SEEN private.
 func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
-	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}}
+	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}, againTwice: {Pod: "example-pod-c"}}
 	return newAgainRigOn(t, reader, database)
 }
 
 func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
 	session := func(id, role string) string {
-		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"last_seen":200,"topics":["notifications.dispatch.issue.>"]}`, id, id, role)
+		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"capabilities":["btw"],"last_seen":200,"topics":["notifications.dispatch.issue.>","notifications.dispatch.document.>"]}`, id, id, role)
 	}
-	listener := agentPodTestServer(t, `[`+session(againLeaves, `"`+againRole+`"`)+`,`+session(againStays, `"`+againRole+`"`)+`,`+session(againUnplaced, ``)+`]`)
+	ids := []string{againLeaves, againStays, againTwice, againUnplaced}
+	listed := []string{session(againLeaves, `"`+againRole+`"`), session(againStays, `"`+againRole+`"`), session(againTwice, ``), session(againUnplaced, ``)}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, one := strings.CutPrefix(r.URL.Path, "/v1/registry/"); one {
+			_, _ = io.WriteString(w, listed[slices.Index(ids, id)])
+			return
+		}
+		_, _ = io.WriteString(w, `[`+strings.Join(listed, ",")+`]`)
+	}))
+	testcleanup.Add(t, listener.Close)
 	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
-	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER"} {
+	apitest.SeedExec(t, f.Rig.Database, "the second project of a session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againTwice, apitest.SightHidden)
+	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER", againTwice: apitest.SightSeen} {
 		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, id, project)
 	}
-	for _, id := range []string{againLeaves, againStays, againUnplaced} {
+	for _, id := range ids {
 		apitest.SeedExec(t, f.Rig.Database, "a file of a session, which makes it a known one", fileOfSession, id)
 	}
 	read = func(target string) string {
@@ -92,8 +105,8 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 		{"/api/v2/agents?ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
 		{"/api/v2/agents?ids=" + againUnplaced + "&" + byRole, false},
 		{"/api/v2/agents?include=pod&ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
-		{"/api/v1/issues/{key}/subscribers", true},
-		{"/api/v2/issues/{key}/subscribers", true},
+		{"/api/v1/issues/" + againOtherIssue + "/subscribers", true},
+		{"/api/v2/issues/" + againOtherIssue + "/subscribers", true},
 		{"/api/v1/agents/known?" + ids, true},
 		{"/api/v2/known-sessions?" + ids, true},
 	}
@@ -104,8 +117,8 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 	check := func(t *testing.T, asked read, during func(reader *eventfulPodReader, event func())) {
 		t.Parallel()
 		reader := &eventfulPodReader{}
-		f, get, turn := newAgainRig(t, reader, nil)
-		target := strings.ReplaceAll(asked.target, "{key}", f.Seen.Issue)
+		_, get, turn := newAgainRig(t, reader, nil)
+		target := asked.target
 		if before := get(target); !strings.Contains(before, `"`+againLeaves+`"`) || !strings.Contains(before, `"`+againStays+`"`) {
 			t.Fatalf("UNKNOWN: before the change GET %s answers %s, want both placed sessions in it", target, before)
 		}
@@ -184,20 +197,22 @@ func TestAnAnswerFromTheServersMemoryIsDecidedOnce(t *testing.T) {
 	}
 }
 
-// askedPodReader says when a request begins to ask the real reader for the bindings, and for the series.
+// askedPodReader says when a request has looked into the real reader's memory for the bindings, and for the series.
 type askedPodReader struct {
 	*podview.Reader
 	bindings, series chan struct{}
 }
 
 func (reader askedPodReader) StoredBindings() (map[string]podview.Binding, bool) {
+	stored, held := reader.Reader.StoredBindings()
 	reader.bindings <- struct{}{}
-	return reader.Reader.StoredBindings()
+	return stored, held
 }
 
 func (reader askedPodReader) StoredReadings(sessions []podview.Session) ([]podview.Reading, bool) {
+	stored, held := reader.Reader.StoredReadings(sessions)
 	reader.series <- struct{}{}
-	return reader.Reader.StoredReadings(sessions)
+	return stored, held
 }
 
 // The first request starts the read of the real reader, and the second one comes while it runs. The states read no series,

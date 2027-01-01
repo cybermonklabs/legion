@@ -538,15 +538,9 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	artifact, ok := s.PathDocument(w, r)
-	if !ok || !s.requireProjectDocument(w, r, artifact) {
-		return
+	if subscribers, ok := s.documentSubscribers(w, r); ok {
+		routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
-	if !ok {
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -156,6 +157,36 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 			if err := rig.Database.Pool.QueryRow(t.Context(), `
 				select count(*) from message_deliveries where message_id = $1 and withdrawn_at is not null`, message).Scan(&withdrawn); err != nil || withdrawn != 1 {
 				t.Errorf("%d attempts are recorded as withdrawn, %v, want the one that the stop took back", withdrawn, err)
+			}
+		})
+	}
+}
+
+func TestAfterAnAgentsAnswerTheChecksOfTheCallerAreRepeated(t *testing.T) {
+	t.Parallel()
+	for name, unheard := range map[string]bool{"the server heard of the change": false, "before the server hears of it": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPublicRigAt(t, nil, unheard, clocktest.New(time.Now()))
+			message := rig.seedWithdrawable(t, openAgent, bob)
+			requests := waitedRequests(message)
+			change := func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, bob, model.MemberRestricted) }
+			answers := rig.changeWhileTheAgentAnswers(t, requests, openAgent, bob, message, func() {
+				if unheard {
+					change(t, rig)
+				} else {
+					rig.changeAccess(t, change)
+				}
+			})
+			for index, asked := range requests {
+				next := httptest.NewRecorder()
+				rig.Handler.ServeHTTP(next, asked.of(t, openAgent, bob))
+				if code, _ := testserver.RefusalOf(t, next); code != "RESTRICTED_MEMBER" {
+					t.Fatalf("UNKNOWN: after the change %s answers %d %s, want RESTRICTED_MEMBER", asked.what, next.Code, next.Body)
+				}
+				if code, _ := testserver.RefusalOf(t, answers[index]); answers[index].Code != next.Code || code != "RESTRICTED_MEMBER" {
+					t.Errorf("%s answers %d %s after the wait, want what the next request answers: %d %s", asked.what, answers[index].Code, answers[index].Body, next.Code, next.Body)
+				}
 			}
 		})
 	}

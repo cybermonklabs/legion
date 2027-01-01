@@ -6,6 +6,8 @@ body: |-
   page of an agent's history and the answer to a stop. The pod bindings are read only
   where a pod can add a session to the answer.
   An answer from the server's memory is no wait, so it is decided once.
+  After a wait, the read repeats the checks of its caller that it made before it.
+  A session whose first message arrives while the steps of an issue are read is named once.
 time: 2027-01-01T13:00:00Z
 custom:
   Issue: INFRA-10471

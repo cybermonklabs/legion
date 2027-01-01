@@ -117,7 +117,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	waited := s.ReadPodBindings(ctx, w, &result)
 	stop()
 	if waited {
-		if ctx, _, err = SnapshotViewerOf(ctx, s.Database()); err == nil {
+		if ctx, err = s.CallerAfterWait(ctx); err == nil {
 			result, err = s.RosterVisibilityAfterWait(ctx, ids, result)
 		}
 		return ctx, result, err
@@ -194,7 +194,7 @@ func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session s
 // SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again
 // since a wait, and the context that carries them.
 func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter, sessions ...string) (context.Context, map[string]bool, error) {
-	ctx, _, err := SnapshotViewerOf(ctx, s.Database())
+	ctx, err := s.CallerAfterWait(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}

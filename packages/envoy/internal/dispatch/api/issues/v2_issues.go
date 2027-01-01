@@ -835,12 +835,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	key := r.PathValue("key")
-	project, ok := s.RequireSeenIssue(w, r, key)
-	if !ok {
-		return
-	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
+	subscribers, ok := s.issueSubscribers(w, r, r.PathValue("key"))
 	if !ok {
 		return
 	}

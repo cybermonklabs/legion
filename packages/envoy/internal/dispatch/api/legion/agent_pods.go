@@ -80,7 +80,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	rows, waited, unread := s.PodsOf(ctx, w, visibility, ids)
 	seen := func(id string) bool { return visibility.Seen[id] }
 	if waited {
-		if ctx, _, err = core.SnapshotViewerOf(ctx, s.Database()); err == nil {
+		if ctx, err = s.CallerAfterWait(ctx); err == nil {
 			visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
 		}
 		if err != nil {

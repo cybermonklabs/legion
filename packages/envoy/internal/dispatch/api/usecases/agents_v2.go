@@ -124,7 +124,7 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	if running := slices.DeleteFunc(slices.Clone(page.Items), func(id string) bool { return !roster.Lists(id) }); withPods && len(running) > 0 {
 		var waited bool
 		if pods, waited = s.readPods(ctx, w, &visibility, running); waited {
-			if ctx, _, err = core.SnapshotViewerOf(ctx, s.Database()); err == nil {
+			if ctx, err = s.CallerAfterWait(ctx); err == nil {
 				ctx, page, _, err = s.decideAgents(ctx, w, roster, query, position, &visibility)
 			}
 			if err != nil {

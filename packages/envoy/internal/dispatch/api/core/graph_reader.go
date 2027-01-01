@@ -172,16 +172,17 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 
 // ViewerAfterWait is ctx's caller with their projects read again, and the context that carries them, for an answer that a
 // wait held back and that needs nothing more from the database. So where that read fails, the one before it stands while the
-// caller saw every row and its access epoch stands. Any other answer asks SnapshotViewerOf, and a failed read ends it.
+// caller saw every row and its access epoch stands. Any other answer asks CallerAfterWait, and a failed read ends it.
 func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
 	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
-	if err != nil {
-		lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
-		if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.epoch == s.SocketAccess.Epoch() {
-			s.Log().WarnContext(ctx, "dispatch: cannot read the caller's projects again after a wait, so the read before it stands",
-				append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
-			return ctx, lazy.Viewer, nil
-		}
+	if err == nil {
+		return again, viewer, heldMemberRefusal(again, viewer)
+	}
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.epoch == s.SocketAccess.Epoch() {
+		s.Log().WarnContext(ctx, "dispatch: cannot read the caller's projects again after a wait, so the read before it stands",
+			append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		return ctx, lazy.Viewer, nil
 	}
 	return again, viewer, ViewerReadRefusal(err)
 }
