@@ -24,6 +24,7 @@ const (
 	RuleSessionServerCall    Rule = "session-server-call"
 	RuleSessionAnswer        Rule = "session-answer"
 	RuleSessionService       Rule = "session-service"
+	RuleSessionHearing       Rule = "session-hearing"
 	RuleLiveMailSender       Rule = "live-mail-sender"
 	RuleDaemonAnswers        Rule = "daemon-answers"
 	RuleAuditReports         Rule = "audit-reports"
@@ -290,6 +291,42 @@ func sessionService(j *judge) {
 			}
 			if publishes(o.grant, service.answers) {
 				j.refuse(RuleSessionService, o.account, service.answers, "%s may answer a session in the place of %s", occupantName(o.Occupant), occupantName(service.login))
+			}
+		}
+	}
+}
+
+func sessionHearing(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	a := j.account(natslayout.SessionAccount)
+	if a == nil {
+		return
+	}
+	var heard []string
+	for _, e := range a.ServiceExports {
+		heard = append(heard, e.Subject)
+	}
+	for _, i := range a.StreamImports {
+		heard = append(heard, i.LocalSubject())
+	}
+	for _, o := range j.placed(a.Name) {
+		own := ""
+		for _, entry := range o.grant.Subscribe {
+			subject, _, _ := strings.Cut(entry, " ")
+			for _, pattern := range heard {
+				meet, ok := natsgrant.SubjectsMeet(subject, pattern)
+				at := slices.Index(strings.Split(pattern, "."), "*")
+				if !ok || at < 0 {
+					continue
+				}
+				switch session := strings.Split(meet, ".")[at]; {
+				case own == "" && session != "*":
+					own = session
+				case session != own:
+					j.refuse(RuleSessionHearing, a.Name, entry, "%s hears %s of more than one session", occupantName(o.Occupant), pattern)
+				}
 			}
 		}
 	}

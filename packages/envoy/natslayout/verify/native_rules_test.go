@@ -196,6 +196,8 @@ func nativeHoles() []nativeHole {
 		{"a-session-asks-the-server", sessionServerCall, also(session, one("$JS.API.INFO"), nil), RuleSessionServerCall, "$JS.API.INFO"},
 		{"a-session-asks-the-system-account", sessionServerCall, also(session, one("$SYS.REQ.USER.INFO"), nil), RuleSessionServerCall, "$SYS.REQ.USER.INFO"},
 		{"a-session-beside-a-store", sessionServerCall, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, "KV_envoy_role_outcomes", sessions) }, RuleSessionServerCall, "KV_envoy_role_outcomes"},
+		{"a-session-hears-every-sessions-mail", sessionHearing, also(session, nil, one(natslayout.LiveSubjects)), RuleSessionHearing, natslayout.LiveSubjects},
+		{"a-session-hears-another-session", sessionHearing, also(session, nil, one("envoy.acp.ses_b.open")), RuleSessionHearing, "envoy.acp.ses_b.open"},
 		{"the-sessions-call-a-store", sessionServerCall, service(sessions, mailboxes, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"), RuleSessionServerCall, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},
 
 		{"a-call-by-its-exact-name", exactCrossing, service(clients, store, outcomesPurge), RuleExactCrossing, outcomesPurge},
