@@ -22,7 +22,7 @@ func init() {
 	for _, path := range []string{
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/spec-form", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
-		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
+		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/constraints", "/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
@@ -66,7 +66,6 @@ func init() {
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")
-	copyRead("/me/signins", "/signins", "/me/signins")
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
 	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
@@ -100,6 +99,12 @@ func init() {
 	}
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
 	read("/agents/{session_id}/unsubscribe-requests", "/agents/$session/unsubscribe-requests", `\bfrom\s+events\b`)
+	read("/agents/{session_id}/check-ins", "/agents/$session/check-ins", `\bfrom\s+public\.check_ins\s+ci\b`)
+	sessionCheckIns := ReadRowDrives["GET /api/v2/agents/{session_id}/check-ins"]
+	sessionCheckIns.Volatile = []apitest.VolatileMember{{Path: "now", Reason: apitest.ReadTime}}
+	ReadRowDrives["GET /api/v2/agents/{session_id}/check-ins"] = sessionCheckIns
+	read("/issues/{key}/check-in", "/issues/$issue/check-in", `\bfrom\s+public\.check_ins\s+ci\b`)
+	read("/issues/{key}/check-in/reminders", "/issues/$issue/check-in/reminders", `\bfrom\s+check_ins\s+ci\s+cross\s+join\s+lateral\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := ReadRowDrives["GET /api/v2/asks"]
@@ -108,6 +113,7 @@ func init() {
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
 	read("/ci-reconcile-passes", "/ci-reconcile-passes", `\bci_reconcile_passes\b`)
 	read("/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha="+strings.Repeat("a", 40), `\brepo_chain\b`)
+	read("/definitions", "/definitions", `\bfrom\s+definitions\s+where\s+person\b`)
 	read("/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`)
 	read("/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
@@ -168,6 +174,11 @@ func init() {
 	}
 	ReadRowDrives["GET /api/v2/going-actions"] = apitest.RowDrive{
 		Target: "/api/v2/going-actions", FromMemory: "the catalogue is built from the table when it is registered",
+	}
+	for _, path := range []string{"/machine-logins", "/me/signins"} {
+		ReadRowDrives["GET /api/v2"+path] = apitest.RowDrive{
+			Target: "/api/v2" + path, FromMemory: apitest.NoBroker, Status: http.StatusNotFound,
+		}
 	}
 	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",

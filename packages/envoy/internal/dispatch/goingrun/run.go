@@ -40,8 +40,7 @@ const (
 // asked it, and only while they see each project that it, or a run that it continues, names or was given something of
 // (NoteSources). An agent or a token also loses a run while its own list names a project
 // that it doesn't see. A run of an earlier shape than store.GoingRunShapeWithSources can lack projects of what it was
-// given, since a server of that shape notes none. What it names and notes still holds it for a full member, and a limited
-// member gets neither such a run nor one that continues it.
+// given, since a server of that shape notes none, so on the same conditions nobody gets such a run or one that continues it.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -55,8 +54,7 @@ var visibleRun = keptRun + ` and (
 	select ` + access.SeesEveryRowClause("reading.viewer") + ` or (($5::boolean
 			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
 		select 1 from conversation where not conversation.stored
-			or (not ` + access.OpenClause("reading.viewer") + `
-				and (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true)
+			or (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
 			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `
 			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)

@@ -54,6 +54,7 @@
         "ENVOY_HEARTBEAT_MS",
         "ENVOY_INBOUND",
         "ENVOY_MACHINE_ID",
+        "ENVOY_NATIVE_NATS_URL",
         "ENVOY_NATS_URL",
         "ENVOY_SESSION_TITLE",
         "ENVOY_TOKEN",
