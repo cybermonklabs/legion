@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,7 +66,7 @@ func saveComments(t *testing.T, database *store.Store, rows []keywordRow) {
 func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(71, 65))
-	rows := edgeComments("HOME", []edgeRows{{7, contracts.SearchKindDepth - edgeSaved}, {6, edgeWritten}, {5, core.SearchKeywordListRows - contracts.SearchKindDepth - edgeWritten - edgeSaved}, {4, edgeWritten}, {2, 60}}, keywordRowsEpoch, draw)
+	rows := edgeComments("HOME", []edgeRows{{7, contracts.SearchKindDepth - edgeSaved}, {6, edgeWritten}, {5, searchkit.SearchKeywordListRows - contracts.SearchKindDepth - edgeWritten - edgeSaved}, {4, edgeWritten}, {2, 60}}, keywordRowsEpoch, draw)
 	database := newKeywordListWorld(t, rows, "HOME", "PRIV")
 	saved := edgeComments("HOME", []edgeRows{{6, edgeSaved}, {4, edgeSaved}}, keywordRowsEpoch.Add(24*time.Hour), draw)
 	saveComments(t, database, saved)
@@ -119,7 +118,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 	t.Parallel()
 	const saved = 3
-	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": core.SearchKeywordListMatches + 10} {
+	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": searchkit.SearchKeywordListMatches + 10} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			draw := rand.New(rand.NewPCG(uint64(written), 3))
@@ -161,7 +160,7 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 // test of the scan is the only one.
 func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	t.Parallel()
-	const meeting, missing = core.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
+	const meeting, missing = searchkit.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
 	kinds, draw := []string{"comment", "document"}, rand.New(rand.NewPCG(130, 110))
 	var rows []keywordRow
 	for _, kind := range kinds {
@@ -206,7 +205,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: true}})
 	host := apitest.CreateInteractionIssue(t, handler, "DEPTH", "Harbour logbook", "Daily entries.").Key
-	holders := seedSearchMessages(t, database, host, core.SearchKeywordListRows+past)
+	holders := seedSearchMessages(t, database, host, searchkit.SearchKeywordListRows+past)
 	apitest.SeedExec(t, database, "the number in every message", `update messages set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
 	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
 	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.99, 2))
@@ -214,7 +213,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	w := runIDWorld{handler: handler}
 	for keywordsOnly, byMeaning := range map[string][]string{"false": {near}, "true": nil} {
 		t.Run("keywords_only="+keywordsOnly, func(t *testing.T) {
-			total, reachable := len(holders)+len(byMeaning), core.SearchKeywordListRows+len(byMeaning)
+			total, reachable := len(holders)+len(byMeaning), searchkit.SearchKeywordListRows+len(byMeaning)
 			var ids []string
 			for len(ids) < reachable {
 				answer := w.search(t, url.Values{"q": {searchedRunID}, "keywords_only": {keywordsOnly}, "limit": {"50"}, "offset": {strconv.Itoa(len(ids))}})
@@ -226,13 +225,13 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 					ids = append(ids, result.ID)
 				}
 			}
-			if after := ids[core.SearchKeywordListRows:]; !slices.Equal(after, byMeaning) {
+			if after := ids[searchkit.SearchKeywordListRows:]; !slices.Equal(after, byMeaning) {
 				t.Errorf("results after the list = %q, want %q", after, byMeaning)
 			}
-			held := slices.Clone(ids[:core.SearchKeywordListRows])
+			held := slices.Clone(ids[:searchkit.SearchKeywordListRows])
 			slices.Sort(held)
-			if len(slices.Compact(held)) != core.SearchKeywordListRows || slices.ContainsFunc(held, func(id string) bool { return !slices.Contains(holders, id) }) {
-				t.Errorf("the first %d results are not as many messages that hold the number", core.SearchKeywordListRows)
+			if len(slices.Compact(held)) != searchkit.SearchKeywordListRows || slices.ContainsFunc(held, func(id string) bool { return !slices.Contains(holders, id) }) {
+				t.Errorf("the first %d results are not as many messages that hold the number", searchkit.SearchKeywordListRows)
 			}
 		})
 	}
