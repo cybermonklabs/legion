@@ -4,6 +4,7 @@ import { type AssembledTree, answerRowId, assembleTree, rowIdOf, type TreeRow } 
 import type { ConversationNode } from "../conversation-wire";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import {
+  besideOf,
   decisionEntries,
   decisionsNotAbove,
   decisionsOf,
@@ -245,11 +246,11 @@ test("the Spec groups each run of statements with the same decisions, and a stat
   const answer = answerRowId(rowIdOf("ask", "a-one"));
   expect(specGroups(tree)).toEqual([
     {
-      decisions: [answer],
+      beside: [answer],
       requirements: [statementRow(STATEMENT_IDS.a), statementRow(STATEMENT_IDS.b)],
     },
-    { decisions: [answer, VIEW_ROWS.post], requirements: [statementRow(STATEMENT_IDS.c)] },
-    { decisions: [], requirements: [statementRow(STATEMENT_IDS.d)] },
+    { beside: [answer, VIEW_ROWS.post], requirements: [statementRow(STATEMENT_IDS.c)] },
+    { beside: [], requirements: [statementRow(STATEMENT_IDS.d)] },
   ]);
 });
 
@@ -265,7 +266,7 @@ test("in a long conversation each requirement nobody rejected is in the Spec onc
   expect(groups.flatMap((group) => group.requirements)).toEqual(standing);
   for (const group of groups) {
     for (const id of group.requirements)
-      expect(decisionsOf(tree, rowIn(tree, id))).toEqual(group.decisions);
+      expect(besideOf(tree, rowIn(tree, id))).toEqual(group.beside);
   }
   expect(verificationEntries(tree).map((entry) => entry.requirement)).toEqual(standing);
 });
@@ -406,4 +407,40 @@ test("a step that serves only a block of the spec, a requirement of another tree
       (entry) => entry.steps
     )
   ).toEqual(["t5"]);
+});
+
+test("beside a statement with no decision above it the Spec keeps the row it stands under, then its further sources", () => {
+  const agentPost = treeNode({
+    id: "c-agent-top",
+    kind: "comment",
+    made_at: "2026-12-20T09:00:00Z",
+    text: "A plan.",
+  });
+  const open = treeNode({
+    id: "a-open",
+    kind: "ask",
+    made_at: "2026-12-20T09:30:00Z",
+    text: "Which?",
+  });
+  const person = treeNode({
+    author: [READER],
+    id: VIEW_IDS.post,
+    kind: "comment",
+    made_at: "2026-12-20T08:00:00Z",
+    text: "Keep it short.",
+  });
+  const underAgent = statement(STATEMENT_IDS.a, agentPost, {
+    informed_by: [`dispatch://${KEY}/comment/${VIEW_IDS.post}`],
+  });
+  const underOpen = statement(STATEMENT_IDS.b, open);
+  const alone = statement(STATEMENT_IDS.c, null);
+  const tree = assembleTree([person, agentPost, open, underAgent, underOpen, alone]);
+  const beside = (id: string) => besideOf(tree, rowIn(tree, statementRow(id)));
+  expect(beside(STATEMENT_IDS.a)).toEqual([rowIdOf("comment", "c-agent-top"), VIEW_ROWS.post]);
+  expect(beside(STATEMENT_IDS.b)).toEqual([rowIdOf("ask", "a-open")]);
+  expect(beside(STATEMENT_IDS.c)).toEqual([]);
+  const fixture = assembleTree(viewNodes());
+  expect(besideOf(fixture, rowIn(fixture, VIEW_ROWS.r2))).toEqual(
+    decisionsOf(fixture, rowIn(fixture, VIEW_ROWS.r2))
+  );
 });
