@@ -15,8 +15,9 @@ import (
 )
 
 // LandingWaitLimit is the interval between warnings when a landing makes no progress.
-// It is also the time the landing must wait on a member before that member can leave for
-// the wait. The bot keeps each member's time across the departure of another member.
+// A member can leave after waiting that long if the next group goes on without it.
+// For an unanswered GitHub fact, GitHub must also answer for another member.
+// The bot keeps each member's time across the departure of another member.
 const LandingWaitLimit = 10 * time.Minute
 
 // MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
@@ -311,15 +312,19 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		return err
 	}
 	if m := wait.member; m != nil && !wait.stays && l.failure == "" {
+		eligible := true
+		if wait.fact != "" {
+			var silent bool
+			memberSince, silent = clock.answers.silent[m.Number]
+			eligible = silent && clock.answers.any
+		}
 		var without bool
-		if wait.fact == "" && now.Sub(memberSince) >= LandingWaitLimit {
+		if eligible && now.Sub(memberSince) >= LandingWaitLimit {
 			var readErr error
 			without, readErr = l.nextGroupGoesWithout(ctx, *m)
 			if readErr != nil {
 				return errors.Join(err, readErr)
 			}
-		} else if since, silent := clock.answers.silent[m.Number]; wait.fact != "" && silent && clock.answers.any {
-			memberSince, without = since, now.Sub(since) >= LandingWaitLimit
 		}
 		if without {
 			merges, journalErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)

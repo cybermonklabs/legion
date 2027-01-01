@@ -1038,14 +1038,12 @@ A member leaves:
   so a bot that restarts still counts them. They count also where GitHub does not answer the read of the
   pull request after them. The member then waits at that head before the bot tests it again: 30
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
-- after the landing has waited for that member for 10 minutes (`mergebot.LandingWaitLimit`), where
-  the group that the bot recorded last, in the same mode and on the same base, goes
-  without it. A member for which GitHub has not given a fact in those 10 minutes also leaves, if GitHub
-  gives that fact for another member. While GitHub gives it for none, nobody leaves. While the landing
-  waits for such a fact, the bot asks for it of each other member, so all members that lack it leave in
-  one step.
-  For a fact that the bot reads of GitHub itself, the members that merged count as other members too,
-  so the last member leaves where GitHub answers the reads of those that merged.
+- after the landing has waited for that member for 10 minutes (`mergebot.LandingWaitLimit`), if
+  the most recently recorded group in the same mode and on the same base goes without it.
+  A member waiting for a GitHub fact can leave if GitHub gives the fact for another member.
+  The bot asks for the fact of each other member. Members that have waited the full limit and meet
+  the next-group condition can leave in one step. Members that already merged count as peers for
+  facts that the bot reads from GitHub.
   It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
   stores. It asks the members side by side, and a member for which no answer comes within 5 seconds
   (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one fact, and all the GitHub facts that
