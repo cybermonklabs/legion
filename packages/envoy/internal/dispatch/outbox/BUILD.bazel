@@ -27,6 +27,13 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# These log how long the record of a batch takes, so each runs alone in a part of its own.
+# keep
+RECORD_RATE = ["TestOutboxRecordRate"]
+
+# keep
+RECORD_SIZE = ["TestOutboxRecordSize"]
+
 # These intervals measure server-wide WAL, so each part has a serial PostgreSQL service.
 # keep
 DELIVERY_COST = [
@@ -393,6 +400,7 @@ go_test(
         "recipients_catch_up_test.go",
         "recipients_forms_test.go",
         "record_batch_lock_order_test.go",
+        "record_rate_test.go",
         "refused_test.go",
         "release1_copies_test.go",
         "release1_drivers_test.go",
@@ -454,7 +462,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + ROLE_ONCE + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + RECORD_RATE + RECORD_SIZE + ROLE_ONCE + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -579,6 +587,43 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_alone_test.tsv",
     deadline = 600,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server outbox_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "outbox_record_rate_test",
+    size = "medium",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(RECORD_RATE),
+        "-test.parallel=1",
+    ],
+    deadline = 300,
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "outbox_record_size_test",
+    size = "large",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(RECORD_SIZE),
+        "-test.parallel=1",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_record_size_test.tsv",
+    deadline = 600,
+    shared = True,
     tags = [
         "cpu:16",
         "exclusive-if-local",
