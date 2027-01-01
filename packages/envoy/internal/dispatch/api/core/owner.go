@@ -239,11 +239,11 @@ func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write ClosedW
 	return RefuseClosed(open, write)
 }
 
-const IssueHeldQuery = `select exists (select 1 from issues where key = $1)`
+const issueHeldQuery = `select exists (select 1 from issues where key = $1)`
 
 func RefuseMissingIssue(ctx context.Context, q Queryer, key string) error {
 	var found bool
-	if err := q.QueryRow(ctx, IssueHeldQuery, key).Scan(&found); err != nil {
+	if err := q.QueryRow(ctx, issueHeldQuery, key).Scan(&found); err != nil {
 		return fmt.Errorf("read whether %s exists: %w", key, err)
 	}
 	if !found {
