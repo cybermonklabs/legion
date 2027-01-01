@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
@@ -101,7 +102,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 		where repo = $1 and ruleset_id = $2`, repo, mergewindow.RulesetWakeFenceID)
 
 	rollupReads := 0
-	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: apitest.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, "/graphql") {
 			return http.DefaultTransport.RoundTrip(req)
 		}

@@ -650,6 +650,7 @@ The buckets of the leases, the succession and the groups must keep 3 values of a
 keeps 1 unless you say otherwise.
 
 After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
+With `--set native` it makes none of them, and with `--stores` only where `--set` is given too.
 The grant holds no other create on that stream, and the Job never writes the stream's configuration.
 On a hub that has no such stream yet, run the Job again once the stream stands.
 
@@ -2836,8 +2837,8 @@ It takes the stores that are there, and their readers, from the servers.
 A server's answer counts only if `/healthz?js-meta-only=true` gives 200 before it and after it.
 Until a server has the newest list of the JetStream leader, its answer can lack a reader that it keeps in memory.
 A server that comes back with an empty disk can give 200 for a moment before it has made its readers, so the look can miss a reader that stands on that server alone.
-It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --webhook-intake` there before the comparison starts.
-So the list names the store of the webhook intake also on a hub that does not make it.
+It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --set one --webhook-intake` there before the comparison starts.
+So the list also names stores that this hub does not make: that of the webhook intake, and with two sets of servers those of the other set.
 So give `storesJob.image` the image that this deploy gives the Job, and not the one of before.
 That list names no account.
 So the look counts the subjects of a store in each account that has a store of that name, and in every account where none has one.
@@ -2919,7 +2920,7 @@ So first take that server out of JetStream's group: `nats server cluster peer-re
 
 Two errors are about the list of the stores to come:
 
-- "Gave no list of them": the image of `storesJob` has no `envoy-infra`, or one that is older than `--webhook-intake`, or its `topology list` failed.
+- "Gave no list of them": the image of `storesJob` has no `envoy-infra`, or one that is older than `--set`, or its `topology list` failed.
   Run it in that image to see why: the deploy removes the comparison's Job, and the log with it.
 
 - "Gave a list without the subjects of each store": the `envoy-infra` in that image is older than the field `subjects` of that list.

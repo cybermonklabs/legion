@@ -12,11 +12,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type pollFixtureTransport func(*http.Request) (*http.Response, error)
-
-func (f pollFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func readPollFixture(t *testing.T) *pollsSeed {
 	t.Helper()
@@ -79,7 +77,7 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 			var mu sync.Mutex
 			var class string
 			var count int
-			client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: pollFixtureTransport(func(req *http.Request) (*http.Response, error) {
+			client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				mu.Lock()
 				defer mu.Unlock()
 				count++
