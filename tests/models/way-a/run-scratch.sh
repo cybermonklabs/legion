@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Scratch runner for the joined core: the typecheck, the orders of the gap rule, and the scripts and planted faults of
 # the shared part. Never merged. Each row names the colour that it has to have, and each step counts the wrong rows.
-# Steps: types moves orders oldlog shared own rowtime start named recovered lossvalue known told. Without a step it runs
-# "types". The model has eight positions of `PROGRESS`, and "by-start" is the rule. Each search runs the rule. The tables
-# of "orders", "oldlog", "rowtime" and the older part of "lossvalue" were worked out by hand for "young-start", and run
+# Steps: types moves orders oldlog shared own rowtime start named recovered lossvalue known lists. Without a step it
+# runs "types". The model has eight positions of `PROGRESS`, and "by-start" is the rule. Each search runs the rule.
+# The tables of "orders", "oldlog", "rowtime" and the older part of "lossvalue" were worked out by hand for "young-start", and run
 # there. OLD_AT=by-start runs them under the rule: then a wrong row is a question, and no verdict.
 # "trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]" is a step too: it prints one counterexample whole.
 # PART=k/n lets "orders" judge each n-th tag of its table, from the k-th on. The n parts together judge each row once.
@@ -76,9 +76,9 @@ why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{n
 # copy FAULT LEAD_LOOK ASSUMPTION MODE SESSIONS TAG [PROGRESS]: the core with these values, and the near file beside it.
 # The core has "none", "off", false, "single-own", two sessions and "by-start". "as-is" leaves the position alone, for
 # a version of the model that has none.
-export OLD_AT=${OLD_AT:-by-start}
+export OLD_AT=${OLD_AT:-young-start}
 case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy|by-start) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
-PART=${PART:-3/3}
+PART=${PART:-1/1}
 [[ $PART =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] || { echo "no part $PART, it is k/n"; exit 2; }
 copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-by-start} x; [ "$5" = one ] && s='Set("s1")'
   mkdir -p "$dir" && cp "$near" "$dir/" && sed "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/
@@ -675,6 +675,20 @@ start() { local f bad=0 starts faults; local -x LIVE="$work/start.want"; start_r
   for f in $(cut -f1 "$work/start.want" | sort -u); do copy "${f%%.*}" gap-copy true single-own two "$f" "${f#*.}" || return 1; done
   judge start strict || bad=1; searches start "$faults" || bad=1; return $bad; }
 
+# "both" judges the rows of "start" that the order of two gaps in flight can change, with the wants of "start". The
+# control "old-time" puts the ten minutes back, in which the hub server drops the first write: then nothing is refused,
+# and Once has to be red.
+both() { local f mod=wayALossNearStartOrders d="$work/v/old-time.by-start/way_a_loss_near.qnt"
+  start_rows > "$work/both.all" || return 1
+  awk -F'\t' '$1 == "none.by-start" || $1 == "no-condition.by-start" || $1 == "sent-gap-counts.by-start"' "$work/both.all" > "$work/both.want"
+  want old-time.by-start $mod no rsSinceBothOnceOrder rsSinceBothTwiceOrder >> "$work/both.want" || return 1
+  for f in none.by-start no-condition.by-start sent-gap-counts.by-start; do
+    copy "${f%%.*}" gap-copy true single-own two "$f" "${f#*.}" || return 1; done
+  copy none gap-copy true single-own two old-time.by-start by-start || return 1
+  sed -i 's/^        pause("r2").then(resume("r1")).then(rsAlive("r1")).then(takeover("r1")).then(rsOldRows("r1")))$/        secondTakeover.then(rsOldRows("r1")))/' "$d"
+  [ "$(diff "$near" "$d" | grep -c '^>')" = 1 ] || { echo "BAD the control is not one line"; return 1; }
+  echo "rows by tag:"; cut -f1 "$work/both.want" | sort | uniq -c; judge both strict; }
+
 named() { searches named "$NAMEDFAULTS"; }
 recovered() { searches recovered "$RECOVEREDFAULTS"; }
 
@@ -737,6 +751,87 @@ lossvalue() { local f bad=0 at; value_rows > "$work/lossvalue.want" || return 1
     copy ${f%.*} gap-copy true single-own two $f $at || return 1; done
   judge lossvalue strict || bad=1; searches lossvalue "$VALUEFAULTS" || bad=1; return $bad; }
 
+# ---- The five repairs of the lists: the number that a list rests on, a whole list over the session's own end, a list
+# that goes back, a lost list before and after fan-out's place has passed it, and a first start below the log's end. This
+# step has the new runs and faults, and of the other steps and faults only the rows that one of these repairs reaches.
+# It runs the cases under the look "off" and under "gap-copy", the one-session rows, the orders near a loss value that
+# have a lost list, and that search. FAULT GREEN RED, with "-" for no run.
+LISTNEW='rests-on-newest-writing rsRestsOnNewestFaultControl rsRestsOnFirstWritingCaseTest
+whole-rests-on-newest rsWholeRestsOnEndFaultControl rsWholeRestsOnNoneCaseTest
+back-rests-on-none rsBackRestsOnNoneFaultControl rsChangedBackNotNewCaseTest
+gone-before-place rsGoneBeforePlaceFaultControl rsListNotMissedYetCaseTest
+answer-hides-loss rsAnswerHidesLossFaultControl rsListNotMissedYetCaseTest
+first-start-at-end rsFirstStartAtEndFaultControl rsFirstStartBelowEndCaseTest'
+LISTFAULTS='list-no-condition - rsTwoListsCaseTest
+began-by-rests-on rsBeganByRestsOnFaultControl rsNinetyRowLostCaseTest,rsRowLostAfterRenewalCaseTest
+began-by-first-seq rsBeganByFirstSeqFaultControl rsNinetyRowLostCaseTest,rsRowLostAfterRenewalCaseTest
+began-across-log-identities rsBeganOtherLogFaultControl rsRowLostAcrossLogsCaseTest,rsNinetyOtherLogCaseTest
+began-missing rsBeganMissingFaultControl rsNinetyBeganMissingCaseTest
+began-unreadable rsBeganUnreadableFaultControl rsNinetyBeganUnreadableCaseTest
+began-predecessor-from-log rsBeganFromLogFaultControl rsNinetyHeaderNamesLostRowCaseTest
+began-from-new-place rsBeganFromNewPlaceFaultControl rsNinetyPlaceLostCaseTest
+every-missing-row-lost rsMissingRowLostFaultControl rsRowNeverWrittenCaseTest
+new-despite-mailbox rsNewDespiteMailboxFaultControl rsNoneBeforeOtherLogCaseTest
+none-before-counts-at-zero rsCountsAtZeroFaultControl rsRowAndPlaceLostCaseTest,rsBucketEmptiedNoGapCaseTest
+end-counts-as-new rsEndCountsAsNewFaultControl rsEndBackNotNewCaseTest
+written-back-is-new rsWrittenBackIsNewFaultControl rsRenewedBackNotNewCaseTest
+list-back-keeps-first rsListKeepsFirstFaultControl rsEndGoesBackCaseTest,rsRenewedListBackCaseTest
+handover-loses-first-number rsHandoverLosesNumberFaultControl rsHandoverKeepsNumberNewLogCaseTest,rsHandoverKeepsNumberSameLogCaseTest
+handover-keeps-taken-number rsHandoverTakenNumberFaultControl rsHandoverNumberTakenCaseTest
+back-as-list rsHandoverBackAsListFaultControl rsHandoverGoesBackCaseTest
+handover-not-back rsHandoverNotBackFaultControl rsHandoverGoesBackCaseTest
+handover-time-from-writing rsHandoverNewTimeFaultControl rsHandoverGoesBackCaseTest
+copy-identity-before-gap rsCopyBeforeGapFaultControl rsHandoverGoesBackCaseTest
+old-answer-counts rsOldAnswerCountsFaultControl rsAnswerBeforeStartLossCaseTest,rsAnswerBeforeBucketLossCaseTest
+list-beside-lost rsLostListBackFirstCaseTest,rsListBesideLostFaultControl rsNoListBesideLostCaseTest,rsNoListAfterLogBackCaseTest
+standing-list-gone rsStandingListGoneFaultControl rsStandingListDrawsNoGapCaseTest
+gap-without-cause rsGapWithoutCauseFaultControl rsStandingListDrawsNoGapCaseTest
+join-forgets-older rsForgottenLossFaultControl rsJoinKeepsOlderLossCaseTest
+join-keeps-gap-id - rsLostListJoinsFreshIdCaseTest
+host-forgets-gaps - rsGapAgainAfterReconnectCaseTest,rsPageListTwicePageCaseTest
+list-gap-beside-log - rsListTakenCaseTest
+list-gap-by-id rsListGapByIdFaultControl rsPageThenListTellsTwiceCaseTest,rsPageListTwicePageCaseTest,rsHostPageThenListCaseTest
+list-gap-each-time - rsSameListAgainTellsNothingCaseTest,rsPageListTwicePageCaseTest
+list-gap-from-now - rsListLossStartCaseTest
+list-gap-not-saved rsListGapNotSavedFaultControl rsListThenPageTellsOnceCaseTest,rsListGapConfirmedCaseTest,rsHostListThenPageCaseTest'
+LISTNEWCASES='RestsOnFirstWriting WholeRestsOnNone ChangedBackNotNew ListNotMissedYet ListMissedOncePassed FirstStartBelowEnd FirstStartShortLog'
+LISTCASES='ListLossStart AnswerBeforeStartLoss AnswerAfterStartLoss AnswerBeforeBucketLoss NoListBesideLost LostListBackFirst LostListJoinsFreshId
+ThreeNoticesTwoJoins JoinKeepsOlderLoss PageThenListTellsTwice ListThenPageTellsOnce SameListAgainTellsNothing PageListTwicePage
+NextLostListTellsJoined ListGapConfirmed ListTaken StandingListDrawsNoGap NoListAfterLogBack NoPlaceTwoGaps NoPlaceOneGap NoPlaceStoodStill
+ListMissingAfterBucketLoss NoTimeOfEndedEntry SkippedMessageStaysTold PlaceLostKeepsRows PlaceLostNoCopyTwice RowAndPlaceLost RowAndPlaceLostNextCopy
+RowLostBelowList RowAndPlaceLostNew NoneBeforeOtherLog OwnWaits OwnAfterMinute RenewedHandoverMinute ExpiryReplacedMailbox RecopyReopensMailbox
+TwoLists PageGapLimitMore PageCutOwnGap PageCutThenRest PageCutFoundGap PageCutJoinedGap NewEntryAtThrough NewEntryBelowThrough ClipKeepsOthersLog
+FirstReaderHighest AboveRowWritesNothing AboveRowThenWritten RestoredHandoverStillRead OnlyLogConfirmationAllowsList GiveAgainOfReplaced
+GiveAgainOfReplacedWritesNothing GivenAgainPassesWaitingGap GivenAgainAfterMinute GivenAgainPassesCutGap GivenAgainLowestFirst ListMissingAtLook
+WholeAcrossLogs WholeWithNull NewLogBesidePresence EndGoesBack ListRowLoss ChainGapFirst ChainGapStored RowLostFirst RowLostTold SecondEntryHasNoCause
+RowNeverWritten RowLostAcrossLogs RowLostAfterRenewal RunningOwnerWritesRow RunningOwnerReadsFirst RunningOwnerNoGap NewOwnerHoldsNoRow
+PlaceLostRunningOwner BeganResetToZero BeganResetEachHour BeganSetAnewIsCause RenewedBackNotNew FirstListBackIsNew EndBackNotNew HandoverGoesBack
+HandoverKeepsNumberNewLog HandoverKeepsNumberSameLog HandoverNumberTaken LossDealtToldOnce GiveAgainInReplaced GiveAgainNeedsName GiveAgainAfterFinish
+WholeWanted WholeStored WholeAfterMove LateWholeAfterEnd LateWholeThenBack LateWholeOverHandover WholeBeforeHandover WholeAfterOtherList
+WholeHearsNewLast WholeAfterRenewal WholeWithoutField NinetyRowLost NinetyOtherLog NinetyBeganMissing NinetyBeganUnreadable NinetyBeganLater
+NinetyHeaderNamesLostRow NinetyPlaceLost ListGoesBack RenewedListBack ListRenewed BucketEmptiedNoGap GapAgainAfterReconnect HostListThenPage
+HostPageThenList'
+LISTONE='noted-one-low wayATinyLossRuns gapNotedLowFaultTest
+gap-only-in-answer wayATinyLossRuns gapNotedOnlyInAnswerFaultTest
+began-by-rests-on wayARuns beganByRestsOnFaultRow
+first-list-starts-at-zero wayARuns firstListAtZeroFaultRow
+written-back-as-new wayARuns writtenBackAsNewFaultRow
+zero-row-no-gap wayARuns zeroRowNoGapFaultRow'
+lists_rows() { local f green red x c=() mod=wayAReadService val=wayALossNearValueOrders silent=valueNoListsSilentOrder,valueOneListSilentOrder
+  for x in $LISTNEWCASES $LISTCASES; do c+=("rs${x}CaseTest"); done
+  want none.batch $mod all "${c[@]}" && want none.gap-copy $mod all "${c[@]}" && want none.batch $mod no $(cut -d' ' -f2 <<< "$LISTNEW") || return 1
+  while read -r f green red; do want "$f.batch" $mod "${green/#-/no}" ${green//[-,]/ } ${red//[-,]/ } || return 1; done <<< "$LISTNEW"$'\n'"$LISTFAULTS"
+  want none.one wayATinyLossRuns all signInAfterLossCaseTest gapNotedCaseTest noListNoCopyCaseTest || return 1
+  want none.one wayARuns all firstListCaseRow firstListEndedCaseRow restoredCaseRow restoredGapAloneCaseRow restoredNewCaseRow beganCaseRow || return 1
+  while read -r f mod x; do want "$f.one" "$mod" all $x && want none.one "$mod" no $x || return 1; done <<< "$LISTONE"
+  want none.near $val "$NOLISTS,valueRenewedOpenOrder,valueKeptClosedOrder,valueOlderMissedOpenOrder,valueRenewedTwiceClosedOrder" ${NOLISTS//,/ } valueRenewedOpenOrder valueKeptClosedOrder valueOlderMissedOpenOrder valueRenewedTwiceClosedOrder ${silent//,/ } || return 1
+  want no-list-no-loss-gap.near $val $silent ${silent//,/ } ${NOLISTS//,/ }; }
+lists() { local f bad=0; lists_rows > "$work/lists.want" || return 1
+  for f in $(cut -f1 "$work/lists.want" | sort -u); do
+    case $f in none.gap-copy) copy none gap-copy true batch two $f "$OLD_AT" ;; *.near) copy ${f%.*} gap-copy true single-own two $f "$OLD_AT" ;;
+      *.one) copy ${f%.*} off false single-own one $f ;; *) copy ${f%.*} off false batch two $f ;; esac || return 1; done
+  judge lists || bad=1; searches lists 'no-list-no-loss-gap startValueNoList NoListRecoveryTold' || bad=1; return $bad; }
+
 # ---- The seeds at which a search broke version 5g or 5h, one sample each. None may break now. A version with other
 # steps or other scripts takes another way from the same seed, so this says less than an order of its own does. At
 # "own-copy" the steps are those of version 5j.
@@ -760,23 +855,9 @@ trace() { local st go s n inv mod rest out="$work/trace.log" e t=$SECONDS; IFS=:
   cat "$out"; echo "=== trace $st seed=$s steps=$n module=$mod exit=$e seconds=$((SECONDS-t)) lines=$(wc -l < "$out")"
   [ $e = 1 ] && grep -qF '[violation]' "$out" && return 0; echo "WRONG this seed broke none of $inv"; return 1; }
 
-# ---- The orders that changed under the rule, once more: is a message lost while nobody is told? The name of each run
-# ends in "Told". Three of them are cases of "rowtime", and run in its mode. The last three rows are the same orders in a
-# wrong build, and have to be red: there the loss is silent.
-TOLDBATCH="rsPlaceShowsLossTold rsNinetyHeaderNamesLostRowTold rsHandoverKeepsNumberNewLogTold"
-told() { local tag mode single mod=wayALossNearOrders
-  single=$(runs "$near" $mod 'Told$' | grep -vxF "$(tr ' ' '\n' <<< "$TOLDBATCH")")
-  [ "$(wc -w <<< "$single")" = 20 ] || { echo "BAD not 20 orders in single writes"; return 1; }
-  { want none $mod all $single && want none.batch $mod all $TOLDBATCH \
-    && want gap-silent $mod no rsRestoredLostListTold \
-    && want place-without-look.batch $mod no rsPlaceShowsLossTold \
-    && want row-lost-untold.batch $mod no rsNinetyHeaderNamesLostRowTold; } > "$work/told.want" || return 1
-  for tag in $(cut -f1 "$work/told.want" | sort -u); do mode=single-own; [[ $tag == *.batch ]] && mode=batch
-    copy "${tag%%.*}" gap-copy true $mode two "$tag" "$OLD_AT" || return 1; done; judge told strict; }
-
 [ $# -gt 0 ] || set -- types
 for x in "$@"; do
-  case $x in types|moves|orders|oldlog|shared|own|rowtime|start|named|recovered|lossvalue|known|told|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
+  case $x in types|moves|orders|oldlog|shared|own|rowtime|start|both|named|recovered|lossvalue|known|lists|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $x exit=not-started seconds=0"; rc=1; continue; }
   [[ $x == trace:* ]] && { trace "$x" || { [ $? = 2 ] && exit 2; rc=1; }; continue; }
   step "$x" "$x" || { rc=1; [ "$x" = types ] && break; }

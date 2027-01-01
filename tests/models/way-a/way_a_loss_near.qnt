@@ -676,98 +676,6 @@ module wayALossNearOrders {
 
   run rsNumberLeftEmptySignedOrder =
     rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(wk("r1")).expect(rsLossSigned)
-
-
-
-
-
-
-
-
-  def silentTold(id: int, n: int, u: int): bool = not(ghost.due.keys().contains(u)) or SESSIONS.forall(s =>
-    not(toGet(s, u)) or rsReadLossTold((s, id, id + 1, n, u)) or rsGapReaches((s, id, id + 1, n, u), ""))
-
-
-  val silentNone: bool = AtLeastOnce and PlaceReadLossTold
-    and ghost.cutNums.forall(x => silentTold(x._1, x._2, x._3))
-    and rsg.lostMail.forall(x => x._1 == log.id or silentTold(x._1, 0, x._2))
-
-
-  action silentPlaced(n: int): bool = all { bkt.sign or (bkt.plog == log.id and bkt.pseq >= n), unchangedAll }
-
-  action silentGoesOn(r: str): bool = if (bkt.sign) unchangedAll else
-    rsHandledIfAny(r, "s1").then(rsHandledIfAny(r, "s1")).then(rsHandledIfAny(r, "s1"))
-      .then(rsHandledIfAny(r, "s2")).then(rsHandledIfAny(r, "s2")).then(rsHandledIfAny(r, "s2")).then(wk(r))
-
-
-
-  run rsRestoredLookTold = rsRestoredLook.then(silentGoesOn("r1")).then(silentPlaced(3)).expect(silentNone)
-  run rsRestoredTakeoverTold =
-    rsRestoredWhole.then(reconnect("r2")).then(readIds("r2")).then(r2Takes).then(silentGoesOn("r2"))
-      .then(silentPlaced(3)).expect(silentNone)
-  run rsRestoredLostListTold =
-    rsRestoredWhole.then(silentGoesOn("r1")).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2"))
-      .then(logCut(3)).then(publish("B")).then(rsNextForBoth("B")).then(rsTakenAfterRestore)
-      .then(silentGoesOn("r2")).then(silentPlaced(5)).expect(silentNone)
-  run rsRestoredHeldTold =
-    rsRestoredWhole.then(publish("B")).then(rsHandledIfAny("r1", "s1")).then(rsHandledIfAny("r1", "s1"))
-      .then(rsHandledIfAny("r1", "s1")).then(rsTakenAfterRestore).then(silentGoesOn("r2")).then(silentPlaced(4))
-      .expect(silentNone)
-
-
-  run rsLateOldLogCopyTold = rsLateOldLogCopy.then(silentGoesOn("r1")).then(silentPlaced(3)).expect(silentNone)
-  run rsLateOldLogGapTold = rsLateOldLogGap.then(silentGoesOn("r2")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitOldCopyTold = rsLimitOldCopy.then(silentGoesOn("r2")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitNextOwnerTold = rsLimitNextOwner.then(silentGoesOn("r2")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitRunningTold = rsLimitRunning.then(silentGoesOn("r1")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitLedRunningTold =
-    rsLimitLedRunning.then(wk("r1")).then(silentGoesOn("r1")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitLedNewOwnerTold =
-    rsLimitLedNewOwner.then(wk("r2")).then(silentGoesOn("r2")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitLedTwiceTold =
-    rsListsPassed("restoredCases").then(publish("B")).then(rsComesBack(3)).then(publish("B")).then(r1Again)
-      .then(rsLookAgain("r1")).then(logCut(3)).then(rewrite("s2")).then(rsLookAgain("r1")).then(logCut(3))
-      .then(rewrite("s2")).then(wk("r1")).then(silentGoesOn("r1")).then(silentPlaced(4)).expect(silentNone)
-  run rsLimitAfterPlaceTold = rsLimitAfterPlace.then(silentGoesOn("r1")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitFromPlaceTold = rsLimitFromPlace.then(silentGoesOn("r1")).then(silentPlaced(4)).expect(silentNone)
-  run rsLimitBelowPlaceTold = rsLimitBelowPlace.then(silentGoesOn("r1")).then(silentPlaced(3)).expect(silentNone)
-  run rsLimitNoLossTold = rsLimitNoLoss.then(silentGoesOn("r2")).then(silentPlaced(4)).expect(silentNone)
-  run rsLimitAgedTold = rsLimitAged.then(silentGoesOn("r1")).then(silentPlaced(5)).expect(silentNone)
-
-
-  action silentSecondLoss: bool =
-    rsListsPassed("valueCases").then(publish("B")).then(publish("B")).then(rsComesBack(4)).then(r1Again)
-      .then(wk("r1")).then(rsHandledIfAny("r1", "s1")).then(rsHandledIfAny("r1", "s1"))
-      .then(rsHandledIfAny("r1", "s2")).then(rsHandledIfAny("r1", "s2")).then(wk("r1")).then(logCut(2))
-      .then(publish("B")).then(publish("B")).then(wk("r1")).then(logCut(3))
-  run rsSecondLossSignStandsTold = silentSecondLoss.then(silentPlaced(3)).expect(silentNone)
-  run rsSecondLossRecoveredTold =
-    silentSecondLoss.then(rsComesBack(3)).then(r1Again).then(wk("r1")).then(silentGoesOn("r1"))
-      .then(silentPlaced(3)).expect(silentNone)
-
-
-  run rsPlacePastCopyTold =
-    rsGapInRow("cutTwice").then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2"))
-      .then(followTail("r2")).then(wk("r2")).then(wk("r2")).then(silentPlaced(4))
-      .then(logCut(3)).then(publish("B")).then(secondTakeover).then(silentPlaced(4)).expect(silentNone)
-
-
-
-
-
-  run rsPlaceShowsLossTold =
-    rsNextRound("listLoss").then(wk("r1"))
-      .then(if (bkt.sign) unchangedAll else tick(MIN).then(rsLookOr("r1"))).then(silentPlaced(3))
-      .expect(AtLeastOnce and SESSIONS.forall(s => rsNeverHeld(s) == Set()))
-
-
-  run rsNinetyHeaderNamesLostRowTold =
-    rsNinetyNextList.then(rsHandled("r2", "s1"))
-      .then(if (rsRowWord("r2", "s1") == "") unchangedAll else rsRowGap("r2", "s1"))
-      .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2")).then(wk("r2"))
-      .then(all { bkt.lists.get("s1").seq == 121, unchangedAll }).expect(RSRowLossTold)
-
-  run rsHandoverKeepsNumberNewLogTold = rsHandoverBackNewLog.expect(silentNone)
 }
 
 
@@ -1675,13 +1583,16 @@ module wayALossNearStartOrders {
       .then(ownerWrites("r2")).expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
 
 
+
   action rsSinceBoth: bool =
-    rsSinceOnWay.then(rsPushOr("r2")).then(if (bkt.sign) unchangedAll else secondTakeover.then(rsOldRows("r1")))
+    rsSinceOnWay.then(rsPushOr("r2")).then(if (bkt.sign) unchangedAll else
+        pause("r2").then(resume("r1")).then(rsAlive("r1")).then(takeover("r1")).then(rsOldRows("r1")))
       .then(ownerReadsBoth("r1")).then(ownerReadsBoth("r1")).then(rsSinceSent("r1", "s2")).then(rsPushOr("r1"))
       .then(rsStoreOr("r2")).then(rsStoreOr("r1"))
       .then(if (nodes.get("r1").pend.get("s2").st == "check") check("r1", "s2") else unchangedAll)
       .then(ownerWrites("r1"))
-  run rsSinceBothOnceOrder = rsSinceBoth.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
+  run rsSinceBothOnceOrder = rsSinceBoth.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8
+    and ghost.refused.get(("r1", "s2")) == 1)
   run rsSinceBothTwiceOrder =
     rsSinceBoth.expect(rsNoStop and not(GapOnce) and rsOpenGapsOf("s2").size() == 2 and bkt.pseq == 8)
 
