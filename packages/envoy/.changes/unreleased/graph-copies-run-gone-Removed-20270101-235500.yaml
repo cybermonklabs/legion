@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch drops the table `graph_copies_run`. Only the command `envoy-dispatch graph-copies` used it, and `legion-envoy-v102.0.0` removed that command. Saved SQL or your own database tools that name the table break. To run `envoy-dispatch graph-copies --delete` from `legion-envoy-v98.1.0`, do it before this release first runs on your database, or run `20270101235500_drop_graph_copies_run.down.sql` first.
+time: 2027-01-01T23:55:00Z
+custom:
+  Issue: graph-copies-run-gone
