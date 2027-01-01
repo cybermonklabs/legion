@@ -15,7 +15,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { Button, GrowingTextarea, IconButton } from "@legion/design/ui";
+import { Button, CONTROL_GAP, GrowingTextarea, IconButton } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -38,8 +38,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { armHeldClick, useReadPress } from "../../components/held-press";
 import { JumpToLatest } from "../../components/JumpToLatest";
-import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -52,9 +52,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -104,8 +101,6 @@ import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
-
-const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
@@ -217,18 +212,20 @@ function SendMark({
 }): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
-    <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
+    <div
+      className={`mt-1 flex items-center gap-2 text-xs xl:any-pointer-coarse:mt-2 ${textSecondaryOnCanvas}`}
+    >
       <span>{text}</span>
       {sendAgain === null || body === undefined || body === "" ? null : (
-        <RefusableButton
-          busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
-          held={sendAgain.held}
-          look="secondary-compact"
-          onPress={(event) => sendAgain.press(body, turn, event.nativeEvent)}
-          refusal={null}
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            sendAgain.press(body, turn, event.nativeEvent);
+          }}
+          pending={sendAgain.held || sendAgain.pending.has(turn)}
         >
           Send again
-        </RefusableButton>
+        </Button>
       )}
     </div>
   );
@@ -282,7 +279,7 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
       {...(held ? ROW_MARKER : {})}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
+        className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
       >
         {held ? <PendingSendLabel /> : null}
         {actor === undefined ? null : (
@@ -319,7 +316,7 @@ function AssistantMessage(): ReactNode {
   if (fromDispatch) {
     return (
       <div
-        className={`mt-4 rounded-xl border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+        className={`mt-4 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
         data-message-id={turn}
         data-testid="agent-dispatch-reply"
       >
@@ -601,15 +598,18 @@ function HistoryPageButton({
   label: string;
   load?: (() => Promise<void>) | undefined;
 }): ReactNode {
+  const { onClick } = useReadPress(disabled, () => load?.());
   return (
-    <button
-      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
-      disabled={disabled}
-      onClick={load === undefined ? undefined : () => void load()}
-      type="button"
-    >
-      {label}
-    </button>
+    <div className="mt-1 xl:any-pointer-coarse:mt-2">
+      <Button
+        onClick={onClick}
+        pending={disabled}
+        tabIndex={disabled ? -1 : undefined}
+        variant="secondary"
+      >
+        {label}
+      </Button>
+    </div>
   );
 }
 
@@ -633,7 +633,7 @@ function EarlierTurnsControl({
         load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
       />
       {control.kind === "page" && control.error ? (
-        <p className={`mt-1 text-sm ${dangerText}`} role="status">
+        <p className={`mt-1 text-sm xl:any-pointer-coarse:mt-2 ${dangerText}`} role="status">
           Could not load earlier turns. Try again.
         </p>
       ) : null}
@@ -1086,10 +1086,10 @@ export function AgentThread({
             ref={fileInputRef}
             type="file"
           />
-          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
+          <div className="flex flex-wrap items-end gap-2">
             {}
             <div
-              className={`relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full ${BOX_LIMIT_WITH_KEYBOARD}`}
+              className={`relative min-w-0 flex-1 basis-12 group-data-[keyboard=up]/live:basis-full ${BOX_LIMIT_WITH_KEYBOARD}`}
             >
               <LiveMessageBox
                 box={inputRef}
@@ -1119,65 +1119,67 @@ export function AgentThread({
                 </span>
               ) : null}
             </div>
-            <button
-              aria-label="Attach file"
-              className={composerIconButton}
-              onClick={() => fileInputRef.current?.click()}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              title="Attach file"
-              type="button"
+            <div
+              className={`flex min-h-11 flex-wrap items-center xl:any-pointer-coarse:py-2 ${CONTROL_GAP}`}
             >
-              <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
-                <path
-                  d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </button>
-            {}
-            {phone && (typing || !boxEmpty) ? (
-              <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
-                <IconButton
-                  icon="chevron-down"
-                  label={keyboardLabel}
-                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                  onMouseDown={(event) => event.preventDefault()}
-                  title={keyboardLabel}
-                  variant="secondary"
-                />
-              </span>
-            ) : null}
-            {}
-            <RefusableButton
-              busy={held ? "Send" : uploading ? "Uploading file…" : undefined}
-              className="min-h-11"
-              describedBy={held ? hintId : undefined}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              onRefusedPress={() => setRefusedPress(true)}
-              refusal={refusal}
-              refusalShownBy={shownRefusal === null ? undefined : hintId}
-              type="submit"
-              wordsMark={{
-                "data-dd-action-name": TIMING_ACTION.liveSend,
-                "data-timing-submit": "",
-              }}
-            >
-              Send
-            </RefusableButton>
-            {stop?.control === undefined ? null : (
-              <RefusableButton
-                busy={stop.control.busy ? "Stopping…" : undefined}
-                className="min-h-11 shrink-0"
-                look="secondary"
+              <IconButton
+                icon="attach"
+                label="Attach file"
+                onClick={() => fileInputRef.current?.click()}
                 onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-                onPress={stop.control.press}
-                refusal={null}
+                title="Attach file"
+                variant="secondary"
+              />
+              {}
+              {phone && (typing || !boxEmpty) ? (
+                <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
+                  <IconButton
+                    icon="chevron-down"
+                    label={keyboardLabel}
+                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                    onMouseDown={(event) => event.preventDefault()}
+                    title={keyboardLabel}
+                    variant="secondary"
+                  />
+                </span>
+              ) : null}
+              {}
+              <Button
+                aria-describedby={held ? hintId : undefined}
+                data-dd-action-name={TIMING_ACTION.liveSend}
+                data-timing-submit=""
+                onClick={armHeldClick}
+                onClickCapture={
+                  uploading || refusal === null ? undefined : () => setRefusedPress(true)
+                }
+                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                pending={held || uploading}
+                refused={
+                  refusal === null
+                    ? undefined
+                    : shownRefusal === null
+                      ? refusal
+                      : { id: hintId, words: refusal }
+                }
+                type="submit"
+                variant="primary"
               >
-                Stop
-              </RefusableButton>
-            )}
+                {uploading && !held ? "Uploading file…" : "Send"}
+              </Button>
+              {stop?.control === undefined ? null : (
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    stop.control?.press();
+                  }}
+                  onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                  pending={stop.control.busy}
+                  variant="secondary"
+                >
+                  {stop.control.busy ? "Stopping…" : "Stop"}
+                </Button>
+              )}
+            </div>
           </div>
           {}
           <DraftUploadStatus upload={upload} />
