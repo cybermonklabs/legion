@@ -6,11 +6,19 @@ import {
   QueryClientProvider,
   useInfiniteQuery,
 } from "@tanstack/react-query";
-import { act, render, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { type Continuation, RowWindow, useRowWindow, useWindowRow } from "./RowWindow";
+import { DispatchQueryClient } from "../api/query-client";
+import { backgroundRead, readContext, readingAs } from "../api/read-purpose";
+import {
+  type Continuation,
+  RowWindow,
+  type RowWindowProps,
+  useRowWindow,
+  useWindowRow,
+} from "./RowWindow";
 import type { PagingQuery } from "./row-paging";
 import { ONE_POPULATION, queryContinuation } from "./row-paging";
 
@@ -21,6 +29,7 @@ function fixed(
 ): Continuation {
   return {
     cursor,
+    hurry: () => undefined,
     live: {
       key: "fixed",
       read: () => ({ cursor, loaded: 1, of: "fixed", query }),
@@ -74,13 +83,56 @@ function layOutRows(height: number): void {
   });
 }
 
+function reportHeights(): (height: number) => void {
+  const observed = new Map<Element, ResizeObserverCallback>();
+  const original = window.ResizeObserver;
+  window.ResizeObserver = class implements ResizeObserver {
+    readonly #callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.#callback = callback;
+    }
+    disconnect(): void {
+      for (const [row, callback] of observed) if (callback === this.#callback) observed.delete(row);
+    }
+    observe(row: Element): void {
+      observed.set(row, this.#callback);
+    }
+    unobserve(row: Element): void {
+      observed.delete(row);
+    }
+  };
+  restores.push(() => {
+    window.ResizeObserver = original;
+  });
+  return (height) =>
+    act(() => {
+      for (const [target, callback] of [...observed]) {
+        const size = [{ blockSize: height, inlineSize: 100 }];
+        const entry = {
+          borderBoxSize: size,
+          contentBoxSize: size,
+          contentRect: new DOMRect(0, 0, 100, height),
+          devicePixelContentBoxSize: size,
+          target,
+        };
+        callback([entry], new ResizeObserver(() => undefined));
+      }
+    });
+}
+
 function Row({ name }: { name: string }): ReactNode {
   return <li {...useWindowRow()}>{name}</li>;
 }
 
-function List({ after, rows }: { after: Continuation; rows: readonly string[] }): ReactNode {
+function List({
+  rows,
+  ...options
+}: Pick<
+  RowWindowProps<string>,
+  "after" | "gap" | "kept" | "mounts" | "reads" | "rows" | "sharedScroll"
+>): ReactNode {
   return (
-    <RowWindow after={after} estimate={() => ROW_PX} label="Rows" rowKey={(row) => row} rows={rows}>
+    <RowWindow {...options} estimate={() => ROW_PX} label="Rows" rowKey={(row) => row} rows={rows}>
       {(row) => <Row name={row} />}
     </RowWindow>
   );
@@ -123,6 +175,43 @@ test("RowWindow requests no page while its rows have no layout", async () => {
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(load, "a list with no layout requested a page").toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow keeps its window and the height of its rows while they have no layout", async () => {
+  layOutRows(2 * ROW_PX);
+  const report = reportHeights();
+  const view = render(<List after={fixed("c1", "idle", () => undefined)} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const list = screen.getByRole("list", { name: "Rows" });
+    const drawn = () => ({
+      below: list.style.paddingBottom,
+      rows: [...list.children].map((row) => row.textContent),
+    });
+    const shown = drawn();
+    expect(shown.rows.length).toBeLessThan(200);
+    report(0);
+    await afterFrameAndTasks();
+    expect(drawn()).toEqual(shown);
+    report(3 * ROW_PX);
+    await afterFrameAndTasks();
+    expect(drawn()).not.toEqual(shown);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row that RowWindow first mounts without layout counts at its estimate", async () => {
+  layOutRows(0);
+  const view = render(<List after={fixed("c1", "idle", () => undefined)} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const list = screen.getByRole("list", { name: "Rows" });
+    expect(list.children.length).toBeLessThan(200);
+    expect(Number.parseFloat(list.style.paddingBottom)).toBe((200 - list.children.length) * ROW_PX);
   } finally {
     view.unmount();
   }
@@ -328,6 +417,72 @@ test("the review's case: a live event prepended to the drawn page sends no older
       await afterFrameAndTasks();
     });
     expect(asked, "a live event sent the refused older page again").toEqual([null, 1]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("the page under a drawn end keeps the purpose of the refresh that added it, and is the person's once the person draws another list", async () => {
+  layOutRows(ROW_PX);
+  const reads: [list: string, page: string, purpose: string][] = [];
+  let more = true;
+  const listOf = (name: string) =>
+    infiniteQueryOptions({
+      getNextPageParam: (page: { next?: string; row: string }) => page.next,
+      initialPageParam: "0",
+      queryFn: async ({ pageParam }) => {
+        reads.push([name, pageParam, readContext().purpose]);
+        return { next: more && pageParam === "0" ? "1" : undefined, row: `${name} ${pageParam}` };
+      },
+      queryKey: ["rows", "purpose", name] as const,
+    });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  function Fixture({ name }: { readonly name: string }): ReactNode {
+    const query = listOf(name);
+    const read = useInfiniteQuery(query);
+    return (
+      <RowWindow
+        after={queryContinuation(client, query, String, read, ONE_POPULATION)}
+        estimate={() => ROW_PX}
+        label="Rows"
+        rowKey={String}
+        rows={read.data?.pages.map(({ row }) => row) ?? []}
+      >
+        {(row) => <Row name={row} />}
+      </RowWindow>
+    );
+  }
+  const list = (name: string) => (
+    <QueryClientProvider client={client}>
+      <Fixture name={name} />
+    </QueryClientProvider>
+  );
+  await readingAs(backgroundRead(), () => client.fetchInfiniteQuery(listOf("other")));
+  more = false;
+  await client.fetchInfiniteQuery(listOf("drawn"));
+  const view = render(list("drawn"));
+
+  try {
+    await act(afterFrameAndTasks);
+    reads.splice(0);
+    more = true;
+    await act(async () => {
+      await readingAs(backgroundRead(), () =>
+        client.refetchQueries({ queryKey: listOf("drawn").queryKey })
+      );
+      await afterFrameAndTasks();
+    });
+    expect(reads.splice(0)).toEqual([
+      ["drawn", "0", "background"],
+      ["drawn", "1", "background"],
+    ]);
+
+    view.rerender(list("other"));
+    await act(afterFrameAndTasks);
+    expect(reads).toEqual([["other", "1", "interactive"]]);
   } finally {
     view.unmount();
     client.clear();
@@ -600,5 +755,207 @@ test("a live prepend stays in the cache while a pressed older page is retried", 
   } finally {
     view.unmount();
     client.clear();
+  }
+});
+
+function drawnList() {
+  const list = screen.getByRole("list", { name: "Rows" });
+  const px = (length: string) => Number.parseFloat(length) || 0;
+  const rows = [...list.querySelectorAll<HTMLElement>(":scope > li")];
+  return {
+    names: rows.map((row) => row.textContent),
+    padding: px(list.style.paddingTop) + px(list.style.paddingBottom),
+    space: rows.map((row) => px(row.style.marginTop) + px(row.style.marginBottom)),
+  };
+}
+
+test("RowWindow mounts a kept row outside its window at that row's own place", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List gap={4} kept={["row 150", "gone"]} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const { names, padding, space } = drawnList();
+    const windowed = names.slice(0, -1);
+    expect(windowed).toEqual(rowsOf(0, windowed.length));
+    expect(names.at(-1)).toBe("row 150");
+    expect(windowed.length).toBeLessThan(100);
+    expect(space.at(-1)).toBe((150 - windowed.length) * (ROW_PX + 4));
+    expect(padding).toBe(49 * (ROW_PX + 4));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow that mounts no window keeps its kept row and its height, and requests no page", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const after = fixed("c1", "idle", (asked) => load.push(asked));
+  const view = render(<List after={after} mounts={false} rows={rowsOf(0, 10)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(drawnList()).toEqual({ names: [], padding: 10 * ROW_PX, space: [] });
+    view.rerender(<List after={after} kept={["row 9"]} mounts={false} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(drawnList()).toEqual({ names: ["row 9"], padding: 9 * ROW_PX, space: [0] });
+    expect(load).toEqual([]);
+    view.rerender(<List after={after} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow that may not read mounts its rows and requests no page until it may", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const after = fixed("c1", "idle", (asked) => load.push(asked));
+  const view = render(<List after={after} reads={false} rows={rowsOf(0, 10)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(drawnList().names).toEqual(rowsOf(0, 10));
+    expect(load).toEqual([]);
+    view.rerender(<List after={after} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+const LIST_TOP_PX = 200;
+const SCREEN_PX = 600;
+
+const scrollPageTo = (top: number) => {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: top, writable: true });
+  act(() => {
+    window.dispatchEvent(new Event("scroll"));
+  });
+};
+
+function layOutPage(heightOf: (row: string) => number): void {
+  const { innerHeight } = window;
+  window.innerHeight = SCREEN_PX;
+  const px = (length: string) => Number.parseFloat(length) || 0;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const list = this.closest<HTMLElement>("ul");
+    if (list === null) return new DOMRect();
+    let top = LIST_TOP_PX - window.scrollY;
+    if (this === list) return new DOMRect(0, top, 100, SCREEN_PX);
+    top += px(list.style.paddingTop);
+    for (const row of list.querySelectorAll<HTMLElement>(":scope > li")) {
+      const height = heightOf(row.textContent);
+      top += px(row.style.marginTop);
+      if (row === this) return new DOMRect(0, top, 100, height);
+      top += height + px(row.style.marginBottom) + px(list.style.rowGap);
+    }
+    return new DOMRect();
+  });
+  const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getBoundingClientRect().height;
+    },
+  });
+  restores.push(() => {
+    rect.mockRestore();
+    window.innerHeight = innerHeight;
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0, writable: true });
+    if (offsetHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    else Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
+  });
+}
+
+const rowsOnScreen = () =>
+  new Map(
+    [...document.querySelectorAll("ul > li")].flatMap((row) => {
+      const { bottom, top } = row.getBoundingClientRect();
+      return bottom > 0 && top < SCREEN_PX ? [[row.textContent, top] as const] : [];
+    })
+  );
+
+const mixedHeight = (row: string) => {
+  const [list, index] = row.split(" ");
+  return list === "tall" ? 31 + (Number(index) % 5) * 23 : 9 + (Number(index) % 3);
+};
+
+const named = (list: string) => Array.from({ length: 200 }, (_, index) => `${list} ${index}`);
+
+for (const nearLate of [false, true]) {
+  const arrival = nearLate ? "comes near only after the page scrolled" : "the reader jumped down";
+  test(`RowWindows that share a scroll move their rows on the screen with the page alone, scrolling up where one ${arrival}`, async () => {
+    layOutPage(mixedHeight);
+    const heights = new Map<string, number>();
+    const lists = (near: boolean) => (
+      <>
+        <List gap={4} mounts={near} rows={named("tall")} sharedScroll={heights} />
+        <List gap={4} rows={named("short")} sharedScroll={heights} />
+      </>
+    );
+    const view = render(lists(!nearLate));
+    try {
+      await afterFrameAndTasks();
+      const from = 1_500;
+      scrollPageTo(from);
+      view.rerender(lists(true));
+      await afterFrameAndTasks();
+      let before = rowsOnScreen();
+      const columns = new Set([...before.keys()].map((row) => row.split(" ")[0]));
+      expect([...columns]).toEqual(["tall", "short"]);
+      expect(document.querySelectorAll("ul > li").length).toBeLessThan(150);
+      for (let top = from - 60; top >= 0; top -= 60) {
+        scrollPageTo(top);
+        const after = rowsOnScreen();
+        for (const [row, was] of before) {
+          const is = after.get(row);
+          if (is !== undefined) expect(`${row} at ${is}`).toBe(`${row} at ${was + 60}`);
+        }
+        before = after;
+      }
+      expect(before.get("tall 0")).toBe(LIST_TOP_PX);
+      expect(before.get("short 0")).toBe(LIST_TOP_PX);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a RowWindow that shares a scroll reads no page from a jump that leaves it above the screen", async () => {
+  layOutPage(() => ROW_PX);
+  const load: string[] = [];
+  const view = render(
+    <List
+      after={fixed("c1", "idle", (asked) => load.push(asked))}
+      rows={rowsOf(0, 200)}
+      sharedScroll={new Map()}
+    />
+  );
+  try {
+    await afterFrameAndTasks();
+    scrollPageTo(20_000);
+    await afterFrameAndTasks();
+    expect(load, "a jump past the list read its next page").toEqual([]);
+    scrollPageTo(LIST_TOP_PX + 195 * ROW_PX - SCREEN_PX);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow in a scroll it shares holds the space of its unmounted rows in its rows, not in its own box", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List rows={rowsOf(0, 200)} sharedScroll={new Map()} />);
+  try {
+    await afterFrameAndTasks();
+    const { names, padding, space } = drawnList();
+    expect(names.length).toBeLessThan(200);
+    expect(padding).toBe(0);
+    expect(space.at(-1)).toBe((200 - names.length) * ROW_PX);
+  } finally {
+    view.unmount();
   }
 });

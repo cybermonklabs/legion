@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Revoke a credential grant as the caller, as the secrets broker decides: its approver, or the " +
 			"person its enrollment acts for, ends it whatever project it touches, and a revoke has no way back. 204. " +
 			"A grant revoked by someone it does not name is 404 CREDENTIAL_GRANT_NOT_FOUND when it belongs to a " +
@@ -26,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answer the broker what kind of member the caller is (a timeout, a failed connection, a gateway's 502, " +
 			"503 or 504, a 408 or a 429 whatever its body names, Dispatch's own DATABASE_UNAVAILABLE or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code " +
 			"or INTERNAL, which Dispatch answers while its database fails), and the broker did not keep the caller as " +
-			"a full member within the hour, only the person the grant names as its " +
+			"a full member, only the person the grant names as its " +
 			"approver ends it as an approver: every revoke through a group or as anyone then, whatever session " +
 			"holds the grant, and every revoke while Dispatch answers anything else the broker cannot read (a " +
 			"refused account, a kind the broker does not know, another code, a certificate or a name that does not " +
@@ -34,14 +35,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"be ended then by that person, who asks Dispatch nothing; a grant on a session that acts for no person " +
 			"(a service's pod, a person's pod the broker no longer maps, or a machine's own session) is ended " +
 			"through the broker, until Dispatch answers, only by its named approver and, where its approver is anyone " +
-			"or a group that lists them, by a person the broker kept as a full member within the hour. Needs the person and " +
-			"approve scopes; a credential scoped to one project is refused. " + core.BrokerRelayText + ".",
+			"or a group that lists them, by a person the broker kept as a full member. Needs the person and " +
+			"approve scopes; a credential scoped to one project is refused. " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).revokeCredentialGrantV2,
-		Resource: "credential-grants", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
-		Scope:       core.ScopeDeploymentForAPI,
-		IDs:         &core.IdRoute{Reason: "a credential grant id"},
-		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
-		RefusalForm: core.RefusalProblem,
+		Resource: "credential-grants", Kind: routing.KindItem, Key: "{id}",
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: BrokerRefusalAnswers(brokerRevokeGrantCall)},
+		ApproveOnly: true,
+		Scope:       routing.ScopeDeployment,
+		IDs:         &routing.IDRoute{Reason: "a credential grant id"},
+		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		RefusalForm: routing.RefusalProblem,
 	}
 })

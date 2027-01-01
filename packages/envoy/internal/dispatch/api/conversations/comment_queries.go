@@ -12,8 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,16 +24,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, commentsAtCutReadBound)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	s.AnswerCommentList(
+	issuekit.Of(s.Server).AnswerCommentList(
 		w, r, who,
 		core.IssueOwner(r.PathValue("key")),
 		strings.TrimSpace(r.URL.Query().Get("artifact")),
@@ -63,7 +68,7 @@ func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment) (string, error) {
@@ -93,10 +98,21 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	if principal == "" {
 		return "", nil
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		return "", err
+	}
 	for _, delivery := range comment.Deliveries {
 		old := delivery.SessionID
 		if delivery.Target != target || delivery.Attempt != attempt {
 			continue
+		}
+		reads := access.ReadsDelivery(viewer, target, core.Deref(old))
+		if !reads {
+			holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+			if err != nil || !holder.Allows(target) {
+				return "", err
+			}
 		}
 		if delivery.State == model.DeliveryStatePending {
 			return "", core.Errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
@@ -104,16 +120,19 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
-		if err != nil {
-			return "", err
-		}
-		if !holder.Allows(target) {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+		if reads {
+			holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+			if err != nil {
+				return "", err
+			}
+			if !holder.Allows(target) {
+				return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+			}
 		}
 		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+			return "", core.DependencyRefusal(r.Context(), err,
+				core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover"), nil)
 		}
 		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
 			return "", nil
@@ -137,12 +156,12 @@ func commentNotFoundV2(id string) error {
 	return core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 }
 
-func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (core.CommentRead, *displaymodel.ItemBlocks, error) {
+func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (conversationkit.CommentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
-	first.Queue(core.CommentRowQuery, id).QueryRow(func(row pgx.Row) error {
+	first.Queue(conversationkit.CommentRowQuery, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		comments[0], err = core.ScanComment(row)
+		comments[0], err = conversationkit.ScanComment(row)
 		if opts.v2 && errors.Is(err, pgx.ErrNoRows) {
 			return commentNotFoundV2(id)
 		}
@@ -153,7 +172,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if opts.includeBlocks {
 		var err error
 		if blockRead, err = s.queueItemBlocks(ctx, &first, who, refs.ItemComment, id); err != nil {
-			return core.CommentRead{}, nil, err
+			return conversationkit.CommentRead{}, nil, err
 		}
 	}
 	var applySides func()
@@ -165,10 +184,10 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		var second pgx.Batch
 		var err error
-		if applySides, err = core.QueueCommentSideTables(ctx, &second, who, &who, comments); err != nil {
+		if applySides, err = conversationkit.QueueCommentSideTables(ctx, &second, who, &who, comments); err != nil {
 			return err
 		}
-		applyCut = core.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
+		applyCut = conversationkit.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
 			if index == 0 {
 				return "/comment"
 			}
@@ -182,20 +201,20 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	pool := s.Deps.Store.Pool
 	var err error
 	if opts.includeBlocks {
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {
 		err = stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
 	}
 	if err != nil {
-		return core.CommentRead{}, nil, err
+		return conversationkit.CommentRead{}, nil, err
 	}
 	var blocks *displaymodel.ItemBlocks
 	if blockRead != nil {
 		read, err := blockRead.answer()
 		if err != nil {
-			return core.CommentRead{}, nil, err
+			return conversationkit.CommentRead{}, nil, err
 		}
 		blocks = &read
 	}
@@ -204,10 +223,10 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	root := &comments[0]
 	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, "/comment", undatedBlocks[root.ID])
 	if err != nil {
-		return core.CommentRead{}, nil, err
+		return conversationkit.CommentRead{}, nil, err
 	}
 	reader := s.ReadDisplayTrees(ctx, opts.trees)
-	read := core.CommentRead{Replies: texttrees.ShapedComments(comments[1:], reader)}
+	read := conversationkit.CommentRead{Replies: texttrees.ShapedComments(comments[1:], reader)}
 	read.Comment.Comment = *root
 	texttrees.ShapeComment(&read.Comment, reader)
 	if blocks != nil {
@@ -244,7 +263,7 @@ const commentThreadRepliesQuery = `
 func queueCommentThreadReplies(b *pgx.Batch, id string, replies *[]model.Comment) {
 	b.Queue(commentThreadRepliesQuery, id).Query(func(rows pgx.Rows) error {
 		var err error
-		*replies, err = core.ScanReplyChain(rows, *replies)
+		*replies, err = conversationkit.ScanReplyChain(rows, *replies)
 		return err
 	})
 }
@@ -256,7 +275,7 @@ func (s *Server) hydrateCommentDeliveriesAndReplies(
 	for index := range comments {
 		held[index] = comments[index].Mentions
 	}
-	hydrated, err := s.HydrateCommentSideTables(ctx, q, who, comments)
+	hydrated, err := conversationkit.Of(s.Server).HydrateCommentSideTables(ctx, q, who, comments)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +298,7 @@ func (s *Server) loadCommentMentions(ctx context.Context, q core.Queryer, commen
 		from comment_mentions
 		where comment_id = any($1::uuid[]) and `+inboxsql.CommentMentionAtCut+`
 		order by comment_id, target
-	`, commentIDs, core.MentionCut(ctx))
+	`, commentIDs, conversationkit.MentionCut(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -296,20 +315,20 @@ func (s *Server) loadCommentMentions(ctx context.Context, q core.Queryer, commen
 }
 
 func (s *Server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, comment model.Comment) (model.Comment, error) {
-	comment.Anchor = core.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
-	comments, err := s.HydrateCommentSideTables(ctx, tx, who, []model.Comment{comment})
+	comment.Anchor = conversationkit.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
+	comments, err := conversationkit.Of(s.Server).HydrateCommentSideTables(ctx, tx, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err
 	}
 	return comments[0], nil
 }
 
-func (s *Server) freshComment(ctx context.Context, who model.Actor, id string) (model.Comment, error) {
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
+func (s *Server) freshComment(ctx context.Context, q core.Queryer, who model.Actor, id string) (model.Comment, error) {
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, q, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
-	comments, err := s.HydrateCommentSideTables(ctx, s.Deps.Store.Pool, who, []model.Comment{comment})
+	comments, err := conversationkit.Of(s.Server).HydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err
 	}
@@ -321,12 +340,36 @@ func (s *Server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 	if !ok {
 		return
 	}
-	comment, err := s.freshComment(r.Context(), who, id)
+	comment, err := s.freshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+}
+
+func (s *Server) rereadEditedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	who, ok := s.ActingReader(w, r)
+	if !ok {
+		return
+	}
+	var revision string
+	var comment model.Comment
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		var err error
+		if revision, err = refs.WordsRevision(r.Context(), tx, refs.ItemComment, id); err != nil {
+			return err
+		}
+		comment, err = s.freshComment(r.Context(), tx, who, id)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteRefreshed(w, r, status, stored, displaymodel.EditedComment{
+		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), WordsRevision: revision,
+	})
 }
 
 func (s *Server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -342,7 +385,7 @@ func (s *Server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
-	comment, err := s.freshComment(r.Context(), who, id)
+	comment, err := s.freshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

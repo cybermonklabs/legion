@@ -51,6 +51,7 @@ type Requested struct {
 	Documents []model.AskApprovalDocument
 	At        time.Time
 	Spec      string
+	Guarded   bool
 	// Project is whose people may see the request in the graph. Without one, its owner says who.
 	Project string
 }
@@ -58,20 +59,22 @@ type Requested struct {
 // Requesting is what a request for approval came to: the request that is open now, or none
 // where the documents are approved already.
 type Requesting struct {
-	Ask    *asks.Ask
-	Events []model.Event
+	Ask         *asks.Ask
+	Events      []model.Event
+	CommittedAt time.Time
 }
 
 var errApprovedAlready = errors.New("usecases: a person approved the requested documents already")
 
 // RequestApproval asks a person to approve documents. Where a request that names one of them is
-// open, it hands that request back with the documents and the summary of the new one.
+// open, it hands that request back with the documents and the summary of the new one. It fails with asks.Unread where
+// the request would wait on a person who does not read its project.
 func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who model.Actor, read ReadBack) (Requesting, error) {
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
 	var requested Requested
-	err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		requested, err = request.Hold(ctx, tx)
 		return err
 	}, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
@@ -86,6 +89,15 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 		waitsOn, err := request.Judge(joined, tx, open, documents)
 		if err != nil {
 			return err
+		}
+		if requested.Guarded {
+			waiting := asks.Ask{IssueKey: requested.Owner.IssueKey, ArtifactID: requested.Owner.ArtifactID}
+			if open != nil {
+				waiting = *open
+			}
+			if err := asks.RefuseUnread(ctx, tx, waiting); err != nil {
+				return err
+			}
 		}
 		if open == nil {
 			opened = true
@@ -121,7 +133,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	if err != nil {
 		return Requesting{}, err
 	}
-	requesting := Requesting{Ask: &ask, Events: stored(appended)}
+	requesting := Requesting{Ask: &ask, Events: stored(appended), CommittedAt: committed}
 	if opened {
 		ask.OpenedEventID = &requesting.Events[0].ID
 	}
@@ -158,14 +170,6 @@ type renewal struct {
 	documents        []model.AskApprovalDocument
 	summary, waitsOn string
 	changed          bool
-}
-
-// RefuseRenewing refuses a request for approval that would rewrite the open one while the person asked
-// reads it: one with another summary, or with a document that the open one does not name. documents are
-// RequestedOver's, an empty summary keeps the one that stands, and waitsOn is "human" or "agent".
-func RefuseRenewing(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) error {
-	_, err := renewalOf(open, documents, summary, waitsOn)
-	return err
 }
 
 func renewalOf(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) (renewal, error) {

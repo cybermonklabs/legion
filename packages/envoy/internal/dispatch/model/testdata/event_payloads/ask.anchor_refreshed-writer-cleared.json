@@ -53,8 +53,6 @@
     "answer": null,
     "opened_event_id": 100,
     "created_at": "2026-12-01T10:00:00Z",
-    "referenced_by_count": 1,
-    "revision": 2,
     "edited_at": null,
     "asked_of": "bob@example.com",
     "asked_of_by": "alice@example.com",

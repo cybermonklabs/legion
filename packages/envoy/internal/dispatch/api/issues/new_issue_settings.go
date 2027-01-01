@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -33,9 +34,10 @@ func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 }
 
 func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	if set, overridden := s.newIssueOverride(); overridden {
-		return set, nil
-	}
+	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
+}
+
+func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return core.NewIssueSettings{}, err
@@ -60,7 +62,7 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2")+` and `+access.SessionLoginClause("$1::text", "$2"),
 		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	stop()
 	if err != nil {
@@ -81,7 +83,7 @@ func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 type putNewIssueSettingsInput struct {
@@ -179,7 +181,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {

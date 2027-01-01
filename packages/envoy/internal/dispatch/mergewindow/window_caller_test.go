@@ -64,21 +64,24 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 	}
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, counted, h.CI, []string{mergewindowtest.Repo}, nil)
 	step("the reconcile's complete pass", func() {
-		if err := reconcile.Pass(ctx); err != nil {
+		if _, err := reconcile.Sweep(ctx); err != nil {
 			t.Fatalf("the complete pass: %v", err)
 		}
 	})
 	at := time.Now().UTC()
 	h.GitHub.Edit(2, func(p *mergewindowtest.Pull) {
+		p.ReviewDecision = "APPROVED"
 		p.Approvals = append(p.Approvals, mergewindowtest.Review{Reviewer: "bob", Commit: x.q, WriteAccess: true, ID: 99, SubmittedAt: at})
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "2", "author": "bob", "review_id": "99",
 		"state": "approved", "commit_id": x.q, "head_sha": x.q, "submitted_at": at.Format(time.RFC3339Nano)})
+	h.MoveUnread(2, false)
 	step("the reconcile's refresh", func() {
 		if err := reconcile.Refresh(ctx); err != nil {
 			t.Fatalf("the refresh: %v", err)
 		}
 	})
+	h.ReadGitHub(2)
 	evaluator := replica(h.Evaluator)
 	evaluator.GitHub = counted
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})

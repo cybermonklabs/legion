@@ -1,0 +1,13 @@
+# nats-hub-file-mounts-the-other-volume: the servers mount the volume of a hub without accounts, which the pod does not have.
+# package: ./infra/gcp/
+# must fail: TestTheHubsFileIsTheOneThatTheChartMounts/with_accounts
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -99,6 +99,6 @@
+ 	const name = "/volumeMounts/0/name"
+ 	return pulumi.Array{
+ 		pulumi.Map{"op": pulumi.String("test"), "path": pulumi.String(name), "value": pulumi.String("config")},
+-		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(name), "value": pulumi.String(hubfile.OwnVolume)},
++		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(name), "value": pulumi.String("config")},
+ 	}
+ }

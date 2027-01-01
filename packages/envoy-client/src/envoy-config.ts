@@ -125,6 +125,7 @@ const EnvoySectionSchema = z.strictObject({
   enabled: z.boolean().optional(),
   url: httpUrlSchema.optional(),
   natsUrls: z.array(z.string().trim().min(1, "must not be empty")).optional(),
+  nativeNatsUrls: z.array(z.string().trim().min(1, "must not be empty")).optional(),
   token: z.string().optional(),
   natsSeed: z.string().optional(),
   natsAuth: z.string().optional(),
@@ -144,7 +145,9 @@ const CheckoutFileSchema = /* @__PURE__ */ lazySchema("CheckoutFileSchema", () =
   })
 );
 
-const SessionSwitchSectionSchema = z.strictObject({ enabled: z.boolean().optional() });
+const SessionSwitchSectionSchema = /* @__PURE__ */ lazySchema("SessionSwitchSectionSchema", () =>
+  z.strictObject({ enabled: z.boolean().optional() })
+);
 
 export type SessionSwitchSetting = { readonly enabled: boolean; readonly error: string | null };
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,20 +31,6 @@ var typeMigrations = []string{
 }
 
 const backfillVersion = 20261121060636
-
-func openThroughMigration(t *testing.T, version int) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughMigration)", version), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, version)
-	})
-}
 
 const storeMigrationsDir = "../../internal/dispatch/store"
 
@@ -66,12 +53,12 @@ var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "conclusion", "supertag", "attribute",
+	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
 }
 
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -107,22 +94,22 @@ const (
 
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforePlanRole); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if err := database.MigrateThrough(ctx, planRoleTypeMigration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, planRoleTypeMigration); err != nil {
 		t.Fatalf("apply the migrations through %d over %s: %v", planRoleTypeMigration, over, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 13)
-	if err := database.MigrateThrough(ctx, versionFifteenTypeMigration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, versionFifteenTypeMigration); err != nil {
 		t.Fatalf("apply %d, %d and the migrations through %d over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 15)
@@ -140,14 +127,14 @@ const (
 
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforeAskWaitsOnPerson); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
 	}
 	if err := database.Migrate(ctx); err != nil {
@@ -164,14 +151,14 @@ const (
 
 func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskMetadata); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforePlanTaskMetadata); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskMetadata, err)
 	}
 	if err := database.Migrate(ctx); err != nil {
@@ -188,14 +175,14 @@ const (
 
 func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskSizeCreatable); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforePlanTaskSizeCreatable); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskSizeCreatable, err)
 	}
 	before, err := schemanodes.Read(ctx, pool)
@@ -226,14 +213,14 @@ const (
 
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforeLinkedImages); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 25)
@@ -244,7 +231,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if before.Version != 25 {
 		t.Fatalf("the store of the release before builds schema version %d, want 25", before.Version)
 	}
-	if err := database.MigrateThrough(ctx, linkedImagesTypeMigration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, linkedImagesTypeMigration); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
 	}
 	raised := before
@@ -262,14 +249,14 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 
 func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforeLinkedImages); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
 	before := encodedStoreSchema(t, ctx, pool)
@@ -406,8 +393,8 @@ func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Po
 	var names []string
 	for _, node := range nodes {
 		names = append(names, node.ID)
-		if node.Supertag != schemanodes.KindSupertag {
-			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindSupertag)
+		if node.Type.Supertag() != schemanodes.KindSupertag {
+			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindSupertag)
 		}
 		requireBaseAttributes(t, ctx, pool, node)
 	}
@@ -428,20 +415,20 @@ func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, 
 	t.Helper()
 	if node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive {
 		t.Errorf("node %s/%s is %s/%s, want %s/%s",
-			node.Kind, node.ID, node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
+			node.Type.Kind(), node.ID, node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	}
 	if node.SourceEvent != graphstore.NoEvent {
 		t.Errorf("node %s/%s records event %d, want the sentinel %d: the seed records no event",
-			node.Kind, node.ID, node.SourceEvent, graphstore.NoEvent)
+			node.Type.Kind(), node.ID, node.SourceEvent, graphstore.NoEvent)
 	}
 	for attribute, want := range map[string]string{"visibility": node.Visibility, "state": node.State} {
-		value, held, err := graphstore.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
+		value, held, err := graphstoretest.CurrentValue(ctx, pool, node.Type.Kind(), node.ID, attribute)
 		if err != nil {
-			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Kind, node.ID, err)
+			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Type.Kind(), node.ID, err)
 		}
 		if !held || value != want {
 			t.Errorf("node %s/%s carries %s as the tuple %q (held %t), want %q",
-				node.Kind, node.ID, attribute, value, held, want)
+				node.Type.Kind(), node.ID, attribute, value, held, want)
 		}
 	}
 }
@@ -555,8 +542,8 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 	for _, node := range nodes {
 		held[node.ID] = node
 		requireBaseAttributes(t, ctx, pool, node)
-		if node.Supertag != schemanodes.KindAttribute {
-			t.Errorf("attribute node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindAttribute)
+		if node.Type.Supertag() != schemanodes.KindAttribute {
+			t.Errorf("attribute node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindAttribute)
 		}
 	}
 	wanted := map[string]struct{}{}
@@ -669,7 +656,7 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 		var keys []string
 		if err := pool.QueryRow(ctx, `
 			select array(select jsonb_object_keys(attributes) order by 1) from graph_nodes where kind = $1 and id = $2
-		`, node.Kind, node.ID).Scan(&keys); err != nil {
+		`, node.Type.Kind(), node.ID).Scan(&keys); err != nil {
 			t.Fatalf("read the stored keys of %s: %v", node.ID, err)
 		}
 		if carried.Name != want.name || carried.StoreName != want.name || string(carried.Kind) != want.kind ||
@@ -705,7 +692,7 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 		from graph_nodes
 		cross join lateral (select attributes - array['name', 'store_name', 'position'] as schema) as shape
 		where kind = $1 and id = $2
-	`, node.Kind, node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
+	`, node.Type.Kind(), node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
 		t.Fatalf("read the stored keys of %s: %v", node.ID, err)
 	}
 	if !hasPosition || carried.Position != position {
@@ -823,7 +810,7 @@ func (d *schemaDrift) report(t *testing.T) {
 func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openThroughMigration(t, backfillVersion).Pool
+	pool := storetest.OpenThroughMigration(t, backfillVersion).Pool
 	before, beforeTuples := schemaRows(t, ctx, pool)
 	for _, migration := range typeMigrations {
 		text, err := os.ReadFile(filepath.Clean(migration))

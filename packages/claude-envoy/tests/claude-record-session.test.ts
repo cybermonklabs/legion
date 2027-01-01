@@ -5,6 +5,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { projectRecords } from "@legion/envoy-client/host/records"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
@@ -778,8 +779,15 @@ async function removeRecords(file: string): Promise<() => Promise<void>> {
   }
 }
 
+const DOWN_LINE = {
+  status: true,
+  session: FIRST,
+  line: { of: "records", session: FIRST, outage: expect.any(Number), isOver: false },
+} as const
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
+const endLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
+  shown.filter(({ content }) => content.includes("Envoy inbound restored"))
 
 function recordsBesideClock(configDir: string, stateDirectory: string, keeper: ClaudeKeeper) {
   const store = storeCalls()
@@ -801,11 +809,7 @@ function recordsBesideClock(configDir: string, stateDirectory: string, keeper: C
       file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
       open: (request: Parameters<OpenHostRecords>[0]) => store.during(openRecords(request)),
     },
-    step: {
-      each: () => {
-        if (store.areOver()) jest.advanceTimersByTime(1_000)
-      },
-    },
+    step: () => ({ each: store.passTime(1_000) }),
   }
 }
 
@@ -820,7 +824,7 @@ test.each([
     records: "are in a damaged file",
     reason: "Invalid complete host record JSON",
     outage: damageRecords,
-    isRestartNamed: false,
+    isRestartNamed: true,
   },
   {
     records: "are gone while the session runs",
@@ -859,22 +863,22 @@ test.each([
       isDown = outage === undefined
       const repair = await outage?.(recordsFile)
       const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
-      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step)
+      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step())
       const idleFrom = Date.now()
       await turnsUntil(
         "ten minutes without a message",
         () => Date.now() - idleFrom > TEN_MINUTES_MS,
-        step,
+        step(),
       )
       expect(pod.shown).toEqual([])
 
       const sentAt = Date.now()
       nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
-      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
+      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step())
       const toldAt = Date.now()
       expect(toldAt - sentAt).toBeGreaterThan(60_000)
-      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
-      expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
+      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step())
+      expect(pod.shown).toEqual([{ ...DOWN_LINE, content: expect.stringContaining(reason) }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
       expect(nats.repliesOn("_INBOX.wait")).toContain("progress")
@@ -885,7 +889,7 @@ test.each([
       await turnsUntil(
         "the message to be answered",
         () => answersOn(nats, "_INBOX.wait").length > 0,
-        step,
+        step(),
       )
       await settledInRealTime("the follow", following)
       expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
@@ -927,23 +931,24 @@ test("a start whose record file is damaged says so after a minute, and takes its
   const startedAt = Date.now()
   const session = await settledInRealTime("the session to start", start(nats))
   try {
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
+    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step())
     const toldAt = Date.now()
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step())
     expect(pod.shown).toEqual([
-      { content: expect.stringContaining("Invalid complete host record JSON"), status: true },
+      { ...DOWN_LINE, content: expect.stringContaining("Invalid complete host record JSON") },
     ])
     expect(contents(pod.shown)[0]).toContain(recordsFile)
     expect(registrations()).toEqual([])
 
     await repair()
-    await turnsUntil("the registration", () => registrations().length > 0, step)
+    await turnsUntil("the registration", () => registrations().length > 0, step())
+    await turnsUntil("the line that the outage is over", () => endLines(pod.shown).length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
+      step(),
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
@@ -984,17 +989,18 @@ test("a start whose store never answers says so after a minute, and takes its ma
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
     await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
     expect(pod.shown).toEqual([
-      { content: expect.stringContaining("the store has not answered for"), status: true },
+      { ...DOWN_LINE, content: expect.stringContaining("the store has not answered for") },
     ])
     expect(contents(pod.shown)[0]).toContain(claudeHostRecordsFile(pod.configDir, FIRST))
 
     opening.resolve()
     await settledInRealTime("the session to start", starting)
+    await turnsUntil("the line that the outage is over", () => endLines(pod.shown).length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
+      step(),
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
@@ -1303,23 +1309,26 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
 const OUTAGE = "notice: Envoy inbound unavailable"
 const OUTAGE_ENDED = "notice: Envoy inbound restored"
 
-test("the lines of an outage start no turn in a terminal and leave no record, and a message after them shows once, also after a restart", async () => {
+test("a refused registration retries silently and recovers without an outage row, a prompt or a record, and a message after recovery shows once, also after a restart", async () => {
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
   const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
   await process.endTurn()
   process.refuseRegistrations(true)
-  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  await until("at least one registration to be refused", () => process.registrationRefusals > 0)
   process.refuseRegistrations(false)
-  await until("the row of its end", async () => (await machine.shown(OUTAGE_ENDED)) === 1)
+  await until("the registration to recover", () => process.registrationRecoveries > 0)
+  expect(await machine.shown(OUTAGE)).toBe(0)
+  expect(await machine.shown(OUTAGE_ENDED)).toBe(0)
   process.startTurn()
   expect(await process.settled(process.relay(raw))).toBe("done")
 
   await process.kill()
   const back = await claudeProcess("a terminal", machine)
   expect(await back.settled(back.relay(raw))).toBe("done")
-  expect([await machine.shown(), await machine.shown("Envoy inbound")]).toEqual([1, 2])
+  expect(await machine.shown()).toBe(1)
+  expect(await machine.shown("Envoy inbound")).toBe(0)
   expect([...process.prompts, ...back.prompts]).toEqual([])
   expect((await machine.completions()).map(({ identity }) => identity.person?.id)).toEqual([
     MESSAGE,
@@ -1389,6 +1398,36 @@ test.each([
     const texts = await machine.texts()
     expect(texts).toEqual([isOwn ? WORDS : expect.stringContaining(WORDS)])
     expect(texts.includes(WORDS)).toBe(isOwn)
+  },
+)
+
+test.each([
+  ["a terminal", "a person's message", () => personMail()],
+  ["the bridge of a pod", "a person's message", () => personMail()],
+  ["the bridge of a pod", "a session's message", () => peerMail("evt-lost", WORDS).raw],
+] as const)(
+  "on %s, %s that a killed process handed over and lost shows once more, and says that it may be a repeat",
+  async (host, _, mail) => {
+    const raw = mail()
+    const machine = await new Machine().create()
+    machine.dispatch.stores(raw)
+    const killed = await claudeProcess(host, machine)
+    killed.harness("took it and lost its row")
+    killed.relay(raw)
+    await until("Claude Code to hold the message", killed.holds)
+    await killed.kill()
+    expect(await machine.texts()).toEqual([])
+
+    for (const _ of ["the next process", "the one after it"]) {
+      const next = await claudeProcess(host, machine)
+      expect(await next.settled(next.relay(raw))).toBe("done")
+      await next.kill()
+    }
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(WORDS)
+    expect(text?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+    expect(others).toEqual([])
+    expect(machine.dispatch.replies).toEqual([])
   },
 )
 
@@ -1485,7 +1524,7 @@ test.each([
   },
 )
 
-test("the line of an outage shows in a terminal while a person's message still waits to be saved, and no prompt quotes it when the turn ends", async () => {
+test("a refused registration while a person's message still waits to be saved produces no outage row, and no prompt quotes the refusal when the turn ends", async () => {
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
@@ -1494,7 +1533,8 @@ test("the line of an outage shows in a terminal while a person's message still w
   const reply = process.relay(raw)
   await until("Claude Code to hold the message", process.holds)
   process.refuseRegistrations(true)
-  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  await until("at least one registration to be refused", () => process.registrationRefusals > 0)
+  expect(await machine.shown(OUTAGE)).toBe(0)
   expect(await machine.shown()).toBe(0)
 
   expect(await process.stop()).toEqual([MESSAGE])

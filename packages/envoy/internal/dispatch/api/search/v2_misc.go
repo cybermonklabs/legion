@@ -10,11 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -37,8 +39,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"count leaves out, an issue named by key, an issue or document matched by its title or name alone (a word "+
 	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
 	"or a meaning hit, so total may exceed the cap (total_capped says "+
-	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"the count stopped at its cap, or ran out of the search's time and total is reachable, so more may match), and reachable, how many the pages can reach "+
+	"(%s, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
 	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
 	"(off by default), adds there, as a row of kind issue, an issue that is "+
@@ -47,7 +49,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+
 	"the page, not its title. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
-	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
+	"item of a project it may not read is in no page, no total and no ranking. "+searchFileNameDescription+
+	" A q that is one "+
+	"issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. Where kind= names issue alone and q is such a key, not the number alone, of a project the caller may "+
@@ -69,19 +73,18 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
-	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
-	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
-	"and with none answers by keywords alone, unmarked unless a search index is still being built. For a search at a past time, use GET /api/v1/search/results with as_of. "+
+	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
+	"For a search at a past time, use GET /api/v1/search/results with as_of. "+
 	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
 	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
 	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
-	"recency, then id. limit 1 to %d (default %d) and offset. "+
+	"recency, then id, unless a reranker orders them. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(), searchMaxLimit,
-	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
+	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription()) + searchRerankDescription
 
 type searchResultsV2Query struct {
 	core.PageQuery `dispatch:"private"`
@@ -110,13 +113,17 @@ type searchResultsV2 struct {
 	TotalCapped                          bool                     `json:"total_capped,omitempty"`
 	TookMS                               int64                    `json:"took_ms"`
 	Degraded                             string                   `json:"degraded,omitempty"`
+	RerankFallback                       string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
 	Query                                model.SearchQueryReading `json:"query"`
 	Filters                              searchFiltersV2          `json:"filters"`
 	SearchID                             string                   `json:"search_id,omitempty"`
 }
 
 func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.ActingViewer(w, r)
@@ -150,23 +157,24 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.Until != nil {
 		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
-	core.WriteJSON(w, http.StatusOK, searchResultsV2{
+	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
 		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: response.Query, Filters: filters, SearchID: response.SearchID,
+		RerankFallback: response.RerankFallback,
+		Query:          response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.SearchParameters, *apicode.Refused) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchkit.SearchParameters, *apicode.Refused) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
-		return core.SearchParameters{}, problem
+		return searchkit.SearchParameters{}, problem
 	}
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
 		if !core.ProjectKeyPattern.MatchString(project) {
-			return core.SearchParameters{}, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("project", project))
+			return searchkit.SearchParameters{}, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
@@ -174,30 +182,30 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.Searc
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
 	if numberProject != "" && !core.ProjectKeyPattern.MatchString(numberProject) {
-		return core.SearchParameters{}, core.Errorf(apicode.InvalidNumberProject, "%s", core.ProjectKeyProblem("number_project", numberProject))
+		return searchkit.SearchParameters{}, core.Errorf(apicode.InvalidNumberProject, "%s", core.ProjectKeyProblem("number_project", numberProject))
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
-	parameters := core.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
+	parameters := searchkit.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
 		Kinds: kinds, KindsNamed: len(query.Kind) > 0, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: texttrees.Wanted(r)}
 	if query.Status != nil {
 		if parameters.Status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.Status) {
-			return core.SearchParameters{}, searchStatusRefusal()
+			return searchkit.SearchParameters{}, searchStatusRefusal()
 		}
 	}
 	if query.Author != nil {
 		if parameters.Author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.Author) {
-			return core.SearchParameters{}, searchAuthorRefusal()
+			return searchkit.SearchParameters{}, searchAuthorRefusal()
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		return core.SearchParameters{}, core.Errorf(apicode.InvalidQuery, "from must be before to")
+		return searchkit.SearchParameters{}, core.Errorf(apicode.InvalidQuery, "from must be before to")
 	}
 	if len(projects) == 1 {
 		parameters.Project = projects[0]
 	} else {
 		parameters.Projects = projects
 	}
-	reading := core.ReadSearchQuery(text)
+	reading := searchkit.ReadSearchQuery(text)
 	parameters.Reading = &reading
 	return parameters, nil
 }

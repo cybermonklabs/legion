@@ -1,0 +1,13 @@
+# nats-lists-waits-for-the-old-log: a list under a new identity waits for a number of the old log
+# package: ./internal/catchup/lists/
+# must fail: TestANewLogKeepsAListThatStillStands
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -368,6 +368,7 @@
+ 		above = &mark.Above
+ 	}
+ 	highest := r.highest()
++	above = &mailrules.LogPosition{LogID: r.Log.Name, LogSeq: finished.Number}
+ 	if finished.WriteID == "" && recovered == nil && highest == nil {
+ 		out.nothing = true
+ 		return out, nil

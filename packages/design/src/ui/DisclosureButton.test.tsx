@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { CONTROL_TARGET } from "./control-size";
 import { DisclosureButton } from "./DisclosureButton";
 
 test("a disclosure button is a native button of type button that runs its press and says whether its content is open", () => {
@@ -20,4 +21,42 @@ test("a disclosure button is a native button of type button that runs its press 
     </DisclosureButton>
   );
   expect(button.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("a dense disclosure button keeps a 44 px press square by touch without a 44 px box", () => {
+  render(
+    <DisclosureButton dense open={false}>
+      Today
+    </DisclosureButton>
+  );
+  const button = screen.getByRole("button", { name: "Today" });
+  expect(button.classList.contains("min-h-11")).toBe(false);
+  expect(button.classList.contains("min-h-7")).toBe(true);
+  expect(button.className).toContain(CONTROL_TARGET);
+  expect(
+    ["isolate", "any-pointer-coarse:before:-z-1"].filter(
+      (name) => !button.classList.contains(name)
+    ),
+    "its press area lies behind its words, so a pointer on them finds their title"
+  ).toEqual([]);
+  expect(button.hasAttribute("data-design-dense"), "a page can tell it from a 44 px box").toBe(
+    true
+  );
+});
+
+test("a dense disclosure button takes the type and colour of the line it sits in, its triangle too", () => {
+  render(
+    <h2 className="text-xs text-ink-muted-strong">
+      <DisclosureButton dense open={false}>
+        <span className="truncate">Today</span>
+      </DisclosureButton>
+    </h2>
+  );
+  const button = screen.getByRole("button", { name: "Today" });
+  expect(button.classList.contains("text-sm")).toBe(false);
+  expect(button.classList.contains("text-disclosure")).toBe(false);
+  expect(button.lastElementChild?.className).toBe("truncate");
+  const triangle = button.firstElementChild;
+  expect(triangle?.getAttribute("fill")).toBe("currentColor");
+  expect([...(triangle?.classList ?? [])].filter((name) => name.includes("text-"))).toEqual([]);
 });

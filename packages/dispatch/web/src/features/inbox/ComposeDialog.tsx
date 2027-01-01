@@ -1,6 +1,6 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
-import { Button } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { Button, innermostModal } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -10,7 +10,6 @@ import {
   useState,
 } from "react";
 
-import type { WriteMethod } from "../../api/client";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
@@ -25,11 +24,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { textPrimaryOnSurface } from "../../theme/classes";
 import {
-  backdrop50,
-  borderDefault,
-  card,
   dangerText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
@@ -58,8 +53,9 @@ import {
   commandWithoutTextRefusal,
   deliveryPlan,
   movedSendNote,
+  type RefusedRequest,
   requestFor,
-  type SentRequest,
+  resentUnseen,
   sameAddress,
   sameAddressSendNote,
   sendAttempt,
@@ -68,17 +64,24 @@ import {
 } from "../conversation/send-request";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
+import type { DraftParties } from "../refs/draft-party-markdown";
+import {
+  type DraftPartyReader,
+  loadDraftParties,
+  loadedDraftPartyReader,
+  useDraftPartyReader,
+} from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
-import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
-import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
-import { useWriteSelection, useWrites } from "../writes/write-store";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
+import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
   SEND_KIND_WORDS,
+  sentAgainNote,
 } from "../writes/write-words";
 
 import { composeBroadcast } from "./compose-broadcast-kind";
@@ -87,11 +90,12 @@ function issueCommentDraft(
   body: string,
   recipients: readonly string[],
   agents: ReadonlyMap<string, Agent>,
-  mode: "picked" | "typed"
+  mode: "picked" | "typed",
+  reader: DraftPartyReader
 ): { body: string; parties: DraftParties; refusal: string | null } {
   const plan = mode === "typed" ? deliveryPlan(body, "steer") : undefined;
   const prose = plan?.body ?? body;
-  const written = draftParties(prose);
+  const written = reader.draftParties(prose);
   const refusal =
     plan === undefined
       ? undefined
@@ -113,7 +117,7 @@ function issueCommentDraft(
   }
   const prefix = missing.join(" ");
   const comment = prefix === "" ? prose : prose === "" ? prefix : `${prefix}\n\n${prose}`;
-  const parties = comment === prose ? written : draftParties(comment);
+  const parties = comment === prose ? written : reader.draftParties(comment);
   const count = parties.targets.length;
   return {
     body: comment === prose ? body : body.slice(0, body.length - prose.length) + comment,
@@ -125,16 +129,12 @@ function issueCommentDraft(
   };
 }
 
-function refusalWords(
-  refusal: Error,
-  kind: keyof typeof SEND_KIND_WORDS,
-  method: WriteMethod
-): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  }
+function refusalWords(refusal: Error, kind: keyof typeof SEND_KIND_WORDS): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  return stoppedWriteNote(what, made, { method, stopped: refusal });
+  const again = retryCanHelp(refusal) ? sentAgainNote(made, retryEffect(refusal)) : undefined;
+  return (
+    doubtedNote(refusal, what, made, again) ?? `${COMPOSER_WORDS.refused.before}${refusal.message}`
+  );
 }
 
 type Outcome =
@@ -274,7 +274,7 @@ function SentOutcomes({
         <QueryError
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => void read.refetch()}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       )}
@@ -308,11 +308,7 @@ export function ComposeDialog({
   onClose: () => void;
   restoreFocusTo?: () => HTMLElement | null | undefined;
 }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({
-    onClose: () => closeOrAsk(),
-    open: true,
-    restoreFocusTo,
-  });
+  const client = useQueryClient();
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgentRows();
@@ -326,21 +322,22 @@ export function ComposeDialog({
   const [issueKey, setIssueKey] = useState("");
   const [dialogId] = useState(newSendKey);
   const broadcastBox = useRef<HTMLDivElement>(null);
-  const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
+  const refusedComment = useRef<RefusedRequest | undefined>(undefined);
   const [out, setOut] = useState<string | null>(null);
+  const [checkingComment, setCheckingComment] = useState(false);
   const outNow = useRef(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
-  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const [asking, setAsking] = useState<HostDraft["asking"]>(null);
   const focusedAtAsk = useRef<HTMLElement | null>(null);
   const setBody = (next: string) => {
     composition.setDraft(next);
-    setConfirmingDiscard(false);
+    setAsking(null);
   };
   const one = recipients.length === 1 ? recipients[0] : undefined;
   const oneSendKey = composeSendKey(dialogId, one ?? "");
   const oneHold = useSending(oneSendKey);
-  const sending = out !== null || oneHold.sending;
+  const sending = out !== null || checkingComment || oneHold.sending;
   const sendingNow = () => outNow.current || oneHold.sendingNow();
   useEffect(
     () => () => heldSends.closeCompose(composeSendKey(dialogId), "close"),
@@ -357,16 +354,14 @@ export function ComposeDialog({
   };
   const closeOrAsk = () => {
     if (sendingNow()) return;
-    if (sent !== null || body.trim() === "" || confirmingDiscard) {
-      closeIfIdle(sent === null && confirmingDiscard ? "discard" : "close");
+    if (sent !== null || body.trim() === "" || asking === "dialog") {
+      closeIfIdle(sent === null && asking === "dialog" ? "discard" : "close");
       return;
     }
     const active = document.activeElement;
     focusedAtAsk.current =
-      active instanceof HTMLElement && dialog.containerRef.current?.contains(active)
-        ? active
-        : null;
-    setConfirmingDiscard(true);
+      active instanceof HTMLElement && innermostModal()?.contains(active) === true ? active : null;
+    setAsking("dialog");
   };
   const outWrite = useWriteSelection(
     `inbox-compose:${out ?? ""}`,
@@ -374,9 +369,10 @@ export function ComposeDialog({
     (rows) => (out === null ? undefined : rows.find((row) => row.key === out))
   );
   const pastDeadline = out !== null && outWrite?.status === "late";
-  useHeldThroughAnswer(out !== null && !pastDeadline);
+  useHeldThroughAnswer(checkingComment || (out !== null && !pastDeadline));
   const formFocus = useRef<Element | null>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
+  const recipientsRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const noted = formFocus.current;
     if (sent === null || noted === null) return;
@@ -388,9 +384,10 @@ export function ComposeDialog({
   const selected = composition.selected;
   const delivery = compositionDelivery(composition, agents);
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
+  const commentReader = useDraftPartyReader(commentOwner !== undefined && recipients.length > 1);
   const preparedComment =
-    commentOwner !== undefined && recipients.length > 1
-      ? issueCommentDraft(body, recipients, seen.current, "picked")
+    commentReader !== undefined && commentOwner !== undefined && recipients.length > 1
+      ? issueCommentDraft(body, recipients, seen.current, "picked", commentReader)
       : undefined;
 
   const stateOf = (sessionId: string): RecipientState => {
@@ -404,7 +401,7 @@ export function ComposeDialog({
   };
 
   const beginSend = (key: string) => {
-    setConfirmingDiscard(false);
+    setAsking(null);
     setRefusal(null);
     outNow.current = true;
     setOut(key);
@@ -415,10 +412,9 @@ export function ComposeDialog({
     beginSend(send.key);
     composition.pressed();
     const planned = new Map(plan.excluded.map((item) => [item.sessionID, item.reason]));
-    const write = broadcastWrite(send);
     writes
       .run({
-        ...write,
+        ...broadcastWrite(send),
         detail: { input: send.input },
         inline: true,
         kind: composeBroadcast,
@@ -433,28 +429,51 @@ export function ComposeDialog({
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
           setOut(null);
-          setRefusal(refusalWords(refused, "message", write.method));
+          setRefusal(refusalWords(refused, "message"));
           composition.restore(send, refused);
         }
       );
   };
 
-  const sendIssueComment = () => {
-    if (
-      sendingNow() ||
-      commentOwner === undefined ||
-      preparedComment === undefined ||
-      preparedComment.refusal !== null ||
-      body.trim() === ""
-    ) {
+  const sendIssueComment = (
+    visible = composition.field.current?.textarea()?.value ?? body,
+    reader = loadedDraftPartyReader()
+  ): void => {
+    if (sendingNow() || commentOwner === undefined || visible.trim() === "") return;
+    if (reader === undefined) {
+      outNow.current = true;
+      setCheckingComment(true);
+      setRefusal(null);
+      const login = signedInLogin(client);
+      void loadDraftParties().then(
+        (loaded) => {
+          outNow.current = false;
+          setCheckingComment(false);
+          if (signedInLogin(client) !== login) {
+            setRefusal(
+              "Another account signed in before this comment was sent. Check who is signed in, then send it again."
+            );
+            return;
+          }
+          sendIssueComment(visible, loaded);
+        },
+        (error: unknown) => {
+          outNow.current = false;
+          setCheckingComment(false);
+          const refused = error instanceof Error ? error : new Error(String(error));
+          setRefusal(refusalWords(refused, "comment"));
+        }
+      );
       return;
     }
+    const prepared = issueCommentDraft(visible, recipients, seen.current, "picked", reader);
+    if (prepared.refusal !== null) return;
     const prior = refusedComment.current;
     const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
-    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
+    const request = requestFor(unchangedMode?.request, unchangedMode?.refusal, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
-      draft: { body: preparedComment.body, replacement: "" },
+      draft: { body: prepared.body, replacement: "" },
       edit: undefined,
       kind: "comment",
       owner: commentOwner,
@@ -466,7 +485,7 @@ export function ComposeDialog({
     writes
       .run({
         detail: {
-          draft: { ask: request.ask, draft: { body, replacement: "" } },
+          draft: { ask: request.ask, draft: { body: visible, replacement: "" } },
           mutationKey: INBOX_COMPOSE_COMMENT_KEY,
           request,
           rowKey: request.sendKey,
@@ -479,6 +498,7 @@ export function ComposeDialog({
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
+        unseen: unchangedMode === undefined ? undefined : resentUnseen(unchangedMode, request),
         write: sendAttempt(request),
       })
       .then(
@@ -490,9 +510,9 @@ export function ComposeDialog({
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
-          refusedComment.current = { error: refused, request };
+          refusedComment.current = { refusal: refused, request, unseen: unseenOf(refused) };
           setOut(null);
-          setRefusal(refusalWords(refused, sendKind(request), sendMethod(request)));
+          setRefusal(refusalWords(refused, sendKind(request)));
         }
       );
   };
@@ -524,13 +544,14 @@ export function ComposeDialog({
     );
   } else if (one !== undefined && oneAgent !== undefined) {
     const hostDraft: HostDraft = {
+      asking,
+      onAsk: (ask) => setAsking(ask ? "box" : null),
       onChange: setBody,
       onDiscard: () => closeIfIdle("discard"),
-      onSend: () => setConfirmingDiscard(false),
       prepareComment:
         commentOwner === undefined
           ? undefined
-          : (draft) => issueCommentDraft(draft, recipients, seen.current, "typed"),
+          : (draft, reader) => issueCommentDraft(draft, recipients, seen.current, "typed", reader),
       starting: body,
     };
     composer = (
@@ -564,18 +585,9 @@ export function ComposeDialog({
           body={body}
           delivery={delivery}
           fieldRef={composition.field}
-          held={out !== null}
-          issuePicker={
-            <AgentIssuePicker
-              box={broadcastBox}
-              issueKey={issueKey}
-              onPick={pickIssue}
-              sending={out !== null}
-              sendingNow={sendingNow}
-            />
-          }
+          held={out !== null || checkingComment}
           mode={
-            commentOwner === undefined || preparedComment === undefined
+            commentOwner === undefined
               ? {
                   composed: composedBroadcast(
                     { ...composition, delivery },
@@ -588,7 +600,7 @@ export function ComposeDialog({
               : {
                   issueKey: commentOwner.issueKey,
                   kind: "comment",
-                  limitRefusal: preparedComment.refusal,
+                  limitRefusal: preparedComment?.refusal ?? null,
                   onSend: sendIssueComment,
                 }
           }
@@ -596,14 +608,22 @@ export function ComposeDialog({
           onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
-        />
+        >
+          <AgentIssuePicker
+            box={broadcastBox}
+            issueKey={issueKey}
+            onPick={pickIssue}
+            sending={out !== null || checkingComment}
+            sendingNow={sendingNow}
+          />
+        </BroadcastComposer>
         {outWrite?.status === "late" ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className={`text-sm ${textMutedOnSurface}`} role="status">
-              {KEYED_SEND_LATE_TEXT}
-            </p>
-            <StopTrying onStop={() => writes.stop(outWrite.id)} stopping={outWrite.stopping} />
-          </div>
+          <LateStatus
+            onStop={() => writes.stop(outWrite.id)}
+            stopping={outWrite.stopping}
+            text={KEYED_SEND_LATE_TEXT}
+            tone={textMutedOnSurface}
+          />
         ) : null}
         {refusal === null ? null : (
           <p className={`text-sm ${dangerText}`} role="alert">
@@ -615,115 +635,107 @@ export function ComposeDialog({
   }
 
   return (
-    <>
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={closeOrAsk} />
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        {}
-        {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-        <div
-          aria-label="New message"
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          data-testid="compose-dialog"
-          {...ARM_ON_PRESS}
-          onFocus={(event) => {
-            formFocus.current = sent === null ? event.target : null;
-          }}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
-          {sent !== null ? (
-            <SentOutcomes
-              doneRef={doneRef}
-              key="outcomes"
-              onDone={() => closeIfIdle("close")}
-              sent={sent}
-            />
-          ) : (
-            <div className="space-y-3" key="form">
-              <AgentRecipientList
-                disabled={sending}
-                label="Recipients"
-                onChange={changeRecipients}
-                selected={recipients}
-                triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              />
-              {recipients.length === 0 ? null : (
-                <ul aria-label="Each recipient's state" className="space-y-1">
-                  {recipients.map((sessionId) => {
-                    const state = stateOf(sessionId);
-                    return (
-                      <li
-                        className={`text-sm ${textSecondaryOnSurface}`}
-                        data-compose-state={sessionId}
-                        key={sessionId}
-                      >
-                        <AgentName
-                          kind="static"
-                          sessionId={sessionId}
-                          storedTitle={titleOf(sessionId)}
-                        />{" "}
-                        <AgentUnresponsiveNote
-                          lastSeen={listed.get(sessionId)?.last_seen}
-                          state={
-                            listed.get(sessionId)?.state === "unresponsive"
-                              ? "unresponsive"
-                              : "running"
-                          }
-                        />
-                        <span>
-                          {" · "}
-                          {STATE_WORDS[state]}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {composer}
-              {oneAddress !== undefined &&
-                additionalSends.map(({ draft, id, refusal, request }) =>
-                  sameAddress(request, oneAddress) ? (
-                    <div
-                      className={`space-y-1 text-sm ${textSecondaryOnSurface}`}
-                      key={id}
-                      role="status"
-                    >
-                      <p>{SAME_ADDRESS_SEND_WORDS.lead}</p>
-                      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                        {}
-                        {draft.draft.body}
-                      </p>
-                      <p>{sameAddressSendNote(request, refusal)}</p>
-                    </div>
-                  ) : (
-                    <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
-                      {movedSendNote(request)}
-                    </p>
-                  )
-                )}
-              {confirmingDiscard && !sending ? (
-                <DiscardDraftPrompt
-                  onDiscard={() => closeIfIdle("discard")}
-                  onKeep={() => {
-                    setConfirmingDiscard(false);
-                    focusedAtAsk.current?.focus();
-                  }}
-                />
-              ) : null}
-              <div className="flex justify-end">
-                <Button onClick={closeOrAsk} pending={sending}>
-                  Cancel
-                </Button>
-              </div>
-            </div>
+    <AppDialog
+      backdrop={50}
+      className="space-y-3"
+      data-testid="compose-dialog"
+      initialFocusRef={recipientsRef}
+      label="New message"
+      onClose={closeOrAsk}
+      {...ARM_ON_PRESS}
+      onFocus={(event) => {
+        formFocus.current = sent === null ? event.target : null;
+      }}
+      placement="top"
+      restoreFocusTo={restoreFocusTo}
+      width="2xl"
+    >
+      <AppDialogTitle>New message</AppDialogTitle>
+      {sent !== null ? (
+        <SentOutcomes
+          doneRef={doneRef}
+          key="outcomes"
+          onDone={() => closeIfIdle("close")}
+          sent={sent}
+        />
+      ) : (
+        <div className="space-y-3" key="form">
+          <AgentRecipientList
+            disabled={sending}
+            label="Recipients"
+            onChange={changeRecipients}
+            selected={recipients}
+            triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+            triggerRef={recipientsRef}
+          />
+          {recipients.length === 0 ? null : (
+            <ul aria-label="Each recipient's state" className="space-y-1">
+              {recipients.map((sessionId) => {
+                const state = stateOf(sessionId);
+                return (
+                  <li
+                    className={`text-sm ${textSecondaryOnSurface}`}
+                    data-compose-state={sessionId}
+                    key={sessionId}
+                  >
+                    <AgentName
+                      kind="static"
+                      sessionId={sessionId}
+                      storedTitle={titleOf(sessionId)}
+                    />{" "}
+                    <AgentUnresponsiveNote
+                      lastSeen={listed.get(sessionId)?.last_seen}
+                      state={
+                        listed.get(sessionId)?.state === "unresponsive" ? "unresponsive" : "running"
+                      }
+                    />
+                    <span>
+                      {" · "}
+                      {STATE_WORDS[state]}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
           )}
+          {composer}
+          {oneAddress !== undefined &&
+            additionalSends.map(({ draft, id, refusal, request }) =>
+              sameAddress(request, oneAddress) ? (
+                <div
+                  className={`space-y-1 text-sm ${textSecondaryOnSurface}`}
+                  key={id}
+                  role="status"
+                >
+                  <p>{SAME_ADDRESS_SEND_WORDS.lead}</p>
+                  <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {}
+                    {draft.draft.body}
+                  </p>
+                  <p>{sameAddressSendNote(request, refusal)}</p>
+                </div>
+              ) : (
+                <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
+                  {movedSendNote(request)}
+                </p>
+              )
+            )}
+          {asking === "dialog" && !sending ? (
+            <DiscardDraftPrompt
+              onDiscard={() => closeIfIdle("discard")}
+              onKeep={() => {
+                setAsking(null);
+                focusedAtAsk.current?.focus();
+              }}
+            />
+          ) : null}
+          <AppDialogActions>
+            <Button onClick={closeOrAsk} pending={sending}>
+              Cancel
+            </Button>
+          </AppDialogActions>
         </div>
-      </div>
-    </>
+      )}
+    </AppDialog>
   );
 }

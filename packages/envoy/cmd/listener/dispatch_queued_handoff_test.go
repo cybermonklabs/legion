@@ -16,16 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
-	t.Parallel()
-	harness := unplaceableHarness(t)
+func stoppedAgentWhoseDaemonAnswers(t *testing.T, harness *listenerDeliveryHarness, target string) legionagents.Entry {
+	t.Helper()
 	ctx := testwait.Context(t)
-	const target = "ses_dispatch_queued_impl"
-	queued := loadDispatchFrames(t).QueuedMessage
-	if queued.TargetSession != target {
-		t.Fatalf("%s queues a copy for %q, want %s", dispatchFramesFile, queued.TargetSession, target)
-	}
-
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
@@ -43,6 +36,26 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	}); err != nil {
 		t.Fatalf("state that the project answers: %v", err)
 	}
+	cfg := &harness.config
+	cfg.unplaceableRetryWindow = aloneWindow
+	cfg.handoff = &legionHandoff{
+		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
+		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: heldToTheGiveUp(t),
+	}
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
+	return entry
+}
+
+func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
+	t.Parallel()
+	harness := unplaceableHarness(t)
+	const target = "ses_dispatch_queued_impl"
+	queued := loadDispatchFrames(t).QueuedMessage
+	if queued.TargetSession != target {
+		t.Fatalf("%s queues a copy for %q, want %s", dispatchFramesFile, queued.TargetSession, target)
+	}
+	entry := stoppedAgentWhoseDaemonAnswers(t, &harness, target)
 
 	item := contracts.AgentSendEnvelope(target, queued.IdempotencyKey, contracts.Message{
 		Source: queued.Source, Text: queued.Text, Payload: queued.Payload, Urgency: queued.Urgency, ExpectsReply: queued.ExpectsReply,
@@ -55,18 +68,10 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		t.Fatalf("the queued copy = %#v, want Dispatch's send on %s's own subject under its send's key, inviting a reply", item, target)
 	}
 
-	cfg := harness.config
-	cfg.unplaceableRetryWindow = aloneWindow
-	cfg.handoff = &legionHandoff{
-		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: heldToTheGiveUp(t),
-	}
-	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	acks := watchHarnessAcks(t)
 	var inFlight atomic.Int64
-	handler := jetStreamDeliveryHandler(cfg)
+	handler := jetStreamDeliveryHandler(harness.config)
 	run := startEnvelopeDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
@@ -111,4 +116,34 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 	requireNoException(t, run)
 	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
+}
+
+func TestAnEventForwardedToARolesHolderThatThenWentIsNotHandedToItsDaemon(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		item   contracts.Envelope
+		handed uint64
+	}{
+		{"an event", passEvent(passRole), 0},
+		{"a comment", passPost(passRole), 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := unplaceableHarness(t)
+			const holder = "ses_forwarded_then_gone"
+			stoppedAgentWhoseDaemonAnswers(t, &harness, holder)
+			wakes := subscribeWakes(t, harness.client.Conn)
+			forward := row.item
+			forward.DedupeKey = contracts.RoleForwardDedupeKey(row.item, holder)
+			run := startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(harness.config), holder, contracts.LegacyAgentSubject(holder), forward, nil)
+			awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
+			if count, data := handoffs(t, harness.client, holder); count != row.handed {
+				t.Fatalf("the daemon was handed %d copies, the last %s, want %d", count, data, row.handed)
+			}
+			if row.handed == 0 {
+				awaitWake(t, wakes, wakeKindAgent, holder)
+			}
+		})
+	}
 }

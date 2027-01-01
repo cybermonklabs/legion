@@ -12,16 +12,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const upkeepInputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs`
-
-const lockUpkeepInputs = `lock table ` + upkeepInputTables + ` in access share mode`
+// LockInputs locks the tables that the counts and ages of search upkeep are measured from. A measurement runs it before it
+// takes its snapshot: a table that a migration rewrites while the measurement waits for it reads as empty.
+const LockInputs = `lock table issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs, embedding_queue
+	in access share mode`
 
 func lockInputs(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
+	return store.ExecLockWait(ctx, tx, LockInputs)
 }
 
 func (r *runner) activate(ctx context.Context) error {
@@ -48,25 +50,28 @@ func (r *runner) activate(ctx context.Context) error {
 		return fmt.Errorf("reconcile the earlier search queue: %w", err)
 	}
 	for {
-		done, err := r.fillAges(ctx)
+		done, held, err := r.fillAges(ctx)
 		if err != nil {
 			return fmt.Errorf("fill search window ages: %w", err)
 		}
 		if done {
 			break
 		}
+		if held {
+			if err := r.waitForHeld(ctx); err != nil {
+				return err
+			}
+		}
 	}
 	return r.fillCounts(ctx)
 }
 
+const activatingQuery = `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
+
 func (r *runner) awaitWriters(ctx context.Context) error {
-	var writers []string
-	if err := r.Leases.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
-		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
-		where a.datname = current_database() and l.pid <> pg_backend_pid()
-		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
-		  and `+store.ClientBackend).Scan(&writers); err != nil {
-		return fmt.Errorf("read transactions open when marking began: %w", err)
+	writers, err := store.OpenWriters(ctx, r.Leases, r.activity)
+	if err != nil {
+		return fmt.Errorf("when marking began: %w", err)
 	}
 	started := time.Now()
 	r.Logger.Info("dispatch upkeep: activation waits for the transactions open when marking began",
@@ -74,18 +79,16 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		var done, marking bool
-		err := r.Leases.QueryRow(ctx, `select case
-			when exists (select from pg_locks where locktype = 'virtualxid' and granted
-				and mode = 'ExclusiveLock' and virtualxid = any($1)) then false
-			else not exists (select from pg_prepared_xacts where database = current_database()) end,
-			coalesce(marking and holder = $2, false) from search_upkeep_state where id`, writers, r.holder).
-			Scan(&done, &marking)
-		if err != nil {
+		var marking bool
+		if err := r.Leases.QueryRow(ctx, activatingQuery, r.holder).Scan(&marking); err != nil {
 			return err
 		}
 		if !marking {
 			return errGateChanged
+		}
+		done, err := store.WritersEnded(ctx, r.Leases, writers)
+		if err != nil {
+			return err
 		}
 		if done {
 			r.Logger.Info("dispatch upkeep: activation waited for the transactions open when marking began",
@@ -101,7 +104,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 }
 
 func (r *runner) requireActivation(ctx context.Context, tx pgx.Tx, lock bool) error {
-	query := `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
+	query := activatingQuery
 	if lock {
 		query += ` for share`
 	}
@@ -136,10 +139,11 @@ var reconcilePending = `select next_attempt_at, kind, id from embeddings
 	  and embedded_hash is distinct from content_hash and not dead
 	order by next_attempt_at, kind, id limit $4`
 
+var windowsAfter = `select kind, id from embeddings
+	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'`
+
 var reconcileItems = `with dead_windows as (
-	select kind, id from embeddings
-	where (kind, id) > ($1, $2)
-	  and kind ~ '^(` + windowKindAlternation + `)$'
+	` + windowsAfter + `
 	  and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash) and dead
 	order by kind, id limit $3
 ), dead_issues as (
@@ -173,7 +177,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			slices.SortFunc(items, compareItems)
 			return items, nil
 		})
-		if err != nil {
+		if err = r.runAfterPendingBatch(ctx, last, page, err); err != nil {
 			return err
 		}
 		if len(page) == 0 {
@@ -181,9 +185,6 @@ func (r *runner) reconcile(ctx context.Context) error {
 		}
 		pending = last
 		held.settle(page, left)
-		if err := r.runAfterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-			return err
-		}
 	}
 	for cursor := (item{}); ; {
 		var last item
@@ -258,29 +259,25 @@ func (r *runner) reconcileLimit() int {
 
 func (r *runner) waitForHeld(ctx context.Context) error {
 	r.runBeforeHeldRetry()
-	timer := time.NewTimer(pollInterval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	if clock.Real().Sleep(ctx, pollInterval) != nil {
 		return context.Cause(ctx)
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }
 
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		if err := lockReconcileIssues(ctx, tx); err != nil {
+		kept, err := HoldKeptTriggers(ctx, tx)
+		if err != nil || !kept {
 			return err
 		}
-		kept, err := KeptTriggers(ctx, tx)
-		if err != nil || !kept {
+		if err := lockReconcileIssues(ctx, tx); err != nil {
 			return err
 		}
 		page, err = read(tx)
@@ -300,10 +297,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 			return nil
 		}
 		kinds, ids = pick(kinds, taken), pick(ids, taken)
-		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
-			return err
-		}
-		if err := r.runBeforeReconcileWrite(ctx); err != nil {
+		if err := r.runBeforeReconcileWrite(ctx, lockReconcileVectors(ctx, tx, kinds, ids)); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
@@ -378,14 +372,11 @@ func itemInputs(items []item) (kinds, ids []string) {
 	return kinds, ids
 }
 
-var ageFillBatch = `select kind, id from embeddings
-	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
-	order by kind, id limit $3`
+var ageFillBatch = windowsAfter + ` order by kind, id limit $3`
 
-func (r *runner) fillAges(ctx context.Context) (bool, error) {
-	var done bool
-	err := r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+func (r *runner) fillAges(ctx context.Context) (done, held bool, err error) {
+	err = r.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
@@ -406,17 +397,24 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 		}
 		if len(items) != 0 {
 			kinds, ids := itemInputs(items)
-			kept, err := TakeItems(ctx, tx, kinds, ids)
+			taken, err := TakeItems(ctx, tx, kinds, ids)
 			if err != nil {
 				return err
+			}
+			free := 0
+			for free < len(taken) && taken[free] == free {
+				free++
+			}
+			if held = free == 0; held {
+				return nil
 			}
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, RefreshWindowAges, pick(kinds, kept), pick(ids, kept)); err != nil {
+			if _, err := tx.Exec(ctx, RefreshWindowAges, kinds[:free], ids[:free]); err != nil {
 				return err
 			}
-			last := items[len(items)-1]
+			last := items[free-1]
 			_, err = tx.Exec(ctx, `update search_upkeep_state set ages_cursor = array[$1, $2]::text[] where id`, last.kind, last.id)
 			return err
 		}
@@ -427,7 +425,7 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 		_, err = tx.Exec(ctx, `update search_upkeep_state set ages_filled_at = clock_timestamp(), ages_cursor = null where id`)
 		return err
 	})
-	return done, err
+	return done, held, err
 }
 
 const RefreshWindowAges = `with keys as materialized (
@@ -451,17 +449,20 @@ const inputsLockTimeout = 80 * time.Second
 // WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
 // the activation over, and no process embeds queued items until an activation has ended.
+//
+// fillCounts is the counts fill of an activation of search upkeep. It locks its tables with
+// LockInputs before its first read, because that read takes the one snapshot of the whole fill.
+// Before them it takes search_upkeep_switched (HoldUpkeepSwitch), because its commit records the
+// switch there, and a removal of the older upkeep locks that table first and the inputs after it.
+// Keep that order. With the read first, the fill would miss what another session commits
+// between the snapshot and the lock, and a table that the session truncates, or rewrites with
+// alter table, would read as empty.
 const WholeInputTimeout = 30 * time.Minute
 
 // EndWithClient has the server end a statement within a second of its client's connection closing.
 // Without it a killed process leaves a statement of WholeInputTimeout running, and the next
 // activation waits for that transaction (awaitWriters).
 const EndWithClient = `set local client_connection_check_interval = '1s'`
-
-// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
-// one plan of a statement for each connection, and a plan made while a table was empty reads all of
-// it, however large it grows, until the table is analyzed.
-const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 
@@ -472,7 +473,10 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, `lock table `+upkeepInputTables+` in access share mode`); err != nil {
+	if err := HoldUpkeepSwitch(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, LockInputs); err != nil {
 		return err
 	}
 	if err := r.checkHold(ctx, tx, false); err != nil {
@@ -492,10 +496,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
-		return err
-	}
-	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+	_, err = tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources)
+	if err = r.runBeforeActivationFill(ctx, tx, err); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
@@ -555,14 +557,18 @@ const sourceDrift = `
 	), differences(kind, model, matched, dead, items) as (` + sourceCounts + `
 		union all select kind, model, matched, dead, -items from search_upkeep_counts
 	)
-	select false, kind, model, matched, dead, sum(items)::bigint
+	select false as age, kind, model, matched, dead, sum(items)::bigint, false as queued
 	from differences group by kind, model, matched, dead having sum(items) <> 0
 	union all
-	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0
+	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0, coalesce(w.queued, false)
 	from expected_ages w full join search_upkeep_window_ages a using (kind, id)
 	where w.queued or (w.model, w.pending_since) is distinct from (a.model, a.written_at)`
 
-type WindowKey struct{ Kind, ID string }
+// WindowKey names a window whose kept age is wrong. Queued is whether the queue still holds a text that its vector is of.
+type WindowKey struct {
+	Kind, ID string
+	Queued   bool
+}
 
 func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]WindowKey, error) {
 	rows, err := tx.Query(ctx, sourceDrift)
@@ -572,14 +578,14 @@ func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]Win
 	defer rows.Close()
 	var windows []WindowKey
 	for rows.Next() {
-		var age, matched, dead bool
+		var age, matched, dead, queued bool
 		var kind, windowIDOrModel string
 		var items int64
-		if err := rows.Scan(&age, &kind, &windowIDOrModel, &matched, &dead, &items); err != nil {
+		if err := rows.Scan(&age, &kind, &windowIDOrModel, &matched, &dead, &items, &queued); err != nil {
 			return nil, err
 		}
 		if age {
-			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel})
+			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel, Queued: queued})
 		} else {
 			deltas[Class{Kind: kind, Model: windowIDOrModel, Matched: matched, Dead: dead}] += items
 		}

@@ -4,12 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
 			"its author alone (403 NOT_AUTHOR), over the body its editor read: " +
 			"If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner " +
@@ -18,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"written, and a save over a read made before an index of the comment's blocks is refused though the body " +
 			"stands: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 " +
 			"PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no " +
-			"If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id " +
+			"If-Match, or with *, is 428 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id " +
 			"and where its span starts in body, in UTF-16 code units, in body order, at the revision of the ETag " +
 			"If-Match names, as PATCH /api/v1/comments/{id} takes base_revision, " +
 			"so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A " +
@@ -36,16 +39,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
 			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
 		Handler:  (&Server{Server: s}).putCommentBodyV2,
-		Resource: "body", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentBodyInput{}},
+		Resource: "body", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: commentBodyInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
-		IDs: v2CommentIDs(),
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, HidesRow: missingCommentV2,
+		IDs: V2CommentIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
-			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, commentBodyMovedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, documentkit.RevisionMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal,
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, documentkit.DocumentPreconditionRefusal,
 			core.DocumentPastSizeBoundRefusal,
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

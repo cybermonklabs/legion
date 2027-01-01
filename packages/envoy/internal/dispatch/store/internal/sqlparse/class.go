@@ -1,5 +1,5 @@
-// Package sqlparse reads a SQL statement through libpg_query, PostgreSQL's own parser: the tests of
-// store.ClassOf hold its answer to this one. No server code imports it, since compiling
+// Package sqlparse reads a SQL statement through libpg_query, PostgreSQL's own parser: the store's tests
+// hold the answer of sqlclass.Inspect to this one. No server code imports it, since compiling
 // libpg_query's WebAssembly module costs a process CPU time and memory.
 package sqlparse
 
@@ -245,9 +245,25 @@ func (r *treeReader) statement() error {
 			r.copy = r.copy || from
 			r.write = r.write || !from
 			return err
+		case "DeclareCursorStmt":
+			return r.members(func(name string) error {
+				switch name {
+				case "query":
+					return r.statement()
+				case "options":
+					var options int
+					if err := jsonv2.UnmarshalDecode(r.Decoder, &options); err != nil {
+						return err
+					}
+					r.write = r.write || options&0x20 != 0
+					return nil
+				default:
+					return r.SkipValue()
+				}
+			})
 		case "LockStmt":
 			r.lock = true
-		case "SelectStmt", "VariableShowStmt", "VariableSetStmt":
+		case "SelectStmt", "VariableShowStmt", "VariableSetStmt", "FetchStmt", "ClosePortalStmt":
 		default:
 			r.write = true
 		}

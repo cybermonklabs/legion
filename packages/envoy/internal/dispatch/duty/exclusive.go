@@ -42,16 +42,21 @@ type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const leaseHeld = `
-	select exists (
-		select 1 from pg_locks
-		where locktype = 'advisory' and granted and objsubid = 2
-		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = $1::oid and objid = hashtext($2)::oid)`
+// LeaseHeldCondition is the SQL condition that a row of pg_locks is the lease named name, held in
+// this database: granted, and in the exclusive mode in which a pass (Exclusive) and a transaction
+// (TryTransactionLease) take it. lock is the alias of pg_locks in the caller's statement, and name
+// an SQL expression of type text, such as a parameter or a quoted literal.
+func LeaseHeldCondition(lock, name string) string {
+	return fmt.Sprintf(`%[1]s.locktype = 'advisory' and %[1]s.granted and %[1]s.mode = 'ExclusiveLock' and %[1]s.objsubid = 2
+		  and %[1]s.database = (select oid from pg_database where datname = current_database())
+		  and %[1]s.classid = %[2]d::oid and %[1]s.objid = hashtext(%[3]s)::oid`, lock, advisorystore.LeaseNamespace, name)
+}
+
+var leaseHeld = `select exists (select from pg_locks l where ` + LeaseHeldCondition("l", "$1") + `)`
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil

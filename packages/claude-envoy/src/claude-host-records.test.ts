@@ -19,6 +19,7 @@ import {
   decideDelivery,
   digestOfWords,
   type HandledIdentity,
+  sayingRepeat,
 } from "@legion/envoy-client/host/identity"
 import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-delivery"
 import {
@@ -424,6 +425,27 @@ test("word-bound person attribution rejects changed words in find, confirm and l
   if (legacyMatched.kind !== "found") throw new Error(JSON.stringify(legacyMatched))
   expect(legacyMatched.value).toHaveLength(1)
 })
+
+const sayingRepeatEarlier = (words: string): string =>
+  `${words}\nThis may be a repeat: the session ended before it could tell whether you had this message.`
+
+test.each([
+  ["with the", "without it", (words: string) => words, sayingRepeat],
+  ["without the", "with it", sayingRepeat, (words: string) => words],
+  ["with today's", "with an earlier release's", sayingRepeatEarlier, sayingRepeat],
+  ["with an earlier release's", "without it", (words: string) => words, sayingRepeatEarlier],
+] as const)(
+  "a row %s line of a possible repeat is the row of words saved %s",
+  async (_, __, saved, stored) => {
+    const paths = await setup()
+    const records = createClaudeHostRecords({ binding, ...paths })
+    const words = "ship the release"
+    await records.recordPersonAttribution(personMessage("repeated"), "attributed", saved(words))
+    await writeFile(paths.transcriptPath, user("attributed", stored(words)))
+    expect((await records.findRow(binding, personMessage("repeated"))).kind).toBe("found")
+    expect(await records.findChangedRow(personMessage("repeated"))).toEqual({ kind: "absent" })
+  },
+)
 
 const SAVED_AT = 1_760_000_000_000
 const personMessage = (id: string, attempt = 1): HandledIdentity => ({

@@ -42,6 +42,7 @@ const (
 	questionsPerRequest   = 64
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
+	informTimeout         = 30 * time.Second
 	verdictRowLife        = 7 * 24 * time.Hour
 	verdictRules          = 24
 )
@@ -59,27 +60,30 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool                *store.Pool
-	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub              *githubapp.Client
-	Worker              *conflicts.Client
-	ContentsTokens      githubapp.RepositoryTokenSource
-	ReadOnly            bool
-	Repos               []string
-	ClaimRepos          []string
-	QueueCaps           QueueCaps
-	Log                 *slog.Logger
-	Clock               clock.Clock
-	Build               string
-	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement      func(repo string) bool
-	OnPass              func(ctx context.Context, repo string)
-	Bot                 BotView
-	CIGate              []string
-	Labels              LabelWrites
-	LabelBudget         time.Duration
-	FactWait            time.Duration
-	Events              *events.Broker
+	Pool           *store.Pool
+	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub         *githubapp.Client
+	Worker         *conflicts.Client
+	ContentsTokens githubapp.RepositoryTokenSource
+	ReadOnly       bool
+	Repos          []string
+	ClaimRepos     []string
+	QueueCaps      QueueCaps
+	Log            *slog.Logger
+	Clock          clock.Clock
+	Build          string
+	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement func(repo string) bool
+	OnPass         func(ctx context.Context, repo string)
+	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
+	FactWait       time.Duration
+	Events         *events.Broker
+	// Rules reads the rules GitHub applies to each repository's default branch at each decision
+	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
+	Rules               BranchRulesReader
 	leaseMu             sync.Mutex
 	RunningHolderLimits RunningHolderLimits
 
@@ -89,20 +93,29 @@ type Evaluator struct {
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
 	asks             map[string]*askState
+	informs          map[string]*informState
 	mintFailures     map[string]mintFailure
+	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
+	botJudgements    map[string]int64
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
 }
 
-func (e *Evaluator) needsInputJudgement(repo, input string) bool {
+// needsInputJudgement reports whether the pass over input must judge it again for the merge bot of
+// repo: where the bot holds no judgment of input from this evaluator, or where the judgment recorded
+// for repo (recorded, merge_window_decision_inputs) is not the one this evaluator gave its bot. A
+// bot starts a staging only under the recorded judgment (mergebotstore's start), so after another
+// replica judged the same input and left, this replica's bot holds a judgment no start accepts
+// until this replica judges again.
+func (e *Evaluator) needsInputJudgement(repo, input string, recorded int64) bool {
 	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
 		return false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.botInputs[repo] != input
+	return e.botInputs[repo] != input || e.botJudgements[repo] != recorded
 }
 
 func (e *Evaluator) clock() clock.Clock {
@@ -139,18 +152,17 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
-			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
-			return next
+			return e.PassUnder(ctx, leases, duty.Jittered(2*time.Second))
 		}})
 }
 
-func (e *Evaluator) Pass(ctx context.Context) time.Time {
-	next := e.clock().Now().Add(2 * time.Second)
-	gate := &duty.HeldLease{Leases: e.Pool}
+// PassUnder runs one pass under the window's lease, which it takes on a connection of leases, and
+// answers when the next is due: retry from now where another process holds the lease.
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
 	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }
@@ -242,6 +254,13 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 	}
 	e.patch(publications)
+	var refreshes sync.WaitGroup
+	for _, p := range publications {
+		if p.refresh != nil && !p.stopped {
+			refreshes.Go(func() { p.factWake = sooner(p.factWake, p.refresh()) })
+		}
+	}
+	refreshes.Wait()
 	for _, p := range publications {
 		next = sooner(next, e.end(p))
 	}
@@ -257,11 +276,15 @@ func sooner(a, b time.Time) time.Time {
 
 type passCost struct {
 	heads, questions, answered, failed  int
+	informing, informed                 int
+	refreshing, refreshed               int
 	created, patched, deferred, refused int
 
 	kept, withheld, waiting int
 
 	askBy       time.Time
+	informBy    time.Time
+	refreshBy   time.Time
 	againstHeld int
 	admissions  []string
 
@@ -286,7 +309,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s = e.QueueCaps.Apply(s)
+	s = e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s))
 	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
@@ -334,11 +357,14 @@ type member struct {
 func (m *member) logPass() {
 	cost := &m.cost
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-		"unanswered", cost.failed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
+		"unanswered", cost.failed, "information_questions", cost.informing, "information_answered", cost.informed,
+		"information_refreshing", cost.refreshing, "information_refreshed", cost.refreshed,
+		"created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano),
+		"information_by", cost.informBy.UTC().Format(time.RFC3339Nano), "information_refresh_by", cost.refreshBy.UTC().Format(time.RFC3339Nano))
 }
 
 func (m *member) logIfCalled() {
@@ -380,19 +406,24 @@ func (e *Evaluator) installations(lease *pgxpool.Conn, members []*member) []inst
 		if m.class != classDue {
 			continue
 		}
+		m.token = e.cachedRepoToken(m.repo, &e.checkTokens)
+		m.markGiveWayMint(m.state)
 		e.mu.Lock()
 		failed := e.mintFailures[m.repo]
 		e.mu.Unlock()
-		switch {
+		switch now := e.clock().Now(); {
 		case !strings.Contains(m.repo, "/"):
 			m.mintErr = errors.New("the repository is not owner/name")
 		case m.token != "":
-		case e.clock().Now().Before(failed.until) && m.mintGiveWaySince.IsZero():
+		case now.Before(failed.until) && m.mintGiveWaySince.IsZero():
 			m.mintErr, m.state.mintRetryAt = failed.err, failed.until
+		case now.Before(m.state.mintRetryAt) && m.mintGiveWaySince.IsZero():
+			m.class, m.wake = classHeld, sooner(m.wake, m.state.mintRetryAt)
+			continue
 		default:
 			e.mintCheckToken(lease, m, failed.tries)
 		}
-		if m.mintErr == nil {
+		if m.token != "" {
 			e.mu.Lock()
 			delete(e.permissionLogged, m.repo)
 			e.mu.Unlock()
@@ -436,6 +467,7 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 type publication struct {
 	factWake      time.Time
 	resultsUnread bool
+	refresh       func() time.Time
 	*member
 	journal          publicationJournal
 	appID            int64
@@ -490,7 +522,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		return
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
-	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.watched), s.rulesRetryAt)
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -501,22 +533,14 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		build = connectionBuild()
 	}
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
-	if s.GiveWay && m.token == "" {
-		since := state.watched.Truncate(time.Microsecond)
-		if s.readAt != nil {
-			since = s.readAt.Truncate(time.Microsecond)
-		}
-		if !since.Equal(state.mintGiveWaySince) {
-			m.mintGiveWaySince = since
-		}
-	}
+	m.markGiveWayMint(state)
 	recordedInput := state.pending
 	if recordedInput == "" {
 		recordedInput = state.completed
 	}
 	mintHeld := !e.ReadOnly && m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
 	switch {
-	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
+	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput, state.judgement):
 		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
 		if !state.retryAt.IsZero() && !m.now.Before(state.retryAt) {
@@ -538,8 +562,27 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if mintHeld && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	}
+	// A pass that waits for the next try of a failed rules read has read no rules of its own: another
+	// replica may have read them since and decided under them. It decides nothing until its own read
+	// is due (ReadBranchRules).
+	if s.rulesWaiting && m.class == classDue {
+		m.class, m.wake = classHeld, sooner(m.wake, s.rulesRetryAt)
+	}
 	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
+}
+
+func (m *member) markGiveWayMint(state passState) {
+	if !m.snapshot.GiveWay || m.token != "" {
+		return
+	}
+	since := state.watched.Truncate(time.Microsecond)
+	if m.snapshot.readAt != nil {
+		since = m.snapshot.readAt.Truncate(time.Microsecond)
+	}
+	if !since.Equal(state.mintGiveWaySince) {
+		m.mintGiveWaySince = since
+	}
 }
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
@@ -576,11 +619,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	}
 	w := newWindow(s)
-	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
-	if len(carry) != 0 {
-		s.approvalCarry = carry
-		w = newWindow(s)
-	}
 	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		for _, take := range takes {
@@ -592,6 +630,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		w = newWindow(s)
 	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	var informWake time.Time
+	if !e.ReadOnly {
+		w.informed, informWake = e.inform(workerCtx, m.repo, fetch, askBy, w, &m.cost, false)
+	}
 	cancel()
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
@@ -620,13 +662,16 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
+	// A read of the rules that failed is tried again at its stored time (rulesRetryAt), which the
+	// pass stores as its retry, so another replica or a restart tries it then too.
+	peerWake = sooner(peerWake, s.rulesRetryAt)
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
 		m.logPass()
-		done := asked && carryRead && peerErr == nil && decisionErr == nil
+		done := asked && peerErr == nil && decisionErr == nil
 		return nil, e.finishPass(lease, m.repo, m.fingerprint, done, peerWake, m.state.failures, resultsUnread, w.stackLending())
 	}
-	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
+	factWake := sooner(sooner(peerWake, informWake), e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
 	if e.OnEvaluation != nil {
@@ -634,15 +679,19 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		if evaluation.Judgement > 0 && !evaluation.PassAt.IsZero() {
 			e.mu.Lock()
 			if e.botInputs == nil {
-				e.botInputs = map[string]string{}
+				e.botInputs, e.botJudgements = map[string]string{}, map[string]int64{}
 			}
-			e.botInputs[m.repo] = m.fingerprint
+			e.botInputs[m.repo], e.botJudgements[m.repo] = m.fingerprint, evaluation.Judgement
 			e.mu.Unlock()
 		}
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p.refresh = func() time.Time {
+		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
+		return wake
+	}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -728,8 +777,11 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
-		s.PullRequests[k].GitHubReadiness = nil
 		s.PullRequests[k].Labels = nil
+		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
+			observed := observation.withoutReadTimes()
+			s.PullRequests[k].GitHubReadiness = &observed
+		}
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -757,13 +809,16 @@ func queueStays(s Snapshot) map[string][]int {
 }
 
 func BaseHeads(s Snapshot) map[string]string {
-	layers := layersByHeadRef(s.PullRequests)
+	return indexedBaseHeads(s.PullRequests, layersByHeadRef(s.PullRequests), s.DefaultBranch, s.BaseSHA)
+}
+
+func indexedBaseHeads(prs []PullRequest, layers map[string]int, defaultBranch, base string) map[string]string {
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
-		heads[ref] = s.PullRequests[i].Head
+		heads[ref] = prs[i].Head
 	}
-	if s.DefaultBranch != "" {
-		heads[s.DefaultBranch] = s.BaseSHA
+	if defaultBranch != "" {
+		heads[defaultBranch] = base
 	}
 	return heads
 }
@@ -828,7 +883,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		sent = append(sent, batch...)
 		wg.Go(func() {
 			defer func() { <-slots }()
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			got, err := e.conflictAnswers(ctx, repo, token, s.BaseSHA, batch, by)
 			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
 			mu.Lock()
 			defer mu.Unlock()
@@ -837,20 +892,8 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
-			method, other := 0, 0
-			for k, a := range response.Answers {
-				if k >= len(batch) || a.Question != batch[k] {
-					continue
-				}
-				if a.Method != conflicts.MethodVersion {
-					method, other = a.Method, other+1
-					continue
-				}
+			for _, a := range got {
 				answers[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
-			}
-			if other > 0 {
-				e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,
-					"answers", other, "worker_method", method, "method", conflicts.MethodVersion)
 			}
 		})
 	}
@@ -866,6 +909,33 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	}
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
+}
+
+// conflictAnswers asks the conflict worker batch at base, by deadline, and answers each answer
+// that answers a question of batch, in its place, by the method this window reads; it logs the
+// answers of another method, which it leaves out.
+func (e *Evaluator) conflictAnswers(ctx context.Context, repo, token, base string, batch []conflicts.Question, deadline time.Time) ([]conflicts.Answer, error) {
+	response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: base, Questions: batch, Deadline: deadline})
+	if err != nil {
+		return nil, err
+	}
+	var answers []conflicts.Answer
+	method, other := 0, 0
+	for k, a := range response.Answers {
+		if k >= len(batch) || a.Question != batch[k] {
+			continue
+		}
+		if a.Method != conflicts.MethodVersion {
+			method, other = a.Method, other+1
+			continue
+		}
+		answers = append(answers, a)
+	}
+	if other > 0 {
+		e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,
+			"answers", other, "worker_method", method, "method", conflicts.MethodVersion)
+	}
+	return answers, nil
 }
 
 type askState struct {
@@ -1275,7 +1345,13 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	for k, v := range verdicts {
 		p.heads[k] = v.Head
 	}
-	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
+	held := func() string {
+		if e.renew(p); p.stopped {
+			return ""
+		}
+		return p.token
+	}
+	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, held, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
 	p.creates, p.patches, p.cost.kept, p.cost.withheld, p.cost.waiting = planPosts(verdicts, rows, unread, stays)
 	p.left = len(p.creates) + len(p.patches)
@@ -1346,7 +1422,7 @@ func installationOrder(pubs []*publication) []publicationPost {
 func (e *Evaluator) publish(pubs []*publication) {
 	for _, x := range installationOrder(pubs) {
 		p := x.publication
-		if p.stopped {
+		if e.renew(p); p.stopped {
 			continue
 		}
 		e.post(p, x.create)
@@ -1387,13 +1463,8 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 		return cmp.Or(failureFirst(a.c, b.c), cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
-	renewed := map[*publication]bool{}
 	for _, x := range all {
-		if !renewed[x.p] {
-			renewed[x.p] = true
-			e.renew(x.p)
-		}
-		if !x.p.stopped {
+		if e.renew(x.p); !x.p.stopped {
 			e.post(x.p, x.c)
 		}
 	}
@@ -1436,7 +1507,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.halfBound(j.named()) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservedAt := e.clock().Now()
+	clk := e.clock()
+	reservedAt := clk.Now()
 	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
@@ -1467,10 +1539,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	if j.named() && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
-			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
-			if restoreErr == nil {
-				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
-			}
+			restoreErr := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed)
 			if err != nil || restoreErr != nil {
 				p.err = errors.Join(err, restoreErr)
 				p.stop(time.Time{})
@@ -1480,7 +1549,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			return
 		}
 	}
-	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
+	send, cancel := clk.WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
@@ -1493,7 +1562,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
 	cancel()
-	at := e.clock().Now()
+	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
 		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {

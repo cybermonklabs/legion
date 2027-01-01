@@ -1166,7 +1166,10 @@ test("reconnect after an unstored edit: a second page on A receives nothing of a
 
     await startProcess("a");
     expect(await textOn("a", id, "stored")).toContain("P-edit U-edit");
-    const onA = await openOn(browser, "a", issue.key, "Insertion slot. P-edit U-edit");
+    const onA = await openOn(browser, "a", issue.key, "Insertion slot. P-edit");
+    await expectTextOutsideCards(onA.page).toEqual([
+      expect.stringContaining("Insertion slot. P-edit U-edit"),
+    ]);
     await onA.context.close();
     await expectNothingRefused([author, receiver], "after the kill");
     for (const page of [author, receiver]) {

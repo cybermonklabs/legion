@@ -118,19 +118,17 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"room appends":      {refusal: "Acquire from the room appends pool", count: counting(t, pool.RoomAppends)},
 		"compaction":        {refusal: "Acquire from the compaction pool", count: counting(t, pool.Compaction)},
 		"event horizon":     {refusal: "Acquire from the event horizon pool", count: counting(t, pool.Horizon)},
+		"event wakes":       {refusal: "Acquire from the event wakes pool", count: counting(t, pool.EventWakes)},
 		"lease":             {refusal: "Acquire from the lease pool", count: counting(t, lease.Pool)},
 		"registry":          {refusal: "Acquire from the registry pool", count: counting(t, registry)},
 		"health": {serves: migrated, refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
 			return pool.HealthyWithin(ctx, testwait.Margin())
 		}},
-		"background index builds":    {refusal: "Acquire from the background index builds pool", count: counting(t, pool.IndexBuilds)},
-		"GitHub bulk GraphQL":        {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
-		"GitHub targeted GraphQL":    {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
-		"listener: hub":              {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
-		"listener: room-sync sender": {refusal: "Dedicated", count: listener(store.RoomSyncSenderApplicationPrefix + "cut")},
-		"listener: event relay":      {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
-		"listener: delivery hub":     {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
-		"listener: outbox LISTEN":    {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
+		"background index builds": {refusal: "Acquire from the background index builds pool", count: counting(t, pool.IndexBuilds)},
+		"GitHub bulk GraphQL":     {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
+		"GitHub targeted GraphQL": {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
+		"listener: hub":           {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
+		"listener: outbox LISTEN": {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
 	}
 	for _, listed := range store.PoolTable() {
 		if _, held := rows[listed.Name]; !held && listed.Name != "health retirement" && listed.Name != "HNSW freeze" {
@@ -159,5 +157,18 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 			}
 			present("after the read at the cut")
 		})
+	}
+}
+
+const countEvents = "select count(*) from events"
+
+func seedTheCut(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into events (seq, type, actor, payload, notify, created_at) values
+			(0, 'asof.at_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00Z'),
+			(0, 'asof.after_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00.000001Z')
+	`); err != nil {
+		t.Fatalf("seed the events: %v", err)
 	}
 }

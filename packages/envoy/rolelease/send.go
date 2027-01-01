@@ -1,6 +1,10 @@
 package rolelease
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
 // The modes of a send. A connected_only one needs a running agent and leaves nothing behind.
 const (
@@ -37,12 +41,20 @@ type SendInput struct {
 	By          Caller
 	Copy        CopyRecord
 	Mode        string
+	Delivery    Delivery
 	KnowsStored bool
 	TooLarge    bool
 	Found       bool
 	Recorded    *Outcome
 	Mailbox     string
 	Public      Public
+}
+
+// Delivery is how the payload of a message asks to be given to the holder. Mode is empty if it asks in a form
+// that cannot be read, and no holder takes that.
+type Delivery struct {
+	Asked bool
+	Mode  string
 }
 
 // SendAnswer is the answer of a send.
@@ -73,7 +85,13 @@ type SendDecision struct {
 // the message as far as its lease says. A repeat gets the answer of its outcome, as long as the mailbox
 // is the one that the outcome was written for. A message that is in the mailbox already is never
 // refused.
+//
+// A send through a listener whose ceiling leaves the role's project out is refused before all of that and
+// leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
 func Send(in SendInput) SendDecision {
+	if !in.By.Reaches(in.Lease.Role.Project) {
+		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
+	}
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
@@ -112,11 +130,16 @@ func (in SendInput) choose() SendAnswer {
 			answer = SendAnswer{Result: SendDelivered, Holder: in.answerHolder(held)}
 		}
 	}
-	if in.TooLarge && (answer.Result == SendStored || answer.Result == SendDelivered) {
+	switch taken := answer.Result == SendStored || answer.Result == SendDelivered; {
+	case taken && held.Holds == Yes && in.Presence.Takes.lacks(in.Delivery):
+		return refuseSend(SendForbiddenMode, nil)
+	case taken && in.TooLarge:
 		return refuseSend(SendTooLarge, nil)
 	}
 	return answer
 }
+
+func (m Modes) lacks(d Delivery) bool { return m.Known && d.Asked && !slices.Contains(m.Names, d.Mode) }
 
 func (in SendInput) await(held Held) SendAnswer {
 	switch {
@@ -154,7 +177,7 @@ func (in SendInput) answerHolder(held Held) *AnswerHolder {
 	if held.Holds != Yes {
 		return nil
 	}
-	h := in.tell(held, in.By.hearsHolders())
+	h := in.tell(held, in.By.hearsHolders(), in.Public)
 	if h == nil {
 		return nil
 	}

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-const goalBotMerger = "legion-implementer[bot]"
-
 const goalPersonAccount = "User"
 
 func goalAddJournal(r *goalRecord, rows []goalJournalRow) {
@@ -86,13 +84,13 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 		case len(bound) == 0:
 			switch {
 			case pr.MergedBy == "":
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s and the identity that merged it was not read", pr.Number, merged))
-			case pr.MergedBy == goalBotMerger:
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy))
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s and the identity that merged it was not read", pr.Number, r.Branch, merged))
+			case pr.MergedBy == r.BotLogin:
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s as commit %s by %s, and no receipt of the merge bot holds it", pr.Number, r.Branch, merged, pr.MergeCommitSHA, pr.MergedBy))
 			case pr.MergedByType == "":
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, whose account type was not read, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy))
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s as commit %s by %s, whose account type was not read, and no receipt of the merge bot holds it", pr.Number, r.Branch, merged, pr.MergeCommitSHA, pr.MergedBy))
 			case pr.MergedByType != goalPersonAccount:
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, an account of type %s, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy, pr.MergedByType))
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s as commit %s by %s, an account of type %s, and no receipt of the merge bot holds it", pr.Number, r.Branch, merged, pr.MergeCommitSHA, pr.MergedBy, pr.MergedByType))
 			default:
 				others = append(others, fmt.Sprintf("#%d by %s", pr.Number, pr.MergedBy))
 			}
@@ -154,7 +152,7 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		out.unread("%s", problem)
 	}
 	if len(others) > 0 {
-		out.summary = append(out.summary, "merged into main by another identity, outside the failed-test rule: "+strings.Join(others, ", "))
+		out.summary = append(out.summary, "merged into "+r.Branch+" by another identity, outside the failed-test rule: "+strings.Join(others, ", "))
 	}
 	recorded := map[string]landedRecord{}
 	for _, land := range r.Landed {
@@ -228,14 +226,14 @@ func goalCheckLandings(r *goalRecord, out *result) {
 
 func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mergebot.BaseRun, out *result) {
 	e := land.Evidence
-	ci, err := goalCIJob(e)
+	verdict, ci, err := goalRunVerdict(e, *r.Actions)
 	if err != nil {
 		out.unread("landed commit %s evidence: %v", land.Commit, err)
 		return
 	}
 	if ci != nil {
 		file := e.FailedTargets[strconv.FormatInt(ci.ID, 10)]
-		if knownFailedCI(e) {
+		if knownFailedCI(e, *r.Actions) {
 			kind := "one-job CI"
 			if len(e.Jobs) > 1 {
 				kind = "staging CI"
@@ -249,17 +247,21 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
 				}
 			}
-			if e.MainCI != nil {
+			if e.MainCI != nil && r.MainCacheWorkflow != "" && r.MainCacheJob != "" &&
+				(e.MainCI.Workflow == "" || e.MainCI.Workflow == r.MainCacheWorkflow) &&
+				(e.MainCI.Job == "" || e.MainCI.Job == r.MainCacheJob) {
 				for _, target := range e.MainCI.Targets {
 					out.summary = append(out.summary, fmt.Sprintf("main CI run %d: %s %s", e.MainCI.Run, target.Label, target.Status))
 				}
+			} else if e.MainCI != nil {
+				out.summary = append(out.summary, "main CI context unreadable: the recorded workflow and job are not bound to this replay's --main-cache-workflow and --main-cache-job")
 			}
 			if e.MainCIError != "" {
 				out.summary = append(out.summary, "main CI context unreadable: "+e.MainCIError)
 			}
 			return
 		}
-		failed, err := goalCIFailure(e.Run, ci)
+		failed, err := goalCIFailure(e.Run, ci, r.BuildStep)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
 			return
@@ -285,21 +287,29 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		out.unread("landed commit %s record: %v", land.Commit, err)
 		return
 	}
-	if len(land.Evidence.Jobs) == 0 {
-		out.unread("landed commit %s evidence enumerated no jobs", land.Commit)
-		return
-	}
 	for _, j := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == verdict {
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
+		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete && !file.IncompleteOnlyForBuildService() || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 			continue
 		}
+		if !file.HasGraph() {
+			out.unread("landed commit %s evidence job %s has a failed-target file that names no packages or global files", land.Commit, j.Name)
+			continue
+		}
+		if file.Infrastructure != "" && !file.BuildServiceMark() {
+			out.unread("landed commit %s evidence job %s: %s", land.Commit, j.Name, file.Infrastructure)
+			continue
+		}
 		for _, target := range file.Targets {
+			if target.BuildServiceFailure() {
+				out.unread("landed commit %s evidence target %s failed to build for a fault of the build service (%s), and the landed record holds no member change to show that none reaches it", land.Commit, target.Label, target.Class)
+				continue
+			}
 			if why := target.UnknownBuildFailure(); why != "" {
 				out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
 				continue
@@ -310,7 +320,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 }
 
 func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []mergebot.BaseRun, out *result) {
-	legs, err := goalReplayedBase(land.Evidence, refs, land.BaseEvidence)
+	legs, err := goalReplayedBase(land.Evidence, refs, land.BaseEvidence, *r.Actions)
 	if err != nil {
 		out.unread("landed commit %s: %v", land.Commit, err)
 		return
@@ -324,15 +334,20 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 	}
 	for _, job := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(job.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || job.Name == mergebot.CIOKCheck {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || job.Name == r.Actions.VerdictJob {
 			continue
 		}
 		leg, ok := legs[job.ID]
-		if !ok || leg.cause.Unknown != "" || !leg.cause.Complete && len(leg.cause.Targets) == 0 {
+		if !ok || leg.cause.Unknown != "" || len(leg.cause.NoResult) != 0 ||
+			!leg.cause.Complete && !slices.ContainsFunc(leg.cause.Targets, func(t mergebot.CauseTarget) bool { return !t.BuildService }) {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
 			continue
 		}
 		for _, target := range leg.cause.Targets {
+			if target.BuildService {
+				out.unread("landed commit %s evidence job %s failed target %s failed to build for a fault of the build service, and the landed record holds no member change to show that none reaches it", land.Commit, job.Name, target.Label)
+				continue
+			}
 			switch {
 			case leg.mismatch[target.Label] && !leg.cause.Complete:
 				out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)

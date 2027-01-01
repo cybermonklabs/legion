@@ -23,14 +23,13 @@ export function stubUnrelatedQueries(admin = false) {
       dispatch_sign_in: false,
       machine_code_page: false,
     }),
-    getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
     getPushPublicKey: spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     pushDeviceQuery: spyOn(push, "pushDeviceQuery").mockImplementation((login) => ({
       ...deviceQuery(login),
       queryFn: async () => ({ subscription: null, on: false }),
     })),
-    getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
+    getSignIns: spyOn(api, "getSignIns").mockResolvedValue([]),
     listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue(
       []

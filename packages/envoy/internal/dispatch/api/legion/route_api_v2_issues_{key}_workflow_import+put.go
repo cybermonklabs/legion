@@ -14,32 +14,40 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightPath,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
-		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: core.KindItemForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
+		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-import",
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
-			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
+			legionkit.RunReportConflictRefusal, issues.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
+			core.ProjectNotCoveredRefusal)...),
 	}
 })
 
 func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
-	var dependencies core.PlanDependencies
+	var dependencies issuekit.PlanDependencies
 	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
 		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			dependencies = issuekit.PlanDependencies{}
 			if !writer.ProvesProjectDaemon(project) {
 				return nil
 			}
@@ -47,7 +55,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 			if err != nil || imported {
 				return err
 			}
-			dependencies, err = s.LockPlanDependencies(ctx, tx, core.PlanLock{
+			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject, Plan: workflowstore.ImportedPlan(r.PathValue("key"), input.Plan),
 			})
 			return err
@@ -55,7 +63,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
-			return nil, false, core.ErrReportDaemon
+			return nil, false, legionkit.ErrReportDaemon
 		}
 		var err error
 		if input.ID, err = core.RunReportUUID("import_id", input.ID); err != nil {
@@ -90,16 +98,18 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
+		var declared []model.Event
 		if input.PersonWait != nil {
-			if err := s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
+			if declared, err = s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
 				return nil, false, err
 			}
 		}
-		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts)
+		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
+		return taskAnswerWithEvents{answer: answer, Events: append(declared, notices...)}, true, err
 	})
 }
 
-func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow, dependencies core.PlanDependencies) error {
+func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, workflow *workflowstore.TaskWorkflow, dependencies issuekit.PlanDependencies) error {
 	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)
 	if err != nil || written == nil {
 		return err
@@ -112,7 +122,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	for i := range candidate.Tasks {
 		candidate.Tasks[i].QualifiedNeeds = nil
 	}
-	if err := core.PreparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
+	if err := issuekit.PreparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
 	var issues []string
@@ -136,105 +146,161 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 	}
-	return core.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
+	return issuekit.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
 }
 
-func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
+func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) ([]model.Event, error) {
 	id, err := core.RunReportUUID("person_wait.id", wait.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	askID, err := core.RunReportUUID("person_wait.ask_id", wait.AskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ask, err := readWorkflowAsk(ctx, tx, issue, askID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if wait.AskRevision < 1 || wait.AskRevision > ask.Revision {
-		return workflowstore.ErrTaskStale
+		return nil, workflowstore.ErrTaskStale
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from workflow_people_waits
 		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
-		return err
+		return nil, err
 	}
 	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(issue).Event(ask.Author), ask.Author,
 		model.WorkflowWaitDeclaredEventPayload{WaitID: id, AskID: askID, AskRevision: wait.AskRevision}))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	wait.AskID = askID
-	_, err = workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID)
-	return err
+	if _, err := workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID); err != nil {
+		return nil, err
+	}
+	return []model.Event{event}, nil
 }
 
-func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, imported []workflowstore.TaskImportAttempt) error {
+func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
 	if len(imported) == 0 {
-		return nil
+		return nil, nil
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	before, failed, waiting := workflow.TaskNoticeBasis(), false, false
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
 			if err := settleImportedReview(ctx, tx, workflow, attempt, converted); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
-		if attempt == nil || attempt.Report == nil || converted.Decision != "" {
+		if attempt == nil || attempt.Report == nil {
 			continue
 		}
 		receipt := *attempt.Report
+		if converted.Decision != "" {
+			if converted.Decision != string(report.TaskFail) || !attempt.Current || !workflow.Open || converted.Report == nil || converted.Report.ReturnTo == nil {
+				continue
+			}
+			target := importedReturnTarget(attempt, converted, imported, *converted.Report.ReturnTo)
+			if target == "" {
+				continue
+			}
+			failedTasks, valid := workflowstore.TaskFailureTargets(workflow, attempt, []string{target})
+			if !valid {
+				continue
+			}
+			// The converted return decides this failure, not check states, so it names no tested checks.
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks, workflowstore.TestingResult{}); err != nil {
+				return nil, err
+			}
+			failed = true
+			continue
+		}
 		if !attempt.Current {
 			// R34: the undecided report of a superseded or cancelled attempt is history only, with no
 			// decision and no defect.
 			if err := settleImportedReceipt(ctx, tx, receipt, report.Historical); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		launch, err := workflowstore.ReadRunLaunch(ctx, tx, issue, attempt.ID, int64(receipt.Launch))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if launch.Placement == nil {
-			return workflowstore.ErrTaskStale
+			return nil, workflowstore.ErrTaskStale
 		}
 		if !workflow.Open || launch.Retired {
 			// History only: the receipt keeps the converted empty decision and records no defect.
 			if err := settleImportedReceipt(ctx, tx, receipt, report.Historical); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		facts := receipt.Facts
 		if facts.ReturnTo != nil {
-			for _, input := range attempt.Inputs {
-				for _, target := range imported {
-					if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == *facts.ReturnTo {
-						facts.FailedTasks = []string{target.Task}
-					}
-				}
+			if target := importedReturnTarget(attempt, converted, imported, *facts.ReturnTo); target != "" {
+				facts.FailedTasks = []string{target}
 			}
 			facts.ReturnTo = nil
 		}
-		decision, serial, failed, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
-		if err != nil {
-			return err
+		if facts.Verdict == "fail" && workflow.ConvertedMerger(attempt) &&
+			legionkit.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, 0, []string{attempt.ID}, workflowstore.TestingResult{}); err != nil {
+				return nil, err
+			}
+			failed = true
+			continue
 		}
-		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed); err != nil {
-			return err
+		result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		if err != nil {
+			return nil, err
+		}
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested); err != nil {
+			return nil, err
+		}
+		failed = failed || result.Decision == report.TaskFail
+		waiting = waiting || result.Decision == report.TaskWaiting
+	}
+	if !failed && !waiting {
+		return nil, nil
+	}
+	after, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	messages, err := legionkit.TaskDefectNotices(ctx, tx, issue, after, before)
+	if err != nil {
+		return nil, err
+	}
+	// An imported failure that traces to no attested input waits; the architect hears of it once.
+	untraced, err := legionkit.TaskUntracedTestNotices(ctx, tx, issue, after)
+	if err != nil {
+		return nil, err
+	}
+	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
+}
+
+func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {
+	named := ""
+	for _, input := range attempt.Inputs {
+		for _, target := range imported {
+			if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == place {
+				named = target.Task
+			}
 		}
 	}
-	return nil
+	return named
 }
 
 // settleImportedReceipt sets the state of a receipt that the cutover import converted. The import
@@ -313,13 +379,13 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	decision, serial, failed, err := core.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
-	if err != nil || decision != "pass" {
+	result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	if err != nil || result.Decision != "pass" {
 		return err
 	}
 	if err := settleImportedReceipt(ctx, tx, receipt, report.Applied); err != nil {
 		return err
 	}
 	receipt.Status = report.Applied
-	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed)
+	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested)
 }

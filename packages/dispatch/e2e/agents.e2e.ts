@@ -38,13 +38,17 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { coveredPresses } from "./design-audits";
+import { setDefaultFont } from "./default-font";
+import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
+import { agentFilterRow } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { besideTouchTest } from "./mouse-beside-touch";
+import { expectClearPresses } from "./press-areas";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -234,10 +238,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(reviewerCard.getByText(/^(Needs you|Waiting on agent|Open asks)/)).toHaveCount(0);
 
     await reviewerCard.getByRole("button", { name: "Pin Reviewer" }).click();
-    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toBeVisible();
     await expect(shownTitles).toHaveText(["Planner", "Reviewer", "Silent"]);
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
@@ -298,8 +299,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("button", { name: "Remove Asks from Planner filter" });
-    await expect(chip).toHaveText("Asks from Planner×");
+    const chip = await agentFilterRow(page, "Planner");
+    await expect(chip).toHaveText("AgentPlanner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -310,9 +311,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     });
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(
-      inbox.getByRole("button", { name: "Remove Asks from Planner filter" })
-    ).toHaveCount(0);
+    await expect(chip).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -634,7 +633,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the top bar keeps Peek and the Inbox count, which holds the new replies, on one line @phone @phone-only", async ({
+test("on a phone the top bar keeps Peek, the Inbox count, which holds the new replies, and Menu on one line @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -654,14 +653,15 @@ test("on a phone the top bar keeps Peek and the Inbox count, which holds the new
     const counts = [
       bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
       inbox,
+      bar.getByRole("button", { name: "Open navigation" }),
     ];
-    const tops: number[] = [];
+    const middles: number[] = [];
     for (const count of counts) {
       const box = await count.boundingBox();
-      if (box === null) throw new Error("a count of the top bar has no box");
-      tops.push(Math.round(box.y));
+      if (box === null) throw new Error("a control of the top bar has no box");
+      middles.push(Math.round(box.y + box.height / 2));
     }
-    expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
+    expect(new Set(middles).size, `the controls' middles: ${middles.join(", ")}`).toBe(1);
     await assertPageFits(page);
   } finally {
     await alice.close();
@@ -755,7 +755,6 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await row("Planner B").uncheck();
     await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
-    await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
 
     await header.focus();
@@ -795,6 +794,105 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await alice.close();
   }
 });
+
+for (const width of [360, 767, 1280]) {
+  // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
+  test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
+    browser,
+  }) => {
+    const session = (title: string): FakeSession => ({
+      capabilities: ["aside", "btw"],
+      dir: `/workspaces/${title}`,
+      machine_id: "build-host",
+      roles: ["planner"],
+      session_id: `${title.toLowerCase()}-session`,
+      title,
+    });
+    const long = "Bea keeps the notes of every long release";
+    await setLiveSessions([session("Ada"), { ...session("Bea"), title: long }]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      const agents = page.getByRole("region", { name: "Agents" });
+      const every = agents.getByRole("checkbox", { name: "Select all matching agents" });
+      const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
+      const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
+      const tapBeside = (box: Locator, side: -1 | 1) =>
+        box.tap({ position: { x: 7 + side * 16, y: 7 + side * 16 } });
+      await expect(ada).toBeVisible();
+      for (const box of [ada, bea, every]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+        await tapBeside(box, -1);
+        await expect(box).toBeChecked();
+        for (const other of [ada, bea]) {
+          if (box !== every && other !== box) await expect(other).not.toBeChecked();
+        }
+        await tapBeside(box, 1);
+        await expect(box).not.toBeChecked();
+        expect.soft(await pressFaults(box, "main :is(a, button, input)")).toEqual([]);
+      }
+
+      for (const [id, box] of [
+        ["bea-session", bea],
+        ["ada-session", ada],
+      ] as const) {
+        const name = agentRow(page, id).locator("[data-agent-toggle]");
+        await expect(name).toHaveAttribute("aria-expanded", "false");
+        await name.tap({ position: { x: 8, y: 4 } });
+        await expect(name).toHaveAttribute("aria-expanded", "true");
+        await expect(box).not.toBeChecked();
+      }
+
+      await setDefaultFont(page, 32);
+      for (const box of [ada, bea, every]) {
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), "font 32 px").toEqual([]);
+      }
+      expect(await ada.locator("..").boundingBox(), "the line of a box").toMatchObject({
+        height: 44,
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+besideTouchTest(
+  "with a mouse beside a touch screen each box of the Agents page keeps its whole 44 px square clear of the search field and the rows",
+  async ({ besideTouch }) => {
+    await setLiveSessions([
+      {
+        capabilities: ["aside", "btw"],
+        dir: "/workspaces/Ada",
+        machine_id: "build-host",
+        roles: ["planner"],
+        session_id: "ada-session",
+        title: "Ada",
+      },
+    ]);
+    const alice = await asUser(besideTouch, "alice", { viewport: { height: 900, width: 1280 } });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      const agents = page.getByRole("region", { name: "Agents" });
+      await expect(agents.getByText("1 matching")).toBeVisible();
+      const search = agents.getByRole("searchbox", { name: "Search agents" });
+      expect(
+        await search.locator("..").boundingBox(),
+        "UNKNOWN: not a mouse beside a touch screen"
+      ).toMatchObject({ height: 28 });
+      for (const name of ["Select all matching agents", "Select Ada for broadcast"]) {
+        const box = agents.getByRole("checkbox", { name });
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), name).toEqual([]);
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+);
 
 // If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({
@@ -1004,11 +1102,12 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     const sideways = () => chips.evaluate((element) => element.scrollWidth > element.clientWidth);
     expect(await sideways()).toBe(false);
     const more = chips.getByRole("button", { name: "+39, show all 40 agents" });
-    const [moreBox, firstBox] = [
-      await more.boundingBox(),
-      await chips.getByRole("button", { name: /^Planner 01/ }).boundingBox(),
-    ];
-    expect(Math.abs((moreBox?.y ?? Infinity) - (firstBox?.y ?? 0))).toBeLessThan(1);
+    const middleOf = async (control: Locator) => {
+      const box = await control.boundingBox();
+      return box === null ? Number.NaN : box.y + box.height / 2;
+    };
+    const first = chips.getByRole("button", { name: /^Planner 01/ });
+    expect(Math.abs((await middleOf(more)) - (await middleOf(first)))).toBeLessThan(1);
     await more.click();
     const last = chips.getByRole("button", { name: /^Planner 40/ });
     await last.scrollIntoViewIfNeeded();
@@ -1022,6 +1121,57 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     await alice.close();
   }
 });
+
+for (const hasTouch of [false, true]) {
+  test(`on a phone the conversation link of a long first recipient stands clear of +39 ${hasTouch ? "by touch" : "with a mouse"}`, async ({
+    browser,
+  }) => {
+    const [first, ...others] = planners(40, 40);
+    if (first === undefined) throw new Error("no sessions to list");
+    const title = "Planner 01 of the nightly release pipeline on the shared build cluster";
+    await setLiveSessions([{ ...first, title }, ...others]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch,
+      viewport: { height: 664, width: 390 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      await page.getByRole("checkbox", { name: "Select all matching agents" }).click();
+      const chosen = page
+        .getByRole("region", { name: "Broadcast" })
+        .getByRole("list", { name: "Selected agents" });
+      const more = chosen.getByRole("button", { name: "+39, show all 40 agents" });
+      const link = chosen.getByRole("link", { name: `Open live conversation with ${title}` });
+      const chip = chosen.getByRole("button", { exact: true, name: title });
+      const [chipBox, linkBox, moreBox] = await Promise.all([
+        chip.boundingBox(),
+        link.boundingBox(),
+        more.boundingBox(),
+      ]);
+      if (chipBox === null || linkBox === null || moreBox === null) {
+        throw new Error("the recipient, its link or +39 is not drawn");
+      }
+      expect.soft(chipBox.width, "the recipient's chip").toBeLessThanOrEqual(160);
+      expect.soft(chipBox.x + chipBox.width).toBeLessThanOrEqual(linkBox.x);
+      expect.soft(linkBox.x + linkBox.width).toBeLessThanOrEqual(moreBox.x);
+      const pressed = await link.evaluate((anchor) => {
+        const { height, left, top, width } = anchor.getBoundingClientRect();
+        const hits = [1, width / 2, width - 1].map((x) =>
+          document.elementFromPoint(left + x, top + height / 2)
+        );
+        return hits.map((hit) => anchor.contains(hit));
+      });
+      expect(pressed, "presses on the link's left end, middle and right end").toEqual([
+        true,
+        true,
+        true,
+      ]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 const NOTICE = /^(At most \d+ recipients|Excluded:)/;
 const NOTICE_SIZES = [
@@ -1301,7 +1451,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
     const page = await alice.newPage();
     const held = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const posted: KeyedWrite<CreateBroadcastInput>[] = [];
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const send = keyedWrite(route.request(), isBroadcastInput);
       if (posted.some(({ key }) => key === send.key)) {
@@ -1452,7 +1602,7 @@ test("a second click on one Retry while the first is sending never retries the r
     }
     refusal.allow();
 
-    const held = await holdFirstRequest(page, /\/api\/v1\/broadcasts$/, { method: "POST" });
+    const held = await holdFirstRequest(page, /\/api\/v2\/broadcasts$/, { method: "POST" });
     await expect(sends.getByRole("listitem").first()).toContainText("Never retried.");
     const retry = row("Retried once.").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
@@ -1735,7 +1885,14 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       const row = agentRow(page, session.session_id);
       await expect(row).toBeVisible();
       await expect(row.getByRole("heading", { name })).toHaveText(name);
-      await expect(row.getByRole("button", { exact: true, name })).toHaveAttribute("title", name);
+      const toggle = row.getByRole("button", { exact: true, name });
+      await toggle.scrollIntoViewIfNeeded();
+      const tip = await toggle.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const under = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return under?.closest("[title]")?.getAttribute("title");
+      });
+      expect(tip, "the tip under a pointer on the name").toBe(name);
     }
     await assertPageFits(page);
 
@@ -1759,6 +1916,8 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
     expect((await directory.boundingBox())?.width ?? 0).toBeGreaterThan(0);
 
     if (isPhone) {
+      const shortest = agentRow(page, shortName.session_id).locator("[data-agent-toggle]");
+      await expectClearPresses(shortest, "in the row of a name of one letter");
       await expect(directory).toHaveText(`build-host · ${dir70}`);
       const nameBox = await name.boundingBox();
       const ageBox = await age.boundingBox();
@@ -1787,13 +1946,10 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       expect(directoryBox?.y ?? 0, "the directory is on the name's line").toBeLessThan(
         (nameBox?.y ?? 0) + (nameBox?.height ?? 0)
       );
-      const clipped = await name
-        .locator("span")
-        .first()
-        .evaluate((element) => ({
-          client: element.clientWidth,
-          scroll: element.scrollWidth,
-        }));
+      const clipped = await name.getByText(name64, { exact: true }).evaluate((element) => ({
+        client: element.clientWidth,
+        scroll: element.scrollWidth,
+      }));
       expect(clipped.scroll, "the 64-character name is shortened on screen").toBeGreaterThan(
         clipped.client
       );
@@ -1969,7 +2125,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await assertPageFits(page);
 
     await option.click();
-    await expect(machine).toHaveText("Machine · 1");
+    await expect(machine).toHaveText(`Machine${machine59}`);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await closeControlPanel(page);

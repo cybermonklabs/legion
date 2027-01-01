@@ -6,19 +6,20 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/_test/compaction-pauses/{point}",
-	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightPathForAPI,
+	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:       routing.SightPath,
 	Description: "Test hook: wait until the document's compaction reaches the armed pause.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).awaitCompactionParked(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).awaitCompactionParked(arg0, arg1)
 	},
 	TestHook: true,
-	ID:       &core.IdRoute{Reason: "a test hook's document id, naming the document a compaction will reach"},
-	Read:     core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	ID:       &routing.IDRoute{Reason: "a test hook's document id, naming the document a compaction will reach"},
+	Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:    core.RouteShape{Status: http.StatusOK, Response: writePauseState{}, Params: writePauseQuery{}},
 })

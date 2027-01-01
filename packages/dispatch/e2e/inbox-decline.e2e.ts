@@ -3,6 +3,7 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { openAgents } from "./agents";
 import {
   answerAsk,
@@ -19,6 +20,7 @@ import { pressMenuItem } from "./ask-card";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { openView } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
@@ -280,7 +282,7 @@ test("the margin folds a declined ask away with a retracted one and keeps the an
   await decline(page, await askCard(page, declined.id), "The lease owner decides this one.");
 
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   const margin = page.getByTestId("margin-sheet");
 
   await expect(margin.getByTestId(`ask-${answered.id}`)).toBeVisible();
@@ -359,4 +361,47 @@ test("the decline dialog counts what is left of the note's bound and takes a not
       intervals: [50, 50, 100, 200, 500],
     })
     .toBe(DISPATCH_EVENT_BODY_MAX);
+});
+
+// SLOW(>=2s): a decline is kept from the server past its deadline, then stopped in its dialog.
+test("a decline that cannot reach the server is stopped from its dialog, which then says what is known and closes with Escape", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay window" });
+  const ask = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Which window does the mirror replay?" },
+    session
+  );
+  let tried = 0;
+  await page.route(`**/api/v1/asks/${ask.id}/decline`, (route) => {
+    tried += 1;
+    return route.abort("failed");
+  });
+  await page.clock.install();
+  await page.goto("/");
+  await pressMenuItem(await askCard(page, ask.id), "decline");
+  const dialog = declineDialog(page);
+  const note = dialog.getByLabel("Note (optional)");
+  await note.fill("Not ours to decide.");
+  await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+  await expect.poll(() => tried, "the decline was sent").toBeGreaterThan(0);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+
+  const stop = dialog.getByRole("button", { exact: true, name: "Stop trying" });
+  await expect(stop).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog, "a decline on its way keeps its dialog").toBeVisible();
+  await stop.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Dispatch has not confirmed your decline: it may have been made."
+  );
+  await expect(stop).toHaveCount(0);
+  await expect(dialog.locator(":focus"), "the focus stays in the dialog").toHaveCount(1);
+  await expect(note).toHaveValue("Not ours to decide.");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect((await getAsk(ask.id)).ask.state).toBe("open");
 });

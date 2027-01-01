@@ -32,9 +32,14 @@ type StreamHello struct {
 	TurnEnds bool
 }
 
+// StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
+// that does not say it. Again is true when that launch told the start before: only a claim that reads ready takes it,
+// because it was not ready at the first telling.
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	Generation uint64
+	Again      bool
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
@@ -128,6 +133,7 @@ const (
 	TimerReread         TimerKind = "reread"
 	TimerWindowEnd      TimerKind = "window_end"
 	TimerRestoredResult TimerKind = "restored_result"
+	TimerExitRead       TimerKind = "exit_read"
 )
 
 type Timer struct {
@@ -175,35 +181,6 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
-func UpdateTask(round, reasons string, endsAt time.Time) string {
-	ends := endsAt.UTC().Format(time.RFC3339)
-	return "The daemon must replace the pod that runs this issue's roles. " +
-		fmt.Sprintf("The reasons are: %s.", reasons) +
-		fmt.Sprintf(`
-
-The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
-
-If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
-
-This message can arrive while you are in a turn. Do these five steps, in this order:
-
-1. `+saveWorkBeforePodEnds+`
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Follow step 1 for work you want to keep and have each subagent do the same for its own work.
-3. Attach other files that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
-4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
-5. End your turn.
-
-If a subagent or a background job finishes after you answer, follow step 2. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
-
-A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
-
-If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 and 3 now. Then end your turn. The round ends at %[2]s whatever you do.
-
-Replacing the pod ends the running turn, subagents, background jobs and named services. A new volume also starts without the old volume's test database and caches.
-
-The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends)
-}
-
 type PodUpdateEnded struct {
 	Claim claim.Token
 	Round string
@@ -233,6 +210,9 @@ type RequestSpawn struct {
 	Place                  *wakepace.Place
 }
 
+// RequestRegister records the session of the process that a launch started. Launcher says that the daemon
+// asks it itself, because the agent's launcher told the session. Such a request leaves a session whose
+// registration in this launch is complete as it is, and its refusal is the claim's last start failure.
 type RequestRegister struct {
 	Claim          claim.Token
 	Generation     uint64
@@ -240,12 +220,17 @@ type RequestRegister struct {
 	SessionFile    string
 	CapabilityHash []byte
 	PluginContract int
+	Launcher       bool
+	Accepted       func(context.Context, Claim)
 }
 
+// RequestReady says that the registered session takes work. With Launcher it follows the daemon's own
+// registration, and it does nothing unless that session is registered and its ready is not complete yet.
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Launcher   bool
 	Publish    func(context.Context, Claim) error
 	Accepted   func(context.Context, Claim)
 }
@@ -474,6 +459,7 @@ const (
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
 	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
+	onExitReadTimer         eventKind = timerPrefix + eventKind(TimerExitRead)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -510,6 +496,7 @@ const (
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
+	onNewTriesSpent   eventKind = "new_tries_spent"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -602,6 +589,8 @@ func kindOf(ev Event) eventKind {
 		return onPodSessionTaken
 	case SessionConflict:
 		return onSessionConflict
+	case NewTriesSpent:
+		return onNewTriesSpent
 	}
 	return ""
 }
@@ -658,9 +647,9 @@ var (
 	live         = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 	booting      = []ClaimState{StateLaunching, StateShimConnected}
 	prompted     = []ClaimState{StateReady, StateIdle}
-	processless  = []ClaimState{StateQueued, StateFailed}
+	processless  = []ClaimState{StateQueued, StateFailed, StateExhausted}
 	unready      = []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered}
-	gone         = []ClaimState{StateFailed}
+	gone         = []ClaimState{StateFailed, StateExhausted}
 	runsNothing  = append([]ClaimState{StateQueued}, gone...)
 	unregistered = []ClaimState{StateQueued, StateLaunching, StateShimConnected}
 )
@@ -795,6 +784,11 @@ func fillTable(t *builder) {
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
 
+	t.row(onExitReadTimer, "the read of what an architect's exit left open on its issue failed: read it again, and launch the architect again if nothing is open", exitReadAgain,
+		[]ClaimState{StateQueued, StateLaunching}, StateQueued)
+	t.ignore(onExitReadTimer, "a start or an end after the failed read let the read go: a start writes a new generation and an end disarms every timer (letGo)",
+		slices.Concat(live, gone)...)
+
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now", wakeNow,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.row(onWakeTimer, "the turn of the task process start the pacing held asks the task roster to start it: that start waits with its claim queued, since the roster's pass owns it", taskStartTurn,
@@ -802,7 +796,7 @@ func fillTable(t *builder) {
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
 		StateFailed)
 
-	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: end the claim's session for the pause, or let the launch out if the pause is over", pauseStopDue,
+	t.row(onPauseTimer, "the gate held this claim's launch: check whether its pause still holds, or let the launch out", pauseStopDue,
 		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
@@ -887,6 +881,12 @@ func fillTable(t *builder) {
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
 
+	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
+		newTriesSpent, []ClaimState{StateExhausted}, live...)
+	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
+		StateQueued)
+	t.ignore(onNewTriesSpent, failedClaim, gone...)
+
 	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onFreshSession, "a fresh session of a claim in a turn is refused, since it cuts off no turn, unless no process stands behind the claim: that one is ended over its dead process and a new agent launched", freshSessionOf,
@@ -921,8 +921,8 @@ func fillTable(t *builder) {
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onDeliver, failedClaim, StateFailed)
 
-	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session", exit,
-		[]ClaimState{StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session; an architect whose exit leaves its issue nothing open is launched again",
+		exit, []ClaimState{StateQueued, StateLaunching}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
 	t.ignore(onExit, notRegistered, StateLaunching, StateShimConnected)
 
@@ -974,15 +974,22 @@ func (b *builder) put(k key, r rule) {
 }
 
 func (b *builder) row(kind eventKind, name string, act func(*Machine, context.Context, Event) error, to []ClaimState, states ...ClaimState) {
-	for _, state := range states {
-		b.put(key{state, kind}, rule{name: name, to: to, act: act})
+	for _, state := range withExhausted(states) {
+		b.put(key{state, kind}, rule{name: name, to: withExhausted(to), act: act})
 	}
 }
 
 func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
-	for _, state := range states {
+	for _, state := range withExhausted(states) {
 		b.put(key{state, kind}, rule{ignore: reason})
 	}
+}
+
+func withExhausted(states []ClaimState) []ClaimState {
+	if slices.Contains(states, StateFailed) && !slices.Contains(states, StateExhausted) {
+		return append(slices.Clone(states), StateExhausted)
+	}
+	return states
 }
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
@@ -1534,6 +1541,8 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
+	m.claim.SessionRun.TurnFinishedAt = m.claim.LastTurnEnd
+	m.endUnreported = true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -1551,17 +1560,16 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		return nil
 	}
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
-		m.report(m.current(), StateIdle)
-	}
 	return m.afterTurn(ctx)
 }
 
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
-			return err
+		if PluginWorkOwed(m.claim) {
+			if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
+				return err
+			}
 		}
 	}
 	if held := m.turnRepoint; held != nil {
@@ -1729,7 +1737,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	var unsaved error
-	if p := m.claim.Pending; !p.Ran {
+	p := m.claim.Pending
+	repeated := p.Ran
+	if !repeated {
 		p.Ran = true
 		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
 			return unsaved
@@ -1740,6 +1750,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	case m.claim.State == StateWorking:
 		err = m.sendPending(ctx)
 	default:
+		if !repeated {
+			m.endUnreported = true
+		}
 		if err = m.settle(ctx); err == nil {
 			err = m.afterTurn(ctx)
 		}
@@ -1892,6 +1905,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if err == nil {
 			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
 		}
+		if err == nil {
+			m.endCauseFailedStart(endNeverReady(never))
+		}
 		if err != nil {
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
@@ -1908,6 +1924,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		incarnation := m.claim.Locator.Incarnation
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.endCauseFailedStart(endNeverReady(never))
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
@@ -2059,7 +2076,11 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
+	panes := m.paneDataDirs()
+	if r.SessionFile == "" && m.agentRun() {
+		panes = nil // Its launcher opens the conversation, so the agent names no file.
+	}
+	if err := checkSessionNames(r.Session, r.SessionFile, panes); err != nil {
 		return nil, err
 	}
 	var activate func(context.Context) error
@@ -2105,9 +2126,16 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
-	m.clearLaunchFailures()
-	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	m.claim.PendingCause = ""
+	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
+	// count runs on past ready so that the backoff grows and its issue is told at the limit.
+	m.claim.Budgets.LaunchFailures = m.claim.ArchitectExitStreak
+	if m.claim.ArchitectExitStreak == 0 {
+		m.clearLaunchFailures()
+	}
+	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -2221,6 +2249,7 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestStop).By
+	m.askEnd(askedEnd(ev))
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -2242,6 +2271,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2250,6 +2280,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2257,6 +2288,7 @@ func issueClose(m *Machine, ctx context.Context, event Event) error {
 	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
 		return ErrIssueCloseSuperseded
 	}
+	m.askEnd(askedEnd(event))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2280,10 +2312,11 @@ func askedBy(m *Machine, request string, by Asker) error {
 	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
-func operatorClose(m *Machine, ctx context.Context, _ Event) error {
+func operatorClose(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2338,8 +2371,129 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
-	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
+	reason := ev.(RequestExit).Reason
+	m.log.Info("supervise: the agent reported its exit", "reason", reason)
+	m.askEnd(askedEnd(ev))
+	switch m.exitLeaves(ctx) {
+	case exitLeavesNothing:
+		return m.unproductiveExit(ctx, reason)
+	case exitLeavesWork:
+		m.forgetUnproductiveExits()
+	case exitReadFailed:
+		m.claim.ArchitectExitStep = ArchitectExitRead
+		m.awaitRecord(afterRecord{architectExit: true})
+	}
 	return m.ended(ctx, exitEnd, releaseAfter)
+}
+
+// exitReadAgain reads again, at the probe interval, what an architect's exit left open after the read at the
+// exit failed. The claim waits queued, so a start that comes meanwhile launches it as at any other time.
+func exitReadAgain(m *Machine, ctx context.Context, _ Event) error {
+	if m.claim.ArchitectExitStep != ArchitectExitRead {
+		return nil
+	}
+	switch m.exitLeaves(ctx) {
+	case exitLeavesNothing:
+		m.chargeUnproductiveExit("")
+		m.awaitRecord(afterRecord{architectExit: true})
+		return m.persist(ctx)
+	case exitLeavesWork:
+		m.forgetUnproductiveExits()
+		return m.persist(ctx)
+	case exitReadFailed:
+		m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+	}
+	return nil
+}
+
+// UnproductiveExit is the start failure an architect's exit records when the exit leaves its issue with no
+// task, child, ask or wait open: nothing would start the architect again, so the exit counts as a failed
+// launch and the architect is launched again.
+const UnproductiveExit = "the architect exited with no task, child, ask or wait open on its issue"
+
+// ArchitectExitStep is the next decision owed after an architect reports an exit.
+type ArchitectExitStep string
+
+const (
+	ArchitectExitRead     ArchitectExitStep = "read"
+	ArchitectExitRelaunch ArchitectExitStep = "relaunch"
+)
+
+type exitLeft int
+
+const (
+	exitLeavesUnread exitLeft = iota
+	exitReadFailed
+	exitLeavesWork
+	exitLeavesNothing
+)
+
+func (m *Machine) exitLeaves(ctx context.Context) exitLeft {
+	if m.claim.Role != claim.RoleArchitect || m.deps.ExitAwaits == nil {
+		return exitLeavesUnread
+	}
+	awaits, err := m.deps.ExitAwaits(ctx, m.claim)
+	switch {
+	case err != nil:
+		m.log.Warn("supervise: the read of what the architect's exit leaves open on its issue failed; it is read again at the probe interval",
+			"error", err, "retry", m.deps.Timeouts.Probe)
+		return exitReadFailed
+	case awaits:
+		return exitLeavesWork
+	}
+	return exitLeavesNothing
+}
+
+func (m *Machine) unproductiveExit(ctx context.Context, reason string) error {
+	m.chargeUnproductiveExit(reason)
+	m.awaitRecord(afterRecord{architectExit: true})
+	return m.ended(ctx, exitEnd, releaseAfter)
+}
+
+func (m *Machine) chargeUnproductiveExit(reason string) {
+	m.claim.ArchitectExitStreak++
+	m.claim.ArchitectExitStep = ArchitectExitRelaunch
+	m.log.Warn("supervise: the architect exited with nothing open on its issue; the exit counts as a failed launch and the architect is launched again",
+		"reason", reason, "launchFailures", m.claim.Budgets.LaunchFailures+1)
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = UnproductiveExit, m.deps.Clock.Now()
+	m.chargeLaunch(runtime.OutcomeLaunchFailed)
+}
+
+// ResumeArchitectExit arms the step recorded by a daemon that stopped after the exit.
+func (m *Machine) ResumeArchitectExit() bool {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.resumeArchitectExit()
+}
+
+func (m *Machine) resumeArchitectExit() bool {
+	c := m.claim
+	if c.Role != claim.RoleArchitect || c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() {
+		return false
+	}
+	switch c.ArchitectExitStep {
+	case ArchitectExitRead:
+		if _, armed := m.timers[TimerExitRead]; !armed && m.deps.ExitAwaits != nil {
+			m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+		}
+	case ArchitectExitRelaunch:
+		m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
+	default:
+		return false
+	}
+	return true
+}
+
+// forgetUnproductiveExits ends a run of unproductive exits at an exit that leaves work open. An architect that
+// reached ready counts failed launches only in such a run, so the count goes whether or not a restore cleared
+// the run's start failure.
+func (m *Machine) forgetUnproductiveExits() {
+	m.claim.ArchitectExitStep, m.claim.ArchitectExitStreak = "", 0
+	m.claim.Budgets.LaunchFailures = 0
+	m.clearLaunchFailures()
+	if m.claim.LastStartFailure == UnproductiveExit {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
@@ -2356,7 +2510,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.UpdateRound == open.Round {
 		return nil
 	}
-	m.log.Info("supervise: an update round is open on this claim; the sweep asks its role to do the steps of the update message (UpdateTask) and answer",
+	m.log.Info("supervise: an update round is open on this claim; a task its agent has not begun waits for the new pod",
 		"round", open.Round, "reasons", open.Reasons)
 	if err := m.dropUpdateTask(ctx); err != nil {
 		return err
@@ -2365,6 +2519,9 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
+	m.wantPodRound()
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
@@ -2391,6 +2548,12 @@ func updateRoundOf(id string) (string, bool) {
 		return "", false
 	}
 	return rest[:cut], true
+}
+
+// UpdateAsk reports whether this delivery is the ask of an older daemon for an update round.
+func (d Delivery) UpdateAsk() bool {
+	_, asks := updateRoundOf(d.ID)
+	return asks
 }
 
 func (m *Machine) dropUpdateTask(ctx context.Context) error {
@@ -2421,7 +2584,30 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
-	return m.leaveRound(ctx)
+	waited := m.awaitsPod != nil && (m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero())
+	if err := m.leaveRound(ctx); err != nil || !waited {
+		return err
+	}
+	return m.startAfterPodRound(ctx)
+}
+
+// startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather
+// than at its next retry or the next read of its task. The round replaced its pod or ended without it, so the
+// start no longer waits for it: the daemon's task roster starts a task claim (TaskStartDue), and holds no start
+// back for the pod that refused it once that wait is cleared.
+func (m *Machine) startAfterPodRound(ctx context.Context) error {
+	if m.podRoundWaiting && m.relaunch != nil {
+		m.disarm(TimerRelaunch)
+		return relaunchAgain(m, ctx, nil)
+	}
+	m.awaitsPod = nil
+	if due := m.deps.TaskStartDue; due != nil && m.claim.State == StateQueued {
+		// The roster's read of the task runs on its own goroutine and holds back a start that still waits for
+		// the pod (View), so the view drops the wait before the roster is asked.
+		m.publish()
+		due(m.current())
+	}
+	return nil
 }
 
 func (m *Machine) leaveRound(ctx context.Context) error {
@@ -2432,7 +2618,23 @@ func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	if err := m.sendPending(ctx); err != nil {
+		return err
+	}
+	m.wakeHeldTaskLaunch()
+	return nil
+}
+
+// wakeHeldTaskLaunch tells the daemon that the live process of this claim is out of its update round.
+// While the round was open, the daemon bound no new task to that process (the workflow's
+// runSelectedTask), and only an end of the process would have woken that launch again. A round that
+// ends with no replacement ends no process, so this report wakes the launch in the same step.
+func (m *Machine) wakeHeldTaskLaunch() {
+	c := m.current()
+	if c.Locator == nil || !c.ProcessEndedAt().IsZero() || c.State != StateReady && c.State != StateIdle {
+		return
+	}
+	m.report(c, StateIdle)
 }
 
 func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
@@ -2472,6 +2674,7 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
+	m.wantPodRound()
 	return m.persist(ctx)
 }
 

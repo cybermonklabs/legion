@@ -21,6 +21,7 @@ func TestCandidateExclusionLookupUsesItsHeadIndex(t *testing.T) {
 		{mergebot.LeftOwnFailure, "merge_bot_staging_left_excluded"},
 		{mergebot.LeftStaleStack, "merge_bot_staging_left_stale_stack"},
 		{mergebot.LeftFailedAlone, "merge_bot_staging_left_failed_alone"},
+		{"check_not_proven", "merge_bot_staging_left_check_not_proven"},
 	}
 	var candidates []mergebot.Member
 	for i, r := range reasons {

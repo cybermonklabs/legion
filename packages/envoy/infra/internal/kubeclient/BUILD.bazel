@@ -7,6 +7,11 @@ go_library(
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//batch/v1:batch",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/types",
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//tools/clientcmd",
@@ -20,6 +25,7 @@ go_test(
     deadline = 60,  # keep
     deps = [
         ":kubeclient",
+        "//packages/envoy/roundtrip",
         "@com_github_stretchr_testify//require",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_client_go//kubernetes",

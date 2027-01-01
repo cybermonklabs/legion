@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,8 +35,7 @@ func StatusCommentAuthorSQL(author string) string {
 // ViewerHidesProjectsSQL is true of viewer, a bound access.VisibilityArgument, where it does not see
 // every project (access.SeesEveryRow).
 func ViewerHidesProjectsSQL(viewer string) string {
-	return `(not (` + access.ViewerFlag(viewer, "all") + ` or (` +
-		access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `)))`
+	return `(not ` + access.EveryRowSeen(viewer) + `)`
 }
 
 // StatusCommentBodySQL is body as viewer reads it: a status comment's text by
@@ -45,11 +45,30 @@ func StatusCommentBodySQL(body, author, viewer string) string {
 		` then ` + StatusCommentProjectedSQL(body, viewer) + ` else ` + body + ` end)`
 }
 
+type statusCommentStandIns struct{ repair, issue, move, unlink, bullet string }
+
+var shownStandIns = statusCommentStandIns{
+	repair: contracts.DispatchStatusCommentHiddenRepair, issue: contracts.DispatchStatusCommentHiddenIssue,
+	move: contracts.DispatchStatusCommentHiddenMove, unlink: contracts.DispatchStatusCommentHiddenUnlink,
+	bullet: contracts.DispatchStatusCommentHiddenBullet,
+}
+
 // StatusCommentProjectedSQL is contracts.RedactDispatchStatusComment in SQL, for body, the text of a
 // status comment or of one block of it, and the projects viewer sees.
 func StatusCommentProjectedSQL(body, viewer string) string {
+	return statusCommentProjection(body, viewer, shownStandIns)
+}
+
+// StatusCommentCountedSQL is StatusCommentProjectedSQL with nothing in place of each part that viewer
+// does not see: the text whose words a status comment adds to viewer's word counts. A hidden part
+// then counts as a missing part does, and the words that stand in for it count nowhere.
+func StatusCommentCountedSQL(body, viewer string) string {
+	return statusCommentProjection(body, viewer, statusCommentStandIns{})
+}
+
+func statusCommentProjection(body, viewer string, standIns statusCommentStandIns) string {
 	literal := store.QuoteLiteral
-	keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + `-[0-9]+`
+	keyPattern := keyshape.ProjectNumberShape
 	introKeyPattern := literal(`^(` + keyPattern + `)(?:[` + contracts.DispatchStatusCommentIntroDelimiters + `]|$)`)
 	starts := func(value, prefix string) string {
 		return `starts_with(` + value + `, ` + literal(prefix) + `)`
@@ -77,16 +96,16 @@ func StatusCommentProjectedSQL(body, viewer string) string {
       cross join lateral (select case when p.at > 0 then p.at + %[4]d end as at) key
       cross join lateral (select substring(substr(i.text, key.at) collate "C" from %[5]s) as name) m
     )`, index+1, index, literal(phrase), len(phrase), introKeyPattern,
-			hidden("m.name"), literal(contracts.DispatchStatusCommentHiddenIssue))
+			hidden("m.name"), literal(standIns.issue))
 	}
 	fmt.Fprintf(&intro, " select text from intro%d", len(phrases))
 	return `(select coalesce(string_agg(case
     when ` + repairLine + ` then case when ` + hidden("b.key") + `
-      then ` + literal(contracts.DispatchStatusCommentHiddenRepair) + ` else line.text end
+      then ` + literal(standIns.repair) + ` else line.text end
     when ` + hidden("b.key") + ` then case
-      when ` + starts(verb, contracts.DispatchStatusCommentMovePrefix) + ` then ` + literal(contracts.DispatchStatusCommentHiddenMove) + `
-      when ` + starts(verb, contracts.DispatchStatusCommentUnlinkPrefix) + ` then ` + literal(contracts.DispatchStatusCommentHiddenUnlink) + `
-      else ` + literal(contracts.DispatchStatusCommentHiddenBullet) + ` end
+      when ` + starts(verb, contracts.DispatchStatusCommentMovePrefix) + ` then ` + literal(standIns.move) + `
+      when ` + starts(verb, contracts.DispatchStatusCommentUnlinkPrefix) + ` then ` + literal(standIns.unlink) + `
+      else ` + literal(standIns.bullet) + ` end
     when ` + starts("line.text", contracts.DispatchStatusCommentIntroPrefix) + ` then
       (` + intro.String() + `)
     else line.text end, chr(10) order by line.n), ` + body + `)

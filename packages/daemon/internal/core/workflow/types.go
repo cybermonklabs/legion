@@ -78,7 +78,7 @@ type State struct {
 
 	OutOfWorkflow bool
 
-	DispatchOwnsJoinStarts bool
+	DispatchOwnsWorkflow bool
 
 	OwnArchitect     string
 	ChildrenWait     ChildrenWait

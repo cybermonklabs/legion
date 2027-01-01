@@ -1,0 +1,16 @@
+# nats-mailrules-place-tells-a-passed-copy: a place above a copy counts as proof that its loss was told, so nobody hears of a copy that the page before passed by.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPageTellsTheCopyThatASplitChainPassedBy
+# must fail: TestPersistedLossEvidencePreventsAnotherGapAfterRestart/place_above_a_loss_below_the_page_start
+# must fail: TestPersistedLossEvidencePreventsAnotherGapAfterRestart/place_above_a_loss_at_the_page_start
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -75,7 +75,7 @@
+ 	if loss.To == 0 {
+ 		return false
+ 	}
+-	if loss.To > f.PageStart && loss.To <= f.Place {
++	if loss.To <= f.Place {
+ 		return true
+ 	}
+ 	through := loss.From - 1

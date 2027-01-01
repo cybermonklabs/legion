@@ -1,6 +1,6 @@
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useMemo, useState } from "react";
 
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { diffAddedBg, diffAddedText, diffRemovedBg, diffRemovedText } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import {
@@ -174,19 +174,15 @@ export function ChangeView({ after, before }: ChangeViewProps): ReactNode {
     });
   return (
     <div
-      className={`[overflow-wrap:anywhere] space-y-2 rounded-lg p-4 text-sm leading-6 ${card}`}
+      className={`[overflow-wrap:anywhere] space-y-2 rounded-lg p-4 text-sm leading-prose ${card}`}
       data-testid="change-view"
     >
       {rows.map((row) => {
         if (row.kind === "fold") {
           return (
-            <DisclosureToggle
-              expanded={row.open}
-              key={row.key}
-              label={`${row.open ? "Hide" : "Show"} ${row.count} unchanged blocks`}
-              onToggle={() => toggle(row.run)}
-              textClassName={textSecondaryOnSurface}
-            />
+            <DisclosureButton key={row.key} onClick={() => toggle(row.run)} open={row.open}>
+              {`${row.open ? "Hide" : "Show"} ${row.count} unchanged blocks`}
+            </DisclosureButton>
           );
         }
         if (row.kind === "heading") {

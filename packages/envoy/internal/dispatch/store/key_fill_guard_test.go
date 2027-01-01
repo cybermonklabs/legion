@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -329,7 +331,14 @@ func TestEveryStatementOfTheKeyFillCanBePlanned(t *testing.T) {
 	for _, fill := range rowSecurityKeyFills() {
 		step, own := cmp.Or(fill.progress, fill.table), fill
 		own.over = cmp.Or(fill.over, fill.table)
-		if fill.statement == "" && fill.places == "" {
+		if fill.render != nil {
+			statement, err := fill.render(RowSecurityClasses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan(step, statement)
+		}
+		if fill.walksItsTable() {
 			statement, err := RowSecurityClasses.batchStatement(fill.table)
 			if err != nil {
 				t.Fatal(err)
@@ -359,13 +368,19 @@ func TestEveryStatementOfTheKeyFillCanBePlanned(t *testing.T) {
 	}
 }
 
-// TestTheKeysThatAFillPassesOnAreCountedInEveryTable takes the keys from one table of the catalog after another while the
-// fills of all others have ended, so the fill of that table passes its keys on wherever its propagation writes.
-func TestTheKeysThatAFillPassesOnAreCountedInEveryTable(t *testing.T) {
-	t.Parallel()
+func openGuardedCatalog(t *testing.T) oldCatalog {
+	t.Helper()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, `alter table comment_list_marks enable always trigger comment_list_marks_guard;
 		alter table comment_watermarks enable always trigger comment_watermarks_guard`)
+	return catalog
+}
+
+// TestADirectFillCountsEveryRowOfItsTable: a direct fill has half the server's deadlock_timeout for its whole
+// transaction, which a busy machine can use up in any statement, so it gets the tries that the key fill gives a row.
+func TestADirectFillCountsEveryRowOfItsTable(t *testing.T) {
+	t.Parallel()
+	catalog := openGuardedCatalog(t)
 	direct := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		name := fill.table
@@ -373,26 +388,46 @@ func TestTheKeysThatAFillPassesOnAreCountedInEveryTable(t *testing.T) {
 			continue
 		}
 		direct[name] = true
-		t.Run("direct/"+name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			columns := RowSecurityClasses.KeyColumns(name)
 			if len(columns) == 0 {
 				t.Fatalf("the filled table %s has no key columns", name)
 			}
+			table := pgx.Identifier{"public", name}.Sanitize()
+			var stored int64
+			if err := catalog.database.Pool.QueryRow(t.Context(), `select count(*) from `+table).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored == 0 {
+				t.Fatalf("%s has no stored row for its direct fill", name)
+			}
 			before := rowSecurityContentRows(t, catalog.database, []string{name})[name]
 			guard := RowSecurityClasses.guardKeyFill(name, true)
-			if err := catalog.database.fillBriefly(t.Context(), guard, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(t.Context(), keyFillTableSetting(name)); err != nil {
+			fillDirectly := func() error {
+				return catalog.database.fillBriefly(t.Context(), guard, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), keyFillTableSetting(name)); err != nil {
+						return err
+					}
+					column := pgx.Identifier{columns[0]}.Sanitize()
+					changed, err := tx.Exec(t.Context(), `update `+table+` set `+column+` = `+column)
+					guard.changed = changed.RowsAffected()
 					return err
+				})
+			}
+			var tries rowTries
+			err := fillDirectly()
+			for ReadSQLState(err).Is(keyFillRanOut...) && tries.again(err) {
+				t.Logf("the direct fill of %s ran out of time and starts again: %v", name, err)
+				if err := catalog.database.clk().Sleep(t.Context(), keyFillPause); err != nil {
+					t.Fatal(err)
 				}
-				column := pgx.Identifier{columns[0]}.Sanitize()
-				changed, err := tx.Exec(t.Context(), `update `+pgx.Identifier{"public", name}.Sanitize()+` set `+column+` = `+column)
-				guard.changed = changed.RowsAffected()
-				if err == nil && guard.changed == 0 {
-					return fmt.Errorf("the direct fill of %s exercised no stored row", name)
-				}
-				return err
-			}); err != nil {
+				err = fillDirectly()
+			}
+			if err != nil {
 				t.Fatalf("the direct fill of %s: %v", name, err)
+			}
+			if guard.changed != stored {
+				t.Errorf("the direct fill of %s counted %d rows, want the %d that are stored", name, guard.changed, stored)
 			}
 			if after := rowSecurityContentRows(t, catalog.database, []string{name})[name]; after != before {
 				t.Errorf("the direct fill changed non-key columns of %s\nbefore: %s\nafter: %s", name, before, after)
@@ -404,8 +439,23 @@ func TestTheKeysThatAFillPassesOnAreCountedInEveryTable(t *testing.T) {
 			t.Errorf("no seeded row exercised the direct fill of %s", name)
 		}
 	}
-	for _, fill := range rowSecurityKeyFills() {
-		if catalog.unkey[fill.table] == "" || fill.over != "" || fill.places != "" {
+}
+
+func TestTheKeysThatAFillPassesOnAreCountedInEveryTablePart1(t *testing.T) {
+	theKeysThatAFillPassesOnAreCounted(t, 0)
+}
+
+func TestTheKeysThatAFillPassesOnAreCountedInEveryTablePart2(t *testing.T) {
+	theKeysThatAFillPassesOnAreCounted(t, 1)
+}
+
+// theKeysThatAFillPassesOnAreCounted takes the keys from every second table of the catalog, one after another, while the
+// fills of all others have ended, so the fill of that table passes its keys on wherever its propagation writes.
+func theKeysThatAFillPassesOnAreCounted(t *testing.T, part int) {
+	t.Parallel()
+	catalog := openGuardedCatalog(t)
+	for place, fill := range rowSecurityKeyFills() {
+		if place%2 != part || catalog.unkey[fill.table] == "" || fill.over != "" || fill.places != "" {
 			continue
 		}
 		if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
@@ -505,7 +555,7 @@ func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	database := openTestStore(t)
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
-		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "", fill.writes...)
+		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.walksItsTable(), fill.writes...)
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if err := guard.begin(t.Context(), tx); err != nil {
 				return err

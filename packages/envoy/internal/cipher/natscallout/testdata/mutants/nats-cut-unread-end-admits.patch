@@ -1,0 +1,14 @@
+# nats-cut-unread-end-admits: a service is admitted while nothing says whether its pod or its account has ended.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/a_service_while_nothing_answers
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -744,7 +744,7 @@
+ 		decision.EndUnread = unread != nil
+ 		return decision, err
+ 	}
+-	if unread != nil {
++	if false && unread != nil {
+ 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
+ 	}
+ 	grant, err := entryGrant(deps, *entry, caller.Issuer)

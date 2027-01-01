@@ -42,6 +42,30 @@ export interface HistoryEntry {
   readonly state: unknown;
 }
 
+let traversals = 0;
+let traversedTo: string | undefined;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    traversals += 1;
+    const state: unknown = window.history.state;
+    const key =
+      typeof state === "object" && state !== null && "key" in state ? state.key : undefined;
+    traversedTo = typeof key === "string" && key !== "" ? key : "default";
+  });
+}
+
+/** How many Backs and Forwards the page has taken. Each is counted before the router draws the
+ *  entry it goes to, since this module is loaded before the router listens. */
+export function traversalsSoFar(): number {
+  return traversals;
+}
+
+/** The key, as `useHistoryEntry` gives it, of the history entry the last Back or Forward went to. */
+export function lastTraversedTo(): string | undefined {
+  return traversedTo;
+}
+
 export function useHistoryEntry(): HistoryEntry {
   const { key, state } = useLocation();
   const navigationType = useNavigationType();

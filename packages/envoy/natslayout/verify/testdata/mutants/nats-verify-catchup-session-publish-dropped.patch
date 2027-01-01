@@ -4,11 +4,11 @@
 # must fail: TestTheVerifierRefuses/catchup-session-static-user-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -52,7 +52,6 @@
- 	jsapiAlias,
+@@ -48,7 +48,6 @@
+ 	doubleDelivery,
  	flowControlExport,
  	catchupSessionImport,
 -	catchupSessionPublish,
+ 	catchupOperatorPublish,
+ 	catchupMoveEndPublish,
  	catchupLiveExport,
- 	fanoutCrossing,
- 	readerReset,

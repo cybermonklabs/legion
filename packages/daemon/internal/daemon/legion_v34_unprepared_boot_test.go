@@ -75,7 +75,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return newJoinedUpgradeBoard().serve(t, pool, project, project+"-1424", joinedCase{})
+		return newJoinedUpgradeBoard(t).serve(t, pool, project, project+"-1424", joinedCase{})
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -245,37 +245,30 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		and a->>'legacy_task' = 'e' and a->>'legacy_place' = '2' and a->'report' is null`, key); !slices.Equal(got, []string{reviewRun}) {
 		t.Fatalf("after the boots %s holds no open run of e's reviewer in its accepted import: got %q, want %s", key, got, reviewRun)
 	}
-	passLegacyV34Review(t, ctx, pool, records, cfg, key, "e", reviewer, head)
-	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'e'`, key); !slices.Equal(got, []string{"done"}) {
-		t.Fatalf("task e stands %q after its reviewer's approval, want done: the approval of its pull request passes its last step", got)
+	refuseLegacyV34Review(t, ctx, pool, records, cfg, key, "e", reviewer, head)
+	cutoverStarts := func() []string {
+		t.Helper()
+		return textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key)
 	}
-
-	want := []string{"1 implementer implementer-6", "2 tester tester", "3 reviewer reviewer-6", "4 acceptance "}
-	if got := textRows(t, pool, `select position || ' ' || role || ' ' || agent from retained_roles
-		where issue = $1 and generation = 1 and task = 'cutover' order by position`, key); !slices.Equal(got, want) {
-		t.Fatalf("cutover's steps once e passed = %q, want %q: an implementer named for no agent of the issue before its tester", got, want)
+	untouched := func(after string) {
+		t.Helper()
+		if got := planRows(); !slices.Equal(got, seeded) {
+			t.Fatalf("the plan rows of %s after %s = %q, want them as legion-v34.1.0 left them, %q: Dispatch holds its accepted import", key, after, got, seeded)
+		}
+		if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
+			t.Fatalf("the inputs' steps after %s = %q, want them as seeded, %q", after, got, inputSteps)
+		}
+		if got := cutoverStarts(); len(got) != 0 {
+			t.Fatalf("the starts written for cutover after %s = %q, want none: Dispatch starts the agents of an issue its import owns", after, got)
+		}
+		if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
+			t.Fatalf("the plan-not-taken notices queued after %s = %+v, want none", after, added)
+		}
 	}
-	if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
-		t.Fatalf("the inputs' steps once e passed = %q, want them as seeded, %q", got, inputSteps)
-	}
-	if got := textRows(t, pool, `select state || ' ' || running_kind || ' ' || position from retained_tasks
-		where issue = $1 and generation = 1 and task = 'cutover'`, key); !slices.Equal(got, []string{"running step 1"}) {
-		t.Fatalf("cutover stands %q once e passed, want running at step 1", got)
-	}
-	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
-		t.Fatalf("the starts written for cutover = %q, want the one of its implementer and none of its tester", got)
-	}
-	told := "Legion added the implementer implementer-6 as step 1 of task cutover of " + key + " "
-	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 || added[0].Role != claim.RoleArchitect ||
-		!strings.HasPrefix(added[0].Reason, told) {
-		t.Fatalf("the plan-not-taken notices once e passed = %+v, want one to the architect starting %q", added, told)
-	}
+	untouched("the refused review")
 
 	implementer, tester := agent("implementer-6"), agent("tester")
-	if launched := launchesOf(rt, implementer); len(launched) != 0 {
-		t.Fatalf("%s was launched %d times before the third boot, want none: no daemon ran since cutover started", implementer, len(launched))
-	}
 	booted := func(boot int) {
 		t.Helper()
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
@@ -286,46 +279,24 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	received := func() int {
-		t.Helper()
-		n := 0
-		for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-			if kind, reason := decodeNotice(t, published.Payload); kind == "plan-not-taken" && strings.HasPrefix(reason, told) {
-				n++
-			}
+	for i, name := range []string{"third", "fourth"} {
+		logs, at := &syncBuffer{}, time.Now()
+		d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+		booted(3 + i)
+		startsSettled(t, pool, key, logs, at, name)
+		d.stop()
+		rebindHeldPorts(t, &cfg)
+		untouched("the " + name + " boot")
+	}
+	for _, token := range []claim.Token{implementer, tester} {
+		if launched := launchesOf(rt, token); len(launched) != 0 {
+			t.Fatalf("the boots launched %s %d times (%+v), want none: no positional start for an issue the native import owns", token, len(launched), launched)
 		}
-		return n
 	}
-	thirdLogs, thirdAt := &syncBuffer{}, time.Now()
-	third := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(thirdLogs, nil)))
-	booted(3)
-	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
-	startsSettled(t, pool, key, thirdLogs, thirdAt, "third")
-	third.stop()
-	rebindHeldPorts(t, &cfg)
-	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
-		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
-	}
-	fourthLogs, fourthAt := &syncBuffer{}, time.Now()
-	fourth := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(fourthLogs, nil)))
-	booted(4)
-	startsSettled(t, pool, key, fourthLogs, fourthAt, "fourth")
-	fourth.stop()
-	if n := received(); n != 1 {
-		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
-	}
-	if launched := launchesOf(rt, implementer); len(launched) != 1 {
-		t.Fatalf("after a fourth boot %s was launched %d times, want still once: the boot starts no second implementer", implementer, len(launched))
-	}
-	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
-		t.Fatalf("the starts written for cutover after the fourth boot = %q, want still the one of its implementer", got)
-	}
-	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 {
-		t.Fatalf("the plan-not-taken notices queued after the fourth boot = %d, want still one: no boot queues it again", len(added))
-	}
-	if launched := launchesOf(rt, tester); len(launched) != 0 {
-		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+	for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
+		if kind, reason := decodeNotice(t, published.Payload); kind == "plan-not-taken" {
+			t.Fatalf("the architect received the plan-not-taken notice %q, want none", reason)
+		}
 	}
 }
 
@@ -641,9 +612,10 @@ type joinedUpgradeBoard struct {
 	launches   chan joinedLaunchRequest
 	retry      chan struct{}
 	inputReady chan struct{}
+	events     *liveDispatch
 }
 
-func newJoinedUpgradeBoard() *joinedUpgradeBoard {
+func newJoinedUpgradeBoard(t *testing.T) *joinedUpgradeBoard {
 	return &joinedUpgradeBoard{
 		checks:     make(chan joinedPullObservation, 16),
 		imports:    make(chan joinedImportRequest, 16),
@@ -651,6 +623,7 @@ func newJoinedUpgradeBoard() *joinedUpgradeBoard {
 		launches:   make(chan joinedLaunchRequest, 16),
 		retry:      make(chan struct{}),
 		inputReady: make(chan struct{}),
+		events:     &liveDispatch{t: t},
 	}
 }
 
@@ -745,7 +718,7 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 
 func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issue string, c joinedCase) string {
 	t.Helper()
-	origin, err := url.Parse(startedAgainDispatch(t, project, nil))
+	origin, err := url.Parse(startedAgainDispatch(t, project, b.events))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1323,8 +1296,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL.
-const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish_is_sql_null', o.first_publish is null)::text`
+// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL. The earlier release's
+// outbox has no first_reading, which the kept and the restored rows have as null.
+const v34OutboxSnapshot = `jsonb_build_object('row', jsonb_strip_nulls(jsonb_build_object('first_reading', to_jsonb(o)->'first_reading')) || (to_jsonb(o) - 'first_reading'), 'first_publish_is_sql_null', o.first_publish is null)::text`
 
 // joinedWayBack rolls back the two branch-removal migrations and the later changes
 // to refusal keys, outbox send faults and retained task history.
@@ -1423,7 +1397,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
-	board := newJoinedUpgradeBoard()
+	board := newJoinedUpgradeBoard(t)
 	if c.inputPassed {
 		close(board.inputReady)
 	}
@@ -1937,7 +1911,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 			return found
 		})
-		reconcileJoinedPull(t, natsURL, cfg.Project, key)
+		reconcileJoinedPull(t, natsURL, cfg.Project, key, board.events)
 		daemon.stop()
 		if len(board.launches) != 0 || reviewerSpawns("") != 0 {
 			t.Fatalf("a contradictory snapshot sent %d native launch requests and started %d reviewers", len(board.launches), reviewerSpawns(""))
@@ -2087,7 +2061,7 @@ func seedJoinedOriginal(ctx context.Context, tx pgx.Tx, issue, project string, r
 	return err
 }
 
-func passLegacyV34Review(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, cfg config.Config, issue, task string, reviewer claim.Token, head string) {
+func refuseLegacyV34Review(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, cfg config.Config, issue, task string, reviewer claim.Token, head string) {
 	t.Helper()
 	if reviewer == "" {
 		t.Fatalf("the release left no open reviewer run for task %s of %s", task, issue)
@@ -2101,7 +2075,7 @@ func passLegacyV34Review(t *testing.T, ctx context.Context, pool *store.Pool, re
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Repositories = testRepositories
 	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
-	applyCompletion(t, pool, "review:"+issue+":"+task, intake.HandoffComplete{Issue: issue, Task: task, Place: 2,
+	requirePositionalCompletionRefused(t, pool, "review:"+issue+":"+task, intake.HandoffComplete{Issue: issue, Task: task, Place: 2,
 		Generation: 1, Role: claim.RoleReviewer, Claim: reviewer, Commit: head, Summary: "Approved.", Verdict: "pass",
 		HandoffRecord: "retained-review-" + task, HandoffVersion: 1}, engine)
 }
@@ -2122,7 +2096,7 @@ func seedV34Tree(t *testing.T, pool *store.Pool, cfg config.Config, key string) 
 	openTree(t, pool, cfg.Project, key)
 }
 
-func reconcileJoinedPull(t *testing.T, natsURL, project, issue string) {
+func reconcileJoinedPull(t *testing.T, natsURL, project, issue string, events *liveDispatch) {
 	t.Helper()
 	const kind = "pull_request.finalized"
 	event := busEvent{
@@ -2134,7 +2108,9 @@ func reconcileJoinedPull(t *testing.T, natsURL, project, issue string) {
 		},
 	}
 	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", project, issue, kind)
-	raw, err := json.Marshal(dispatchEnvelope(subject, event.ID, event.raw()))
+	stored := event.raw()
+	events.storeEvent(issue, event.ID, stored)
+	raw, err := json.Marshal(dispatchEnvelope(subject, event.ID, stored))
 	if err != nil {
 		t.Fatal(err)
 	}

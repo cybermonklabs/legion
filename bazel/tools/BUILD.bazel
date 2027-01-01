@@ -4,7 +4,6 @@ load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/go:stdlib_cache.bzl", "go_cgo_stdlib_cache", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
-load(":prepush_strace.bzl", "prepush_strace")
 load(":quint_home.bzl", "quint_home")
 
 exports_files(
@@ -13,7 +12,6 @@ exports_files(
         "bun-checkout.sh",
         "go-module-pinned.sh",
         "pins.yaml",
-        "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
         "test-docker.sh",
@@ -57,6 +55,7 @@ go_stdlib_cache(
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [
         "//bazel/go:__pkg__",
+        "//packages/daemon/cmd/migration-rollback-check:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
@@ -82,6 +81,7 @@ filegroup(
     srcs = [":go_cgo_stdlib_cache"],
     output_group = "zig_cache",
     visibility = [
+        "//bazel:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models:__subpackages__",
@@ -198,22 +198,6 @@ linux_tool(
     target = "lib",
 )
 
-prepush_strace(
-    name = "prepush_strace",
-    patches = [
-        "prepush-strace/hex-table.patch",
-        "prepush-strace/ioctl-const.patch",
-        "prepush-strace/next-event.patch",
-        "prepush-strace/sched-attr.patch",
-        "prepush-strace/sigreturn-unused.patch",
-    ],
-    target = select({
-        "@rules_go//go/platform:linux_arm64": "aarch64-linux-gnu",
-        "//conditions:default": "x86_64-linux-gnu.2.28",
-    }),
-    visibility = ["//visibility:public"],
-)
-
 linux_tool(
     name = "jj",
     repository = "jj",
@@ -230,6 +214,12 @@ alias(
     name = "nats_server_2_15_4",
     actual = "@com_github_nats_io_nats_server_v2//:v2",
     visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
+    target = "nats-server",
 )
 
 linux_tool(
@@ -280,6 +270,12 @@ linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
+)
+
+linux_tool(
+    name = "oras",
+    repository = "oras",
+    target = "oras",
 )
 
 linux_tool(

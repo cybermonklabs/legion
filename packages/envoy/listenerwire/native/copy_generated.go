@@ -9,31 +9,46 @@ import (
 	"strconv"
 )
 
-// The bounds of a stored copy's text, its mention keys and body, of a project_removed word's body,
-// and of a copy's and a gap entry's header block and a gap entry's body, each derived in
-// src/envoy-native-copy.ts.
+// The bounds of a stored copy's text, its mention keys, the number of its protecting projects and of
+// those that its text speaks of without their names, its body, of a project_removed word's body, and of a copy's and a gap entry's header block and a gap
+// entry's body, each derived in src/envoy-native-copy.ts.
 const (
-	CopyTextMaxBytes        = 1000000
-	CopyMentionKeysMaxBytes = 16384
-	CopyBodyMaxBytes        = 1024674
-	RemovalBodyMaxBytes     = 59
-	CopyHeaderBlockMaxBytes = 531
-	FanoutGapHeaderMaxBytes = 415
-	FanoutGapMaxBytes       = 141
+	CopyTextMaxBytes         = 1000000
+	CopyMentionKeysMaxBytes  = 16384
+	CopyProtectedProjectsMax = 1024
+	CopySourceProjectsMax    = 128
+	CopyBodyMaxBytes         = 1039702
+	RemovalBodyMaxBytes      = 59
+	CopyHeaderBlockMaxBytes  = 4586
+	FanoutGapHeaderMaxBytes  = 415
+	FanoutGapMaxBytes        = 141
+)
+
+// CopyLoginProjectsPrefix begins the entry of protected_projects that asks for projects of the
+// receiver's login.
+const (
+	CopyLoginProjectsPrefix = "login:"
 )
 
 // The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).
 // Generated from COPY_HEADER_FIELDS.
 const (
-	HeaderLogTime = "Envoy-Log-Time"
-	HeaderChange  = "Envoy-Change"
+	HeaderLogTime      = "Envoy-Log-Time"
+	HeaderChange       = "Envoy-Change"
+	HeaderFirstSubject = "Envoy-First-Subject"
+)
+
+// FirstSubjectUnknown stands in Envoy-First-Subject where a message was handed over and its first
+// subject is not known.
+const (
+	FirstSubjectUnknown = "unknown"
 )
 
 // copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
 var copyKindWords = []string{"message", "too_large", "project_removed", "gap"}
 
 // CopyHeader names a stored mailbox copy or a gap entry. A gap entry names no source message: its
-// LogSeq, ListSeq and LogTime are zero.
+// LogSeq, ListSeq, LogTime and FirstSubject are zero.
 type CopyHeader struct {
 	// The identity of the mailbox store under which the entry's number and the one before it count.
 	MailboxID string
@@ -56,10 +71,14 @@ type CopyHeader struct {
 	LogTime int64
 	// The change by which the session came to this path when fan-out wrote the entry.
 	Change uint64
+	// The subject under which the copy's message was first stored, where its subject in the log is
+	// another one. It is the word unknown where fan-out finds that the message was handed over but not
+	// from which subject.
+	FirstSubject string
 }
 
 func readCopyHeader(r *recordReader) *CopyHeader {
-	r.keys([]string{"mailbox_id", "before", "log_id", "message_id", "kind", "change"}, "log_seq", "list_seq", "log_time")
+	r.keys([]string{"mailbox_id", "before", "log_id", "message_id", "kind", "change"}, "log_seq", "list_seq", "log_time", "first_subject")
 	v := new(CopyHeader)
 	v.MailboxID = r.storeID("mailbox_id")
 	v.MailboxBefore = r.uintText("before", 0)
@@ -94,10 +113,16 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		v.LogTime = r.timeText("log_time", 1)
 	}
 	v.Change = r.uintText("change", 0)
+	if r.has("first_subject") {
+		if r.holds("kind", "gap") {
+			r.fail("%s is not held here", "first_subject")
+		}
+		v.FirstSubject = r.matching("first_subject", validOriginSubject, "a subject")
+	}
 	return v
 }
 
-var copyHeaderFields = [][2]string{{HeaderMailboxID, "mailbox_id"}, {HeaderMailboxBefore, "before"}, {HeaderLogSeq, "log_seq"}, {HeaderLogID, "log_id"}, {HeaderListSeq, "list_seq"}, {HeaderMessageID, "message_id"}, {HeaderKind, "kind"}, {HeaderLogTime, "log_time"}, {HeaderChange, "change"}}
+var copyHeaderFields = [][2]string{{HeaderMailboxID, "mailbox_id"}, {HeaderMailboxBefore, "before"}, {HeaderLogSeq, "log_seq"}, {HeaderLogID, "log_id"}, {HeaderListSeq, "list_seq"}, {HeaderMessageID, "message_id"}, {HeaderKind, "kind"}, {HeaderLogTime, "log_time"}, {HeaderChange, "change"}, {HeaderFirstSubject, "first_subject"}}
 
 // ParseCopyHeader reads the headers of a stored copy or a gap entry, and refuses a missing, doubled
 // or malformed one, one that the entry does not hold, and a transport header. It takes a kind that
@@ -114,7 +139,7 @@ func (v CopyHeader) Encode() (map[string][]string, error) {
 	if !slices.Contains(copyKindWords, v.Kind) {
 		return nil, fmt.Errorf("native: CopyHeader: %s %q is no word of its list", "kind", v.Kind)
 	}
-	lines := make(map[string][]string, 9)
+	lines := make(map[string][]string, 10)
 	lines[HeaderMailboxID] = []string{v.MailboxID}
 	lines[HeaderMailboxBefore] = []string{strconv.FormatUint(v.MailboxBefore, 10)}
 	if v.Kind != "gap" || v.LogSeq != 0 {
@@ -130,6 +155,9 @@ func (v CopyHeader) Encode() (map[string][]string, error) {
 		lines[HeaderLogTime] = []string{strconv.FormatInt(v.LogTime, 10)}
 	}
 	lines[HeaderChange] = []string{strconv.FormatUint(v.Change, 10)}
+	if v.FirstSubject != "" {
+		lines[HeaderFirstSubject] = []string{v.FirstSubject}
+	}
 	if _, err := ParseCopyHeader(lines); err != nil {
 		return nil, err
 	}
@@ -142,10 +170,14 @@ const (
 	CopyPublisherGithub       = "github"
 	CopyPublisherEnvoy        = "envoy"
 	CopyPublisherLegionDaemon = "legion-daemon"
+	CopyPublisherProgram      = "program"
+	CopyPublisherSlack        = "slack"
+	CopyPublisherWhatsapp     = "whatsapp"
+	CopyPublisherGhostwispr   = "ghostwispr"
 )
 
 // copyPublisherWords is every word, in CopyBody's publisher's order.
-var copyPublisherWords = []string{CopyPublisherAgent, CopyPublisherDispatch, CopyPublisherGithub, CopyPublisherEnvoy, CopyPublisherLegionDaemon}
+var copyPublisherWords = []string{CopyPublisherAgent, CopyPublisherDispatch, CopyPublisherGithub, CopyPublisherEnvoy, CopyPublisherLegionDaemon, CopyPublisherProgram, CopyPublisherSlack, CopyPublisherWhatsapp, CopyPublisherGhostwispr}
 
 const (
 	FanoutGapStoodStill             = "stood_still"
@@ -155,14 +187,16 @@ const (
 	FanoutGapChainNotReadable       = "chain_not_readable"
 	FanoutGapSubagentMailBeforeList = "subagent_mail_before_list"
 	FanoutGapRowLost                = "row_lost"
+	FanoutGapCopyMissing            = "copy_missing"
 )
 
 // fanoutGapWords is every word, in FanoutGap's reason's order.
-var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost}
+var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost, FanoutGapCopyMissing}
 
 // CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of
-// a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap
-// entry's a FanoutGap (DecodeCopyBody).
+// a page's copy that no header carries, and two lists of projects that no page shows: those that
+// protect the message's item, and those that the text speaks of without their names. A
+// project_removed word's body is a RemovalBody, and a gap entry's a FanoutGap (DecodeCopyBody).
 type CopyBody struct {
 	// When the message was first published, in milliseconds since 1970.
 	FirstAt uint64
@@ -176,12 +210,27 @@ type CopyBody struct {
 	OriginSubject string
 	// The message's project, empty for one of none.
 	OriginProject string
+	// What the message asks of whoever gets its text, beside what its own project asks. Every entry
+	// has to hold. A project key is a private project, or one being prepared, that protects the
+	// message's item: the receiver must see it. One entry at most is "login:" with project keys behind
+	// it, sorted, each once, and with commas between them: the receiver's login must name at least one
+	// of them, public or private, and no login fulfils "login:" alone. The entries are sorted by their
+	// bytes, each once, with at most 1024 keys over all of them, and there are none where nothing is
+	// asked. They stand here because the body is without them, and no session is shown them.
+	ProtectedProjects ProtectedProjects
+	// The projects of what the text speaks of without naming a project: the results of a check, and
+	// changed references whose address shows none. Public projects stand here too, sorted by their
+	// bytes, each once. The field stands only where fan-out knew the project of every such result and
+	// reference that it left in the text. A receiver who sees every project here gets them all, and
+	// any other gets none of them. Without the field nobody knows the projects, so only a receiver
+	// from whom nothing is hidden gets them.
+	SourceProjects []string
 	// The exact stored text of the message's envelope, or fan-out's word for too_large.
 	Body string
 }
 
 func readCopyBody(r *recordReader) *CopyBody {
-	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
+	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "protected_projects", "body"}, "source_projects")
 	v := new(CopyBody)
 	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.PublicationDigest = r.digest("publication_digest")
@@ -189,6 +238,13 @@ func readCopyBody(r *recordReader) *CopyBody {
 	v.MentionDedupeKeys = r.mentions("mention_dedupe_keys", 16384)
 	v.OriginSubject = r.matching("origin_subject", validOriginSubject, "a subject")
 	v.OriginProject = r.matching("origin_project", validOriginProject, "a project key or empty")
+	v.ProtectedProjects = readProtectedProjects(r, "protected_projects", 1024)
+	if r.has("source_projects") {
+		v.SourceProjects = readProjects(r, "source_projects", 128)
+		if len(v.SourceProjects) == 0 {
+			r.fail("%s is empty", "source_projects")
+		}
+	}
 	v.Body = r.envelope("body", 1000000)
 	return v
 }
@@ -201,6 +257,10 @@ func writeCopyBody(v *CopyBody) []byte {
 	o.raw("mention_dedupe_keys", writeMentions(v.MentionDedupeKeys))
 	o.text("origin_subject", v.OriginSubject)
 	o.text("origin_project", v.OriginProject)
+	o.texts("protected_projects", v.ProtectedProjects.entries())
+	if len(v.SourceProjects) != 0 {
+		o.texts("source_projects", v.SourceProjects)
+	}
 	o.text("body", v.Body)
 	return o.bytes()
 }
@@ -257,22 +317,45 @@ type FanoutGap struct {
 	// Why mail may be missing: one of fan-out's words when it writes, and any word of 1 to 64 of
 	// [a-z0-9_-] when it is read, so a reader of an older release takes a newer word (calls v77).
 	Reason string
-	// The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.
+	// The last log number lost, where fan-out knows it; never beside subagent_mail_before_list or
+	// copy_missing.
 	LastLostLogSeq uint64
-	// Since when mail may be missing, in milliseconds since 1970; for row_lost, 72 hours before the
-	// gap is written (calls v77).
+	// The log number of the one message whose copy is missing, under the entry's Envoy-Log-Id.
+	LogSeq uint64
+	// When the log stored that message, in nanoseconds since 1970.
+	LogTime int64
+	// Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the
+	// gap is written (calls v77), and for copy_missing, when the log stored the message.
 	Since uint64
 }
 
 func readFanoutGap(r *recordReader) *FanoutGap {
-	r.keys([]string{"reason", "since"}, "last_lost_log_seq")
+	r.keys([]string{"reason", "since"}, "last_lost_log_seq", "log_seq", "log_time")
 	v := new(FanoutGap)
 	v.Reason = r.sessionWord("reason")
 	if r.has("last_lost_log_seq") {
-		if r.holds("reason", "subagent_mail_before_list") {
+		if !(!r.holds("reason", "subagent_mail_before_list") && !r.holds("reason", "copy_missing")) {
 			r.fail("%s is not held here", "last_lost_log_seq")
 		}
 		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1)
+	}
+	if r.holds("reason", "copy_missing") {
+		r.required("log_seq")
+	}
+	if r.has("log_seq") {
+		if !(r.holds("reason", "copy_missing")) {
+			r.fail("%s is not held here", "log_seq")
+		}
+		v.LogSeq = r.uintText("log_seq", 1)
+	}
+	if r.holds("reason", "copy_missing") {
+		r.required("log_time")
+	}
+	if r.has("log_time") {
+		if !(r.holds("reason", "copy_missing")) {
+			r.fail("%s is not held here", "log_time")
+		}
+		v.LogTime = r.timeText("log_time", 1)
 	}
 	v.Since = r.integerWithin("since", 1, JSONSequenceMax)
 	return v
@@ -283,6 +366,12 @@ func writeFanoutGap(v *FanoutGap) []byte {
 	o.text("reason", v.Reason)
 	if v.LastLostLogSeq != 0 {
 		o.text("last_lost_log_seq", strconv.FormatUint(v.LastLostLogSeq, 10))
+	}
+	if v.Reason == "copy_missing" || v.LogSeq != 0 {
+		o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
+	}
+	if v.Reason == "copy_missing" || v.LogTime != 0 {
+		o.text("log_time", strconv.FormatInt(v.LogTime, 10))
 	}
 	o.number("since", v.Since)
 	return o.bytes()

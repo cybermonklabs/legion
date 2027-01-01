@@ -4,11 +4,11 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
@@ -32,7 +32,7 @@ func takeFromAnyOwner(versioned *PgVersioned) *PgVersioned {
 }
 
 func newTakingProcess(database *store.Store) *PgVersioned {
-	return takeFromAnyOwner(NewPgVersioned(database))
+	return takeFromAnyOwner(storeOfAnotherProcess(database))
 }
 
 func inFlightVersions(cursor *roomCursor) []int64 {
@@ -72,29 +72,6 @@ func holdFirst(t *testing.T, room string) (hook func(name string), entered <-cha
 		<-held
 	}
 	return hook, at, release
-}
-
-func holdFailedEviction(t *testing.T, service *Service, room string) (evicting <-chan struct{}, release func()) {
-	t.Helper()
-	service.beforeFailedEviction, evicting, release = holdFirst(t, room)
-	return evicting, release
-}
-
-func watchRoomFailed(t *testing.T, service *Service, room string) func() bool {
-	t.Helper()
-	var evicted atomic.Bool
-	service.beforeFailedEviction = func(name string) {
-		if name == room {
-			evicted.Store(true)
-		}
-	}
-	return func() bool { return service.roomFailure(room) != nil || evicted.Load() }
-}
-
-func holdFailedSettlement(t *testing.T, service *Service, room string) (failing <-chan struct{}, release func()) {
-	t.Helper()
-	service.afterSettleCommitFailed, failing, release = holdFirst(t, room)
-	return failing, release
 }
 
 func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
@@ -172,4 +149,85 @@ func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID strin
 			t.Fatalf("commit the build before's prune: %v", err)
 		}
 	}
+}
+
+func renderDocument(doc *crdt.Doc) (string, error) {
+	tree, err := treeOf(doc)
+	if err != nil {
+		return "", err
+	}
+	return documentMarkdown(tree)
+}
+
+func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
+	c.catchUpFor(ctx, room, catchUpAsked)
+}
+
+func (s *Service) waitForPendingUpdates(ctx context.Context, room string) error {
+	return s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked)
+}
+
+func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	if service.srv.GetDoc(artifactID) == nil {
+		return
+	}
+	if err := closeRoomJoined(t, service, artifactID, true); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	waitForNoLiveDocument(t, service, artifactID)
+}
+
+type forkReadsMode struct {
+	name string
+	cold bool
+}
+
+func (m forkReadsMode) prepare(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	if !m.cold {
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("load the document's room: %v", err)
+		}
+		return
+	}
+	closeDocumentRoom(t, service, artifactID)
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("a room still holds the document")
+	}
+}
+
+func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifactID string) *liveWrite {
+	t.Helper()
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil {
+		t.Fatal("the transaction holds no write")
+	}
+	if write.cold != m.cold && write.fork != nil {
+		t.Fatalf("the write forked cold = %t, want %t", write.cold, m.cold)
+	}
+	return write
+}
+
+func armSettlement(service *Service, artifactID string) {
+	if service.stopping.Load() || service.shuttingDown(artifactID) {
+		return
+	}
+	state := service.lockState(artifactID)
+	defer service.unlockState(artifactID, state)
+	service.scheduleSettleAfterLocked(artifactID, state, 0)
+}
+
+func storedLogOf(t *testing.T, service *Service, id string) storedLog {
+	t.Helper()
+	stored, err := readStoredLog(context.Background(), service.store.Pool, id)
+	if err != nil {
+		t.Fatalf("read the stored rows of %s: %v", id, err)
+	}
+	return stored
+}
+
+func storedBytes(t *testing.T, service *Service, id string) int64 {
+	t.Helper()
+	return storedLogOf(t, service, id).bytes
 }

@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# At the build service, Build and test gives the tested checkout's Bazel server an 8 GiB heap (ci-build-and-test.sh).
+# It signs in when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE, the same switch) and the job may
+# request an OIDC token. The selector's queries in this checkout (ci-required.py's own, or Bazel-diff's here) then give
+# the same startup option, so Bazel keeps the server they start for the tests instead of restarting it.
+head_startup=''
+if [[ ${LEGION_TESTED_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+      -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+  head_startup=--host_jvm_args=-Xmx8g
+fi
 if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
+  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} != true ]]; then
     if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
       echo '::error::Expected a successful plan and no package workers.'
       exit 1
@@ -14,13 +23,6 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
   fi
   selected="$RUNNER_TEMP/affected-targets.txt"
   python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
-  if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-    printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
-    if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
-      printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
-    fi
-    LC_ALL=C sort -u -o "$selected" "$selected"
-  fi
   if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
     python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
   fi
@@ -62,9 +64,10 @@ elif [[ -n "$shared" ]]; then
 else
   bazel_bin=${BAZEL:-$(command -v bazel)}
   fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
-  base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
-  head_module=$(git show "$TESTED_SHA:MODULE.bazel")
-  if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+  # A comment or layout edit can change this spelling without changing the module statements.
+  release_modules=$(git grep -lF 'name = "legion_release_modules"' "$LEGION_BASE_SHA" "$TESTED_SHA" -- MODULE.bazel ||
+                    [[ $? == 1 ]])
+  if [[ "$release_modules" == "$LEGION_BASE_SHA:MODULE.bazel"$'\n'"$TESTED_SHA:MODULE.bazel" ]]; then
     fine_grained_repos+=,@legion_release_modules
   fi
   base_hashes() {
@@ -101,7 +104,7 @@ else
   if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
     ci_comparison_verify_bazel
   fi
-  bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+  bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" ${head_startup:+"--bazelStartupOptions=$head_startup"} \
     "--fineGrainedHashExternalRepos=$fine_grained_repos" \
     --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
     --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
@@ -124,6 +127,16 @@ else
     printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
     printf '//...\n' > "$selected"
   fi
+  # A Go test with shards is the suite <test> beside <test>_shard_1. Each test in the suite affects it, and
+  # Bazel would expand it into all of them. The affected ones have lines of their own.
+  python3 -I - "$scratch/head.json" "$selected" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+labels, selected = json.loads(Path(sys.argv[1]).read_text())["hashes"], Path(sys.argv[2])
+selected.write_text("".join(f"{label}\n" for label in selected.read_text().split() if f"{label}_shard_1" not in labels))
+PY
 fi
 if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
 selected_count=$(wc -l < "$selected")

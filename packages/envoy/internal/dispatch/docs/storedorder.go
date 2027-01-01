@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-type StoredOrderDB interface {
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-}
-
 type StoredOrderMismatchKind string
 
 const (
@@ -69,6 +65,7 @@ type StoredOrderReport struct {
 	UpdatesChecked, UpdatesSkipped                      int
 	VersionsChecked, VersionsSkipped, VersionsCompacted int
 	UpdatesAwaitingPredecessor                          int
+	UpdatesWithSameText                                 int
 	Refused                                             string
 	Mismatches                                          []StoredOrderMismatch
 }
@@ -93,9 +90,9 @@ type storedVersion struct {
 	rendererVersion  *int
 }
 
-func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
+func CheckStoredOrder(ctx context.Context, db store.Snapshots, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return report, fmt.Errorf("begin stored-order check: %w", err)
 	}
@@ -114,7 +111,7 @@ func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, 
 
 func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, report *StoredOrderReport) error {
 	var ceiling int64
-	switch err := tx.QueryRow(ctx, `select ceiling from doc_checkpoints where artifact_id = $1`, artifactID).Scan(&ceiling); {
+	switch err := tx.QueryRow(ctx, readPruneCheckpointStatement, artifactID).Scan(&ceiling); {
 	case err == nil:
 		report.Refused = fmt.Sprintf("a prune checkpoint stands at update %d: the history above it is being rewritten", ceiling)
 		return nil
@@ -314,10 +311,13 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		default:
 			report.UpdatesChecked++
 			expected := !previous.renders || !current.renders || previous.markdown != current.markdown
-			if expected != stored {
+			switch {
+			case expected && !stored:
 				report.Mismatches = append(report.Mismatches, StoredOrderMismatch{
 					Kind: StoredOrderClass, Update: version, StoredClass: stored, ExpectedClass: expected,
 				})
+			case stored && !expected:
+				report.UpdatesWithSameText++
 			}
 			if needed := addedParkedClocks(parked, pending); len(needed) > 0 {
 				waiting = append(waiting, &parkedRow{

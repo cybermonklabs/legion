@@ -84,6 +84,7 @@ def request(args, env, options, subject, body=''):
 
 
 def refused(args, env, options, subject, action, argv):
+    completed = False
     for first in (True, False):
         result = run(args, env, [*options, *argv])
         stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode(errors='replace')
@@ -91,7 +92,10 @@ def refused(args, env, options, subject, action, argv):
             if first:
                 return
             raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again on a new scratch hub')
-        request(args, env, options, API + 'STREAM.INFO.' + STREAM)
+        completed = completed or result.returncode == 0
+        request(args, env, options, API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer)
+    if not completed:
+        raise CheckFailed(f'neither try of {action} to {subject} completed, so whether the broker refuses it is not known')
     raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 
 
@@ -199,10 +203,17 @@ def main():
         description=__doc__,
         epilog='Without --private, --consumer is legion-go-<KEY>-wake-project, the reader of the project\'s public wakes, '
                'and the candidate is a Legion release whose daemon opens it at each start. '
-               'The candidate runs with consumer_names: fixed and is the only client of its account on the scratch hub. '
+               'The candidate is the only client of its account on the scratch hub. '
                'With --private, --consumer is legion-go-<KEY>-private-wake. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
-               'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '
+               'Give the scratch notification stream the wake subjects of both projects, public and private, '
+               'and enable direct reads. '
+               'The proof verifies the running build and reply inbox, stores one wake for each project, '
+               'and requires that the daemon acknowledges its own project\'s wake on that reader. '
+               'The wake names a session that no daemon knows, so the acknowledgement shows that the daemon read it '
+               'and not that an agent woke. '
+               'Exit codes: 0 every check passed, 1 a check failed or neither try of a refusal check completed, '
+               '2 an input is invalid, '
                '3 UNKNOWN: the candidate or the scratch data could not be read, '
                'another client of the daemon\'s account is connected, '
                'or the hub refused a check at the second try alone.')

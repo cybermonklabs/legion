@@ -15,14 +15,14 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Caller: core.CallerRule{Kind: core.CallerUnscopedForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightUntilPrivateForAPI,
+		Sight:    core.SightOpenOnlyForAPI,
 		Resource: "admission-blocks", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
 		Handler:     (&Server{Server: s}).getLegionAdmissionBlocks,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
-			{Condition: apicode.AdmissionBlocksScoped, Code: apicode.ProjectScope},
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 		},
 		RefusalForm: core.RefusalProblem,
 	}

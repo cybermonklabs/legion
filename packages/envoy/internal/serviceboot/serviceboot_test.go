@@ -105,11 +105,18 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 
 const signalChild = "LEGION_SERVICEBOOT_SIGNAL_CHILD"
 
+func TestMain(m *testing.M) {
+	if os.Getenv(signalChild) == "" {
+		testwait.SkipChildTests("TestServiceBootSignalChild")
+	}
+	os.Exit(testwait.Run(m))
+}
+
 //nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.
 func TestServiceBootSignalChild(t *testing.T) {
 	mode := os.Getenv(signalChild)
 	if mode == "" {
-		t.Skip("subprocess helper")
+		t.Fatal(signalChild + " is unset: the parent sets it when it starts this child")
 	}
 	ctx, stop := SignalContext(context.Background())
 	defer stop()

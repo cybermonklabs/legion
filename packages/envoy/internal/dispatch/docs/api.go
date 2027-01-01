@@ -31,12 +31,14 @@ type API interface {
 	SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
+	SettleDocument(ctx context.Context, artifactID string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
-	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error
+	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
-	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
+	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
-	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
+	LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad)
+	StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
@@ -45,8 +47,6 @@ type API interface {
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor, precondition *model.EditPrecondition) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	TextsWithAsks(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
-	// kept for one release: heading-keep
-	DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	// kept for one release: stored-ask-state
@@ -55,6 +55,7 @@ type API interface {
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask asks.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
+	VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
 	SuggestionKind(ctx context.Context, artifactID, id string) (string, error)
 	AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error
@@ -62,7 +63,7 @@ type API interface {
 	RejectDeletedCommentSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) (string, error)
 	ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error
 	Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger)
-	JoinWrite(ctx context.Context, artifactID string) error
+	JoinMark(ctx context.Context, artifactID string, kind MarkKind, id string, verified Anchored) (Anchored, error)
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	PublishRoomSignals(sent RoomSignals)
@@ -79,7 +80,6 @@ type VersionResult struct {
 	Wrote   bool
 	Changes model.ReferenceChanges
 	Blocks  graphstore.Uncaused
-	held    renderedTree // kept for one release: decisions-step
 }
 
 type EditOutcome struct {
@@ -90,6 +90,30 @@ type EditOutcome struct {
 	AddedAskBlocks  []AddedAskBlock
 	Written         string
 	UnguardedBlocks []model.EditBlockPrecondition
+	reworded        []askBlock
+}
+
+// RewordsAsks is whether the edit changed what a block that already stood asks.
+func (e EditOutcome) RewordsAsks() bool { return len(e.reworded) > 0 }
+
+// RewordedAnsweredAsks reads the answered asks whose blocks the edit changed and left asking something
+// else than what was answered.
+func (e EditOutcome) RewordedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string) ([]asks.Ask, error) {
+	blocks := make([]string, len(e.reworded))
+	for index, block := range e.reworded {
+		blocks[index] = block.id
+	}
+	held, err := asks.InBlocksUnchecked(ctx, q, artifactID, blocks)
+	if err != nil {
+		return nil, err
+	}
+	var reworded []asks.Ask
+	for _, block := range e.reworded {
+		if ask, asked := held[block.id]; asked && ask.State == "answered" && !block.asks(ask.Previous()) {
+			reworded = append(reworded, ask)
+		}
+	}
+	return reworded, nil
 }
 
 type AddedAskBlock struct {

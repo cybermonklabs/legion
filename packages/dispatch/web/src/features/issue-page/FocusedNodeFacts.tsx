@@ -1,3 +1,4 @@
+import type { Actor, CommentDelivery, MessageDelivery, UserState } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,10 +11,8 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -23,7 +22,10 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
+  pressClearance,
+  pressClearanceAbove,
 } from "../../theme/shell-classes";
+import { recipient } from "../activity/activity-model";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -54,7 +56,7 @@ import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
-import { recipient } from "./history-model";
+import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
@@ -128,15 +130,14 @@ export function FocusedNodeFacts({
         ) : (
           <FactRow label={CONTROL_LABELS.written_by}>
             <dd className="flex min-w-0 flex-col items-start gap-1">
-              <button
+              <LineAct
                 aria-expanded={handlesOpen}
-                className={`dispatch-inline-link min-w-0 break-words text-left ${pageInkText} ${pageRowAct}`}
+                line={`${pageInkText} ${pageRowAct}`}
                 onClick={() => setHandlesOn(handlesOpen ? undefined : node.id)}
-                type="button"
                 {...authorText}
               >
                 {agentText.author(asker)}
-              </button>
+              </LineAct>
               {handlesOpen ? <AskerHandles asker={asker} /> : null}
             </dd>
           </FactRow>
@@ -410,7 +411,7 @@ function ItemControls({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only note which of these controls the focus is on and whether the reader pressed it, so they need no role of their own.
     <div
-      className="mt-2 flex min-w-0 flex-col gap-1"
+      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance} ${pressClearanceAbove}`}
       onClick={hear}
       onFocus={(event) => {
         if (held.current?.control === event.target) return;
@@ -419,9 +420,8 @@ function ItemControls({
       }}
       onKeyDown={hear}
     >
-      <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
+      <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
         <PageButton
-          aria-pressed={pinned}
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
               id: pinId,
@@ -486,12 +486,15 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
+        <ul
+          className={`flex flex-col gap-1 text-xs ${pressClearance} ${pageMutedText}`}
+          data-deliveries=""
+        >
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
+                className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
                 key={delivery.key}
                 {...authorText}
               >

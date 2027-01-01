@@ -22,29 +22,30 @@ export {
   LegionClaimRequest,
   LegionCompactResponse,
   LegionFreshSessionResponse,
+  LegionIssueRetryResponse,
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 const timestamp = z.iso.datetime({ offset: true });
 
-export const LegionRepositoryVisibilityResponse = /* @__PURE__ */ lazySchema(
-  "LegionRepositoryVisibilityResponse",
-  () =>
-    z.object({
-      visibility: z.string(),
-      readAt: timestamp,
-    })
+const dispatchPriority = /* @__PURE__ */ lazySchema("dispatchPriority", () =>
+  z.number().int().min(0).max(3).nullable().optional()
 );
-const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
 const optionalNonEmptyString = nonEmptyString.optional();
-const optionalTimestamp = timestamp.optional();
+const optionalTimestamp = /* @__PURE__ */ lazySchema("optionalTimestamp", () =>
+  timestamp.optional()
+);
 const optionalString = z.string().optional();
 const optionalBoolean = z.boolean().optional();
 const positiveInt = z.number().int().positive();
-const optionalPositiveInt = positiveInt.optional();
+const optionalPositiveInt = /* @__PURE__ */ lazySchema("optionalPositiveInt", () =>
+  positiveInt.optional()
+);
 const nonnegativeInt = z.number().int().nonnegative();
-const optionalNonnegativeInt = nonnegativeInt.optional();
+const optionalNonnegativeInt = /* @__PURE__ */ lazySchema("optionalNonnegativeInt", () =>
+  nonnegativeInt.optional()
+);
 
 export const LegionInstant = /* @__PURE__ */ lazySchema("LegionInstant", () =>
   timestamp.regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/, {
@@ -93,6 +94,7 @@ export const LEGION_CLAIM_STATES = [
   "starting",
   "running",
   "failed to start",
+  "exhausted",
   "launch_uncertain",
   "launching",
   "shim_connected",
@@ -107,49 +109,63 @@ export const LEGION_CLAIM_STATES = [
 
 export type LegionClaimState = (typeof LEGION_CLAIM_STATES)[number];
 
-const legionLocator = z.discriminatedUnion("runtime", [
+const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
+  z.discriminatedUnion("runtime", [
+    z.object({
+      runtime: z.literal("tmux"),
+      claim: optionalNonEmptyString,
+      incarnation: optionalNonEmptyString,
+      outsideTask: optionalBoolean,
+      tmux: z
+        .object({
+          window: optionalNonEmptyString,
+          pane: optionalNonEmptyString,
+          generation: optionalPositiveInt,
+        })
+        .optional(),
+    }),
+    z.object({
+      runtime: z.literal("sandbox"),
+      claim: optionalNonEmptyString,
+      incarnation: optionalNonEmptyString,
+      outsideTask: optionalBoolean,
+      sandbox: z
+        .object({
+          namespace: optionalNonEmptyString,
+          name: optionalNonEmptyString,
+          podUid: optionalNonEmptyString,
+          container: optionalNonEmptyString,
+          generation: optionalPositiveInt,
+          taskRepository: optionalNonEmptyString,
+        })
+        .optional(),
+    }),
+  ])
+);
+
+const legionCapabilityReportView = /* @__PURE__ */ lazySchema("legionCapabilityReportView", () =>
   z.object({
-    runtime: z.literal("tmux"),
-    claim: optionalNonEmptyString,
-    incarnation: optionalNonEmptyString,
-    tmux: z.object({ window: optionalNonEmptyString, pane: optionalNonEmptyString }).optional(),
-  }),
-  z.object({
-    runtime: z.literal("sandbox"),
-    claim: optionalNonEmptyString,
-    incarnation: optionalNonEmptyString,
-    sandbox: z
-      .object({
-        namespace: optionalNonEmptyString,
-        name: optionalNonEmptyString,
-        podUid: optionalNonEmptyString,
-        container: optionalNonEmptyString,
-        generation: optionalPositiveInt,
-        taskRepository: optionalNonEmptyString,
-      })
+    measuredAt: optionalTimestamp,
+    incarnation: optionalString,
+    ok: z.array(nonEmptyString).optional(),
+    open: z
+      .array(z.object({ name: optionalNonEmptyString, detail: optionalNonEmptyString }))
       .optional(),
-  }),
-]);
+  })
+);
 
-const legionCapabilityReportView = z.object({
-  measuredAt: optionalTimestamp,
-  incarnation: optionalString,
-  ok: z.array(nonEmptyString).optional(),
-  open: z
-    .array(z.object({ name: optionalNonEmptyString, detail: optionalNonEmptyString }))
-    .optional(),
-});
-
-const legionStepView = z.object({
-  at: optionalTimestamp,
-  turnStartedAt: optionalTimestamp,
-  tool: optionalNonEmptyString,
-  callId: optionalNonEmptyString,
-  argsBytes: optionalPositiveInt,
-  argsHash: optionalNonEmptyString,
-  startedAt: optionalTimestamp,
-  endedAt: optionalTimestamp,
-});
+const legionStepView = /* @__PURE__ */ lazySchema("legionStepView", () =>
+  z.object({
+    at: optionalTimestamp,
+    turnStartedAt: optionalTimestamp,
+    tool: optionalNonEmptyString,
+    callId: optionalNonEmptyString,
+    argsBytes: optionalPositiveInt,
+    argsHash: optionalNonEmptyString,
+    startedAt: optionalTimestamp,
+    endedAt: optionalTimestamp,
+  })
+);
 
 const legionPacedWake = /* @__PURE__ */ lazySchema("legionPacedWake", () => ({
   kind: nonEmptyString.optional(),
@@ -168,28 +184,34 @@ export const LEGION_FAILURE_CAUSES = [
   "unrecorded",
 ] as const;
 
-const legionFailureCause = z.enum(LEGION_FAILURE_CAUSES);
+const legionFailureCause = /* @__PURE__ */ lazySchema("legionFailureCause", () =>
+  z.enum(LEGION_FAILURE_CAUSES)
+);
 
-const legionClaimFailureView = z.object({
-  cause: legionFailureCause.optional(),
-  detail: optionalString,
-  at: optionalTimestamp,
-  attempts: z
-    .object({
-      launchFailures: optionalNonnegativeInt,
-      deaths: optionalNonnegativeInt,
-      promptFailures: optionalNonnegativeInt,
-      promptRetires: optionalNonnegativeInt,
-    })
-    .optional(),
-});
+const legionClaimFailureView = /* @__PURE__ */ lazySchema("legionClaimFailureView", () =>
+  z.object({
+    cause: legionFailureCause.optional(),
+    detail: optionalString,
+    at: optionalTimestamp,
+    attempts: z
+      .object({
+        launchFailures: optionalNonnegativeInt,
+        deaths: optionalNonnegativeInt,
+        promptFailures: optionalNonnegativeInt,
+        promptRetires: optionalNonnegativeInt,
+      })
+      .optional(),
+  })
+);
 
-const legionPendingTaskView = z.object({
-  phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  queuedAt: optionalTimestamp,
-  sendFailures: optionalPositiveInt,
-  lastSendError: optionalNonEmptyString,
-});
+const legionPendingTaskView = /* @__PURE__ */ lazySchema("legionPendingTaskView", () =>
+  z.object({
+    phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
+    queuedAt: optionalTimestamp,
+    sendFailures: optionalPositiveInt,
+    lastSendError: optionalNonEmptyString,
+  })
+);
 
 const legionWaitView = z.object({
   id: nonEmptyString,
@@ -209,211 +231,243 @@ const legionWaitView = z.object({
   taskLaunch: z.number().int().positive().optional(),
 });
 
-const legionClaimView = z.object({
-  session: optionalString,
-  state: z.enum(LEGION_CLAIM_STATES),
-  inTurn: optionalBoolean,
-  locator: legionLocator.optional(),
-  capabilities: legionCapabilityReportView.optional(),
-  servingGeneration: optionalPositiveInt,
-  pluginContract: optionalNonnegativeInt,
-  updateRound: optionalNonEmptyString,
-  updateHead: optionalNonEmptyString,
-  updateReasons: optionalNonEmptyString,
-  updateState: z.enum(["none", "open", "asked", "answered"]).optional(),
-  providerErrorRun: optionalPositiveInt,
-  pendingTask: legionPendingTaskView.optional(),
-  lastTurnStart: optionalTimestamp,
-  lastTurnEnd: optionalTimestamp,
-  lastDeathCause: optionalNonEmptyString,
-  lastDeathAt: optionalTimestamp,
-  lastStartFailure: optionalNonEmptyString,
-  lastStartFailureAt: optionalTimestamp,
-  lastReady: optionalTimestamp,
-  step: legionStepView.optional(),
-  wake: z.object(legionPacedWake).optional(),
-  failure: legionClaimFailureView.optional(),
-  pendingCause: legionFailureCause.optional(),
-  leakCheckCause: optionalNonEmptyString,
-  launchProfile: optionalNonEmptyString,
-  registrationDeadline: optionalTimestamp,
-  launchFailures: optionalNonnegativeInt,
-  launchFailureLimit: optionalPositiveInt,
-});
+const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
+  z.object({
+    session: optionalString,
+    state: z.enum(LEGION_CLAIM_STATES),
+    inTurn: optionalBoolean,
+    locator: legionLocator.optional(),
+    capabilities: legionCapabilityReportView.optional(),
+    servingGeneration: optionalPositiveInt,
+    pluginContract: optionalNonnegativeInt,
+    updateRound: optionalNonEmptyString,
+    updateHead: optionalNonEmptyString,
+    updateReasons: optionalNonEmptyString,
+    updateState: z.enum(["none", "open", "asked", "answered"]).optional(),
+    providerErrorRun: optionalPositiveInt,
+    pendingTask: legionPendingTaskView.optional(),
+    lastTurnStart: optionalTimestamp,
+    lastTurnEnd: optionalTimestamp,
+    lastDeathCause: optionalNonEmptyString,
+    lastDeathAt: optionalTimestamp,
+    lastStartFailure: optionalNonEmptyString,
+    lastStartFailureAt: optionalTimestamp,
+    lastReady: optionalTimestamp,
+    step: legionStepView.optional(),
+    wake: z.object(legionPacedWake).optional(),
+    failure: legionClaimFailureView.optional(),
+    pendingCause: legionFailureCause.optional(),
+    leakCheckCause: optionalNonEmptyString,
+    launchProfile: optionalNonEmptyString,
+    registrationDeadline: optionalTimestamp,
+    launchFailures: optionalNonnegativeInt,
+    launchFailureLimit: optionalPositiveInt,
+  })
+);
 
-const legionHandoffRecordView = z.object({
-  id: optionalNonEmptyString,
-  version: optionalPositiveInt,
-});
+// An architect never spends a retry budget, so the daemon serves no architect `exhausted`.
+const legionArchitectClaimView = /* @__PURE__ */ lazySchema("legionArchitectClaimView", () =>
+  legionClaimView.extend({
+    state: z.enum(LEGION_CLAIM_STATES).exclude(["exhausted"]),
+  })
+);
 
-const legionPhaseView = z.object({
-  claim: legionClaimView.optional(),
-  handoffCommit: optionalNonEmptyString,
-  handoffRecord: legionHandoffRecordView.optional(),
-  pass: optionalNonnegativeInt,
-  rounds: optionalNonnegativeInt,
-  backwardMoves: z.record(z.string(), positiveInt).optional(),
-});
+const legionHandoffRecordView = /* @__PURE__ */ lazySchema("legionHandoffRecordView", () =>
+  z.object({
+    id: optionalNonEmptyString,
+    version: optionalPositiveInt,
+  })
+);
 
-const legionMergeState = z.enum([
-  "clean",
-  "unstable",
-  "has_hooks",
-  "blocked",
-  "dirty",
-  "behind",
-  "draft",
-  "unknown",
-]);
+const legionPhaseView = /* @__PURE__ */ lazySchema("legionPhaseView", () =>
+  z.object({
+    claim: legionClaimView.optional(),
+    handoffCommit: optionalNonEmptyString,
+    handoffRecord: legionHandoffRecordView.optional(),
+    pass: optionalNonnegativeInt,
+    rounds: optionalNonnegativeInt,
+    backwardMoves: z.record(z.string(), positiveInt).optional(),
+  })
+);
 
-const legionPullRequestView = z.object({
-  repo: optionalNonEmptyString,
-  number: optionalPositiveInt,
-  head: optionalNonEmptyString,
-  state: z.enum(["open", "merged", "closed"]).optional(),
-  mergeState: legionMergeState.optional(),
-  reviewDecision: optionalNonEmptyString,
-});
+const legionMergeState = /* @__PURE__ */ lazySchema("legionMergeState", () =>
+  z.enum(["clean", "unstable", "has_hooks", "blocked", "dirty", "behind", "draft", "unknown"])
+);
 
-const legionSetPullRequestView = legionPullRequestView.extend({
-  task: optionalNonEmptyString,
-  linked: optionalBoolean,
-});
+const legionPullRequestView = /* @__PURE__ */ lazySchema("legionPullRequestView", () =>
+  z.object({
+    repo: optionalNonEmptyString,
+    number: optionalPositiveInt,
+    head: optionalNonEmptyString,
+    state: z.enum(["open", "merged", "closed"]).optional(),
+    mergeState: legionMergeState.optional(),
+    reviewDecision: optionalNonEmptyString,
+  })
+);
 
-const legionMergeWaitView = z.object({
-  waitsOn: optionalNonEmptyString,
-  mergeState: legionMergeState.optional(),
-  stateReadAt: optionalTimestamp,
-  headUpdatedAt: optionalTimestamp,
-  checkRuns: optionalNonnegativeInt,
-  toldHead: optionalNonEmptyString,
-  toldState: legionMergeState.optional(),
-});
+const legionSetPullRequestView = /* @__PURE__ */ lazySchema("legionSetPullRequestView", () =>
+  legionPullRequestView.extend({
+    task: optionalNonEmptyString,
+    linked: optionalBoolean,
+  })
+);
 
-const legionTaskView = z.object({
-  id: nonEmptyString.optional(),
-  state: nonEmptyString.optional(),
-  needs: z.array(nonEmptyString).optional(),
-  kind: nonEmptyString.optional(),
-  phase: nonEmptyString.optional(),
-  branch: nonEmptyString.optional(),
-  position: z.number().int().positive().optional(),
-  role: nonEmptyString.optional(),
-  agent: nonEmptyString.optional(),
-  claim: nonEmptyString.optional(),
-  phaseEntry: z.number().int().nonnegative().optional(),
-  givenEntry: z.number().int().nonnegative().optional(),
-  phaseEntryRole: nonEmptyString.optional(),
-  holdReason: nonEmptyString.optional(),
-  stoppedReason: nonEmptyString.optional(),
-  wait: nonEmptyString.optional(),
-  waitsFor: z
-    .object({
-      agent: nonEmptyString.optional(),
-      task: nonEmptyString.optional(),
-      position: z.number().int().positive().optional(),
-    })
-    .optional(),
-  pullRequest: legionPullRequestView
-    .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
-    .optional(),
-  mergeWait: legionMergeWaitView
-    .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
-    .optional(),
-  counts: z
-    .object({
-      pass: z.number().int().nonnegative().optional(),
-      rounds: z.number().int().nonnegative().optional(),
-    })
-    .optional(),
-});
+const legionMergeWaitView = /* @__PURE__ */ lazySchema("legionMergeWaitView", () =>
+  z.object({
+    waitsOn: optionalNonEmptyString,
+    mergeState: legionMergeState.optional(),
+    stateReadAt: optionalTimestamp,
+    headUpdatedAt: optionalTimestamp,
+    checkRuns: optionalNonnegativeInt,
+    toldHead: optionalNonEmptyString,
+    toldState: legionMergeState.optional(),
+  })
+);
 
-const legionGateView = z.object({
-  artifactId: optionalNonEmptyString,
-  currentVersion: optionalPositiveInt,
-  approvedVersion: positiveInt.nullable().optional(),
-});
+const legionTaskView = /* @__PURE__ */ lazySchema("legionTaskView", () =>
+  z.object({
+    id: nonEmptyString.optional(),
+    state: nonEmptyString.optional(),
+    needs: z.array(nonEmptyString).optional(),
+    kind: nonEmptyString.optional(),
+    phase: nonEmptyString.optional(),
+    branch: nonEmptyString.optional(),
+    position: z.number().int().positive().optional(),
+    role: nonEmptyString.optional(),
+    agent: nonEmptyString.optional(),
+    claim: nonEmptyString.optional(),
+    phaseEntry: z.number().int().nonnegative().optional(),
+    givenEntry: z.number().int().nonnegative().optional(),
+    phaseEntryRole: nonEmptyString.optional(),
+    holdReason: nonEmptyString.optional(),
+    stoppedReason: nonEmptyString.optional(),
+    wait: nonEmptyString.optional(),
+    waitsFor: z
+      .object({
+        agent: nonEmptyString.optional(),
+        task: nonEmptyString.optional(),
+        position: z.number().int().positive().optional(),
+      })
+      .optional(),
+    pullRequest: legionPullRequestView
+      .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
+      .optional(),
+    mergeWait: legionMergeWaitView
+      .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
+      .optional(),
+    counts: z
+      .object({
+        pass: z.number().int().nonnegative().optional(),
+        rounds: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+  })
+);
 
-const legionDesignStep = z.enum(DESIGN_GATE_STEPS);
+const legionGateView = /* @__PURE__ */ lazySchema("legionGateView", () =>
+  z.object({
+    artifactId: optionalNonEmptyString,
+    currentVersion: optionalPositiveInt,
+    approvedVersion: positiveInt.nullable().optional(),
+  })
+);
 
-const legionGatedStepBasis = z.object({
-  issue: issueKey,
-  artifactId: optionalNonEmptyString,
-  version: positiveInt,
-  approver: optionalNonEmptyString,
-  approvedAt: optionalTimestamp,
-  askId: optionalNonEmptyString,
-});
+const legionDesignStep = /* @__PURE__ */ lazySchema("legionDesignStep", () =>
+  z.enum(DESIGN_GATE_STEPS)
+);
 
-const legionGatedStepView = z.object({
-  // kept for one release: contract-read-side
-  step: z.enum(GATED_STEPS).optional(),
-  artifactId: optionalNonEmptyString,
-  currentVersion: optionalPositiveInt,
-  approvedVersion: positiveInt.nullable().optional(),
-  status: z
-    .enum([
-      "unregistered",
-      "waiting",
-      "approved",
-      "changes_requested",
-      "open_on_basis",
-      "pending_on_basis",
-    ])
-    .optional(),
-  changesReason: optionalNonEmptyString,
-  basis: legionGatedStepBasis.optional(),
-});
+const legionGatedStepBasis = /* @__PURE__ */ lazySchema("legionGatedStepBasis", () =>
+  z.object({
+    issue: issueKey,
+    artifactId: optionalNonEmptyString,
+    version: positiveInt,
+    approver: optionalNonEmptyString,
+    approvedAt: optionalTimestamp,
+    askId: optionalNonEmptyString,
+  })
+);
 
-const legionSlotView = z.object({
-  index: optionalNonnegativeInt,
-  admittedAt: optionalTimestamp,
-  state: optionalNonEmptyString,
-  since: optionalTimestamp,
-});
+const legionGatedStepView = /* @__PURE__ */ lazySchema("legionGatedStepView", () =>
+  z.object({
+    // kept for one release: contract-read-side
+    step: z.enum(GATED_STEPS).optional(),
+    artifactId: optionalNonEmptyString,
+    currentVersion: optionalPositiveInt,
+    approvedVersion: positiveInt.nullable().optional(),
+    status: z
+      .enum([
+        "unregistered",
+        "waiting",
+        "approved",
+        "changes_requested",
+        "open_on_basis",
+        "pending_on_basis",
+      ])
+      .optional(),
+    changesReason: optionalNonEmptyString,
+    basis: legionGatedStepBasis.optional(),
+  })
+);
 
-const legionWaitingLineView = z.object({
-  place: optionalPositiveInt,
-  length: optionalPositiveInt,
-  part: z.enum(["returned", "starting"]).optional(),
-  kind: z
-    .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
-    .optional(),
-  partPlace: optionalPositiveInt,
-  partLength: optionalPositiveInt,
-  holdsSlot: optionalBoolean,
-  since: optionalTimestamp,
-  rootRank: optionalNonEmptyString,
-  ownRank: optionalNonEmptyString,
-  rootKey: issueKey.optional(),
-  priority: dispatchPriority,
-  reason: optionalNonEmptyString,
-  waitingOn: z.string().optional(),
-});
+const legionSlotView = /* @__PURE__ */ lazySchema("legionSlotView", () =>
+  z.object({
+    index: optionalNonnegativeInt,
+    admittedAt: optionalTimestamp,
+    state: optionalNonEmptyString,
+    since: optionalTimestamp,
+  })
+);
 
-const legionWhyView = z.object({
-  state: z.enum(["claim_stopped", "waiting", "blocked", "unlisted"]).optional(),
-  reason: optionalNonEmptyString,
-});
+const legionWaitingLineView = /* @__PURE__ */ lazySchema("legionWaitingLineView", () =>
+  z.object({
+    place: optionalPositiveInt,
+    length: optionalPositiveInt,
+    part: z.enum(["returned", "starting"]).optional(),
+    kind: z
+      .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
+      .optional(),
+    partPlace: optionalPositiveInt,
+    partLength: optionalPositiveInt,
+    holdsSlot: optionalBoolean,
+    since: optionalTimestamp,
+    rootRank: optionalNonEmptyString,
+    ownRank: optionalNonEmptyString,
+    rootKey: issueKey.optional(),
+    priority: dispatchPriority,
+    reason: optionalNonEmptyString,
+    waitingOn: z.string().optional(),
+  })
+);
 
-const legionCheckWakeView = z.object({
-  kind: optionalNonEmptyString,
-  detail: optionalString,
-  at: optionalTimestamp,
-});
+const legionWhyView = /* @__PURE__ */ lazySchema("legionWhyView", () =>
+  z.object({
+    state: z.enum(["claim_stopped", "waiting", "blocked", "unlisted"]).optional(),
+    reason: optionalNonEmptyString,
+  })
+);
 
-const legionCheckView = z.object({
-  repo: optionalNonEmptyString,
-  pullRequest: optionalPositiveInt,
-  mergeCommit: optionalString,
-  openedAt: optionalTimestamp,
-  role: optionalNonEmptyString,
-  looks: optionalNonnegativeInt,
-  lookOpen: optionalBoolean,
-  lastWake: legionCheckWakeView.optional(),
-  nextWakeAt: optionalTimestamp,
-  last: optionalBoolean,
-});
+const legionCheckWakeView = /* @__PURE__ */ lazySchema("legionCheckWakeView", () =>
+  z.object({
+    kind: optionalNonEmptyString,
+    detail: optionalString,
+    at: optionalTimestamp,
+  })
+);
+
+const legionCheckView = /* @__PURE__ */ lazySchema("legionCheckView", () =>
+  z.object({
+    repo: optionalNonEmptyString,
+    pullRequest: optionalPositiveInt,
+    mergeCommit: optionalString,
+    openedAt: optionalTimestamp,
+    role: optionalNonEmptyString,
+    looks: optionalNonnegativeInt,
+    lookOpen: optionalBoolean,
+    lastWake: legionCheckWakeView.optional(),
+    nextWakeAt: optionalTimestamp,
+    last: optionalBoolean,
+  })
+);
 
 export const LEGION_WAIT_ANSWERS = [
   "ask",
@@ -427,25 +481,27 @@ export const LEGION_WAIT_ANSWERS = [
   "version",
 ] as const;
 
-const legionWaitTimes = {
+const legionWaitTimes = /* @__PURE__ */ lazySchema("legionWaitTimes", () => ({
   since: optionalTimestamp,
   answeredAt: optionalTimestamp,
   answeredBy: z.enum(LEGION_WAIT_ANSWERS).optional(),
-};
+}));
 
-const legionWaitingOn = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("ask"), ask: optionalNonEmptyString, ...legionWaitTimes }),
-    z.object({
-      kind: z.literal("gate"),
-      gateVersion: optionalPositiveInt,
-      artifactId: optionalNonEmptyString,
-      ...legionWaitTimes,
-    }),
-  ])
-  .refine((wait) => (wait.answeredAt === undefined) === (wait.answeredBy === undefined), {
-    message: "answeredAt and answeredBy appear together",
-  });
+const legionWaitingOn = /* @__PURE__ */ lazySchema("legionWaitingOn", () =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("ask"), ask: optionalNonEmptyString, ...legionWaitTimes }),
+      z.object({
+        kind: z.literal("gate"),
+        gateVersion: optionalPositiveInt,
+        artifactId: optionalNonEmptyString,
+        ...legionWaitTimes,
+      }),
+    ])
+    .refine((wait) => (wait.answeredAt === undefined) === (wait.answeredBy === undefined), {
+      message: "answeredAt and answeredBy appear together",
+    })
+);
 
 const legionPendingStatusWrite = /* @__PURE__ */ lazySchema("legionPendingStatusWrite", () =>
   z.object({
@@ -477,21 +533,25 @@ const legionWakeWaiting = /* @__PURE__ */ lazySchema("legionWakeWaiting", () =>
   })
 );
 
-const legionAssignment = z.object({
-  experiment: optionalNonEmptyString,
-  variant: optionalString,
-  mode: optionalString,
-  drawnAt: optionalTimestamp,
-  plan: optionalNonEmptyString,
-  ownerPlanSelected: z.boolean().optional(),
-});
+const legionAssignment = /* @__PURE__ */ lazySchema("legionAssignment", () =>
+  z.object({
+    experiment: optionalNonEmptyString,
+    variant: optionalString,
+    mode: optionalString,
+    drawnAt: optionalTimestamp,
+    plan: optionalNonEmptyString,
+    ownerPlanSelected: z.boolean().optional(),
+  })
+);
 
-const legionPodHold = z.object({
-  reason: optionalNonEmptyString,
-  firstAt: optionalTimestamp,
-  at: optionalTimestamp,
-  detail: optionalNonEmptyString,
-});
+const legionPodHold = /* @__PURE__ */ lazySchema("legionPodHold", () =>
+  z.object({
+    reason: optionalNonEmptyString,
+    firstAt: optionalTimestamp,
+    at: optionalTimestamp,
+    detail: optionalNonEmptyString,
+  })
+);
 
 const legionCloseWaitIssue = /* @__PURE__ */ lazySchema("legionCloseWaitIssue", () =>
   z.object({
@@ -501,197 +561,213 @@ const legionCloseWaitIssue = /* @__PURE__ */ lazySchema("legionCloseWaitIssue", 
   })
 );
 
-const legionCloseWaitPullRequest = z.object({
-  repo: optionalString,
-  number: optionalPositiveInt,
-  hold: optionalString,
-  since: optionalTimestamp,
-});
+const legionCloseWaitPullRequest = /* @__PURE__ */ lazySchema("legionCloseWaitPullRequest", () =>
+  z.object({
+    repo: optionalString,
+    number: optionalPositiveInt,
+    hold: optionalString,
+    since: optionalTimestamp,
+  })
+);
 
-const legionCloseWaitHead = z.object({
-  task: z.string().optional(),
-  head: z.string().optional(),
-  since: timestamp.optional(),
-});
+const legionCloseWaitHead = /* @__PURE__ */ lazySchema("legionCloseWaitHead", () =>
+  z.object({
+    task: z.string().optional(),
+    head: z.string().optional(),
+    since: timestamp.optional(),
+  })
+);
 
-const legionCloseWaitProduction = z.object({
-  state: optionalString,
-  generation: optionalNonnegativeInt,
-  merge: optionalString,
-  outcome: optionalString,
-  nextLookAt: optionalTimestamp,
-  since: optionalTimestamp,
-});
+const legionCloseWaitProduction = /* @__PURE__ */ lazySchema("legionCloseWaitProduction", () =>
+  z.object({
+    state: optionalString,
+    generation: optionalNonnegativeInt,
+    merge: optionalString,
+    outcome: optionalString,
+    nextLookAt: optionalTimestamp,
+    since: optionalTimestamp,
+  })
+);
 
-const legionCloseWait = z.object({
-  since: optionalTimestamp,
-  beneath: z.array(legionCloseWaitIssue).optional(),
-  openChildren: z.array(legionCloseWaitIssue).optional(),
-  pullRequests: z.array(legionCloseWaitPullRequest).optional(),
-  inFlight: z.array(legionCloseWaitHead).optional(),
-  checks: z
-    .array(
-      z.object({
-        id: optionalString,
-        when: optionalString,
-        answer: optionalString,
-        reason: optionalString,
-        since: optionalTimestamp,
-      })
-    )
-    .optional(),
-  production: legionCloseWaitProduction.optional(),
-  productionChecks: z
-    .array(legionCloseWaitProduction.extend({ openedAt: optionalTimestamp }))
-    .optional(),
-  defects: z
-    .array(
-      z.object({
-        id: optionalString,
-        kind: optionalString,
-        role: optionalString,
-        text: optionalString,
-        head: optionalString,
-        check: optionalString,
-        since: optionalTimestamp,
-      })
-    )
-    .optional(),
-  nextChanges: optionalNonnegativeInt,
-  unapproved: z
-    .object({ checks: z.array(z.string()).optional(), since: optionalTimestamp })
-    .optional(),
-  unread: z.object({ cause: optionalString, since: optionalTimestamp }).optional(),
-});
+const legionCloseWait = /* @__PURE__ */ lazySchema("legionCloseWait", () =>
+  z.object({
+    since: optionalTimestamp,
+    beneath: z.array(legionCloseWaitIssue).optional(),
+    openChildren: z.array(legionCloseWaitIssue).optional(),
+    pullRequests: z.array(legionCloseWaitPullRequest).optional(),
+    inFlight: z.array(legionCloseWaitHead).optional(),
+    checks: z
+      .array(
+        z.object({
+          id: optionalString,
+          when: optionalString,
+          answer: optionalString,
+          reason: optionalString,
+          since: optionalTimestamp,
+        })
+      )
+      .optional(),
+    production: legionCloseWaitProduction.optional(),
+    productionChecks: z
+      .array(legionCloseWaitProduction.extend({ openedAt: optionalTimestamp }))
+      .optional(),
+    defects: z
+      .array(
+        z.object({
+          id: optionalString,
+          kind: optionalString,
+          role: optionalString,
+          text: optionalString,
+          head: optionalString,
+          check: optionalString,
+          since: optionalTimestamp,
+        })
+      )
+      .optional(),
+    nextChanges: optionalNonnegativeInt,
+    unapproved: z
+      .object({ checks: z.array(z.string()).optional(), since: optionalTimestamp })
+      .optional(),
+    unread: z.object({ cause: optionalString, since: optionalTimestamp }).optional(),
+  })
+);
 
-const legionBranchRefused = z.object({
-  row: optionalNonnegativeInt,
-  write: optionalString,
-  kind: optionalString,
-  reason: optionalString,
-  at: optionalTimestamp,
-});
+const legionBranchRefused = /* @__PURE__ */ lazySchema("legionBranchRefused", () =>
+  z.object({
+    row: optionalNonnegativeInt,
+    write: optionalString,
+    kind: optionalString,
+    reason: optionalString,
+    at: optionalTimestamp,
+  })
+);
 
-const legionClaimLeft = z.object({
-  holder: optionalNonEmptyString,
-  reason: z
-    .enum([
-      "unread",
-      "person",
-      "daemon",
-      "controller",
-      "other-tree",
-      "unattributed",
-      "operator-tree",
-      "issue-runs",
-      "works-now",
-      "held-an-hour",
-      "refused",
-    ])
-    .optional(),
-  at: optionalTimestamp,
-});
+const legionClaimLeft = /* @__PURE__ */ lazySchema("legionClaimLeft", () =>
+  z.object({
+    holder: optionalNonEmptyString,
+    reason: z
+      .enum([
+        "unread",
+        "person",
+        "daemon",
+        "controller",
+        "other-tree",
+        "unattributed",
+        "operator-tree",
+        "issue-runs",
+        "works-now",
+        "held-an-hour",
+        "refused",
+      ])
+      .optional(),
+    at: optionalTimestamp,
+  })
+);
 
 export const LEGION_REVIEW_EVENTS = ["approve", "request_changes", "comment"] as const;
 
-const legionSubmittedReview = z.object({
-  repo: nonEmptyString.optional(),
-  number: z.number().int().positive().optional(),
-  reviewId: z.number().int().positive().optional(),
-  event: nonEmptyString.optional(),
-  head: nonEmptyString.optional(),
-  claim: nonEmptyString.optional(),
-  session: z.string().optional(),
-  entry: z.number().int().nonnegative().optional(),
-  submittedAt: timestamp.optional(),
-});
+const legionSubmittedReview = /* @__PURE__ */ lazySchema("legionSubmittedReview", () =>
+  z.object({
+    repo: nonEmptyString.optional(),
+    number: z.number().int().positive().optional(),
+    reviewId: z.number().int().positive().optional(),
+    event: nonEmptyString.optional(),
+    head: nonEmptyString.optional(),
+    claim: nonEmptyString.optional(),
+    session: z.string().optional(),
+    entry: z.number().int().nonnegative().optional(),
+    submittedAt: timestamp.optional(),
+  })
+);
 
-const legionIssue = z.object({
-  key: optionalNonEmptyString,
-  generation: optionalNonnegativeInt,
-  phase: z.enum(LEGION_PHASES),
-  completionPhase: z
-    .enum([
-      "admitted",
-      "awaiting_person",
-      "awaiting_children",
-      "planning",
-      "implementing",
-      "testing",
-      "reviewing",
-      "step",
-      "accepting",
-      "retro",
-      "merging",
-      "verifying",
-      "done",
-      "held",
-    ])
-    .optional(),
-  completionRetroReport: optionalBoolean,
-  stepRole: stepRole.optional(),
-  status: optionalNonEmptyString,
-  tree: issueKey.optional(),
-  rank: optionalNonEmptyString,
-  rootRank: optionalNonEmptyString,
-  treeRuns: optionalBoolean,
-  repo: optionalNonEmptyString,
-  defaultBranch: optionalNonEmptyString,
-  repoBefore: optionalNonEmptyString,
-  repoCorrectedAt: optionalTimestamp,
-  repoChangePending: optionalNonEmptyString,
-  repoChangeReason: optionalNonEmptyString,
-  holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
-  heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  lingerUntil: optionalTimestamp,
-  ancestry: z.array(issueKey).optional(),
-  waits: z.array(legionWaitView).optional(),
-  submittedReviews: z.array(legionSubmittedReview).optional(),
-  architect: legionClaimView.optional(),
-  priority: dispatchPriority,
-  resolvedPriority: dispatchPriority,
-  priorityFrom: issueKey.optional(),
-  workers: z.partialRecord(z.string(), legionPhaseView).optional(),
-  claims: z
-    .partialRecord(
-      z.string(),
-      z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
-    )
-    .optional(),
-  pullRequest: legionPullRequestView.optional(),
-  pullRequests: z.array(legionSetPullRequestView).optional(),
-  designGate: legionGateView.optional(),
-  gatedSteps: z.array(legionGatedStepView).optional(),
-  slot: legionSlotView.optional(),
-  waitingLine: legionWaitingLineView.optional(),
-  why: legionWhyView.optional(),
-  waitingOn: legionWaitingOn.optional(),
-  check: legionCheckView.optional(),
-  productionChecks: z.array(legionCheckView).optional(),
-  mergeWait: legionMergeWaitView.optional(),
-  memoryGroup: z.enum(["memory", "none"]).optional(),
-  memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
-  memoryDrawnAt: optionalTimestamp,
-  phaseEntry: optionalNonnegativeInt,
-  givenEntry: optionalNonnegativeInt,
-  phaseEntryRole: optionalString,
-  entryQueuedAt: optionalTimestamp,
-  entryConfirmedAt: optionalTimestamp,
-  treeMovedAt: optionalTimestamp,
-  quietHours: z.number().nonnegative().optional(),
-  assignments: z.array(legionAssignment).optional(),
-  podHold: legionPodHold.optional(),
-  closeWait: legionCloseWait.optional(),
-  goal: z.object({ openedAt: optionalTimestamp, nextCheckAt: optionalTimestamp }).optional(),
-  branchRefused: legionBranchRefused.optional(),
-  claimLeft: legionClaimLeft.optional(),
-  startWaitsForPod: z
-    .array(
-      z.union([stepRole, z.object({ role: stepRole.optional(), token: optionalNonEmptyString })])
-    )
-    .optional(),
-  tasks: z.array(legionTaskView).optional(),
-});
+const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
+  z.object({
+    key: optionalNonEmptyString,
+    generation: optionalNonnegativeInt,
+    phase: z.enum(LEGION_PHASES),
+    completionPhase: z
+      .enum([
+        "admitted",
+        "awaiting_person",
+        "awaiting_children",
+        "planning",
+        "implementing",
+        "testing",
+        "reviewing",
+        "step",
+        "accepting",
+        "retro",
+        "merging",
+        "verifying",
+        "done",
+        "held",
+      ])
+      .optional(),
+    completionRetroReport: optionalBoolean,
+    stepRole: stepRole.optional(),
+    status: optionalNonEmptyString,
+    tree: issueKey.optional(),
+    rank: optionalNonEmptyString,
+    rootRank: optionalNonEmptyString,
+    treeRuns: optionalBoolean,
+    repo: optionalNonEmptyString,
+    defaultBranch: optionalNonEmptyString,
+    repoBefore: optionalNonEmptyString,
+    repoCorrectedAt: optionalTimestamp,
+    repoChangePending: optionalNonEmptyString,
+    repoChangeReason: optionalNonEmptyString,
+    holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
+    heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
+    lingerUntil: optionalTimestamp,
+    ancestry: z.array(issueKey).optional(),
+    waits: z.array(legionWaitView).optional(),
+    submittedReviews: z.array(legionSubmittedReview).optional(),
+    architect: legionArchitectClaimView.optional(),
+    priority: dispatchPriority,
+    resolvedPriority: dispatchPriority,
+    priorityFrom: issueKey.optional(),
+    workers: z.partialRecord(z.string(), legionPhaseView).optional(),
+    claims: z
+      .partialRecord(
+        z.string(),
+        z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
+      )
+      .optional(),
+    pullRequest: legionPullRequestView.optional(),
+    pullRequests: z.array(legionSetPullRequestView).optional(),
+    designGate: legionGateView.optional(),
+    gatedSteps: z.array(legionGatedStepView).optional(),
+    slot: legionSlotView.optional(),
+    waitingLine: legionWaitingLineView.optional(),
+    why: legionWhyView.optional(),
+    waitingOn: legionWaitingOn.optional(),
+    check: legionCheckView.optional(),
+    productionChecks: z.array(legionCheckView).optional(),
+    mergeWait: legionMergeWaitView.optional(),
+    memoryGroup: z.enum(["memory", "none"]).optional(),
+    memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
+    memoryDrawnAt: optionalTimestamp,
+    phaseEntry: optionalNonnegativeInt,
+    givenEntry: optionalNonnegativeInt,
+    phaseEntryRole: optionalString,
+    entryQueuedAt: optionalTimestamp,
+    entryConfirmedAt: optionalTimestamp,
+    treeMovedAt: optionalTimestamp,
+    quietHours: z.number().nonnegative().optional(),
+    assignments: z.array(legionAssignment).optional(),
+    podHold: legionPodHold.optional(),
+    closeWait: legionCloseWait.optional(),
+    goal: z.object({ openedAt: optionalTimestamp, nextCheckAt: optionalTimestamp }).optional(),
+    branchRefused: legionBranchRefused.optional(),
+    claimLeft: legionClaimLeft.optional(),
+    startWaitsForPod: z
+      .array(
+        z.union([stepRole, z.object({ role: stepRole.optional(), token: optionalNonEmptyString })])
+      )
+      .optional(),
+    tasks: z.array(legionTaskView).optional(),
+  })
+);
 
 const daemonInfo = /* @__PURE__ */ lazySchema("daemonInfo", () =>
   z.object({
@@ -989,6 +1065,7 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "working",
   "idle",
   "failed",
+  "exhausted",
   "retired",
   "unknown",
   "operator",
@@ -1149,6 +1226,14 @@ const legionPaused = /* @__PURE__ */ lazySchema("legionPaused", () =>
   })
 );
 
+const legionKeptVolumes = /* @__PURE__ */ lazySchema("legionKeptVolumes", () =>
+  z.object({
+    claims: z.number().int().nonnegative(),
+    limit: z.number().int().nonnegative().optional(),
+    refusals: z.number().int().nonnegative(),
+  })
+);
+
 export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateResponse", () =>
   z.object({
     daemon: daemonInfo.optional(),
@@ -1171,6 +1256,7 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     lowestPluginContract: z.number().int().positive().optional(),
     intakeGiveUps: legionIntakeGiveUps.optional(),
     projectRelease: LegionProjectReleaseResponse.optional(),
+    keptVolumes: legionKeptVolumes.optional(),
   })
 );
 
@@ -1619,33 +1705,37 @@ export const LegionOwedResponse = z
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
-export const LegionClaimTaskRequest = z.union([
-  z.strictObject({
-    claimToken: nonEmptyString,
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    forget: nonEmptyString.optional(),
-    carried: nonEmptyString.optional(),
-  }),
-  z.strictObject({
-    bootToken: nonEmptyString,
-    generation: z.number().int().positive(),
-    deliveryId: nonEmptyString,
-    taskLaunch: z.strictObject({
-      issue: nonEmptyString,
-      task: nonEmptyString,
-      attempt: nonEmptyString,
-      launch: z.number().int().positive(),
+export const LegionClaimTaskRequest = /* @__PURE__ */ lazySchema("LegionClaimTaskRequest", () =>
+  z.union([
+    z.strictObject({
+      claimToken: nonEmptyString,
+      sessionId: nonEmptyString,
+      secret: nonEmptyString,
+      forget: nonEmptyString.optional(),
+      carried: nonEmptyString.optional(),
     }),
-  }),
-]);
+    z.strictObject({
+      bootToken: nonEmptyString,
+      generation: z.number().int().positive(),
+      deliveryId: nonEmptyString,
+      taskLaunch: z.strictObject({
+        issue: nonEmptyString,
+        task: nonEmptyString,
+        attempt: nonEmptyString,
+        launch: z.number().int().positive(),
+      }),
+    }),
+  ])
+);
 
 export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
 
-export const LegionClaimTaskResponse = z.object({
-  task: z.string(),
-  deliveryId: nonEmptyString.optional(),
-});
+export const LegionClaimTaskResponse = /* @__PURE__ */ lazySchema("LegionClaimTaskResponse", () =>
+  z.object({
+    task: z.string(),
+    deliveryId: nonEmptyString.optional(),
+  })
+);
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 

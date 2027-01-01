@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func (s *laneScene) publishAsAnEarlierHolder(t *testing.T, written []model.Event) {
@@ -34,13 +34,13 @@ func (s *laneScene) publishAsAnEarlierHolder(t *testing.T, written []model.Event
 
 func (s *laneScene) stopWithItsBatchUnanswered(t *testing.T) []model.Event {
 	t.Helper()
-	held := s.proxy.WithholdPublishAck(bus.Stream, 40)
+	held := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 	defer held.Drop()
 	written := s.append(t, 20, 0, 0, 0)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	run := s.scanUntil(ctx)
-	testwait.Receive(t, "the lane's 40 sends stored with the commit's answer withheld", held.Held())
+	testwait.Receive(t, "the lane's 20 sends stored with the commit's answer withheld", held.Held())
 	stop()
 	testwait.Receive(t, "the stopped holder's scan to return", run.done)
 	s.assertStored(t, written, "")

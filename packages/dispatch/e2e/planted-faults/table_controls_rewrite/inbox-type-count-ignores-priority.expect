@@ -1,12 +1,18 @@
 [
   {
     "runner": "playwright",
-    "target": "//packages/dispatch:e2e_full_shard_205",
+    "target": "//packages/dispatch:e2e_full_shard_2157",
     "tests": [
       {
         "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you › chromium › ",
         "assertion": "with priority narrowed: Type option Question has the wrong row count"
-      },
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_2153",
+    "tests": [
       {
         "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone › chromium › ",
         "assertion": "the Type counts under the priority narrowing"
@@ -15,7 +21,7 @@
   },
   {
     "runner": "playwright",
-    "target": "//packages/dispatch:e2e_full_shard_206",
+    "target": "//packages/dispatch:e2e_full_shard_2162",
     "tests": [
       {
         "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone › iphone › ",

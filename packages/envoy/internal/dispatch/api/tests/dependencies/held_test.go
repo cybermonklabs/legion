@@ -18,7 +18,7 @@ import (
 
 const (
 	deploymentHeld     = "the deployment"
-	deploymentHeldMode = "ExclusiveLock"
+	deploymentHeldMode = "ShareLock"
 )
 
 func dependencyLocksOf(t *testing.T, database *store.Store, backend uint32) map[string]string {
@@ -28,7 +28,8 @@ func dependencyLocksOf(t *testing.T, database *store.Store, backend uint32) map[
 			when $2::int::oid then 'the tree of ' || coalesce((select string_agg(key, ' or ') from issues where hashtext(key)::oid = objid), objid::text)
 			when hashtext('dispatch-issue-dependencies-deployment')::oid then $3
 			when hashtext('dispatch-issue-dependencies')::oid then 'a project'
-			else 'the delivery evidence' end, mode
+			when hashtext('dispatch-delivery-evidence-deployment')::oid then 'the delivery evidence, which no write takes'
+			else 'the lock class ' || classid end, mode
 		from pg_locks
 		where pid = $1 and granted and locktype = 'advisory' and objsubid = 2 and classid in
 			($2::int::oid, hashtext('dispatch-issue-dependencies-deployment')::oid, hashtext('dispatch-issue-dependencies')::oid, hashtext('dispatch-delivery-evidence-deployment')::oid)`,
@@ -73,11 +74,13 @@ func (kind dependencyKind) locks(roles dependencyRoles) map[string]string {
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
-	rig := newDependencyRig(t)
-	for i, kind := range dependencyKinds() {
-		t.Run(kind.name, func(t *testing.T) {
-			roles := kind.seed(t, rig, fmt.Sprintf("HELD%d", i+1))
-			want := kind.locks(roles)
+	sideBySide(t, dependencyKinds(), kindName, func(t *testing.T, rig *dependencyRig, i int, kind dependencyKind) {
+		roles := kind.seed(t, rig, fmt.Sprintf("HELD%d", i+1))
+		want, before := kind.locks(roles), rig.graph(t)
+		t.Run("witnessed", func(t *testing.T) {
+			if !kind.noDeploymentLock {
+				apitest.InstallDependencyWitness(t, rig.Database)
+			}
 			write := start(t, rig.Handler, kind.request(roles), appendsEvent)
 			if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
 				t.Errorf("%s holds\n%v\nwant\n%v", kind.name, held, want)
@@ -85,13 +88,11 @@ func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
 			if answer := write.answers(t); answer.Code/100 != 2 {
 				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
 			}
-			for _, lock := range write.waits.beforeTrees {
-				if !lock.noted {
-					t.Errorf("%s is not noted as a dependency write when it asks for a lock: %s", kind.name, lock.sql)
-				}
-			}
 		})
-	}
+		if changed := rig.graph(t) != before; changed == kind.keepsGraph {
+			t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
+		}
+	})
 	t.Run("a close on checks whose tree another write holds", aCloseRepeatsWhileItsTreeIsHeld)
 }
 
@@ -109,4 +110,26 @@ func TestACloseLocksTheOwnersOfClosedIssuesThatWaitOnIt(t *testing.T) {
 	write.waitsBehind(t, rig.Database, holder)
 	holder.release(t)
 	apitest.WantStatus(t, "the close", write.answers(t), http.StatusOK)
+}
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestAStateWriteHoldsTheTreeOfAnIssueThatClosesWhileItWaits(t *testing.T) {
+	rig := newDependencyRig(t)
+	roles := planting("issue")(t, rig, "MOVED")
+	closing := hold(t, rig.Database, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(roles.key("issue"))); err != nil {
+			return err
+		}
+		return statement(`update issues set `+closedIssue+` where key = $1`, roles.key("issue"))(ctx, tx)
+	})
+	write := start(t, rig.Handler, putting("issue", map[string]any{"state": "in_progress"})(roles), appendsEvent)
+	write.waitsBehind(t, rig.Database, closing)
+	if err := closing.tx.Commit(t.Context()); err != nil {
+		t.Fatalf("close the issue: %v", err)
+	}
+	want := dependencyKind{exclusive: []string{"issue"}}.locks(roles)
+	if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
+		t.Errorf("the state write that reopens the issue holds\n%v\nwant\n%v", held, want)
+	}
+	apitest.WantStatus(t, "the state write", write.answers(t), http.StatusOK)
 }

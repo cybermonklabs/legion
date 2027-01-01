@@ -17,6 +17,7 @@ go_test(
         "startgate_test.go",
     ],
     embed = [":startgate"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

@@ -13,11 +13,8 @@ import (
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")
 
 const (
-	RelayListenerApplicationName       = "dispatch-event-relay"
-	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
-	OutboxListenerApplicationName      = "dispatch-outbox-listen"
-	ListenerApplicationPrefix          = "dispatch-listener "
-	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
+	OutboxListenerApplicationName = "dispatch-outbox-listen"
+	ListenerApplicationPrefix     = "dispatch-listener "
 )
 
 type PoolRow struct {
@@ -42,6 +39,7 @@ const (
 	healthRetirement
 	registryPool
 	horizonPool
+	eventWakesPool
 	roomsPool
 	roomAppendsPool
 	compactionPool
@@ -55,19 +53,17 @@ const (
 	hnswFreezeConnection
 	indexBuildsPool
 	hubListener
-	roomSyncSenderListener
-	relayListener
-	deliveryHubListener
 	outboxListener
 	poolKindCount
 )
 
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: 2, Field: "pool", logKey: "shared"},
+	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: sharedPartFloor + systemPartFloor, Field: "pool", logKey: "shared"},
 	healthPool:                {Name: "health", Roles: roles.All, Default: healthPoolSize, Field: "health", applicationName: healthApplicationName},
 	healthRetirement:          {Name: "health retirement", Roles: roles.All, Default: healthRetirementAllowance},
 	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry"},
 	horizonPool:               {Name: "event horizon", Roles: roles.Set(roles.API | roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: horizonPoolSize, Floor: 1, Field: "horizon", logKey: "event_horizon", applicationName: "dispatch-horizon"},
+	eventWakesPool:            {Name: "event wakes", Roles: roles.All, Default: eventWakesPoolSize, Field: "eventWakes", applicationName: "dispatch-event-wakes"},
 	roomsPool:                 {Name: "rooms", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOMS", Default: RoomsPoolSize, Floor: 1, Field: "rooms", logKey: "rooms", applicationName: roomsApplicationName},
 	roomAppendsPool:           {Name: "room appends", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: roomAppendsPoolSize, Floor: 1, Field: "roomAppends", logKey: "room_appends", applicationName: roomAppendsApplicationName},
 	compactionPool:            {Name: "compaction", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_COMPACTION", Default: compactionPoolSize, Floor: 1, Field: "compaction", logKey: "compaction", applicationName: compactionApplicationName},
@@ -81,9 +77,6 @@ var poolTable = [poolKindCount]PoolRow{
 	hnswFreezeConnection:      {Name: "HNSW freeze", Roles: roles.Set(roles.Worker), Default: HNSWFreezeConnections, Field: "hnswFreeze", applicationName: "dispatch-hnsw-freeze"},
 	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds"},
 	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
-	roomSyncSenderListener:    {Name: "listener: room-sync sender", Roles: roles.All, Default: 1, Field: "listen", applicationName: RoomSyncSenderApplicationPrefix},
-	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
-	deliveryHubListener:       {Name: "listener: delivery hub", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: DeliveryHubListenerApplicationName},
 	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},
 }
 
@@ -186,7 +179,7 @@ func (s *PoolSizes) field(kind poolKind) **int {
 
 func DefaultPoolSizes(set roles.Set) PoolSizes {
 	var sizes PoolSizes
-	for kind, row := range poolTable {
+	for kind, row := range PoolTable() {
 		if row.Configurable && set&row.Roles != 0 {
 			*sizes.field(poolKind(kind)) = new(row.DefaultFor(set))
 		}
@@ -216,7 +209,7 @@ func (s PoolSizes) Check(set roles.Set) error {
 // roles that reserve no lease caller open no lease pool, so they take it at 0 alone.
 func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 	var refused []*PoolSizeError
-	for kind, row := range poolTable {
+	for kind, row := range PoolTable() {
 		if !row.Configurable {
 			continue
 		}
@@ -249,7 +242,7 @@ type effectivePoolSizes [poolKindCount]int
 
 func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 	var sizes effectivePoolSizes
-	for kind, row := range poolTable {
+	for kind, row := range PoolTable() {
 		if set&row.Roles == 0 {
 			continue
 		}
@@ -276,12 +269,6 @@ func listenerKind(name string) (poolKind, bool) {
 	switch {
 	case strings.HasPrefix(name, ListenerApplicationPrefix):
 		return hubListener, true
-	case strings.HasPrefix(name, RoomSyncSenderApplicationPrefix):
-		return roomSyncSenderListener, true
-	case name == RelayListenerApplicationName:
-		return relayListener, true
-	case name == DeliveryHubListenerApplicationName:
-		return deliveryHubListener, true
 	case name == OutboxListenerApplicationName:
 		return outboxListener, true
 	default:

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	}
 	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
 	// cycle the guard prevents and must answer even for a caller holding a connection.
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := database.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
 	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -70,12 +71,6 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 		return nil
 	}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("connection acquired for a function inside a transaction: %v, want ErrNestedAcquire", err)
-	}
-	if conns := database.Pool.AcquireAllIdle(ctx); conns != nil {
-		for _, conn := range conns {
-			conn.Release()
-		}
-		t.Fatal("idle connections taken inside a transaction, want none")
 	}
 	if _, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"schema_migrations"}, []string{"version"},
 		pgx.CopyFromRows(nil)); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -429,6 +424,104 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 }
 
+// callerLeavesDuringLogin asks Listener for a connection whose login is held, ends the caller's
+// context, lets the login finish, and returns the store and the backend of that login.
+func callerLeavesDuringLogin(t *testing.T, ctx context.Context, leave func(), want error) (*Store, uint32) {
+	t.Helper()
+	abandoned, release := make(chan uint32, 1), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
+	var hold atomic.Bool
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		connected := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if hold.CompareAndSwap(true, false) {
+				abandoned <- conn.PgConn().PID()
+				<-release
+			}
+			return connected(ctx, conn)
+		}
+	})
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the store's pools to come back, so they close", database.Pool.Close)
+	})
+	listen, err := database.Pool.listenerPool()
+	if err != nil {
+		t.Fatalf("open the listener pool: %v", err)
+	}
+
+	hold.Store(true)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Listener(ctx)
+		ended <- err
+	}()
+	pid := testwait.Receive(t, "the first dial to log in", abandoned)
+	leave()
+	if err := testwait.Receive(t, "Listener to end once its caller left", ended); !errors.Is(err, want) {
+		t.Fatalf("Listener whose caller left: %v, want %v", err, want)
+	}
+	letGo()
+	testwait.Until(t, "the abandoned dial to end", func() (int32, bool) {
+		stat := listen.Stat()
+		dialing := stat.ConstructingConns() + stat.AcquiredConns()
+		return dialing, dialing == 0
+	})
+	return database, pid
+}
+
+// The connection that a cancelled caller's dial opens is closed, unless another caller already
+// waits and the dial ends before the pool is reset: that caller can get it.
+func TestListenerHandsOutNoConnectionOfACancelledCaller(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	database, pid := callerLeavesDuringLogin(t, ctx, cancel, context.Canceled)
+
+	listener, err := database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("Listener after a caller was cancelled: %v", err)
+	}
+	defer listener.Close(context.Background())
+	if got := listener.PgConn().PID(); got == pid {
+		t.Fatalf("Listener handed out backend %d, which a cancelled caller had dialled, want a new one", got)
+	}
+}
+
+// timedContext runs out of time when its channel closes.
+type timedContext struct {
+	context.Context
+	over <-chan struct{}
+}
+
+func (c timedContext) Done() <-chan struct{} { return c.over }
+
+func (c timedContext) Err() error {
+	select {
+	case <-c.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A caller with a time limit gets a connection even while each login takes longer than the limit:
+// its next call takes the one that its last dial opened.
+func TestListenerKeepsTheConnectionOfACallerWhoseTimeRanOut(t *testing.T) {
+	t.Parallel()
+	over := make(chan struct{})
+	database, pid := callerLeavesDuringLogin(t, timedContext{t.Context(), over}, func() { close(over) }, context.DeadlineExceeded)
+
+	listener, err := database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("Listener after a caller's time ran out: %v", err)
+	}
+	defer listener.Close(context.Background())
+	if got := listener.PgConn().PID(); got != pid {
+		t.Fatalf("Listener handed out backend %d, want %d, whose login outlasted the last caller's time", got, pid)
+	}
+}
+
 // RoomAppends hands out connections of a pool of its own: a connection taken there is not one of
 // the shared pool's, names itself dispatch-room-appends to Postgres, and is counted by Use, which
 // the process drain waits on (cmd/dispatch's waitUntilIdle) before it closes the pool. A rooms
@@ -523,7 +616,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		_, err := database.Pool.Rooms()
 		return err, errors.Is(err, ErrPoolClosed)
 	})
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := database.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
 	if use := database.Pool.Use(); use.InUse != 1 {
@@ -538,7 +631,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	held.Release()
 	released = true
 	testwait.Receive(t, "Close to return once the connection in use came back", closed)
-	if _, err := database.Pool.Healthy(ctx); !errors.Is(err, ErrPoolClosed) {
+	if _, err := database.Pool.HealthyOn(ctx, nil); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("health probe after Close: %v, want ErrPoolClosed", err)
 	}
 }
@@ -547,8 +640,8 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 // as under request load, an observation - the shape of the batch events.Horizon sends, one short
 // transaction that takes a transaction id and then reads pg_locks for the event writers - and the
 // stall diagnosis's single-row read are still served. Queued behind the shared pool, the
-// observation holds back every live reader of the event log for as long as the requests ahead of
-// it take.
+// observation holds back the live stream and the other readers that read up to the safe horizon for
+// as long as the requests ahead of it take.
 func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -781,6 +874,7 @@ func TestOnlyACommitErrorFromBeforeTheCommitProvesNothingStored(t *testing.T) {
 		{answered("ERROR", pgerrcode.LockNotAvailable), true},
 		{answered("ERROR", pgerrcode.RaiseException), true},
 		{answered("ERROR", pgerrcode.QueryCanceled), true},
+		{answered("ERROR", pgerrcode.StatementCompletionUnknown), false},
 		{answered("ERROR", pgerrcode.InsufficientPrivilege), false},
 		{answered("ERROR", pgerrcode.OutOfMemory), false},
 		{answered("ERROR", pgerrcode.IOError), false},
@@ -865,7 +959,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 		t.Fatalf("write the probe row: %v", err)
 	}
 	cancel()
-	err = Commit(ctx, tx)
+	err = tx.Commit(ctx)
 	if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
 		t.Fatalf("Commit = %v (%T), want the cancellation with its original message", err, err)
 	}
@@ -881,7 +975,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step of the slot off.
+// AsideFromRequest takes every step off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -915,15 +1009,15 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
 	}
 
-	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
-		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	if got := stepOf(WithBeforeCommit(AsideFromRequest(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after AsideFromRequest is missing")
 	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
-		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+		t.Fatalf("after AsideFromRequest the steps ran %q, want the later step alone", ran)
 	}
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+// AsideFromRequest and WithoutAttempt remove both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -936,87 +1030,12 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	if err := beforeCommitOf(ctx, false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
-	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
-		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
-	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
-		t.Fatal("WithoutBeforeCommit left a composed step")
-	}
-}
-
-// TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork catches a check moved
-// behind BEGIN, into a read-only transaction, or onto independent bookkeeping.
-func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	refused := errors.New("refused before acquiring a connection")
-	var checks atomic.Int64
-	ctx := WithBeforeWrite(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) (func(), error) {
-		if got := checks.Add(1); got > 3 {
-			t.Errorf("independent work re-entered the check at call %d", got)
-			return nil, refused
+	for name, without := range map[string]context.Context{"AsideFromRequest": AsideFromRequest(ctx), "WithoutAttempt": WithoutAttempt(ctx)} {
+		if beforeCommitOf(without) != nil {
+			t.Errorf("%s left a composed step", name)
 		}
-		if poolguard.HoldsPooledConnection(ctx) {
-			t.Error("the check ran with a pooled connection held")
-		}
-		if acquired := database.Pool.Stat().AcquiredConns(); acquired != 0 {
-			t.Errorf("the check ran after %d connections were acquired, want none", acquired)
-		}
-		var one int
-		if err := database.Pool.QueryRow(ctx, `select 1`).Scan(&one); err != nil || one != 1 {
-			t.Errorf("the check could not use the pool before acquisition: %d, %v", one, err)
-		}
-		independent := WithoutBeforeCommit(ctx)
-		tx, err := database.Pool.Begin(independent)
-		if err != nil {
-			t.Fatalf("the check could not resolve through independent work: %v", err)
-		}
-		_ = tx.Rollback(independent)
-		return nil, refused
-	})
-	for _, begin := range []func() (pgx.Tx, error){
-		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
-		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
-		func() (pgx.Tx, error) { return database.Pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}) },
-	} {
-		if tx, err := begin(); !errors.Is(err, refused) {
-			if tx != nil {
-				_ = tx.Rollback(ctx)
-			}
-			t.Errorf("write transaction answered %v, want the check's refusal", err)
-		}
-	}
-	if got := checks.Load(); got != 3 {
-		t.Fatalf("the three write entries made %d checks, want three", got)
-	}
-	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {BeginQuery: "begin isolation level repeatable read read only"}} {
-		tx, err := database.Pool.BeginTx(ctx, options)
-		if err != nil {
-			t.Fatalf("open a read-only transaction: %v", err)
-		}
-		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
-			t.Errorf("read the snapshot: %v", err)
-		}
-		if nested, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
-			if nested != nil {
-				_ = nested.Rollback(ctx)
-			}
-			t.Errorf("nested transaction answered %v, want the existing pool guard", err)
-		}
-		_ = tx.Rollback(ctx)
-	}
-	for _, independent := range []context.Context{t.Context(), WithoutRequestWriteCommit(ctx), WithoutBeforeCommit(ctx)} {
-		tx, err := database.Pool.Begin(independent)
-		if err != nil {
-			t.Fatalf("open independent work: %v", err)
-		}
-		_ = tx.Rollback(independent)
-	}
-	if got := checks.Load(); got != 3 {
-		t.Errorf("read-only, nested or independent work made %d additional checks, want none", got-3)
 	}
 }
