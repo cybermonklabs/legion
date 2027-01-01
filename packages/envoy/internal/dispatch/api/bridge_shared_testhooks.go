@@ -159,7 +159,15 @@ var ReadClassRefusalsForTest = readClassRefusals
 // RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
 // process, is woken by an events.LogWaker of its own while it runs.
 func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
-	served := register(mux, lifetime, deps)
+	return wokenByItsLog(register(mux, lifetime, deps), deps)
+}
+
+// RegisterWithForTest is registerWith, and its server's relay is woken as RegisterForTest says.
+func RegisterWithForTest(mux RouteMux, lifetime context.Context, deps core.Deps, registries core.RouteRegistries) *ServerForTest {
+	return wokenByItsLog(registerWith(mux, lifetime, deps, registries), deps)
+}
+
+func wokenByItsLog(served *server, deps core.Deps) *server {
 	if deps.Notices != nil {
 		return served
 	}
@@ -176,8 +184,6 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 	})
 	return served
 }
-
-var RegisterWithForTest = registerWith
 
 var RegistryRoutesForTest = registryRoutes
 
