@@ -440,8 +440,11 @@ func TestTheGateDoesNotCountTheJobsThatAPersonsStopEnded(t *testing.T) {
 
 // TestTheGateCountsTheBackgroundTasksOfClaudeCode gives the lists of Claude Code's background tasks, which the adapter
 // passes on also while no turn runs: while the last one names a task that is not ambient, a job runs, also while the
-// gate is closed. Such a list starts no turn. Claude Code tells of the end of a task before the list without it, and
-// its turn for that end comes after the list, so the end holds the gate until Claude Code's next state.
+// gate is closed. Such a list starts no turn. A task that leaves the list still counts until Claude Code asks the
+// model, since Claude Code takes up its end in a turn of its own: in each of the 20 recorded orders in
+// testdata/claude-code-stops a request comes after the list without the task. Claude Code tells of the end of a task
+// before that list, and the end also holds the gate until Claude Code's next state (Busy); an idle with no request
+// in between leaves the task owed. Each time, the turn of Claude Code that asks the model frees the gate.
 func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -454,6 +457,10 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		list := func(tasks ...map[string]any) {
 			raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...), "uuid": "u"})
 		}
+		takesUp := func() {
+			go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("The command ended.") })
+			pass(time.Second)
+		}
 		command := map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "sleep 45"}
 		watcher := map[string]any{"task_id": "m1", "task_type": "monitor_mcp", "description": "watch", "ambient": true}
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
@@ -461,11 +468,15 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, JobsRunning: true})
 		list(watcher)
-		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true, JobsRunning: true})
 		openAdmission(t, r)
+		takesUp()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		list(command, watcher)
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		list()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		takesUp()
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		list(command)
 		raw(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "output_file": "/tmp/o", "summary": "done", "uuid": "u"})
@@ -473,8 +484,10 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, JobsRunning: true})
 		raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle", "uuid": "u"})
-		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true, JobsRunning: true})
 		openAdmission(t, r)
+		takesUp()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)
 	})
 }

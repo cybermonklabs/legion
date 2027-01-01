@@ -118,9 +118,9 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
 // them apart in the same way. Claude Code asks the model when it says that it requests, retries a request or compacts.
 // A list of the background tasks names all that run, so it takes the place of the one before. Each task in it
-// counts for Busy unless it says that it is ambient; a list with no array of tasks changes nothing there, so that a
-// broken one can only hold the actor, never free it. The end of a task that is not ambient, and that Claude Code
-// tells with no reason, is owed a turn until Claude Code's next idle (see Busy).
+// counts for Busy and for Background unless it says that it is ambient; a list with no array of tasks changes nothing
+// there, so that a broken one can only hold the actor, never free it. The end of a task that is not ambient, and that
+// Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy).
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -132,18 +132,17 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		ID          string `json:"task_id"`
 		Description string `json:"description"`
 		Parent      string `json:"parent_task_id"`
-		Ambient     bool   `json:"ambient"`
+		Ambient     any    `json:"ambient"`
 		Type        string `json:"task_type"`
 	}
 	var message struct {
-		Type    string   `json:"type"`
-		Subtype string   `json:"subtype"`
-		State   string   `json:"state"`
-		Command string   `json:"command_uuid"`
-		Status  int      `json:"error_status"`
-		Phase   string   `json:"status"`
-		Prompts []any    `json:"user_message_uuids"`
-		Tasks   []listed `json:"tasks"`
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		State   string `json:"state"`
+		Command string `json:"command_uuid"`
+		Status  int    `json:"error_status"`
+		Phase   string `json:"status"`
+		Prompts []any  `json:"user_message_uuids"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -175,26 +174,33 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
 		return agentrun.Signal{Asked: true}
-	case message.Subtype == "background_tasks_changed":
+	case message.Type == "system" && message.Subtype == "background_tasks_changed":
 		var list struct {
 			Tasks *[]json.RawMessage `json:"tasks"`
 		}
-		if json.Unmarshal(raw.Message, &list) == nil && list.Tasks != nil {
-			c.tasks = 0
-			for _, entry := range *list.Tasks {
-				var task struct {
-					Ambient any `json:"ambient"`
-				}
-				if json.Unmarshal(entry, &task) != nil || task.Ambient != true {
-					c.tasks++
-				}
+		if json.Unmarshal(raw.Message, &list) != nil || list.Tasks == nil {
+			return agentrun.Signal{}
+		}
+		c.tasks = 0
+		for _, entry := range *list.Tasks {
+			var task struct {
+				Ambient any `json:"ambient"`
 			}
+			if json.Unmarshal(entry, &task) != nil || task.Ambient != true {
+				c.tasks++
+			}
+		}
+		var named struct {
+			Tasks []listed `json:"tasks"`
+		}
+		if json.Unmarshal(raw.Message, &named) != nil {
+			return agentrun.Signal{}
 		}
 		before := c.jobs
 		c.jobs, c.subagents = nil, false
-		for _, task := range message.Tasks {
+		for _, task := range named.Tasks {
 			c.subagents = c.subagents || task.Type == "local_agent"
-			if task.Ambient || slices.ContainsFunc(message.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
+			if task.Ambient == true || slices.ContainsFunc(named.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
 				continue
 			}
 			run := "job:" + task.ID + "#"
@@ -208,11 +214,11 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			c.jobs = append(c.jobs, job)
 		}
 		for _, job := range before {
-			if !slices.ContainsFunc(message.Tasks, func(runs listed) bool { return strings.HasPrefix(job.ID, "job:"+runs.ID+"#") }) {
+			if !slices.ContainsFunc(named.Tasks, func(runs listed) bool { return strings.HasPrefix(job.ID, "job:"+runs.ID+"#") }) {
 				c.unread = append(c.unread, job)
 			}
 		}
-	case message.Subtype == "task_notification":
+	case message.Type == "system" && message.Subtype == "task_notification":
 		var ended struct {
 			Reason  any `json:"reason"`
 			Ambient any `json:"ambient"`

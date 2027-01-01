@@ -722,7 +722,7 @@ func (r *liveRun) open(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool),
+	r.seen = &recorder{Program: program, updates: updates, subagents: make(map[acp.SessionId]bool),
 		said: r.said, orders: r.daemon.orders}
 	r.host = &liveHost{errors: r.settings.Log}
 	if r.said != nil {
@@ -831,6 +831,9 @@ func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Sig
 	if p.said != nil {
 		p.said.heard(p.orders(), method, params)
 	}
+	if bytes.Contains(params, []byte("background_tasks_changed")) {
+		_, _ = fmt.Fprintf(p.updates, "{\"at\":%q,\"list\":%s}\n", time.Now().Format(time.RFC3339Nano), params)
+	}
 	return p.Program.Extension(method, params)
 }
 
@@ -865,13 +868,6 @@ func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
 		p.subagents[line.Update.Session] = line.Update.State.State == "running"
 	}
 	return signal
-}
-
-func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Signal {
-	if bytes.Contains(params, []byte("background_tasks_changed")) {
-		_, _ = fmt.Fprintf(p.updates, "{\"at\":%q,\"list\":%s}\n", time.Now().Format(time.RFC3339Nano), params)
-	}
-	return p.Program.Extension(method, params)
 }
 
 func (p *recorder) subagent() bool {
