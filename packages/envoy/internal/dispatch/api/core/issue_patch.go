@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -41,25 +42,22 @@ import (
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
-	Title          *string               `json:"title"`
-	Status         *string               `json:"status" closedset:"issue_status"`
-	FoldedInto     *string               `json:"folded_into,omitempty"`
-	FoldReason     *string               `json:"fold_reason,omitempty"`
-	Rank           *RankInput            `json:"rank"`
-	Labels         *[]string             `json:"labels"`
-	LabelsAdd      *[]string             `json:"labels_add"`
-	ExpectedSeq    *int64                `json:"expected_sequence"`
-	CheckAdmission bool                  `json:"check_admission"`
-	Priority       json.RawMessage       `json:"priority"`
-	Route          *string               `json:"route"`
-	ExternalLinks  *[]model.ExternalLink `json:"external_links"`
-	Assignee       json.RawMessage       `json:"assignee"`
-	Parent         json.RawMessage       `json:"parent"`
-	Needs          json.RawMessage       `json:"needs"`
-	BlockedBy      json.RawMessage       `json:"blocked_by"`
-	Waits          IssueWaitsInput       `json:"-" dispatch:"private"`
-	NeedsAdd       *[]string             `json:"needs_add"`
-	NeedsRemove    *[]string             `json:"needs_remove"`
+	issues.Patch
+	Title         *string               `json:"title"`
+	FoldedInto    *string               `json:"folded_into,omitempty"`
+	FoldReason    *string               `json:"fold_reason,omitempty"`
+	Rank          *RankInput            `json:"rank"`
+	Labels        *[]string             `json:"labels"`
+	Priority      json.RawMessage       `json:"priority"`
+	Route         *string               `json:"route"`
+	ExternalLinks *[]model.ExternalLink `json:"external_links"`
+	Assignee      json.RawMessage       `json:"assignee"`
+	Parent        json.RawMessage       `json:"parent"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
+	NeedsAdd      *[]string             `json:"needs_add"`
+	NeedsRemove   *[]string             `json:"needs_remove"`
 	// may change at most one relation (refuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`
@@ -523,9 +521,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
-		if s.AfterCloseSettlement != nil {
-			s.AfterCloseSettlement(ctx, call.Key)
-		}
+		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
 }
@@ -833,9 +829,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if s.AfterIssueLoad != nil {
-		s.AfterIssueLoad(ctx, key)
-	}
+	s.Hooks.afterIssueLoad(ctx, key)
 	if read.parentNamed && parent == nil && before.Parent != nil && parentProvided != parentSeen(ctx, before.Parent) {
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
 			"%s changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
@@ -1108,6 +1102,14 @@ func (s *Server) PrepareIssueWrite(
 			seeds = append(seeds, descendant.Key)
 		}
 		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
+	if call.Close != nil {
+		// A write of the project's gated steps takes only the project's owner lock, and it changes which
+		// checks verified close counts without a new revision of the issue. The close now holds that lock
+		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
+		if err := s.confirmVerifiedCloseInputs(ctx, tx, key, verifiedRead); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}

@@ -277,16 +277,18 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A picture that a document holds with a link keeps it.
 But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
-For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
-In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
+  Reject it then, or make the suggestion again.
+  Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
+  If an earlier accept removed one, choose the version from before that accept under **Version**, select what is missing and copy it, then paste it into the current document.
+  If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can

@@ -31,6 +31,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/envoybus",
         "//packages/envoy/going",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -102,6 +103,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
@@ -131,6 +133,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//persistence",
+        "@com_github_reearth_ygo//sync",
     ],
 )
 
