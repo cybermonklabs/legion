@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type closeStore struct {
@@ -54,7 +55,7 @@ func newCloseStore(t *testing.T, repos ...string) *closeStore {
 	t.Cleanup(origin.Close)
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, origin.URL, 1))
 	t.Cleanup(server.Close)
-	s.worker = conflicts.NewClient(server.URL, &http.Client{Transport: closeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	s.worker = conflicts.NewClient(server.URL, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		s.mu.Lock()
 		s.paths = append(s.paths, r.URL.Path)
 		s.mu.Unlock()
@@ -62,10 +63,6 @@ func newCloseStore(t *testing.T, repos ...string) *closeStore {
 	})})
 	return s
 }
-
-type closeRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f closeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func (s *closeStore) workerPaths(n int) []string {
 	s.mu.Lock()

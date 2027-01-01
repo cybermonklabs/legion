@@ -371,21 +371,30 @@ func (s *Server) provenStepWriter(w http.ResponseWriter, r *http.Request, suppli
 // be taken from now. The step, commit-set and experiment hooks run the route's own handler in check
 // mode (writeIssueStep): the writer's proof, the assignee check of a person, the store's checks of
 // the run's maker and its fields, in a transaction they roll back.
-func (s *Server) authorizeStoredStep(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.putIssueStepV2As(w, r, true)
+func (s *Server) authorizeStoredStep(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return keptIf(stored, s.putIssueStepV2As(w, r, true))
 }
 
-func (s *Server) authorizeStoredStepCommits(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.putIssueStepCommitsAs(w, r, true)
+func (s *Server) authorizeStoredStepCommits(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return keptIf(stored, s.putIssueStepCommitsAs(w, r, true))
 }
 
-func (s *Server) authorizeStoredStepExperiment(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.putIssueStepExperimentV2As(w, r, true)
+func (s *Server) authorizeStoredStepExperiment(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return keptIf(stored, s.putIssueStepExperimentV2As(w, r, true))
 }
 
-func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	_, ok := s.provenRecordWriter(w, r, core.V2Body[attestationInput](r).Actor, attestationRecordProof)
-	return ok
+	return keptIf(stored, ok)
+}
+
+// keptIf is the answer of an AuthorizeStoredSuccess hook that changes no kept answer: the kept
+// answer to a caller the hook admits, and nothing after the refusal it wrote.
+func keptIf(stored []byte, ok bool) ([]byte, bool) {
+	if !ok {
+		return nil, false
+	}
+	return stored, true
 }
 
 const assigneeQuery = `select assignee from issues where key = $1`

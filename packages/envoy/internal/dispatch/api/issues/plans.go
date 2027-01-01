@@ -39,15 +39,20 @@ import (
 // credential that repeats a request under an Idempotency-Key what the handler asks a writer, as
 // the plan holds now: a positional plan (no tasks, no text edit) only from a credential that proves
 // the daemon session it names (provenRecordWriter), and a plan of tasks or an imported plan's text
-// edit only from a writer the issue's current plan selection admits (taskPlanWriter).
-func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+// edit only from a writer the issue's current plan selection admits (taskPlanWriter). It answers
+// the stored answer unchanged to a writer it admits.
+func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	input := core.V2Body[core.PlanRecordInput](r)
 	if textEdit, taskForm := input.PlanForm(input.StoreTasks()); !textEdit && !taskForm {
-		_, ok := s.provenRecordWriter(w, r, input.Actor, planRecordProof)
-		return ok
+		if _, ok := s.provenRecordWriter(w, r, input.Actor, planRecordProof); !ok {
+			return nil, false
+		}
+		return stored, true
 	}
-	_, _, ok := s.taskPlanWriter(w, r, r.PathValue("key"), input)
-	return ok
+	if _, _, ok := s.taskPlanWriter(w, r, r.PathValue("key"), input); !ok {
+		return nil, false
+	}
+	return stored, true
 }
 
 // taskPlanWriter is the writer of a plan of tasks or of an imported plan's text edit on issue key,
