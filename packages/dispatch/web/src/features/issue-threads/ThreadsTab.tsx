@@ -27,6 +27,7 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { byNearness } from "../../components/list-pane/kept-rows";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
@@ -60,6 +61,7 @@ import { focusAnswerField } from "../inbox/answer-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { useAskCardKeys } from "../inbox/ask-card-keys";
 import { InAskRowContext } from "../inbox/ask-writes";
+import { useBackToTheRow } from "../inbox/back-to-the-row";
 import { inboxEntryState } from "../inbox/entry-state";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
@@ -118,7 +120,9 @@ function useBox(): [
   const [width, setWidth] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
-    const measure = () => setWidth(box.clientWidth);
+    const measure = () => {
+      if (box.clientWidth > 0) setWidth(box.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box);
@@ -190,10 +194,7 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): st
     const id = focused.current;
     if (box === null || id === undefined || ids.includes(id) || !focusFell()) return;
     focused.current = undefined;
-    const place = was.indexOf(id);
-    const next = [...was.slice(place + 1), ...was.slice(0, Math.max(place, 0)).reverse()].find(
-      (each) => ids.includes(each)
-    );
+    const next = byNearness(was, was.indexOf(id)).find((each) => ids.includes(each));
     const row =
       next === undefined
         ? null
@@ -888,6 +889,7 @@ export default function ThreadsTab({
     if (record === undefined || openAt >= 0) stoodAt.current = openAt;
   }, [openAt, record]);
   const tabShown = use(PanelShown);
+  useBackToTheRow(() => (box === null ? null : listOf(box)), tabShown);
   const automatic = named !== undefined && mark.inboxDefaultPick === true;
   const rowsRead =
     !list.pending &&
