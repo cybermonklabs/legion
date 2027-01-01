@@ -33,9 +33,17 @@ func (b *Bot) stagingPace(repo string) time.Duration {
 	return b.intervals().Staging
 }
 
+// stepPace is the landing's pace while a repository whose mode stages or lands holds a landing clock.
+// Step takes no staging step of a repository whose mode is off or print, so no step would end its
+// clock: stepPace drops it.
 func (b *Bot) stepPace() time.Duration {
 	b.step.Lock()
 	defer b.step.Unlock()
+	for repo := range b.landingClocks {
+		if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
+			delete(b.landingClocks, repo)
+		}
+	}
 	if len(b.landingClocks) != 0 {
 		return b.intervals().Landing
 	}
