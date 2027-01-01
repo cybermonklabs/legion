@@ -305,7 +305,9 @@ func TestOutboxRetriesAPersonsHandoverThatNeverReachedDispatchPastAPersonsEdit(t
 // so a row whose first attempt it made has only that attempt's record. The retry keeps the record's
 // reading as the row's first, and intake keeps it on the row when it takes the record, so the person's
 // triage stands whether intake takes the record before the first retry or after a retry that could
-// not read the events.
+// not read the events. The one limit: where the release before's own intake took the record before
+// the upgrade, nothing keeps the first attempt's reading, and the first upgraded retry writes a second
+// todo over the person's triage, as the release before did.
 func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWasLost(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the reply to the status write was lost")
@@ -314,6 +316,8 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 		releaseBefore bool
 		eventsMissing bool
 		intakeTook    bool
+		oldIntakeTook bool
+		writes        []string
 		landed        map[int64]int64
 	}{
 		{name: "the retry comes before intake applies the todo", landed: map[int64]int64{2: 3}},
@@ -323,6 +327,8 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 			releaseBefore: true, intakeTook: true, landed: map[int64]int64{}},
 		{name: "the release before made the first attempt, and intake took its record after a retry that could not read Dispatch's events",
 			releaseBefore: true, eventsMissing: true, intakeTook: true, landed: map[int64]int64{}},
+		{name: "limit: the release before made the first attempt, and its own intake took the record before the upgrade",
+			releaseBefore: true, oldIntakeTook: true, writes: []string{"todo", "todo"}, landed: map[int64]int64{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -343,6 +349,11 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 			if tc.releaseBefore {
 				if _, err := pool.Exec(ctx, `update outbox set first_reading = null where id = $1`, row.ID); err != nil {
 					t.Fatalf("clear the first reading of outbox row %d, as the release before keeps none: %v", row.ID, err)
+				}
+			}
+			if tc.oldIntakeTook {
+				if _, err := pool.Exec(ctx, `delete from own_write_askers where issue = $1 and reading_seq < 4`, "LEGION-208"); err != nil {
+					t.Fatalf("take the own writes of LEGION-208 below 4 as the release before's intake did, keeping no reading on the row: %v", err)
 				}
 			}
 			client.issue.Status, client.issue.LastSeq = "triage", 4
@@ -369,8 +380,12 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("retry: %v", err)
 			}
-			if !slices.Equal(client.statuses, []string{"todo"}) {
-				t.Fatalf("status writes = %v, want only the first attempt's todo: the person's later triage stands", client.statuses)
+			want := tc.writes
+			if want == nil {
+				want = []string{"todo"}
+			}
+			if !slices.Equal(client.statuses, want) {
+				t.Fatalf("status writes = %v, want %v: the person's later triage stands unless the first attempt's reading was lost before the upgrade", client.statuses, want)
 			}
 			if landed := ownWriteLandings(t, pool, "LEGION-208"); !maps.Equal(landed, tc.landed) {
 				t.Fatalf("after the retry the own writes of LEGION-208 read and landed at %v, want %v", landed, tc.landed)
@@ -410,29 +425,39 @@ func (d eventsOverHTTP) EachEventBetween(ctx context.Context, key string, after,
 // attempt's reading only up to its own reading of the person's triage, and it asks Dispatch for that
 // range alone. An event past that reading that does not decode, or a page past it that Dispatch cannot
 // answer, fails no retry: the person's triage stands, and the retry lands the first attempt's todo.
+// The retry stops reading at the first event that shows the todo, so a page inside the range but after
+// that event, which Dispatch cannot answer, fails no retry either.
 func TestOutboxReadsDispatchsEventsOnlyUpToItsReadingOfAPersonsTriageAfterTheReplyToItsTodoWasLost(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	lost := errors.New("the reply to the status write was lost")
-	comments := make([]json.RawMessage, 0, 198)
-	for seq := 5; seq <= 202; seq++ {
-		comments = append(comments, json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"comment.created","payload":{}}`, seq)))
+	commentsFrom := func(first, last int) []json.RawMessage {
+		comments := make([]json.RawMessage, 0, last-first+1)
+		for seq := first; seq <= last; seq++ {
+			comments = append(comments, json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"comment.created","payload":{}}`, seq)))
+		}
+		return comments
 	}
 	for _, tc := range []struct {
 		name            string
+		between         []json.RawMessage
 		past            []json.RawMessage
 		unavailableFrom int64
+		asked           []string
 	}{
-		{name: "an event past the reading", past: []json.RawMessage{json.RawMessage(`{"seq":5,"type":"issue.updated","payload":17}`)}},
-		{name: "an event past the reading that does not decode", past: []json.RawMessage{json.RawMessage(`{"seq":5,"type":17,"payload":{}}`)}},
-		{name: "a full page past the reading and a page after it that Dispatch cannot answer", past: comments, unavailableFrom: 202},
+		{name: "an event past the reading", past: []json.RawMessage{json.RawMessage(`{"seq":5,"type":"issue.updated","payload":17}`)}, asked: []string{"2..5"}},
+		{name: "an event past the reading that does not decode", past: []json.RawMessage{json.RawMessage(`{"seq":5,"type":17,"payload":{}}`)}, asked: []string{"2..5"}},
+		{name: "a full page past the reading and a page after it that Dispatch cannot answer", past: commentsFrom(5, 202), unavailableFrom: 202, asked: []string{"2..5"}},
+		{name: "a full page inside the reading that starts with the todo and a page after it that Dispatch cannot answer",
+			between: commentsFrom(4, 203), unavailableFrom: 202, asked: []string{"2..205"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			log := slices.Concat([]json.RawMessage{
-				handoverRootEvent(3, "todo", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, "status"),
-				handoverRootEvent(4, "triage", dispatch.Actor{Kind: "user", ID: "a-person"}, "status"),
-			}, tc.past)
+			triageSeq := int64(4 + len(tc.between))
+			log := slices.Concat([]json.RawMessage{handoverRootEvent(3, "todo", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, "status")},
+				tc.between,
+				[]json.RawMessage{handoverRootEvent(triageSeq, "triage", dispatch.Actor{Kind: "user", ID: "a-person"}, "status")},
+				tc.past)
 			var mu sync.Mutex
 			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -475,10 +500,10 @@ func TestOutboxReadsDispatchsEventsOnlyUpToItsReadingOfAPersonsTriageAfterTheRep
 			if err := runner.execute(ctx, row); !errors.Is(err, lost) || board.issue.Status != "todo" || board.issue.LastSeq != 3 {
 				t.Fatalf("premise: the first attempt returned %v and left %s at %s at %d, want the lost reply and todo at 3", err, key, board.issue.Status, board.issue.LastSeq)
 			}
-			board.issue.Status, board.issue.LastSeq = "triage", 4
+			board.issue.Status, board.issue.LastSeq = "triage", triageSeq
 			board.statusApplied, board.statusErr = false, nil
 			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("the retry over the person's triage at 4 returned %v, want success", err)
+				t.Fatalf("the retry over the person's triage at %d returned %v, want success", triageSeq, err)
 			}
 			if !slices.Equal(board.statuses, []string{"todo"}) {
 				t.Fatalf("status writes = %v, want only the first attempt's todo: the person's later triage stands", board.statuses)
@@ -488,8 +513,8 @@ func TestOutboxReadsDispatchsEventsOnlyUpToItsReadingOfAPersonsTriageAfterTheRep
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if !slices.Equal(asked, []string{"2..5"}) {
-				t.Fatalf("the retry asked Dispatch for the events after..before %q, want only 2..5: the range up to its reading at 4", asked)
+			if !slices.Equal(asked, tc.asked) {
+				t.Fatalf("the retry asked Dispatch for the events after..before %q, want only %q: the range up to its reading at %d, and no page after the todo", asked, tc.asked, triageSeq)
 			}
 		})
 	}
