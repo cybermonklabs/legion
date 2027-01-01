@@ -494,6 +494,15 @@ func (g *landingGitHub) AddToStack(_ context.Context, _ string, stack int, numbe
 	return nil
 }
 
+// OweWindowReads has the window read the stacks again at the next step, as its repair pass does.
+func (g *landingGitHub) OweWindowReads(_ context.Context, _ string, numbers []int, reason string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("owe window reads %v %s", numbers, reason)
+	g.stackTouched = true
+	return nil
+}
+
 func (g *landingGitHub) stackCalls() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -151,8 +151,8 @@ func jobTimeoutMessage(message string, elapsed time.Duration) bool {
 	return err == nil && minutes <= uint64(elapsed/time.Minute)
 }
 
-// PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now, and
-// whether and when it merged.
+// PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now,
+// whether and when it merged, and the GitHub stack that holds it.
 func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -162,7 +162,8 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, BaseSHA: end.BaseSHA, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
+	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, BaseSHA: end.BaseSHA, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit,
+		StackNumber: end.StackNumber, StackTrunk: end.StackTrunk}
 	if end.MergedAt != nil {
 		state.MergedAt = end.MergedAt.UTC()
 	}

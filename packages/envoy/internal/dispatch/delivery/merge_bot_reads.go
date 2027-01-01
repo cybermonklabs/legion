@@ -66,7 +66,8 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 
 // PullRequestEnd is what the merge bot reads of a pull request: the head and base branch GitHub
 // holds now, whether it merged and when (nil where it did not), the commit its merge made ("" where
-// it did not merge), and how many files its change touches, as GitHub counts them (changed_files).
+// it did not merge), how many files its change touches, as GitHub counts them (changed_files), and
+// the GitHub stack that holds it, its number and trunk (0 and "" where none does).
 type PullRequestEnd struct {
 	Head         string
 	Base         string
@@ -76,6 +77,8 @@ type PullRequestEnd struct {
 	MergedAt     *time.Time
 	MergeCommit  string
 	ChangedFiles int
+	StackNumber  int
+	StackTrunk   string
 }
 
 // FetchPullRequestEnd reads pull request number of owner/repo (GET
@@ -94,6 +97,9 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 		ChangedFiles: payload.ChangedFiles}
 	if end.Merged && payload.MergeCommitSHA != nil {
 		end.MergeCommit = *payload.MergeCommitSHA
+	}
+	if payload.Stack != nil {
+		end.StackNumber, end.StackTrunk = payload.Stack.Number, payload.Stack.Base.Ref
 	}
 	return end, nil
 }

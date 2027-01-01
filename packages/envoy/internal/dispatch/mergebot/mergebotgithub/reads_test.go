@@ -180,7 +180,8 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.encode(w, map[string]any{"number": 7, "state": "closed", "merged": true, "merged_at": "2026-12-07T10:00:00Z", "changed_files": 5,
 			"head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/8":
-		g.encode(w, map[string]any{"number": 8, "state": "open", "changed_files": 2, "head": map[string]any{"sha": other}, "base": map[string]any{"ref": "main"}})
+		g.encode(w, map[string]any{"number": 8, "state": "open", "changed_files": 2, "head": map[string]any{"sha": other}, "base": map[string]any{"ref": "main"},
+			"stack": map[string]any{"id": 4137, "number": 137, "base": map[string]any{"ref": "main", "sha": head}, "position": 2, "size": 3}})
 	case path == "/repos/"+repo+"/pulls/6":
 		g.encode(w, map[string]any{"number": 6, "state": "open", "changed_files": 1, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/6/files":
@@ -298,9 +299,9 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // and a list shorter than GitHub's changed_files is Truncated, as is one whose page passes the
 // bound a page is read within even 10 to a page, while a list GitHub refuses is an error, never a
 // truncated change, and a pull request whose head moved is Truncated with no file and no read of
-// its files. A pull request reads its head and base, and a merged one when it merged. A merge
-// group's runs read each run's attempt, whether it completed, its conclusion and when. A decode
-// that drops a status or a field fails its case.
+// its files. A pull request reads its head and base, a merged one when it merged, and a stacked one
+// the number and trunk of its GitHub stack. A merge group's runs read each run's attempt, whether
+// it completed, its conclusion and when. A decode that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -329,8 +330,8 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	if wantPR := (mergebot.PullRequestState{Head: head, Base: "main", Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
 		t.Errorf("#7 reads %+v, %v; want %+v", pr, err, wantPR)
 	}
-	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Base: "main", Closed: false}) {
-		t.Errorf("open #8 reads %+v, %v; want its current head, its base and Closed false", open, err)
+	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Base: "main", Closed: false, StackNumber: 137, StackTrunk: "main"}) {
+		t.Errorf("open #8 reads %+v, %v; want its current head, its base, Closed false and GitHub stack 137 on main", open, err)
 	}
 
 	runs, err := reads.MergeGroupRuns(ctx, repo, group)

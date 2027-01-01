@@ -23,11 +23,15 @@ import (
 // GitHub (the proxy's 407 GRANT_NOT_LIVE) changed no stack and owe none. Where the owed reads cannot
 // be recorded, the call still answers the stack GitHub made, with an error that names the reads,
 // neither a refusal nor a call never sent, so that the landing reads the stack again.
-// LandWrites.OweWindowReads, which the landing calls itself, owes a read of exactly the pull
+// LandWrites.OweWindowReads, which the landing calls itself with the reason
+// mergebot.WindowReadStackSeen (delivery.WindowRepairStackSeen), owes a read of exactly the pull
 // requests it is given, with the reason it is given, under the repository's lower-case name, and
 // calls GitHub for none.
 func TestLandWritesStackCallsOweTheWindowReadsOfTheLayersTheyNamed(t *testing.T) {
 	t.Parallel()
+	if mergebot.WindowReadStackSeen != delivery.WindowRepairStackSeen {
+		t.Errorf("the landing owes a stack it sees with the reason %q; the window repairs %q", mergebot.WindowReadStackSeen, delivery.WindowRepairStackSeen)
+	}
 	made := []string{"#7 stack_made, read owed true", "#8 stack_made, read owed true"}
 	added := []string{"#9 stack_made, read owed true"}
 	seen := []string{"#7 stack_seen, read owed true", "#9 stack_seen, read owed true"}
@@ -88,7 +92,7 @@ func TestLandWritesStackCallsOweTheWindowReadsOfTheLayersTheyNamed(t *testing.T)
 			case "add":
 				answer = stackCallOutcome(writes.AddToStack(ctx, repo, 12, []int{9}, false))
 			case "owe":
-				answer = stackCallOutcome(writes.OweWindowReads(ctx, "Acme/Widgets", []int{7, 9}, delivery.WindowRepairStackSeen))
+				answer = stackCallOutcome(writes.OweWindowReads(ctx, "Acme/Widgets", []int{7, 9}, mergebot.WindowReadStackSeen))
 			}
 			if row.away {
 				if _, err := pool.Exec(ctx, `alter table merge_window_repairs_away rename to merge_window_repairs`); err != nil {

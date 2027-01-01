@@ -576,6 +576,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", nil
 		}
 	}
+	if !stack && pulls[0].StackNumber != 0 {
+		l.b.log().Info("dispatch: merge bot: GitHub holds in a stack a pull request that the window read in none; the landing merges it only after the window reads that stack",
+			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "stack", pulls[0].StackNumber)
+		return false, "", l.writes.OweWindowReads(ctx, l.s.Repo, []int{top.Number}, WindowReadStackSeen)
+	}
 	if !first && mainAt != seen.snapshot.BaseSHA {
 		head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 		if err != nil {
