@@ -1125,7 +1125,15 @@ func TestAListOfUnresponsiveSessionsGivesSlowRolesThreeSeconds(t *testing.T) {
 			fake.AwaitArmedAt(t, "the end of the time of the roles", arrived.Add(rolesEnd))
 			fake.Advance(row.rolesTake)
 			if row.rolesTake == rolesEnd {
-				requireTryAgain(t, testwait.Receive(t, "the list whose roles are late", answers), "a list whose roles are late", listenerwire.CodeBusUnanswered, "the role service", "did not list the held roles in time")
+				late := testwait.Receive(t, "the list whose roles are late", answers)
+				requireStatus(t, late, http.StatusServiceUnavailable, "a list whose roles are late")
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(late.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("decode the answer %s: %v", late.Body.String(), err)
+				}
+				if refusal.Code != listenerwire.CodeBusUnanswered || !strings.Contains(refusal.Error, "did not list the held roles in time") || late.Header().Get("Retry-After") == "" {
+					t.Errorf("a list whose roles are late answers %s with Retry-After %q, want the code %s, the late roles as its reason and a time to wait", late.Body.String(), late.Header().Get("Retry-After"), listenerwire.CodeBusUnanswered)
+				}
 				return
 			}
 			rolesAnswer()
