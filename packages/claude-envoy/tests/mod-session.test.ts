@@ -550,6 +550,7 @@ test.each(["card", "person's message"] as const)(
 test.each([
   { sentTo: "the session that ends", session: "session-a", ended: "never" },
   { sentTo: "the session after it", session: "session-b", ended: "taken" },
+  { sentTo: "an id set by hand", session: "qa", followsSessionId: false, ended: "never" },
 ])("the end of a session leaves only its own cards behind: $sentTo", async (row) => {
   const session = modSession({
     link: {
@@ -560,6 +561,7 @@ test.each([
       },
     },
     sessionId: () => row.session,
+    followsSessionId: row.followsSessionId ?? true,
     warn: () => undefined,
   })
   session.observe({
@@ -573,6 +575,28 @@ test.each([
   session.observe({ kind: "session-id", sessionId: "session-b" })
   session.observe({ kind: "rows-read", uuids: ["row-1"] })
   expect(await Promise.race([end, settled().then(() => "never")])).toBe(row.ended)
+})
+
+test.each([
+  { id: "Claude Code's own", followsSessionId: true, named: "session-a" },
+  { id: "one set by hand", followsSessionId: false, named: undefined },
+])("a command and a side question name their session only by $id", async (row) => {
+  const names: (string | undefined)[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        names.push(requestOptions?.sessionId)
+        return { isAnswered: true, text: "done" } as never
+      },
+    },
+    sessionId: () => "session-a",
+    followsSessionId: row.followsSessionId,
+    warn: () => undefined,
+  })
+  await session.runCommand("cost", "")
+  await session.fork("Which day is it?")
+  expect(names).toEqual([row.named, row.named])
 })
 
 test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
