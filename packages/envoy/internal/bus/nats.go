@@ -58,6 +58,7 @@ type connectOpts struct {
 	streamMaxBytes              int64
 	streamMessageTTL            bool
 	interestRetention           bool
+	keptSearchesInTurn          bool
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
@@ -236,6 +237,14 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
 
+// WithKeptSearchesInTurn makes the client send one NextKeptOfAnyRole at a time, which is how
+// NextKeptMessage and a walk of the kept messages read: nats-server holds every publish back while it
+// searches. NextStoredMessage takes no turn. A caller waits for its turn as long as its context lasts,
+// so it does not fit reads that share a short deadline.
+func WithKeptSearchesInTurn() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keptSearchesInTurn = true })
+}
+
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
 }
@@ -314,8 +323,8 @@ func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
 }
 
-func WithPublishRefusalsUnlogged() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
+func WithPublishRefusalsUnlogged() DialOption {
+	return func(o *connectOpts) { o.publishRefusalsUnlogged = true }
 }
 
 func withLossAtOnce() ConnectOption {
@@ -412,6 +421,7 @@ type Client struct {
 	sessionConsumers            atomic.Pointer[SessionConsumers]
 	deleteFinished              atomic.Pointer[func(sessionID string)]
 	closeSettleBound            time.Duration
+	keptSearch                  chan struct{}
 	mu                          sync.Mutex
 
 	eventWork         sync.WaitGroup
@@ -598,6 +608,9 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	if opts.publishRefusalsUnlogged {
+		settings = allOf(settings, unloggedPublishRefusals(func(*nats.Conn, error) {}))
+	}
 	lines := newCallbackLines(opts.logger, name)
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -765,6 +778,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 		messageIDKey:                opts.messageIDKey,
+	}
+	if opts.keptSearchesInTurn {
+		c.keptSearch = make(chan struct{}, 1)
 	}
 	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
@@ -1727,8 +1743,7 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
-			subscription.refused = late != nil
+			subscription.refused = heard.refused(conn, attempt.refusedBy) != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
@@ -1768,6 +1783,9 @@ func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatc
 	ctx, cancel := context.WithTimeout(context.Background(), coreSendAnswerWait)
 	defer cancel()
 	refusal = heard.subscriptionRefusal(ctx, conn, reconnects, registration.refusedBy)
+	if errors.Is(refusal, context.DeadlineExceeded) {
+		refusal = fmt.Errorf("the server's answer was not clear within %s: %w", coreSendAnswerWait, refusal)
+	}
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		c.releaseAttempt(conn, sub)
 		return nil, nil, errSendSuperseded
@@ -2332,9 +2350,15 @@ const (
 	maxBytesExceeded    = "maximum bytes exceeded"
 )
 
-func streamFull(err error) error {
+// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
+func IsStreamFull(err error) bool {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+	return errors.Is(err, ErrStreamFull) ||
+		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
+}
+
+func streamFull(err error) error {
+	if IsStreamFull(err) && !errors.Is(err, ErrStreamFull) {
 		return fmt.Errorf("%w: %w", ErrStreamFull, err)
 	}
 	return err
@@ -2692,6 +2716,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2702,7 +2728,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {

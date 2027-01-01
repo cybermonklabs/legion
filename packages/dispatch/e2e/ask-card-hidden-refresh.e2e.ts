@@ -17,6 +17,21 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+interface Card {
+  readonly id: string;
+  readonly top: number;
+  readonly bottom: number;
+  readonly near: boolean;
+  readonly far: boolean;
+  readonly inView: boolean;
+}
+
+type HiddenWindow = Window & {
+  __show: () => Card[];
+  __stop: () => { cards: Card[]; seenNear: string[] };
+  __hiddenState: () => { hidden: boolean; reports: number; queued: number };
+};
+
 // SLOW(>=2s): A five-second observation catches reads owed by cards mounted without intersection reports.
 test("showing a conversation loaded hidden reads only nearby ask threads after a feed gap", async ({
   browser,
@@ -39,15 +54,37 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
   const page = await alice.newPage();
   try {
     await page.addInitScript(() => {
-      type HiddenWindow = Window & {
-        __show: () => void;
-        __hiddenState: () => { hidden: boolean; reports: number; queued: number };
-      };
       const record = window as unknown as HiddenWindow;
       const NativeObserver = window.IntersectionObserver;
       const queued = new Map<IntersectionObserver, Set<Element>>();
       let hidden = true;
       let reports = 0;
+      const nearCards = new Set<Element>();
+      const noteNear = (entries: IntersectionObserverEntry[]) => {
+        for (const entry of entries) if (entry.isIntersecting) nearCards.add(entry.target);
+      };
+      const nearWatch = new NativeObserver(noteNear, { rootMargin: "400px 0px" });
+      const cardElements = () => [...document.querySelectorAll('li[data-turn^="ask:"]')];
+      const watchCards = () => {
+        for (const element of cardElements()) nearWatch.observe(element);
+      };
+      const cardsAdded = new MutationObserver(watchCards);
+      const cardId = (element: Element) =>
+        element.getAttribute("data-turn")?.slice("ask:".length) ?? "";
+      const measure = (): Card[] =>
+        cardElements().map((element) => {
+          const box = element.getBoundingClientRect();
+          const near = box.bottom > -400 && box.top < innerHeight + 400;
+          if (near) nearCards.add(element);
+          return {
+            id: cardId(element),
+            top: Math.round(box.top),
+            bottom: Math.round(box.bottom),
+            near,
+            far: box.top > 2 * innerHeight,
+            inView: box.bottom > 0 && box.top < innerHeight,
+          };
+        });
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
         get: () => "hidden",
@@ -81,6 +118,9 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
         queued: [...queued.values()].reduce((count, targets) => count + targets.size, 0),
       });
       record.__show = () => {
+        const shown = measure();
+        watchCards();
+        cardsAdded.observe(document, { childList: true, subtree: true });
         Reflect.deleteProperty(document, "visibilityState");
         Reflect.deleteProperty(document, "hidden");
         hidden = false;
@@ -89,6 +129,13 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
           for (const target of targets) NativeObserver.prototype.observe.call(observer, target);
         }
         queued.clear();
+        return shown;
+      };
+      record.__stop = () => {
+        cardsAdded.disconnect();
+        noteNear(nearWatch.takeRecords());
+        nearWatch.disconnect();
+        return { cards: measure(), seenNear: [...nearCards].map(cardId) };
       };
     });
 
@@ -128,33 +175,31 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       });
     });
     const pending = new Set<object>();
-    const reads: string[] = [];
-    let collecting = false;
+    const reads = { load: [] as string[], gap: [] as string[], shown: [] as string[] };
+    let phase: keyof typeof reads | undefined = "load";
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
       if (request.method() !== "GET" || !path.startsWith("/api/")) return;
       pending.add(request);
-      if (collecting && /^\/api\/v1\/asks\/[0-9a-f-]{36}$/.test(path)) reads.push(path);
+      const askId = /^\/api\/v1\/asks\/([0-9a-f-]{36})$/.exec(path)?.[1];
+      if (askId !== undefined && phase !== undefined) reads[phase].push(askId);
     });
     page.on("requestfinished", (request) => pending.delete(request));
     page.on("requestfailed", (request) => pending.delete(request));
 
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const cards = page.locator('li[data-turn^="ask:"]');
-    await expect(cards).toHaveCount(askCount);
+    await expect(page.locator('li[data-turn^="ask:"]')).toHaveCount(askCount);
     await expect.poll(() => starts).toEqual([true]);
     await expect.poll(() => pending.size).toBe(0);
-    const beforeShow = await page.evaluate(() => {
-      const record = window as unknown as {
-        __hiddenState: () => { hidden: boolean; reports: number; queued: number };
-      };
-      return record.__hiddenState();
-    });
+    const beforeShow = await page.evaluate(() =>
+      (window as unknown as HiddenWindow).__hiddenState()
+    );
     expect(beforeShow.hidden).toBe(true);
     expect(beforeShow.reports).toBe(0);
     expect(beforeShow.queued).toBeGreaterThanOrEqual(askCount);
 
+    phase = "gap";
     forceGap = true;
     await disconnectLiveSockets();
     await expect
@@ -168,49 +213,44 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       .toBe(2);
     await expect.poll(() => starts).toEqual([true, false]);
     await page.clock.runFor(BATCH_WINDOW_MS + 1);
+    await expect.poll(() => pending.size).toBe(0);
 
-    collecting = true;
+    phase = "shown";
     const shownAt = Date.now();
-    await page.evaluate(() => {
-      const record = window as unknown as { __show: () => void };
-      record.__show();
-    });
+    const shown = await page.evaluate(() => (window as unknown as HiddenWindow).__show());
     await sleep(Math.max(0, shownAt + 5_000 - Date.now()));
-    collecting = false;
-    const geometry = await cards.evaluateAll((elements) =>
-      elements.map((element) => {
-        const box = element.getBoundingClientRect();
-        return {
-          id: element.getAttribute("data-turn")?.slice("ask:".length),
-          near: box.bottom > -400 && box.top < innerHeight + 400,
-          visible: box.bottom > 0 && box.top < innerHeight,
-          far: box.top > 2 * innerHeight,
-        };
-      })
-    );
-    const near = geometry.filter((card) => card.near);
-    const visible = geometry.filter((card) => card.visible);
+    phase = undefined;
+    const stopped = await page.evaluate(() => (window as unknown as HiddenWindow).__stop());
+    const seenNear = new Set(stopped.seenNear);
+    const neverNear = stopped.cards.filter((card) => !seenNear.has(card.id));
     const evidence = {
       asks: askCount,
-      near: near.length,
-      far: geometry.filter((card) => card.far).length,
-      askReads: reads.length,
+      nearAtShow: shown.filter((card) => card.near).length,
+      near: stopped.cards.filter((card) => card.near).length,
+      seenNear: seenNear.size,
+      far: stopped.cards.filter((card) => card.far).length,
+      askReads: reads.shown.length,
+      readsNotNear: reads.shown.filter((id) => !seenNear.has(id)),
       reads,
+      shown: shown.map((card) => [card.id, card.top, card.bottom]),
+      stopped: stopped.cards.map((card) => [card.id, card.top, card.bottom]),
       durationMs: Date.now() - shownAt,
     };
     writeFileSync(testInfo.outputPath("hidden-refresh.json"), JSON.stringify(evidence, null, 2));
-    console.log(`HIDDEN_REFRESH_COUNTS ${JSON.stringify(evidence)}`);
-    expect(geometry).toHaveLength(askCount);
-    expect(evidence.far).toBeGreaterThan(askCount / 2);
-    expect(near.length).toBeGreaterThan(0);
-    expect(near.length).toBeLessThan(askCount);
+    console.log(`HIDDEN_REFRESH_CARDS ${JSON.stringify(evidence)}`);
     expect(
-      reads.length,
-      "only nearby cards read their threads after the hidden page is shown"
-    ).toBeLessThanOrEqual(near.length);
-    expect(reads.length).toBeLessThan(askCount);
+      [...reads.load, ...reads.gap],
+      "no card reads its thread while the page is hidden"
+    ).toEqual([]);
+    expect(stopped.cards).toHaveLength(askCount);
+    expect(neverNear.length).toBeGreaterThan(askCount / 2);
     expect(
-      visible.some((card) => reads.includes(`/api/v1/asks/${card.id}`)),
+      evidence.readsNotNear,
+      "only cards within 400 px of the window read their threads; no far card reads"
+    ).toEqual([]);
+    expect(new Set(reads.shown).size, "no card reads its thread twice").toBe(reads.shown.length);
+    expect(
+      stopped.cards.some((card) => card.inView && reads.shown.includes(card.id)),
       "a card in view read its thread"
     ).toBe(true);
   } finally {

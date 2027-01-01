@@ -171,7 +171,10 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			if err != nil {
 				return Decision{}, false, err
 			}
-			decision.Grant, err = deps.NativeGrant(measuredSession)
+			if decision.Account == natslayout.ClientsAccount {
+				return Decision{}, false, nil
+			}
+			decision.Grant, err = deps.NativeGrant(measuredSession, measuredContext)
 			return decision, true, err
 		}})
 	}

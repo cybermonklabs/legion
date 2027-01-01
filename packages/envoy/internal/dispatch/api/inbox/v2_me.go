@@ -20,6 +20,8 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,8 +36,8 @@ var (
 
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, threadMissingRefusal,
-		core.MessageMissingRefusal, core.AskMissingRefusal,
+		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, threadMissingRefusal,
+		conversationkit.MessageMissingRefusal, core.AskMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
 }
@@ -96,9 +98,9 @@ func v2MarkIDs() *core.IdRoute {
 }
 
 type markStaleV2 struct {
-	Code  string      `json:"code"`
-	Error string      `json:"error"`
-	State core.MarkV2 `json:"state"`
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	State MarkV2 `json:"state"`
 }
 
 type markUpdatesV2 struct {
@@ -217,13 +219,13 @@ func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {
-	statement, viewer := core.HeldStatement(r.Context(), core.MessageHeldSQL, messageSeenSQL)
-	return s.requireSeen(w, r, id, "message", statement, core.MissingMessageV2(id), viewer)
+	statement, viewer := core.HeldStatement(r.Context(), conversationkit.MessageHeldSQL, messageSeenSQL)
+	return s.requireSeen(w, r, id, "message", statement, conversationkit.MissingMessageV2(id), viewer)
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
 	defer core.AuthTimeOf(r.Context()).Span()()
-	return s.RequireHeldV2(w, r, id, what, statement, missing, viewer...)
+	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -233,7 +235,7 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.RequireArtifactV2(w, r, id)
+		return documentkit.Of(s.Server).RequireArtifactV2(w, r, id)
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
@@ -262,7 +264,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	if query.Kind != nil {
 		kinds = []string{*query.Kind}
 	}
-	var marks []core.MarkV2
+	var marks []MarkV2
 	for _, kind := range kinds {
 		wanted := map[string]bool{}
 		for _, id := range query.ID {
@@ -395,7 +397,7 @@ type markDismissals struct {
 var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 
 type markStale struct {
-	mark core.MarkV2
+	mark MarkV2
 }
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
@@ -504,7 +506,7 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	if err != nil || len(hidden) == 0 {
 		return r, err
 	}
-	return core.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
+	return apiaccess.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
 func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
@@ -690,7 +692,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state)
 			var stale *userStateStale
 			if errors.As(err, &stale) {
-				return 0, nil, &markStale{mark: core.IssueMark(write.id, stale.state)}
+				return 0, nil, &markStale{mark: IssueMark(write.id, stale.state)}
 			}
 			if err != nil {
 				return 0, nil, err
@@ -803,29 +805,24 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 }
 
 func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input AskMarkV2Input) (markStep, bool) {
-	if len(input.SnoozedUntil) == 0 {
+	until, provided, err := apiform.TriState(input.SnoozedUntil, nil, func(raw json.RawMessage) (*time.Time, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, err
+		}
+		at, err := time.Parse(time.RFC3339, text)
+		return &at, err
+	})
+	if !provided {
 		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until is required: the time to snooze the ask until, or null to un-snooze it")
 		return nil, false
-	}
-	if string(input.SnoozedUntil) == "null" {
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			event, err := s.AskUses().SnoozeIn(ctx, tx, id, nil, actor)
-			changed, events := markEvents(event)
-			return changed, events, err
-		}, true
-	}
-	var text string
-	var until time.Time
-	err := json.Unmarshal(input.SnoozedUntil, &text)
-	if err == nil {
-		until, err = time.Parse(time.RFC3339, text)
 	}
 	if err != nil {
 		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
 		return nil, false
 	}
 	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-		event, err := s.AskUses().SnoozeIn(ctx, tx, id, &until, actor)
+		event, err := conversationkit.Of(s.Server).AskUses().SnoozeIn(ctx, tx, id, until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true
@@ -885,4 +882,177 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 	}
 	s.Publish(r.Context(), events...)
 	return changed, true
+}
+
+type MarkV2 struct {
+	Kind          string    `json:"kind" enum:"issue,agent,document,thread,message,ask"`
+	ID            string    `json:"id"`
+	Pinned        *bool     `json:"pinned,omitempty"`
+	LastReadSeq   *int      `json:"last_read_seq,omitempty"`
+	PinnedItems   *[]string `json:"pinned_items,omitempty"`
+	Seq           *int64    `json:"seq,omitempty"`
+	ClearedBefore *string   `json:"cleared_before,omitempty"`
+	UnreadReplies *int      `json:"unread_replies,omitempty"`
+	PinnedAt      *string   `json:"pinned_at,omitempty"`
+	ReadThrough   *string   `json:"read_through,omitempty"`
+	ReadVersion   *int      `json:"read_version,omitempty"`
+	ReadAt        *string   `json:"read_at,omitempty"`
+	Dismissed     *bool     `json:"dismissed,omitempty"`
+	DismissedAt   *string   `json:"dismissed_at,omitempty"`
+	Version       *int64    `json:"version,omitempty"`
+	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
+}
+
+func IssueMark(key string, state model.UserIssueState) MarkV2 {
+	items := state.Dismissed
+	if items == nil {
+		items = []string{}
+	}
+	return MarkV2{
+		Kind: "issue", ID: key, Pinned: new(state.Pinned), LastReadSeq: new(state.LastReadSeq), PinnedItems: &items,
+		Seq: new(state.Seq),
+	}
+}
+
+func agentMark(session string, state UserAgentState) MarkV2 {
+	return MarkV2{
+		Kind: "agent", ID: session, ClearedBefore: state.ClearedBefore, ReadThrough: state.ReadThrough,
+		UnreadReplies: new(state.UnreadReplies), Pinned: new(state.PinnedAt != nil), PinnedAt: state.PinnedAt,
+	}
+}
+
+func defaultMark(kind, id string) MarkV2 {
+	switch kind {
+	case "issue":
+		return IssueMark(id, model.UserIssueState{})
+	case "agent":
+		return agentMark(id, UserAgentState{})
+	case "thread", "message":
+		return MarkV2{Kind: kind, ID: id, Dismissed: new(false)}
+	}
+	return MarkV2{Kind: kind, ID: id}
+}
+
+type storedMarks struct{ rows, seen, order string }
+
+var storedMarksOf = map[string]storedMarks{
+	"issue": {
+		rows: `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
+		where login = $1 and ($2::text is null or issue_key = $2)`,
+		seen:  access.ProjectClause(access.KeyProjectSQL("issue_key"), "$3"),
+		order: ` order by issue_key`,
+	},
+	"document": {
+		rows: `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
+		seen:  `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.artifact_id`,
+	},
+	"thread": {
+		rows: `select thread_id::text, read_through, dismissed_at, version from user_threads
+		where login = $1 and ($2::text is null or thread_id::text = $2)`,
+		seen:  access.ProjectClause("project_key", "$3"),
+		order: ` order by thread_id`,
+	},
+	"message": {
+		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
+		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
+		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.message_id`,
+	},
+	"ask": {
+		rows: `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
+	where s.login = $1 and ($2::text is null or s.ask_id::text = $2)`,
+		seen:  `exists (select 1 from ` + askrows.Seen("$3", askrows.ID) + ` marked where marked.id = s.ask_id offset 0)`,
+		order: ` order by s.ask_id`,
+	},
+}
+
+func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
+	if kind == "agent" {
+		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
+		if err != nil {
+			return nil, err
+		}
+		marks := make([]MarkV2, 0, len(states))
+		for _, session := range slices.Sorted(maps.Keys(states)) {
+			marks = append(marks, agentMark(session, states[session]))
+		}
+		return marks, nil
+	}
+	stored, ok := storedMarksOf[kind]
+	if !ok {
+		return nil, fmt.Errorf("no mark has the kind %q", kind)
+	}
+	login := model.CanonicalLogin(actor.ID)
+	if kind == "issue" {
+		login = actor.ID
+	}
+	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, only)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
+	}
+	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MarkV2, error) { return scanMark(kind, row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
+	}
+	return marks, nil
+}
+
+func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
+	mark := MarkV2{Kind: kind}
+	switch kind {
+	case "issue":
+		var state model.UserIssueState
+		var pinnedItems []byte
+		if err := row.Scan(&mark.ID, &state.Pinned, &state.LastReadSeq, &pinnedItems, &state.Seq); err != nil {
+			return MarkV2{}, err
+		}
+		if err := json.Unmarshal(pinnedItems, &state.Dismissed); err != nil {
+			return MarkV2{}, err
+		}
+		return IssueMark(mark.ID, state), nil
+	case "document":
+		var version int
+		var at time.Time
+		if err := row.Scan(&mark.ID, &version, &at); err != nil {
+			return MarkV2{}, err
+		}
+		mark.ReadVersion, mark.ReadAt = &version, new(apiform.Timestamp(at))
+	case "thread":
+		var readThrough time.Time
+		var dismissedAt *time.Time
+		var version int64
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+			return MarkV2{}, err
+		}
+		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
+		mark.Version = &version
+	case "message":
+		var dismissedAt time.Time
+		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {
+			return MarkV2{}, err
+		}
+		mark.Dismissed, mark.DismissedAt = new(true), new(apiform.Timestamp(dismissedAt))
+	case "ask":
+		var snoozedUntil time.Time
+		if err := row.Scan(&mark.ID, &snoozedUntil); err != nil {
+			return MarkV2{}, err
+		}
+		mark.SnoozedUntil = new(apiform.Timestamp(snoozedUntil))
+	}
+	return mark, nil
+}
+
+func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
+	marks, err := s.MarksOf(ctx, actor, kind, &id)
+	switch {
+	case err != nil:
+		return MarkV2{}, err
+	case len(marks) == 0:
+		return defaultMark(kind, id), nil
+	}
+	return marks[0], nil
 }

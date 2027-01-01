@@ -18,6 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -684,7 +687,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 				}
 				switch read.name {
 				case "text-at-cut", "text-with-blocks-at-cut":
-					answer := apitest.DecodeBody[core.ArtifactTextForTest](t, response)
+					answer := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, response)
 					if answer.Version == nil || *answer.Version != 1 || !strings.Contains(answer.Markdown, introduction) {
 						t.Errorf("read at the cut lost the original version or introduction: %s", response.Body)
 					}
@@ -767,7 +770,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 				request.Header.Set("Dispatch-Trees", "1")
 				response := rig.Serve(request)
 				apitest.RequireTaken(t, "read current and saved text beside the pin", response, http.StatusOK)
-				node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
+				node := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, response).Node
 				if node.BlockID != "assemble" || node.Pin == nil || node.Pin.Ref != pinnedRef ||
 					node.Pin.Version != 1 || node.Pin.State != "changed" {
 					t.Fatalf("current read changed the saved pin's identity: %s", response.Body)
@@ -850,7 +853,7 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 			request.Header.Set("Dispatch-Trees", "1")
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "read the unpinned current block", response, http.StatusOK)
-			node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
+			node := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, response).Node
 			testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			if node.Ref != blockRef || node.BlockID != "make" || node.Pin != nil {
 				t.Fatalf("read changed the current block's identity: %s", response.Body)
@@ -956,7 +959,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 		t.Run(caller.name, func(t *testing.T) {
 			read := rig.Send(t, caller.token, http.MethodGet, "/api/v2/artifacts/"+plans[i].ID+"?include=text", nil)
 			apitest.RequireTaken(t, "read the live plan", read, http.StatusOK)
-			live := apitest.DecodeBody[core.ArtifactTextForTest](t, read)
+			live := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, read)
 			if strings.Count(live.Markdown, oldLine) != 1 {
 				t.Fatalf("the live plan holds %q other than once: %s", oldLine, live.Markdown)
 			}
@@ -966,7 +969,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 			})
 			apitest.RequireTaken(t, "save the whole plan", saved, http.StatusCreated)
 			answer := apitest.DecodeBody[map[string]json.RawMessage](t, saved)
-			uploaded := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, saved)
+			uploaded := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, saved)
 			for j, author := range uploaded.Version.Authors {
 				if author.Kind == "session" && author.ID == apitest.BrokerTestSession {
 					if author.Project == nil || *author.Project != caller.project {
@@ -1007,7 +1010,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 			}
 			current := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v2/artifacts/"+plans[i].ID+"?include=text", nil)
 			apitest.RequireTaken(t, "read after the refused save", current, http.StatusOK)
-			if text := apitest.DecodeBody[core.ArtifactTextForTest](t, current).Markdown; text != version.Markdown {
+			if text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, current).Markdown; text != version.Markdown {
 				t.Errorf("the refused save changed the document: %s", text)
 			}
 		})
