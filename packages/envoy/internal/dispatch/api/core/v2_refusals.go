@@ -105,6 +105,7 @@ var (
 	TargetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	QuoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
 	AnchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.NotFound}
+	AnchorBlockChangedRefusal    = apicode.Refusal{Condition: apicode.AnchorBlockChanged, Code: apicode.AnchorOrphaned}
 	EditLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
 

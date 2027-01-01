@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -969,6 +970,18 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 			upload{"multipart/form-data; boundary=second; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
 			false,
 		},
+		{
+			"two files that each hold the boundary of their own form",
+			upload{"multipart/form-data; boundary=first", form("first", "see first")},
+			upload{"multipart/form-data; boundary=second", form("second", "see second")},
+			false,
+		},
+		{
+			"two files that each hold it as a delimiter after a line feed alone",
+			upload{"multipart/form-data; boundary=first", form("first", "see\n--first\nthere")},
+			upload{"multipart/form-data; boundary=second", form("second", "see\n--second\nthere")},
+			false,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -1001,20 +1014,131 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 	}
 }
 
-func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
+// Saved answers carry the digest that their upload had while the mask took every occurrence, so a form
+// whose files do not hold its boundary keeps that digest.
+func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 	t.Parallel()
-	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
-	want := strings.ReplaceAll(body, "BOUNDARY", string(requestkit.MaskedBoundaryForTest))
-	for size := 1; size <= len(body); size++ {
+	const boundary = "BOUNDARY"
+	const part = "\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n"
+	for _, row := range []struct {
+		name string
+		form string
+	}{
+		{"two parts", "--@" + part + "one\r\n--@" + part + "two\r\n--@--\r\n"},
+		{"no line break at the end", "--@" + part + "one\r\n--@--"},
+		{"an empty file", "--@" + part + "\r\n--@--\r\n"},
+		{"blanks after a delimiter", "--@ \t" + part + "one\r\n--@\t" + part + "two\r\n--@-- \r\n"},
+		{"line feeds alone", strings.ReplaceAll("--@"+part+"one\r\n--@"+part+"two\r\n--@--\r\n", "\r\n", "\n")},
+		{"text before and after", "before\r\n--@" + part + "one\r\n--@--\r\nafter"},
+		{"text before line feeds alone", strings.ReplaceAll("before\r\n--@"+part+"one\r\n--@--\r\n", "\r\n", "\n")},
+		{"a file that holds the boundary", "--@" + part + "# --# \r\n-#\r\n#--\r\n--@--\r\n"},
+		{"a file whose line goes on after the boundary", "--@" + part + "\r\n--#x\r\n--#-\r\n--#-x\r\n--@--\r\n"},
+		{"a file with a delimiter after a line feed alone", "--@" + part + "one\n--~\r\ntwo\n--~--\n\r\n--@--\r\n"},
+		{"such a file after text", "before\n--@" + part + "one\n--~\r\ntwo\r\n--@--\r\n"},
+		{"a line before the first delimiter that a carriage return ends", "--@\rbefore\n" + strings.ReplaceAll("--@"+part+"one\r\n--@--\r\n", "\r\n", "\n")},
+		{"a carriage return before the text that ends it", "--@ \r\r\n--@" + part + "one\n--~\n\r\n--@--\r\n"},
+		{"a file with a line that reads as a masked delimiter", "--@" + part + "one\r\n--!\r\n--!--\n--!\r\n--@--\r\n"},
+		{"text before that reads as one", "--!\r\n--@" + part + "one\r\n--@--\r\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			mask := string(requestkit.MaskedBoundaryForTest)
+			body := strings.NewReplacer("@", boundary, "#", boundary, "~", boundary, "!", mask).Replace(row.form)
+			want := strings.NewReplacer("@", mask, "#", boundary, "~", mask+"\x02"+boundary, "!", mask+"\x01").Replace(row.form)
+
+			held := 0
+			for parts := multipart.NewReader(strings.NewReader(body), boundary); ; {
+				read, err := parts.NextPart()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("mime/multipart refuses the form: %v", err)
+				}
+				content, err := io.ReadAll(read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held += strings.Count(string(content), boundary)
+			}
+			if written := strings.Count(row.form, "#") + strings.Count(row.form, "~"); held != written {
+				t.Fatalf("mime/multipart reads the boundary %d times in the files, and the row has %d", held, written)
+			}
+
+			for size := 1; size <= len(body); size++ {
+				var out bytes.Buffer
+				mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+				for at := 0; at < len(body); at += size {
+					_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
+				}
+				requestkit.BoundaryMaskFlushForTest(mask)
+				if out.String() != want {
+					t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
+				}
+			}
+		})
+	}
+}
+
+// A form sent again has another boundary and the same digest, so two forms with one digest must hold
+// the same files, whatever mime/multipart takes for a delimiter.
+func TestFormsWithOneDigestHoldTheSameFiles(t *testing.T) {
+	t.Parallel()
+	const first, second = "FIRST", "SECOND"
+	masked := "--" + string(requestkit.MaskedBoundaryForTest)
+	maskOf := func(form, boundary string) string {
 		var out bytes.Buffer
-		mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
-		for at := 0; at < len(body); at += size {
-			_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
-		}
+		mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+		_, _ = mask.Write([]byte(form))
 		requestkit.BoundaryMaskFlushForTest(mask)
-		if out.String() != want {
-			t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
+		return out.String()
+	}
+	filesOf := func(form, boundary string) (files []string, err error) {
+		for parts := multipart.NewReader(strings.NewReader(form), boundary); ; {
+			part, err := parts.NextRawPart()
+			if errors.Is(err, io.EOF) {
+				return files, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			content, err := io.ReadAll(part)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, string(content))
 		}
+	}
+	pieces := []string{"--" + first, "--" + second, "--" + first + "--", "\r\n", "\n", "\r\n\r\n", "\n\n", "\r", " ", "-", "text"}
+	random := rand.New(rand.NewPCG(7, 364))
+	same, whole := 0, 0
+	for range 200_000 {
+		var written strings.Builder
+		written.WriteString(pieces[0])
+		for range 3 + random.IntN(12) {
+			written.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		one := written.String() + "\r\n--" + first + "--"
+		if random.IntN(2) == 0 {
+			one = written.String() + "\n--" + first + "--"
+		}
+		digest := maskOf(one, first)
+		two := strings.ReplaceAll(digest, masked, "--"+second)
+		if maskOf(two, second) != digest {
+			continue
+		}
+		same++
+		files, err := filesOf(one, first)
+		again, againErr := filesOf(two, second)
+		if (err == nil) != (againErr == nil) || !slices.Equal(files, again) {
+			t.Fatalf("the forms %q and %q have one digest, and hold %q (%v) and %q (%v)", one, two, files, err, again, againErr)
+		}
+		if len(files) > 0 {
+			whole++
+		}
+	}
+	if whole < 1000 {
+		t.Fatalf("%d pairs have one digest and %d of them hold files, want at least 1,000 that do", same, whole)
 	}
 }
 

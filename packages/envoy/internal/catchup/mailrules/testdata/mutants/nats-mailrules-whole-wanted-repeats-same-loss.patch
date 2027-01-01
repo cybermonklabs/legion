@@ -2,10 +2,21 @@
 # package: ./internal/catchup/mailrules/
 # must fail: TestACoveredFanoutNumberNeverNotesAnotherGap
 # must fail: TestAFanoutListGapNeedsANewLostRowNumber
+# must fail: TestANotedNumberSpeaksForItsOwnFindingAlone/the_row_names_the_noted_number_and_the_copy_is_older
+# package: ./internal/catchup/lists/
+# must fail: TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce/fan-out_has_read_a_list_that_both_stores_lost
+# must fail: TestAStopBetweenTheGapAndTheCopyTellsTheLossOnce/fan-out_has_read_a_list_that_both_stores_lost/confirmed
+# must fail: TestAStopBetweenTheGapAndTheCopyTellsTheLossOnce/fan-out_has_read_a_list_that_both_stores_lost/unconfirmed
+# package: ./internal/catchup/calls/
+# must fail: TestALossThatACallHasToldStaysToldWhenTheComparisonComesSecond/fan-out_has_read_a_list_that_both_stores_lost
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -273,3 +273,3 @@
--			if f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || lost.LogSeq > f.WholeWanted.Above.LogSeq {
-+			if true {
- 				gap = gap.join(unknownListGap(f.Now))
+@@ -349,7 +349,7 @@
+ 		}
+ 		if newest == nil || f.Finished == nil || newest.Count <= f.Finished.Count || baseLost {
+ 			out.WholeWanted = keepWholeWanted(mark, lost, f.Now)
+-			if rowLost && f.Row.LogSeq > f.NotedListLost {
++			if rowLost {
+ 				gap, out.NotedListLost = gap.join(unknownListGap(f.Now)), f.Row.LogSeq
  			}
+ 			if baseLost && (f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || f.Base.LogSeq > f.WholeWanted.Above.LogSeq) {

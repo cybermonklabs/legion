@@ -919,6 +919,9 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
 		routeOwnRefusalCodes(p, facts)...)
+	if facts.Method == http.MethodGet {
+		codes = append(codes, apicode.RequestTimeout)
+	}
 	if !p.CallerIntrospection {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
@@ -1006,9 +1009,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	switch facts.Body {
 	case core.BodyJSON, core.BodyStateUnion, core.BodyKindUnion:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable)
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	case core.BodyUpload:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable,
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
 	}
 	switch facts.Body {
@@ -1025,7 +1028,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
-			apicode.RequestBodyUnreadable)
+			apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	}
 	if facts.Problem {
 		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
