@@ -14,8 +14,9 @@ A frame whose name ends in `, its text left out` is the small copy that Dispatch
 The two files hold no frame of the same name: `dispatchFrame` reads both and refuses one.
 `dispatch-kept-copies` holds one file for each test or subtest of `internal/dispatch/outbox/listener_kept_copies_test.go` that keeps copies, named after it with each `/` written as `.`: the copies Dispatch's outbox kept on a role's kept lane or handed to the role's holder, with each database id, uuid and moment written as a fixed one.
 The tests of the same name in `dispatch_kept_role_test.go`, `dispatch_kept_second_mention_test.go`, `dispatch_recipient_metadata_test.go` and `message_id_paths_test.go` deliver those copies.
+`TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain` (`publish_order_delivery_model_test.go`) delivers the two copies of `TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote` too.
 Each of the outbox's tests compares the bytes of its file with what it writes, so leave those files as `-update` writes them.
-`TestEachKeptCopiesFileIsWrittenByATestOfThisPackage` fails on a file that no test writes: delete that file with the listener's test that reads it.
+`TestEachKeptCopiesFileIsWrittenByATestOfThisPackage` fails on a file that no test of its list `writers` writes: add the test that writes it to the list, or, if that test is gone, delete the file with the listener's test that reads it.
 `dispatch-role-sends.json` holds, by the name of each row of `TestThePassTakesEachRequestOfDispatchsSender` (`dispatch_role_sender_test.go`), the request that Dispatch's sender makes of the role service, which hands it to a listener.
 `TestTheListenersRoleSendsAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_role_sends_test.go`) writes it, and fails once the sender writes otherwise.
 The tests of the other three files compare values, not bytes, so the formatter may lay those files out.

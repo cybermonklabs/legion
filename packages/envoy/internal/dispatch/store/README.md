@@ -752,8 +752,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
-   - Every server runs a release that notes which item each kept answer for an idempotency key came from, and which items a kept refusal names.
-     A refusal without that note counts as readable for 24 hours, and the 24 hours of step 4 cover it only if every server noted the items by the time row security was turned on.
+   - Every server runs a release that judges a kept answer for an idempotency key when it is repeated, because an older one repeats it as it was stored.
 
    - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
      `dispatch_app` may not read these tables, so an older server's lists would answer 500.
@@ -786,10 +785,11 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets: it also waits for 24 hours with row security on.
-   Every route has to meet its time limits for these 24 hours, which no command checks.
+4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets.
    An older transaction that it names has to end first.
    End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+   With row security on, one complete pass of the check that reads every table with rules as a request has to report in production the row that was planted for it, and no other.
+   The times of one busy hour have to stand beside those of the same hour before.
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
@@ -1118,7 +1118,7 @@ The wait for the project ends after 5 s, and a later pass goes on, because the s
 While the project is busy in the same process the step waits with no connection, and behind another process it stands in PostgreSQL's line at one of the process's places (`TurnLimits.Places`).
 The second transaction asks again under the owner lock whether the project is hidden, before it makes a name.
 The step that records the first try takes no other advisory lock: the key of the attach is one for all projects, so a step on another project's partition would keep the row from being written.
-It waits for the project outside the queue, on the session of the build pass and for 500 ms at most, and a later pass tries again.
+It waits for the project for 1 s at most, since its pass keeps the session of the builds meanwhile, and a later pass tries again.
 The first try is a row of `index_build_declarations`, which the read login can read, so the transaction that drops the partition deletes the rows of its graphs too.
 A process of a release that records no first try drops the partition and leaves its rows: `MeaningVectorNamesHoldKey` answers yes until the next build pass deletes them.
 Under that lock the attach moves at most one batch, and with more left it goes back to the batches.

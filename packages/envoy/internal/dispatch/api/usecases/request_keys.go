@@ -46,7 +46,14 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
+			// The request's viewer was read before the key was claimed, so access that ended since would
+			// still pass: a repeat reads the caller's access again before it shows the kept answer.
+			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
+			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
+				s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
+				return false
+			}
+			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r.WithContext(ctx), missing(r.PathValue("id")), mounted.ProjectOf)
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

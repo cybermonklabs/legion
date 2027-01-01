@@ -17,8 +17,8 @@ func TestTheFactsOfALossAreReadAsTheyWereRecorded(t *testing.T) {
 		want     visible.RecordedFacts
 	}{
 		"an event": {
-			ExpiryAccessFacts{Projects: []string{"ONE", "TWO"}, Referenced: []string{"THREE"}, ReferencesUnread: "unread", OriginFamily: "dispatch", Asks: &ExpiryAsks{Unplaced: true, Quote: true, Results: []string{"FOUR"}, ResultsUnread: "unread", Undelivered: []string{""}}},
-			visible.RecordedFacts{OriginFamily: "dispatch", Projects: []string{"ONE", "TWO"}, MentionedProjects: []string{"THREE"}, MentionErr: refused, Unplaced: true, Quote: true, Results: []string{"FOUR"}, ResultErr: refused, Undelivered: []string{""}},
+			ExpiryAccessFacts{Projects: []string{"ONE", "TWO"}, Login: "login:ONE,FIVE", Referenced: []string{"THREE"}, ReferencesUnread: "unread", OriginFamily: "dispatch", Asks: &ExpiryAsks{Unplaced: true, Quote: true, Results: []string{"FOUR"}, ResultsUnread: "unread", Undelivered: []string{""}}},
+			visible.RecordedFacts{OriginFamily: "dispatch", Projects: []string{"ONE", "TWO"}, Login: "login:ONE,FIVE", MentionedProjects: []string{"THREE"}, MentionErr: refused, Unplaced: true, Quote: true, Results: []string{"FOUR"}, ResultErr: refused, Undelivered: []string{""}},
 		},
 		"a private name": {
 			ExpiryAccessFacts{PrivateRecord: true, Projects: []string{"HIDDEN", "ONE"}, Asks: &ExpiryAsks{}},
