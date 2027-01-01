@@ -77,7 +77,10 @@ func (e *entries) judgeMissing(ctx context.Context, seqs []uint64) error {
 		return err
 	}
 	for _, seq := range seqs {
-		if seq >= store.first {
+		switch {
+		case seq > store.last:
+			return fmt.Errorf("slice: the mailboxes' leader ends at %d, and %d was stored", store.last, seq)
+		case seq >= store.first:
 			e.judgedMissing(ctx, seq, nil)
 		}
 	}

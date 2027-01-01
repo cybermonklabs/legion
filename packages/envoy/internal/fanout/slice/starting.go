@@ -271,6 +271,7 @@ func (c *core) endStart(s *session) {
 		}
 	}
 	c.takeStart(s)
+	c.endServed(s)
 	c.send(s)
 }
 
