@@ -186,7 +186,7 @@ each account instead: read access to contents, metadata, pull requests, issues, 
 commit statuses and attestations (`appauth.readPermissions`), cut down the same way. The daemon
 itself reads GitHub with the implement App too, for a launch's role file and skills and for the
 rate reading below. It reads no merge state, no merge queue, no conflict of a pull request and no
-blocker's pull request.
+pull request of a needed issue.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
 Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
 When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above.
@@ -227,7 +227,7 @@ none, the ones the reading holds from before (`before_reset`), GitHub's used cou
 and reset of the installation's REST core counter (`core_used`, `core_limit`, `core_reset`) and of
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
-`pull_request_reads` (no read counts under it now: the daemon reads no blocker's pull requests), `outbox`,
+`pull_request_reads` (no read counts under it now: the daemon reads no needed issue's pull requests), `outbox`,
 `default_branch`, `role_file`, `launch` (a launch's spec and its credentials, a reviewer's base read
 among them), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
@@ -1415,8 +1415,8 @@ What each part is for:
   logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
-  priority gives no wake a preference.
+  out in one turn, so the queues change the order of a wave and never its rate. An issue's priority
+  level gives no wake a preference.
 
   When the controller or operator stops a waiting launch, the claim keeps the queue,
   the original join's boot ID, sequence and time, and its turn counter. A retry or fresh session
@@ -2102,7 +2102,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `slots` line under it says what each slot in use is spent on.
   After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is.
   A P0 issue holds its slot outside the cap, so the slots in use can be more than the cap: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
-  A holder is P0 where Dispatch resolves its priority to P0, its own or the one it takes from the nearest issue above it that has one, and, with a Dispatch release that resolves none, where its own priority is P0.
+  A holder is P0 where Dispatch resolves its priority level to P0, its own or the one it takes from the nearest issue above it that has one, and, with a Dispatch release that resolves none, where its own level is P0.
   That is the count of `admission.p0Holders` and of the `P0:` line, so the three numbers agree.
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
@@ -2115,7 +2115,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A task whose take-back failed stays confirmed and dates no work.
   `stopped`: its phase is held.
   `person`: it is a tree root that waits on a person, on an ask or on its design gate.
-  `issue`: it waits on another issue, an unfinished Dispatch blocker or an open child, and keeps its slot through the wait.
+  `issue`: it waits on another issue, an unfinished one that it needs or an open child, and keeps its slot through the wait.
   `idle`: none of the four is true, and its last turn has ended or it has had no turn yet.
   A P0 holder is counted in one of them like any other, so the five states add up to the slots in use.
 
@@ -2189,8 +2189,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
   While a fresh read is due, the line adds `; unread:` and the reason, such as a rank input that changed since the read or the restart of the daemon.
   The `waiting line` block lists `admission.waiting`.
-  Dispatch decides its bands: one band, `rank: board rank alone`, in one board order across projects, where no priority and no project orders an issue.
-  A Dispatch release before that order decides priority bands instead, as the sample above shows with `rank: priority first` and reasons that name a band.
+  Dispatch decides its bands: one band, `rank: board rank alone`, in one board order across projects, where no priority level and no project orders an issue.
+  A Dispatch release before that order decides priority level bands instead, as the sample above shows with `rank: priority first` and reasons that name a band.
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
@@ -2198,7 +2198,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   An issue that the last decision does not rank waits behind the issues it ranks until the next decision, and its reason says so: an issue new to the line, or one that moved from one part to the other.
   The daemon starts no issue from a line that no decision ranks, such as before its first read of Dispatch.
   The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
-  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
+  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority level first.
   Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
   Each line gives the issue's key, place in the list, part and reason.
   The block names ten issues at most and then `and <N> more`, because a busy deployment
@@ -2374,9 +2374,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue under `issues` with its `phase`, `status`, `tree` (the root of its tree), on a root
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
-  `priority` (the issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for none; absent on an
+  `priority` (the issue's own Dispatch priority level, 0 for P0 to 3 for P3, or null for none; absent on an
   issue the workflow does not record, and absent, with the `priority` of each member of the line
-  below, for a caller below contract 250), `resolvedPriority` (the priority Dispatch resolves for
+  below, for a caller below contract 250), `resolvedPriority` (the priority level Dispatch resolves for
   the issue, 0 to 3 or null; absent when Dispatch sent none), `priorityFrom` (the issue key
   `resolvedPriority` comes from; absent when own or none),
   `architect` and `workers` (each claim's `state`, and on the implementer `backwardMoves`, one
@@ -2412,7 +2412,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
   `why` carries a `state` and a `reason`.
   `waiting` covers an issue in the admission line or one in `verifying` that waits for Dispatch to verify its close.
-  `blocked` names a Dispatch blocker or open child.
+  `blocked` names an unfinished issue that it needs or an open child.
   `unlisted` covers an issue that the record holds in the workflow and no admission list places.
   An answered root in the admission line reads `waiting`, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`

@@ -86,13 +86,13 @@ Such a repeat gets the first answer's status with `ANSWER_NOT_KEPT`, and so does
 A route that answers from its record after such a delete keeps none of the members that only the stored answer held, such as its `advice`.
 A post named only in a text (a citation) holds no part of it and ends nothing.
 A stored refusal is otherwise replayed as it was.
-A replayed issue or status change leaves out a parent or a priority source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
+A replayed issue or status change leaves out a parent or a priority level source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again, because the stored answer could show a part that has become hidden.
 A run that its caller may no longer read answers `GOING_RUN_NOT_FOUND`.
 A plan review whose row targets an issue that has become hidden answers `GOING_PLAN_NOT_FOUND`, as a fresh read of the plan does.
-Otherwise a plan review's replay answers the plan as a fresh read gives it: a parent, a priority source or a blocker that a row shows, and an issue's title, that has become hidden are left out, and a row's reason that names such an issue says "Dispatch refused this change."
+Otherwise a plan review's replay answers the plan as a fresh read gives it: a parent, a priority level source or a needed issue that a row shows, and an issue's title, that has become hidden are left out, and a row's reason that names such an issue says "Dispatch refused this change."
 A reversal answers `GOING_RUN_NOT_FOUND` where a part has become hidden.
 A replay of a stored issue create asks again whether the caller still sees the issue's project, and answers 404 `NOT_FOUND` where it does not, for the same reason.
 It does not ask whether the caller may still create issues there, such as where the `issue-create` scope of its credential is bound to another project.

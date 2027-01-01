@@ -1,6 +1,6 @@
 ---
 title: Issues and projects
-description: Projects, the List and the Board, priority, assignees, labels, filters, the issue page, and pins.
+description: Projects, the List and the Board, priority levels, assignees, labels, filters, the issue page, and pins.
 sidebar:
   order: 2
 ---
@@ -24,15 +24,15 @@ The project page has these tabs.
 
 - **Issues** shows the project's issues as a List or a Board.
   The List has a view of the open issues and a view of the done ones.
-- **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
+- **Artifacts** holds the documents, pictures and files that belong to the project. Pick or drop a file here to upload it.
 - **Architecture** shows the project's components and how much tracked work each has. The tab
   appears when you add an architecture source in **Settings → Architecture sources**.
 - **Access** shows who can see the project.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
-you are the person it waits on — the header shows a **Blocked on you · N** pill that links to
-the Inbox.
+you are the person it waits on — the header shows an **Asks waiting on you · N** pill that
+links to the Inbox.
 It counts no credential request: a request belongs to no project.
 
 A project's components can come from more than one repository. Each architecture source is one
@@ -86,7 +86,7 @@ reply on an ask, a comment on a quote of one of its documents, and a message to 
 and a mentioned agent is still told and can answer. Everything else waits for **Reopen**: a new
 ask, an answer to an ask, a suggestion, a document edit or named version, an upload, a review or
 approval request, a claim, and resolving, reopening, editing, accepting or rejecting a comment
-already there. Its priority, labels and other fields wait for it too, except its place on the
+already there. Its priority level, labels and other fields wait for it too, except its place on the
 Board and its components; a linked GitHub issue or pull request can be taken off it, not added.
 
 Dispatch records Legion's workflow and verifies its close.
@@ -108,7 +108,7 @@ A parent can stay in Triage, Icebox or Backlog while its children are in work.
 Legion admits a child only when the child carries the `legion` label itself: the label of its parent or another ancestor does not carry to it, so a child in Todo without the label waits.
 In a listed project, the managing architect can use the broker credential for its current session to move an unstarted, unpaused child from Triage to Todo.
 Only a person or the project's proven controller can move a Legion root to Backlog there.
-The controller does not need permission to set priority P0 for that move.
+The controller does not need permission to set priority level P0 for that move.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog in a listed project.
 
 In a listed project or a project with proven sessions enabled, the managing architect can move its child in In progress, Testing, Needs review or Retro to Backlog.
@@ -148,10 +148,10 @@ toggle. Dispatch remembers your choice.
 The **List** opens on the open issues: a sortable table, initially ordered by **Queue**, with Done excluded.
 Queue numbers are the waiting order of Todo issues labelled `legion`, using the Board's rank order.
 Click a column heading to sort; hold Shift to add another sort column.
-Use **Group by** for status, priority, assignee, created by, claimed by, or an age band.
+Use **Group by** for status, priority level, assignee, created by, claimed by, or an age band.
 
 The table scrolls vertically and horizontally inside its own box.
-Its header stays visible. On phones Select, Key and Title stay pinned within 85% of the box, so a title reads as words; Priority and the other columns scroll sideways.
+Its header stays visible. On phones Select, Key and Title stay pinned within 85% of the box, so a title reads as words; Priority level and the other columns scroll sideways.
 Title narrows and keeps its two-line clamp, even with saved desktop widths.
 The box has room for at least three full issue rows; on compact windows, scroll the page to reach the table and its pager.
 Drag a header edge to resize a column, double-click it to reset its width, or drag a header to reorder columns.
@@ -164,13 +164,13 @@ It counts what is loaded, so with closed issues unloaded it shows no Done segmen
 Open issues load first; Done loads when the Status filter includes it or is cleared.
 The open rows and filters stay usable while Done loads, or if that read fails; **Retry** asks again.
 Until Done has loaded, its filter option says so instead of claiming there are no closed issues.
-**Clear filters** also clears Needs you and Unread.
+**Clear filters** also clears Open asks and Unread.
 Tick rows to open a floating action bar with **Start next** and **Clear selection**.
 Press `x` to select or deselect the row your keys are on; the search bar then acts on what you have selected, and leaving the table clears it.
 An issue the table stops listing drops out of the selection, so a row listed again comes back unselected.
 On phones the bar stays in one horizontally scrollable row above the project content, so it cannot cover the table or pager.
 **Select all N matching** includes rows beyond the current page.
-Start next moves queued selections ahead of the rest of Legion's waiting line, keeping their queue order.
+Start next moves queued selections ahead of the rest of Legion's queue, keeping their order.
 Each rank change waits for the previous one. A refusal stops the later changes, and the notice identifies every issue that did not move up.
 Selecting every queued row says they already start next rather than doing nothing.
 A refused change stays in the shell's pending-writes indicator and has its own **Retry**.
@@ -186,7 +186,7 @@ A move can place an issue between issues of any project you may see, with
 `dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
 `GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
-![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
+![The Board, with a column per status and cards showing priority level, labels, and open asks](/legion/media/dispatch/board.png)
 
 ### Open and Done
 
@@ -231,7 +231,7 @@ Icebox and Done start folded, with their issue counts visible. They still take d
 **Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
 
 The Board loads the first 50 cards of every open column at once, whether or not the column is in
-view. Scroll to the end of a column or use **Load more** to see its next cards. When priority
+view. Scroll to the end of a column or use **Load more** to see its next cards. When priority level
 lanes are shown, each cell loads its own cards. A folded column loads only its count.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
@@ -246,40 +246,42 @@ you were moving this card - refreshed, try again." The Board shows the fresh ord
 ### Lanes
 
 **Show lanes**, beside **Show Icebox and Done**, splits the Board into horizontal bands, one per
-priority: P0 down to P3, then a band for issues with no priority. Cards keep their rank order
+priority level: P0 down to P3, then a band for issues with no priority level. Cards keep their rank order
 within each band. The choice persists per signed-in user, not in the page address, so it survives
 a reload.
 
-Dragging a card across lanes sets its priority, in the same drop that a drag across columns sets
+Dragging a card across lanes sets its priority level, in the same drop that a drag across columns sets
 its status. Keyboard roving (`j`/`k`, the arrow keys) stays within the focused lane.
 
-A card sits in the lane of the priority its issue works at: its own, or the one it inherits (see
-[Priority](#priority)). A drag within that lane keeps an inherited priority. A drag to another
-lane sets the issue's own priority. A card that inherits its priority does not move to
-**No priority**, because it has no priority of its own to clear.
+A card sits in the lane of the priority level its issue works at: its own, or the one it inherits
+(see [Priority level](#priority-level)). A drag within that lane keeps an inherited level. A drag to
+another lane sets the issue's own level. A card that inherits its level does not move to
+**No priority level**, because it has no level of its own to clear.
 
-### Priority
+<a id="priority"></a>
 
-Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
-tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
-Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
+### Priority level
 
-The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
-once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
+The priority level runs from P0, the highest, to P3. An issue with no priority level shows a muted
+**No priority level** tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
+Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority level.
+
+The list opens on the issue's own level, and each row shows its key: `0` to `3` pick P0 to P3 at
+once. [Priority level and status lists](/legion/dispatch/keyboard/#priority-level-and-status-lists) has the
 other keys.
 
-An issue with no priority of its own takes the priority of the nearest issue above it that has
-one, in any project. Its badge shows that priority and the issue it comes from, such as
+An issue with no priority level of its own takes the level of the nearest issue above it that has
+one, in any project. Its badge shows that level and the issue it comes from, such as
 **P0 · from ACME-1**, and the key is a link to that issue. The picker sets the issue's own
-priority, so for an inherited priority it reads **Unset**. A pick of **Unset** clears the issue's
-own priority, and the issue then takes the priority of the nearest issue above it that has one.
+level, so for an inherited level it reads **Unset**. A pick of **Unset** clears the issue's
+own level, and the issue then takes the level of the nearest issue above it that has one.
 
-These use the priority an issue works at, its own or the inherited one:
+These use the priority level an issue works at, its own or the inherited one:
 
 - the Board's lanes
-- the List's **Priority** column, its sort and its filter
-- the Inbox's grouping and its priority tag
-- the `dispatch` command, which prints an inherited priority as `P0 (from ACME-1)`
+- the List's **Priority level** column, its sort and its filter
+- the Inbox's grouping and its priority level tag
+- the `dispatch` command, which prints an inherited priority level as `P0 (from ACME-1)`
 
 Dispatch requires the `p0` scope for a write that makes an issue P0 unless a role exception applies.
 A browser sign-in holds `p0`.
@@ -287,15 +289,15 @@ A personal token holds it only when its maker gave it.
 
 These writes can make work P0:
 
-- Set an issue's own priority to 0.
+- Set an issue's own priority level to P0.
 - Move an issue under a P0 parent so it inherits P0.
-- Clear an issue's own priority so it inherits P0.
-- Create a child with no priority of its own under a P0 parent.
+- Clear an issue's own priority level so it inherits P0.
+- Create a child with no priority level of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
 The daemon grants that exception only when `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
-The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
+The parent's architect can also create a child with no priority level of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.
 
 A move or a clear that makes no issue P0 needs no scope. A move to no parent never needs `p0`.
@@ -332,23 +334,23 @@ The **Search issues** box matches every word across keys, titles, assignees, cre
 A word of five or more characters can be one edit away.
 
 The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
-The List and Board share **Needs you** (open asks) and **Unread** (unseen activity).
+The List and Board share **Open asks** and **Unread** (unseen activity).
 The List folds unclaimed work into its **Claimed by** column: its **Nobody or lapsed** value lists the issues nobody holds plus those whose claim the server would hand over. The Board keeps its **Unclaimed** chip, and both read the same `unclaimed=1` address parameter.
 The Board's **Roots only** chip, held in the address as `roots=1`, shows only issues with no parent; a card you move while it is on lands between the cards shown, and the issues it hides keep their order.
 The Board's active-filter chips remove individual picks.
 Filters, table sort, grouping, search and page live in the address, so a reload or shared link restores them.
 
 An issue an agent is implementing shows **Claimed by** and the agent's name, which opens its
-[live view](/legion/dispatch/agents/#the-live-view). The claim holds while that agent's session is
+[live view](/legion/dispatch/agents/#the-live-view). The claim holds while that agent is
 `live`, and while it is `unresponsive` with a last registration less than 20 minutes old: an
-unresponsive session has missed its registration window but is still working, and its issue stays
-claimed. The chip then reads **unresponsive since** the moment the session was last seen, and
+unresponsive agent has missed its registration window but is still working, and its issue stays
+claimed. The chip then reads **unresponsive since** the moment the agent was last seen, and
 names the moment the issue becomes takeable, 20 minutes after that one. Another agent's take is
 refused until then, naming the same moment; you can take it yourself at any time. From that
 moment the chip reads **takeable now** in the tone of a free issue, and the List's **Nobody or
-lapsed** value (the Board's **Unclaimed** chip) lists the issue, while the session is still drawn
+lapsed** value (the Board's **Unclaimed** chip) lists the issue, while the agent is still drawn
 as unresponsive, because it has not ended and
-may yet answer. A session that reads `gone` is unclaimed at once: its
+may yet answer. An agent that reads `gone` is unclaimed at once: its
 [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent) is a hollow ring and the chip
 reads **not running**. Of an agent in a private project that you may not see, Dispatch says
 only whether the claim can be taken now.
@@ -372,7 +374,7 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 The header holds the issue's key, title, and pin, then its controls in groups. When the header is
 too narrow, a whole group moves to the next line:
 
-- **State**: status, priority, assignee, progress, and an approval chip once someone has asked for
+- **State**: status, priority level, assignee, progress, and an approval chip once someone has asked for
   the spec to be approved (or the steps of the project's approval gate).
 - **Attention**: whose turn it is (`Waiting on you (N)` or `Waiting on agents (N)`, counting the
   issue's open asks), a warning when nobody holds the issue's message route, or its holder has
@@ -387,9 +389,9 @@ On the new issue page (**New issue page**, under **Preview** in Settings), the h
 holds the path to the issue (its project, its parent with the parent's title, and its key),
 **Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
 and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
-priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
-Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
-above the title. When you scroll past the title, the first line shows the key and the title in
+priority level, the pull request with its number and state, and `Waiting on you · N`, which opens the
+Dashboard's list of what is waiting on you. On a phone the status, the priority level and that
+count stand above the title. When you scroll past the title, the first line shows the key and the title in
 place of the path. Except on a phone, the **Details** panel opens below the first line, so its
 controls stay in reach.
 
@@ -400,7 +402,7 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
+- **Subscribers** lists the agents subscribed to the issue. **Unsubscribe** asks one agent's
   program to end its subscription, after you confirm, and the program tells the agent. The agent
   moves to the front of the list and reads **Unsubscribe requested** until its program reports that
   it ended the subscription, or until Envoy no longer knows the agent. You cannot take a request
@@ -423,7 +425,7 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 
 ### Changes Dispatch has not confirmed
 
-Every change you make — a status, a priority, an assignee, labels, a pin, an answer to an ask, a
+Every change you make — a status, a priority level, an assignee, labels, a pin, an answer to an ask, a
 comment, a comment resolved, an upload — is sent under a name of its own, and Dispatch makes it
 once under that name however many times the page asks. So a change tried again after a lost
 answer, a timeout or an outage lands exactly once, and the page keeps asking while your connection
@@ -451,7 +453,7 @@ trying** beside each. An upload still going up reads **Uploading… 40%** instea
 trying unless a try has failed. A change waiting behind an earlier one that has not gone out yet
 reads **Waiting to send**, with **Discard**. A change Dispatch refuses shows its reason where you
 made it, with **Retry**, when that place is a form or a field you are in front of: a comment, an
-answer, the title, the priority, the assignee, the repository, the components, a new issue. A
+answer, the title, the priority level, the assignee, the repository, the components, a new issue. A
 quick control such as **Status**, **Labels** or a pin shows your choice while it is out, puts
 itself back as it was if it is refused, and the corner lists the change as **Not saved: …** with
 why, **Retry** and **Discard**. Changes to one issue go out in the order you made them, a card
@@ -499,7 +501,7 @@ has its words.
 
 Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
 a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
-only a different change can succeed: the question is already answered or was edited since, the time of
+only a different change can succeed: the ask is already answered or was edited since, the time of
 a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
 replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
 refused because that version is no longer the current one. Its line in the corner then has only
@@ -539,7 +541,7 @@ The tabs stand in one row. Where they do not all fit, as on a phone, the row scr
   older** at the bottom, a divider for each day, and a mark where your last read ends.
 - **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
   newest session first and a superseded session naming the one that replaced it; then every other
-  agent session, the most recently active first; then the people, with why each is a collaborator
+  agent, the most recently active first; then the people, with why each is a collaborator
   and when they last worked it. Every agent is one click from its conversation and shows whether
   it is running. When Legion's record of this issue's agents cannot be read, the tab says so
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
@@ -563,11 +565,11 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
   **All** every visit. A conversation holding something you have not read is marked **New**, and
   **Jump to latest** counts those and takes you to the top.
 - **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Each
-  requirement block of the spec shows what it lacks: a requirement no check serves reads
+  statement of the spec shows what it lacks: a statement no check serves reads
   `has no check`, and one no plan task serves reads `has no plan task` once the issue has a plan
-  document. Under its words, each requirement block has a **Referenced by** toggle. It lists what
-  points at the requirement, such as the checks and plan tasks that serve it. A spec that marks no
-  requirements says so under the document. A past version of the spec shows none of these marks.
+  document. Under its words, each statement has a **Referenced by** toggle. It lists what
+  points at the statement, such as the checks and plan tasks that serve it. A spec that marks no
+  statements says so under the document. A past version of the spec shows none of these marks.
 - **Verification** is the issue's Verification document and, under it, each check the document
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
@@ -634,7 +636,7 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
     check states or the merge bot's gate, so it holds every pull request until its `ci_repo` is
     fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
-  document marks, with the requirements that task serves and the tasks it needs.
+  document marks, with the statements that task serves and the tasks it needs.
   Open **Steps and runs** inside a task to see its planned steps, their current states, and one
   table row for every run. The table shows the role, agent, model, attempt, start, end, and
   result. A task with no runs says so. Open **Other task runs** to see records that do not match
@@ -643,7 +645,7 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
 - **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
   its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
   your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
-  document of the issue, and yours is a question you answered. Each decision links the spec
+  document of the issue, and yours is an ask you answered. Each decision links the spec
   blocks it shaped.
 
 The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
@@ -652,12 +654,12 @@ opens Conversation instead. A link to a comment, an ask or a block of the spec s
 tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
-list the requirements, checks and answered questions of the tree first. A written document stands
-below them, and the open questions stand below the answered ones.
+list the statements, checks and answered asks of the tree first. A written document stands
+below them, and the open asks stand below the answered ones.
 
 An issue with no Verification document, or no plan document, shows on that tab the
-`dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
-Verification tab shows the tree instead: the checks are written there, under their requirements.
+`dispatch artifact` command that makes one. Once the tree holds a statement or a check, the
+Verification tab shows the tree instead: the checks are written there, under their statements.
 
 ### Writing in the Conversation
 
@@ -666,10 +668,10 @@ composers, **Reply** on a message and a delivery's **Retry** all work there, and
 comment on a quote of its documents: select the text and choose **Comment**, which with
 **Define** is all the selection bar offers on a closed issue's document, and the comment opens in
 the margin.
-Type `@` to mention an agent role or a live agent session; the comment is then delivered to it.
+Type `@` to mention an agent role or a live agent; the comment is then delivered to it.
 The picker also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
 mention picked there is addressed to the role, and the comment is posted on the issue, but its
-delivery fails while nobody holds that role, since there is no session to take it. The thread
+delivery fails while nobody holds that role, since there is no agent to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
 time; that Retry is offered for three days, after which a fresh comment is the way to reach the
 role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent

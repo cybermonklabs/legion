@@ -70,15 +70,15 @@ const row = (page: Page, question: string) =>
 const retryRow = (page: Page) => row(page, "How many times should a failed delivery be retried?");
 const alertRow = (page: Page) =>
   row(page, "Where should the endpoint's owner hear about failures?");
-const blockedOnYou = (page: Page, count = "\\d+") =>
-  page.getByRole("button", { name: new RegExp(`^Blocked on you: ${count} items?\\b`) });
+const waitingOnYou = (page: Page, count = "\\d+") =>
+  page.getByRole("button", { name: new RegExp(`^Asks waiting on you: ${count} items?\\b`) });
 const specLink = (page: Page) =>
   alertRow(page).getByRole("link", { name: `${ISSUE_KEY} ${ISSUE_TITLE}` });
 const answeredBlock = (page: Page) => page.locator('[data-dispatch-ask-block="retry-limit"]');
 
-async function blockedOnYouCount(page: Page): Promise<number> {
-  const name = await blockedOnYou(page).getAttribute("aria-label");
-  const count = Number(/^Blocked on you: (\d+)/.exec(name ?? "")?.[1]);
+async function waitingOnYouCount(page: Page): Promise<number> {
+  const name = await waitingOnYou(page).getAttribute("aria-label");
+  const count = Number(/^Asks waiting on you: (\d+)/.exec(name ?? "")?.[1]);
   if (!Number.isInteger(count)) throw new Error(`answer-an-ask: no count in "${name}"`);
   return count;
 }
@@ -103,13 +103,13 @@ const answerAnAsk: Walkthrough<Seeded> = {
       open: async (page) => {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        await expect(blockedOnYou(page)).toBeInViewport({ ratio: 1 });
+        await expect(waitingOnYou(page)).toBeInViewport({ ratio: 1 });
         await expect(
           retryRow(page).getByText("How many times should a failed delivery be retried?")
         ).toBeInViewport({ ratio: 1 });
       },
       act: async (page, _seeded, cue) => {
-        const countBefore = await blockedOnYouCount(page);
+        const countBefore = await waitingOnYouCount(page);
         await linger(page, 1.5);
         const question = retryRow(page).getByText(
           "How many times should a failed delivery be retried?"
@@ -149,8 +149,8 @@ const answerAnAsk: Walkthrough<Seeded> = {
         cue("answer");
         await answer.click();
         await expect(retryRow(page)).toHaveCount(0);
-        await expect(blockedOnYou(page, String(countBefore - 1))).toBeVisible();
-        await ring(page, blockedOnYou(page));
+        await expect(waitingOnYou(page, String(countBefore - 1))).toBeVisible();
+        await ring(page, waitingOnYou(page));
         await linger(page, 1.5);
         cue("open");
         const open = specLink(page);

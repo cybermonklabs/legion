@@ -1,6 +1,6 @@
 ---
 title: The Inbox and asks
-description: How the Inbox lists your questions and threads, and how to answer, reply, ask back, snooze, and approve.
+description: How the Inbox lists your asks and threads, and how to answer, reply, ask back, snooze, and approve.
 sidebar:
   order: 1
 ---
@@ -47,7 +47,7 @@ If the issue has approval steps, the row shows the first step that does not have
 If all steps have current approval, it shows the last step.
 The reading column shows all the steps, and a row with no issue has no approval mark.
 
-![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open on the right as a card with its document below it.](/legion/media/dispatch/inbox.png)
+![The Dispatch Inbox in two columns: the list of open asks and unread threads on the left, grouped by priority level, and the selected ask, an ask block, open on the right as a card with its document below it.](/legion/media/dispatch/inbox.png)
 
 Drag the line between the two columns to change how wide each one is. It is also a slider: give
 it the keyboard focus and the arrow keys move it one step at a time, and double-click it to put
@@ -55,14 +55,14 @@ it back where it started. Dispatch keeps the width you leave it at, in this brow
 
 What the right column shows follows the row:
 
-- A question an agent wrote as an ask block opens as a card: the question, its options and the box
+- An ask that an agent wrote as an ask block opens as a card: the question, its options and the box
   to answer in, then the document the block sits in. The column opens at the card's head.
   In the card head's **More** (⋯), **Skip to the answer** brings the first option into view and
   puts the keyboard focus on it, and **Show in the document** brings the block itself into view.
 - A request to approve a document opens as a card: the request, its conversation, then that
   document's latest version, with **Approve** and **Request changes** in the card's foot, which
   stays at the bottom of the column.
-- A question anchored on a quote, and a question on no document, open as the card described in
+- An ask anchored on a quote, and an ask on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
 - A thread opens whole, every message in it, with the box to reply in the card's foot, which stays
   at the bottom of the column. A thread anchored in a document opens inside that document, under
@@ -72,21 +72,21 @@ The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.
 The arrow keys do the same while the focus is in the list.
 If the selected row is still shown in the list, stepping from that row or its reading column moves keyboard focus to the destination.
-A step from a reading column that shows a question withdrawn or answered elsewhere leaves the focus in the column.
+A step from a reading column that shows an ask withdrawn or answered elsewhere leaves the focus in the column.
 The page's address (`?item=<id>`) keeps the selection across links and reloads.
 
-A question the agent withdraws, or that somebody answers elsewhere, leaves the list once focus and the pointer leave its row.
+An ask the agent withdraws, or that somebody answers elsewhere, leaves the list once focus and the pointer leave its row.
 If it was selected, the Inbox selects the next row unless the column is keeping an answer you typed.
 
-Three things stay in the column until you select another row: a question you had typed an answer
-into, which is shown closed with your text to copy; a question whose answer you sent and the
+Three things stay in the column until you select another row: an ask you had typed an answer
+into, which is shown closed with your text to copy; an ask whose answer you sent and the
 server has not decided yet; and a thread you have just read, which is drawn as read where it
 stands rather than disappearing under you.
 
 ## Below 1024 px
 
 In a window narrower than 1024 px the Inbox page lists the same short rows, and opens nothing by
-itself. Click a row, or focus it and press `Enter`, to open its question, document or thread in
+itself. Click a row, or focus it and press `Enter`, to open its ask, document or thread in
 place of the list. The card's head band holds the item's controls, with the rest under **More** (⋯).
 
 **←** on the reading strip, the browser's **Back**, and `Escape` from the reading view go back
@@ -102,13 +102,13 @@ right column picks by itself at 1024 px is not one you opened: when the window n
 shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
-of its rows holds its own card, a question with its controls, a thread with its messages and
+of its rows holds its own card, an ask with its controls, a thread with its messages and
 **Mark read**; **Dismiss** is in the card's head band and **Open page** in that head's **More** (⋯).
 
 ## How the list is ordered and grouped
 
-Until you save a view of your own, the Inbox opens newest first, grouped by priority: one band per
-priority, P0 at the top, rows whose issue has no priority last, and everything you snoozed in a
+Until you save a view of your own, the Inbox opens newest first, grouped by priority level: one band per
+level, P0 at the top, rows whose issue has no priority level last, and everything you snoozed in a
 folded **Snoozed** band at the end.
 
 A band draws 50 rows. Where it holds more, **Show more** under it draws the next 50.
@@ -116,7 +116,7 @@ A band draws 50 rows. Where it holds more, **Show more** under it draws the next
 **View**, near the end of the bar (an item of **More** where the bar is narrower than 640 px,
 or in **Inbox options** on a phone), changes all of that:
 
-- **Sort by**: **Newest first**, the default, or Priority, Urgency, Type, Project, or Assignee.
+- **Sort by**: **Newest first**, the default, or Priority level, Urgency, Type, Project, or Assignee.
   Whichever you pick, rows that match on it are newest first within it.
 - **Group by**: the same five fields, plus **Waiting on** and **None**. **None** is one list with
   no headings. A band is drawn only when it holds a row, and a snoozed ask is in **Snoozed**
@@ -141,23 +141,23 @@ instead.
 The split follows whose turn it is, not who wrote last. In the drawer, where a row holds its own
 card, the row shows a chip such as `Planner replied` when an agent wrote last and the turn is
 still yours.
-A card says whose turn it is only where the turn is not yours: `Waiting on <agent>`, or `Waiting on <person>` for a question that waits on another person.
+A card says whose turn it is only where the turn is not yours: `Waiting on <agent>`, or `Waiting on <person>` for an ask that waits on another person.
 
 ### The switch and Filter
 
-**All** and **Blocked on you**, the switch at the start of the bar, choose which part of the
-Inbox you see. **Blocked on you** counts the open asks that wait on you and that you have not
+**All** and **Asks waiting on you**, the switch at the start of the bar, choose which part of the
+Inbox you see. **Asks waiting on you** counts the open asks that wait on you and that you have not
 snoozed, and every credential request waiting on you, whatever the filter is set to, and shows
 no number while nothing waits on you. Hold the pointer on it to read the count with the oldest
-one's age, for example `Blocked on you: 2 items, oldest 6h`. Choose it to narrow the list to the
+one's age, for example `Asks waiting on you: 2 items, oldest 6h`. Choose it to narrow the list to the
 asks waiting on you: it takes the filters and the search text off, keeps the sort, the grouping
 and the view, and the credential requests stay above the list. **All** takes this choice off.
 The choice is in the address, as `?section=needs-you`; it draws no chip, and **Filter** does not
 count it. The switch is not shown in [Done](#done) or while the list is narrowed to one agent's
-asks, and choosing either of those takes **Blocked on you** off.
+asks, and choosing either of those takes **Asks waiting on you** off.
 
-**Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
-Project and Assignee. Each opens a list you can search, and every value in it carries how many
+**Filter**, after the switch, narrows the list by the same five fields: Priority level, Urgency,
+Type, Project and Assignee. Each opens a list you can search, and every value in it carries how many
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
 reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
 picked alone in its field, it leaves the list empty.
@@ -180,19 +180,19 @@ When your filters leave nothing to show and the search box is empty, the list sa
 With words in the search box, the list says `Nothing matches this text` instead, whatever filters are on, and has no **Clear filters** button under it.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
-agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
+agents as you. Pending ones are listed under **Credential requests**, above the list.
 A **Secret request** opens its page on the Secrets Broker in a new tab, where you approve or deny
 it, signed in to the broker ([approve a request](/legion/broker/guides/approve-a-request/));
 Dispatch itself decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
 type the code the machine shows and approve or deny it
 ([log a machine in](/legion/broker/guides/log-a-machine-in/)). They count toward the sidebar's
-**Inbox** number and **Blocked on you** like an ask that waits on you. A request whose deadline
+**Inbox** number and **Asks waiting on you** like an ask that waits on you. A request whose deadline
 passed before anybody decided it stays in the list, marked **Expired** with its deadline, with no
 link, until you click **Dismiss**; nobody can decide it, so it counts toward neither number. The
-Inbox says `Nothing needs you` only when your own list holds no ask and no credential request still
+Inbox says `Nothing is waiting on you` only when your own list holds no ask and no credential request still
 waiting on a decision; with a field filter on, or the assignee filter on someone else, it says
-`Nothing matches these filters`, and with the assignee filter cleared, `Nothing needs anyone`. An
-open Inbox picks up a new request, or one that is no longer pending, within moments on its own -
+`Nothing matches these filters`, and with the assignee filter cleared,
+`Nothing is waiting on anyone`. An open Inbox picks up a new request, or one that is no longer pending, within moments on its own -
 no reload needed.
 
 The list does not move under a moving pointer. If the Inbox refreshes while your pointer travels
@@ -217,14 +217,14 @@ every project names a default assignee. Choosing it makes the issue yours, so th
 own list, and your counts, from then on. An ask on a project document belongs to no issue and
 never has one.
 
-To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
+To hand an open ask to somebody else, choose **Hand this ask to…** in the card's menu, or press `a`, and pick the person.
 For a limited member, the API accepts themselves, the project owner, or someone who wrote,
 acted, or was named on an item the member can read in that project. The web picker does not
 list people for limited members.
-An open question waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the question is on a project document.
-Hand a question on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
-The card works the same wherever the question is drawn: the Inbox, the issue page and a document's margin.
-Once the question waits on somebody else, the line under it reads, for example, `Waiting on bruno, handed on by dana 20 minutes ago`.
+An open ask waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the ask is on a project document.
+Hand an ask on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
+The card works the same wherever the ask is drawn: the Inbox, the issue page and a document's margin.
+Once the ask waits on somebody else, the line under it reads, for example, `Waiting on bruno, handed on by dana 20 minutes ago`.
 
 The filter is part of the page's address: one `?assignee=` value per person, each a login or the
 word `unassigned`, so a link carries the list you are looking at. `?assignee=everyone` is the
@@ -242,7 +242,7 @@ The box narrows the list the Inbox already holds, as the **Assignee** filter doe
 asked of the server again, so the sections, their counts and the keys that walk the list all
 follow what you typed. An ask the text hides drops out of the count of ticked asks and out of the
 snooze that acts on them, and keeps its tick for when it comes back. The credential requests above
-the list and the **Blocked on you** count are not narrowed. When no ask holds every word, the list
+the list and the **Asks waiting on you** count are not narrowed. When no ask holds every word, the list
 reads **Nothing matches this text**.
 
 The text is part of the address too, as `?q=`, so a link carries what you searched for as well as
@@ -251,16 +251,15 @@ whose asks you were looking at.
 While the filter names anybody but you alone, the **Waiting on you** band reads **Waiting on a
 person** instead, since those asks wait on whoever holds them.
 
-The Inbox's **Blocked on you**, a project's **Blocked on you** pill and the Agents page's
-**Needs you** pill mean one thing wherever they appear: the open asks whose turn is a person's,
-that wait on you and that you have not snoozed. The Inbox's switch adds the credential requests
+**Asks waiting on you** means one thing in the Inbox, on a project's pill and on an agent's pill of
+the Agents page: the open asks whose turn is a person's, that wait on you and that you have not snoozed. The Inbox's switch adds the credential requests
 waiting on you, and so does the sidebar's **Inbox** number, which adds your unread threads on top
 of both; a project's pill counts no credential request, because a request belongs to no project.
 None of them follows the filter, so a widened filter lists more asks than the number beside the
 Inbox.
 
-The Agents page links each agent's asks too. Its **Needs you** and **Waiting on agent** pills open
-the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that **Filter** counts
+The Agents page links each agent's asks too. Its **Asks waiting on you** and **Waiting on agent** pills
+open the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that **Filter** counts
 and lists at the top of its panel. Choose the chip's **×** to remove the narrowing, or the **↗**
 beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view).
 
@@ -279,7 +278,7 @@ choices, in the head band of its card:
 A snoozed ask moves into the folded **Snoozed** band, which is there whatever you group the list
 by. Open the band to see when each ask comes back and to end a snooze early. A snooze outranks
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
-count toward the sidebar's **Inbox** number or **Blocked on you**. A comment thread, a message
+count toward the sidebar's **Inbox** number or **Asks waiting on you**. A comment thread, a message
 thread and an agent message cannot be snoozed: each is read or it is not. The thread of an ask
 you replied to offers **Snooze** while the ask is open and listed: it waits on you, or the
 **Assignee** filter shows it. It snoozes the ask, and the thread's own row stays where it is
@@ -309,14 +308,14 @@ shift-click selects no text on the page.
 
 ## Replies and agent messages
 
-Some rows in the Inbox are threads rather than open questions:
+Some rows in the Inbox are threads rather than open asks:
 
 - A thread you wrote in — an ask, a comment thread or a message thread on an issue — that
   somebody else has written in too, whether you have read it or not. An ask's thread keeps its
   type: **Question**, **Decision** or **Approval**. A comment or message thread is under **Threads**.
-- A direct message you sent an agent session is also under **Threads** when the session has
+- A direct message you sent an agent is also under **Threads** when the agent has
   answered, including a message it took as a turn of its live conversation.
-  A message starting with `/` or `!` that the session took as a turn is not an Agent row:
+  A message starting with `/` or `!` that the agent took as a turn is not an Agent row:
   its command output is in the live conversation.
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
@@ -340,7 +339,7 @@ the thread of an ask you answered.
 To remove a thread, choose **Dismiss** in the head band of its card, or on its row in the list.
 Press `e` to dismiss the current row.
 If you select several rows, the selection bar dismisses them together.
-An open question has no **Dismiss** control: answer or snooze it instead.
+An open ask has no **Dismiss** control: answer or snooze it instead.
 
 What you dismissed is in [Done](#done), newest handled first.
 The view loads the next page when you scroll near the end of the rows it has loaded.
@@ -377,7 +376,7 @@ A link to `?show=dismissed`, the earlier Dismissed view, and to `/answers`, the 
 A dismissed thread is a thread row, with **Move to Inbox** in place of **Dismiss**.
 A row of an ask you answered shows the question, and under it how you dealt with it and the issue or document it belongs to: **Answered**, **Approved**, **Answer changed**, **Changes requested**, **Replied**, or **Dismissed** when you dismissed its thread after your last answer.
 The issue or document is a link to that issue or document; `o` on the row opens the ask's own page.
-An answer an agent gave for you, through one of your personal tokens that holds the `approve` scope, says so instead: `<agent> answered through your token` (`approved` or `requested changes` for an approval), where `<agent>` is the session that used the token, or the token's name.
+An answer an agent gave for you, through one of your personal tokens that holds the `approve` scope, says so instead: `<agent> answered through your token` (`approved` or `requested changes` for an approval), where `<agent>` is the agent that used the token, or the token's name.
 An answer made through a token without `approve` reads **Answered**, as your own does.
 
 Under those two lines the row has its own line of controls:
@@ -423,20 +422,20 @@ With nothing in it, Done reads `Nothing here yet. The threads you dismiss and th
 
 ## Writing to agents
 
-You can write to one or more agent sessions from the Inbox, as you can from the Agents page.
+You can write to one or more agents from the Inbox, as you can from the Agents page.
 Press `n`, or **New message**, the filled button at the end of the bar (its ✎ alone on a phone,
 in the Inbox drawer, or where the bar is narrower than 640 px). The Inbox drawer has both too.
 The dialog sends through the same requests as the Agents page.
 
-Pick the recipients in **Recipients**. The list holds the live sessions, and its box narrows
+Pick the recipients in **Recipients**. The list holds the live agents, and its box narrows
 them as you type. Under the list, each recipient shows its state before you send:
 
-- **Running**: the session is live.
-- **Unresponsive**: the session has missed its heartbeats. It has not ended, and messages sent to
-  it are stored until it answers, as the Agents page says of such a session.
-- **Running state unknown**: the page has not read the list of live sessions yet, or its last
+- **Running**: the agent is live.
+- **Unresponsive**: the agent has missed its heartbeats. It has not ended, and messages sent to
+  it are stored until it answers, as the Agents page says of such an agent.
+- **Running state unknown**: the page has not read the list of live agents yet, or its last
   read of the list failed.
-- **Not listed**: the live list does not hold the session. It may be stopped, and then the Envoy
+- **Not listed**: the live list does not hold the agent. It may be stopped, and then the Envoy
   listener knows it and the message is stored for it. Or the listener may not know it at all,
   and then a broadcast leaves it out. A direct message or a comment can instead report a failed
   delivery. The receipt tells you whether that recipient's message was stored, failed or was left
@@ -449,14 +448,14 @@ you pick. An issue comment can reach at most 10 distinct agents or roles, includ
 mention in the text. References in code do not count. The dialog refuses more without sending
 anything.
 
-With no issue picked, a message to one recipient goes to the session directly. A message to two
-or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
+With no issue picked, a message to one recipient goes to the agent directly. A message to two
+or more is a broadcast to at most 100 agents. Each agent gets a copy and replies in its own
 thread, which appears under **Threads**. References in a broadcast's text do not add
 recipients. Your message stays as you add or remove recipients, or pick or clear the issue.
 If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
 it asks **Discard draft?** first, and **Keep** leaves the message as it was.
 While a message is on its way, you cannot close the dialog or change recipients.
-If an earlier message, model change or thinking change to the same session delays your direct
+If an earlier message, model change or thinking change to the same agent delays your direct
 message, select **Stop trying** to stop the earlier request without leaving the dialog.
 Return to the original recipient and destination to see a stopped or refused send.
 Below the editor, a separate notice shows the exact text you typed for each other unconfirmed
@@ -486,7 +485,7 @@ When you close the dialog without discarding, any stopped or refused one-recipie
 appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
 You can copy the text, retry or discard there.
 For a direct message that stops or is refused, use **Retry** or **Discard** in the recipient's
-session. Opening **New message** again does not reopen that draft.
+agent. Opening **New message** again does not reopen that draft.
 
 ## Answering an ask
 
@@ -496,7 +495,7 @@ card. A document draws it in the ask block itself, and the drawer draws it in th
 
 ![An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.](/legion/media/dispatch/ask-card.png)
 
-1. Read the question. In the Inbox, the head band above it holds the issue with its priority, the
+1. Read the question. In the Inbox, the head band above it holds the issue with its priority level, the
    ask's urgency and state, and the card's actions, with the kind of ask at its right and **Copy
    reference** in its **More** (⋯); below 1024 px the strip over the item holds the issue instead.
    The line under the band says who asked and when. The issue page's **Threads** tab draws the same
@@ -516,7 +515,7 @@ and its thread out the same way. A reply to the ask keeps its thread in the Inbo
 somebody else in the thread puts the thread back, unread. The question, its options, and your
 answer stay on the issue's Conversation tab.
 
-If the agent edits the question while you are answering, the card loads the new wording and keeps
+If the agent edits the ask while you are answering, the card loads the new wording and keeps
 your text and your pick, trimmed to the options the new wording still offers. When none of your
 options is left and the box holds your text, **Answer** stays refused until you pick again or
 change the text, so the edit never sends your answer in one press. If someone answered or closed
@@ -547,9 +546,9 @@ The chevron on its right half opens every other action of the card, each with it
   ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
   the action already reads **Ask back**, that press is the same send.
 
-- **Hand this question to…** (`a`) hands the question to another person ([Whose asks you see](#whose-asks-you-see)).
+- **Hand this ask to…** (`a`) hands the ask to another person ([Whose asks you see](#whose-asks-you-see)).
 
-- **Decline to answer** (`n`) closes the question with no answer, and the agent that asked decides without one.
+- **Decline to answer** (`n`) closes the ask with no answer, and the agent that asked decides without one.
   A note is optional. On an Inbox card it is also a button in the card's foot.
 
 - **Define selected words** (`d`) says what the words you selected in the question mean ([Define](#define)).
@@ -560,13 +559,13 @@ Inside the answer box they type text.
 
 ### Rewrite
 
-**Rewrite** asks Dispatch to write an open question again, for you, from what Dispatch holds on its issue.
-When the session that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
+**Rewrite** asks Dispatch to write the question of an open ask again, for you, from what Dispatch holds on its issue.
+When the agent that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
 A badge after the time reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
 Press the badge, or `w`, to see the agent's own wording in place; the badge then reads **Original**, and a second press shows the rewrite again.
 
 Dispatch keeps the agent's wording whenever a rewrite would lose what the question needs: its options, their order, a link, a picture or more than two thirds of its words.
-It keeps it too when the agent changed, answered or closed the question meanwhile.
+It keeps it too when the agent changed, answered or closed the ask meanwhile.
 The badge then reads **Rewrite failed** and says why in its tooltip, and `r` tries again.
 On an Inbox card, a press on a badge that gives a reason opens a panel with that reason and the badge's action, such as **Try again (r)** or **Show the original wording (w)**.
 Rewrite and Define work only where the deployment gives them a model ([Running Dispatch](/legion/dispatch/running-dispatch/#rewrite-and-define)).
@@ -708,7 +707,7 @@ are unavailable, and the card keeps saying which version the request was for.
 When you approved the document before, the card says so under the question:
 `Approved at version N on <date> by <who>.` with a **Show diff** control. Pressing it shows what
 changed between the version you approved and the one you are asked to approve, with every ask
-block left out of both, so you read what changed outside the questions put to you. A first
+block left out of both, so you read what changed outside the asks put to you. A first
 request, on a document nobody has approved, shows neither.
 
 Once you answer, the card in the Inbox, the Threads pane, the drawer and Done says the result in one
@@ -723,27 +722,27 @@ a later version does to an approval.
 
 On an Inbox card the asking agent's name opens its live view, **More** (⋯) in the card's head copies the session's ID, and its title and tmux target where it has them, and **Reaches N** stands in the card's foot.
 On a card in a document the agent's name opens a panel that holds all three.
-**Reaches N** lists every agent session that receives this ask's answer and replies, in two groups:
+**Reaches N** lists every agent that receives this ask's answer and replies, in two groups:
 
-- **Followers.** The session that opened the ask, every session that replied to it, and any session
+- **Followers.** The agent that opened the ask, every agent that replied to it, and any agent
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
   **Unfollow** removes one, after you confirm.
-- **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
+- **Via issue subscription** (or **via document subscription**). Agents subscribed to everything
   on the issue or document. **Unsubscribe** asks the agent's program to end the subscription, after
-  you confirm. The session moves to the front of this group and reads **Unsubscribe requested** in
+  you confirm. The agent moves to the front of this group and reads **Unsubscribe requested** in
   place of the button until its program reports that it ended the subscription, or until Envoy no
-  longer knows the session. Until the report the answer and replies can still reach it. A session
+  longer knows the agent. Until the report the answer and replies can still reach it. An agent
   that also follows a wider topic, such as every issue of the project, still gets them after the
-  report. A session that also follows the ask is listed under **Followers** alone, without this
+  report. An agent that also follows the ask is listed under **Followers** alone, without this
   mark. [The issue's header](/legion/dispatch/issues-and-projects/#the-header) says what to do when
-  a request stays. A session subscribed only through a wider topic shows that topic and has no
+  a request stays. An agent subscribed only through a wider topic shows that topic and has no
   control.
 
-Each row shows the session as Dispatch shows every agent: its name, which opens its live view, and
-its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads
+Each row shows its agent as Dispatch shows every agent: its name, which opens its live view, and
+its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). An agent that reads
 `unresponsive` — past its registration window, inside the gone horizon — still receives: the answer
 is stored for it and arrives when it answers again, so do not unfollow it as ended. The list
-updates as sessions follow and leave.
+updates as agents follow and leave.
 
 ## Opening the Inbox as a drawer
 
@@ -780,23 +779,23 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 Below 1024 px the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
-**Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch, **Filter**,
+**Inbox options**, which opens **Done**, the **All** / **Asks waiting on you** switch, **Filter**,
 **Mark all read**, **View** and, while a filter is on, **More** holding **Clear filters**, in a
 panel over the list, and **New message** last
 as its filled icon. The options panel does not move the list. `Escape` or a tap outside closes
 it. **Inbox options** shows the number of narrowings on its icon, and the chips are inside
 **Filter**. The first row starts right under the bar, and the first band has no heading over it,
-so it cannot be folded there; each row still shows its priority
+so it cannot be folded there; each row still shows its priority level
 and its issue or document. While the Inbox loads, or if it fails to load, the Dispatch bar and its
 **Menu** stay at the top.
 
-Each row says who wrote, what it is about and what they wrote: a question names who asked on its
+Each row says who wrote, what it is about and what they wrote: an ask names who asked on its
 first line and shows the first two lines of the question under its issue or document, and a
 thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, and **‹** and **›** to the previous and the next item.
-The item's own controls are in its card: **Priority**, **Snooze** and **Dismiss** in the head band, **Assign to me**, **Open page**, **Reviews** and **Copy reference** in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
+The item's own controls are in its card: **Priority level**, **Snooze** and **Dismiss** in the head band, **Assign to me**, **Open page**, **Reviews** and **Copy reference** in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
 Swipe left across an open item to read the next one, or right to read the previous one.
 An ask's card shows its urgency as a word in its head band, open or settled, and the strip shows none.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it.

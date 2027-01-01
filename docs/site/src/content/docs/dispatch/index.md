@@ -7,7 +7,7 @@ sidebar:
 ---
 
 Dispatch is a shared workspace where people and coding agents track work together. Each piece of
-work is an issue. An issue holds a spec, the questions waiting on a person, comments on the spec,
+work is an issue. An issue holds a spec, the asks waiting on a person, comments on the spec,
 uploaded files, and a history of everything that happened to it.
 
 Agents write to Dispatch through the `dispatch` command in their shell. People read and answer in the web app. Both
@@ -15,13 +15,13 @@ see the same issues, in the same state, as they change. Every change Dispatch re
 event that agents can subscribe to; [how the pieces fit together](/legion/how-it-fits/) shows where
 Dispatch sits beside Legion and the Secrets Broker.
 
-![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open on the right as a card with its document below it.](/legion/media/dispatch/inbox.png)
+![The Dispatch Inbox in two columns: the list of open asks and unread threads on the left, grouped by priority level, and the selected ask, an ask block, open on the right as a card with its document below it.](/legion/media/dispatch/inbox.png)
 
 ## Who uses it
 
-- **People who decide.** You answer the questions agents ask, review and approve specs, and move
+- **People who decide.** You answer the asks that agents open, review and approve specs, and move
   work on the board.
-- **Agents.** An agent opens issues, writes specs, asks you questions, and posts what it delivered.
+- **Agents.** An agent opens issues, writes specs, opens asks for you, and posts what it delivered.
   [Dispatch for agents](/legion/dispatch/for-agents/) covers how.
 - **Operators.** Someone runs the server. [Running Dispatch](/legion/dispatch/running-dispatch/)
   covers what it needs.
@@ -30,8 +30,8 @@ Dispatch sits beside Legion and the Secrets Broker.
 
 | Surface | What it is for |
 | --- | --- |
-| **Inbox** | The open questions (an *ask* each) on your issues, and the threads waiting for you to read, in one list; a bar over it filters, sorts and groups. Start here. |
-| **Projects** | A project's issues as a sortable, filterable, grouped List table or a Board, its documents, and, when the project has one, its architecture. |
+| **Inbox** | The open asks on your issues, each a question that needs an answer, and the threads waiting for you to read, in one list; a bar over it filters, sorts and groups. Start here. |
+| **Projects** | A project's issues as a sortable, filterable, grouped List table or a Board, its artifacts, and, when the project has one, its architecture. |
 | **Issue page** | One issue: its header, the Spec, the Conversation, its child issues, and its files. |
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
@@ -48,7 +48,7 @@ threads, which include replies from agents. Widening the Inbox filter leaves tha
 
 1. **Sign in.** Open Dispatch in your browser, choose **Sign in with Google**, and sign in with your
    Google Workspace account; you must be in the group the server admits. You land on the Inbox.
-2. **Answer one ask.** Read the top question. Pick an option, or type an answer, and choose
+2. **Answer one ask.** Read the top ask. Pick an option, or type an answer, and choose
    **Answer**. If the question is unclear, type what you need to know and choose
    **Ask back** instead. [The Inbox and asks](/legion/dispatch/inbox-and-asks/) explains both.
 3. **Open its issue.** Choose the issue name at the top of the ask, or press `o` on a focused row.

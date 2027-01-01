@@ -418,7 +418,7 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `waiting` for an issue in the admission line or waiting in `verifying` for Dispatch to verify its close.
-`blocked` names a Dispatch blocker or open child, and `unlisted` covers an issue that the record holds in the workflow and no admission list places.
+`blocked` names an unfinished issue that it needs or an open child, and `unlisted` covers an issue that the record holds in the workflow and no admission list places.
 `why.reason` explains the state.
 An answered root in the admission line reads `waiting`.
 An issue at work whose worker runs, one `held` and a root
@@ -426,8 +426,8 @@ whose ask a person has not answered yet, which `waitingOn` answers for, read not
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). For a daemon release older than contract 85, use the fallback list below.
 
-If `why` names a blocker, check its status in Dispatch.
-The issue waits for the blocker to reach `done`.
+If `why` names an issue that this one needs, check its status in Dispatch.
+The issue waits for that issue to reach `done`.
 
 Check, in order:
 
@@ -465,7 +465,7 @@ Check, in order:
    ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
    Each waiting issue's `waitingLine` says where it stands and why.
-   `priority` gives the decision's band, not the issue's own priority, and only in a decision of a Dispatch release before the one board order.
+   `priority` gives the decision's band, not the issue's own priority level, and only in a decision of a Dispatch release before the one board order.
    `partPlace` and `partLength` count within the same band and part.
    `holdsSlot` is true when the issue already holds a slot.
    The entry carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
@@ -476,15 +476,15 @@ Check, in order:
    daemon sent no reasons at this caller's contract` where the daemon served this caller no
    sentence.
    Dispatch's delivery rank decides the order: one board order across projects, where no
-   priority and no project orders an issue.
+   priority level and no project orders an issue.
    Within each band, returned work stands before new starts, oldest first.
    Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
-   a Dispatch release before the one board order decides priority bands.
+   a Dispatch release before the one board order decides priority level bands.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
    While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
    It still starts the issues that the last decision ranks, in that decision's order.
    It starts no issue that the last decision does not rank.
-   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
+   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority level first.
    It logs `delivery rank fallback` at each such read.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
@@ -505,7 +505,7 @@ on the task's branch.
 
 ## A tree waits on a person
 
-When a root's architect asked a person a question on the root and nothing else of its tree runs,
+When a root's architect opened an ask for a person on the root and nothing else of its tree runs,
 its phase is `awaiting_person`: it keeps the slot it took when the daemon started it, while its
 architect stays live to read the person's comments and replies. Read the wait:
 
@@ -514,13 +514,13 @@ legion state --config legion.yaml --json |
   jq '.issues["<KEY>"] | {phase, waitingOn, designGate, gatedSteps}'
 ```
 
-`waitingOn.kind` is `ask` for a wait on a question, with `waitingOn.ask` the question, or `gate`
+`waitingOn.kind` is `ask` for a wait on an ask, with `waitingOn.ask` the ask, or `gate`
 for a wait on the spec's approval, with `gateVersion` and `artifactId`; `since` is Dispatch's time
 of the hand-back the wait began at. `answeredAt` means the wait was answered, and `answeredBy`
 names how — not always by a person: `ask` or `reply` (a person's act on an ask of the root),
 `changes_requested` (a person's changes request on the spec), `version` (a newer spec version once
-the approval request is on the architect's turn), `closed` (a session or anyone else who is not a
-person closed the question), `turn` (a session handed it back to the agent's turn), `retracted`
+the approval request is on the architect's turn), `closed` (an agent or anyone else who is not a
+person closed the ask), `turn` (an agent handed it back to the agent's turn), `retracted`
 (Dispatch's settlement), and `approved` also when the spec's gate stands open with nobody's
 approval on a deployment that gates no step, or when the last gated step was taken out of
 `gates.design` while the root waited on it. The root is in `admission.active` throughout, since an
@@ -649,7 +649,7 @@ close makes. The line has these fields:
   approved.
 
 To open the gate, a person approves the current version, from the document's header or from the
-approval question in their Dispatch Inbox.
+approval ask in their Dispatch Inbox.
 
 <a id="a-dispatch-event-that-dispatch-does-not-store"></a>**A Dispatch event that Dispatch does not
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
@@ -787,7 +787,7 @@ which the list says:
   for its slot is not kept`: an agent wrote it. It stays on the ask for the person who asked.
 
 Then read the controller's comment that begins `Parked decision read:`, on the root and on the issue
-where the decision was made. For a question, it is a reply on the question's own ask, which answers
+where the decision was made. For an ask, it is a reply on the ask itself, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
 `Parked by Legion while it waits on:` comment beside it: a person's park, or another agent's
@@ -1260,7 +1260,7 @@ queue that the pacing lets out ahead of the rest, which keep one turn in four
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
 names none.
-An issue's numeric priority gives no wake a preference.
+An issue's priority level gives no wake a preference.
 
 A controller's or operator's stop keeps a waiting launch's queue position with the
 claim: its queue, the original join's boot ID, sequence and time, and its turn counter.

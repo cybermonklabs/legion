@@ -126,7 +126,7 @@ admission to close. The architect:
 3. chooses a task plan and how its work will be delivered;
 4. asks you to approve the spec (the [design gate](#the-design-gate)) and releases the children it manages;
 5. acts when a task is blocked or keeps returning with the same findings;
-6. gives the acceptance named by the plan, using the agreed requirements and the evidence at the assigned revisions.
+6. gives the acceptance named by the plan, using the agreed statements and the evidence at the assigned revisions.
 
 A child issue runs its own selected plan or the project default. Dispatch keeps the child's work and evidence on that issue.
 
@@ -177,7 +177,7 @@ Plan authority belongs to the current holder of that task.
 | Joiner | A revision that combines the named inputs, including any conflict resolution. It prepares the pull request if the join merges. |
 | Tester | Results from exercising the assigned revision, with evidence and a verdict for the tasks it checks. |
 | Reviewer | A review of the assigned revision and a verdict for the tasks it checks. |
-| Architect acceptance | A decision against the agreed goal, requirements and checks. Only the assigned architect gives it. |
+| Architect acceptance | A decision against the agreed goal, statements and checks. Only the assigned architect gives it. |
 
 Workers report against their current attempt in Dispatch.
 When a check fails, it names the failed tasks if it attests several.
@@ -279,9 +279,9 @@ the label, is in `todo`, and a slot is free. A slot is one issue the daemon has 
 child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
 in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
 a labelled `todo` root takes its place in that line by its delivery rank, Dispatch's one board order
-across every project (below), and not by its priority.
+across every project (below), and not by its priority level.
 
-A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
+A P0 issue, one Dispatch resolves to P0 (its own priority level, else the level of the nearest issue
 above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
 admission pass outside the cap, and the cap counts only the issues holding a slot that are not P0.
 Every other hold on a start still holds it. `admission_p0_bound` can limit how many P0 issues hold a
@@ -297,15 +297,15 @@ A started issue keeps its admitted slot through a wait: each slot reserves capac
 waits ([INFRA-3570 R58](dispatch://INFRA-3570/spec@v196)).
 A started issue with an unfinished `blocked_by` dependency keeps the same slot, admitted at the same time, and starts
 no task that the link holds; `legion state` lists it under `admission.active` and not under `admission.blocked`.
-A task that the link holds becomes ready only when every planned merge of the issue it waits on has an outcome, either
+A task that the link holds becomes ready only when every planned merge of the issue it needs has an outcome, either
 a delivered change or a passing result that changes nothing, and each delivered change is confirmed on its required
 protected base.
 If no task of that issue delivers a change, the task waits for a verified close of that issue.
 A cancellation or an ordinary manual close creates no delivery and no pass, so the task keeps waiting.
-The daemon sees a blocker close as a live event: in the same project from the blocker's own event, and in another
+The daemon sees the close of a needed issue as a live event: in the same project from that issue's own event, and in another
 project from the dependency notice that Dispatch sends to the waiting issue's project, for which the daemon's issue
 worker queues a read of the waiting issue.
-The daemon's periodic turn reads the blockers again too:
+The daemon's periodic turn reads the needed issues again too:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
@@ -319,11 +319,11 @@ root whose design gate has never opened.
 Outside the task path, an issue keeps its slot through a declared wait while another of its steps has work.
 When such a declared wait ends, the issue takes a slot again with no free slot needed.
 
-Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
+Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a needed issue as met
 once its status is `done`, however it closed.
-That check decides whether an issue that holds no slot can take a free one, and `admission.blocked` shows the blockers
-it found unmet.
-So an issue whose blocker a person closed ordinarily can take a slot while the tasks that its link holds still wait.
+That check decides whether an issue that holds no slot can take a free one, and `admission.blocked` shows the needed
+issues it found unmet.
+So when a person closed the needed issue ordinarily, the issue can take a slot while the tasks that the link holds still wait.
 
 An open child does not stop a parent whose plan names a role for its tasks, while Dispatch serves the parent's workflow route.
 The parent's tasks that need the child wait for it, as [The plan of an issue](#the-plan-of-an-issue) and [Trees and the architect](#trees-and-the-architect) say, and its other tasks run.
@@ -341,21 +341,21 @@ questions until the issue closes.
 An issue a person parked is in none of `admission.active`, `admission.waiting` and `admission.blocked`.
 
 Dispatch decides the order of the waiting line.
-Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
-An unfinished start prerequisite takes the rank of each issue it blocks, through every unfinished `blocked_by` link of a chain, in any project.
+Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority level and no project orders it.
+An unfinished start prerequisite takes the rank of each issue that needs it, through every unfinished `blocked_by` link of a chain, in any project.
 The line is one band, and in it the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts after them by delivery rank, not by the board rank of their tree roots.
-A Dispatch release before the one board order answers priority bands instead, P0, P1, P2, P3, then no priority, and the daemon follows them.
+A Dispatch release before the one board order answers priority level bands instead, P0, P1, P2, P3, then no priority level, and the daemon follows them.
 Dispatch's decision carries revisions of its rank inputs.
 An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
 When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
 The last decision Dispatch answered orders the line whether or not it is current, and the daemon starts the issues it ranks in its order.
 A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot an issue gives back change no order, so they leave it current.
 An issue new to the line, or one that moved from one part to the other, waits behind the ranked issues until Dispatch's next decision ranks it.
-A change of a rank input, an issue's board rank among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once; so does a priority change of an issue the decision read, whose revision Dispatch still advances for the release before the one board order.
+A change of a rank input, an issue's board rank among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once; so does a priority level change of an issue the decision read, whose revision Dispatch still advances for the release before the one board order.
 Where Dispatch serves no delivery-rank route, a release before the reader release, the daemon instead starts the line in the order it used before that release.
-That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
-Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
+That order puts the priority level first: the level Dispatch resolves, else the issue's own, else its tree root's, then no priority level.
+Within each level, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
 The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
@@ -363,10 +363,10 @@ The daemon passes over an issue while it waits on another issue.
 An issue that already holds its slot needs no free slot.
 The members of a re-admitted tree stay out of the line until the daemon promotes its root.
 Every issue the workflow records carries `priority` in `legion state --json`, its own Dispatch
-priority (0 for P0 to 3 for P3, or null for none).
-It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent
+priority level (0 for P0 to 3 for P3, or null for none).
+It also carries `resolvedPriority` (the priority level Dispatch resolves for it, 0 to 3 or null, absent
 when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
-priority is its own or none).
+level is its own or none).
 `admission.rank` shows the last decision's setting and ordered keys.
 For the project order Dispatch committed, it gives that order's `revision`, absent while that is 0, and no read time.
 For a decision the daemon asked for, it gives the read time.
@@ -379,9 +379,9 @@ The entry also carries `since` for returned work, or `ownRank` and `rootKey` for
 `reason` explains the wait.
 The issue's `why` gives a `state` and a `reason`.
 `waiting` covers an issue in the admission line or one waiting for verified close.
-`blocked` names a Dispatch blocker or open child.
-Dispatch's own answer decides whether a waiting issue can take a slot, and `admission.blocked` names the unfinished blockers which that answer showed the daemon.
-An issue whose only unfinished blocker is hidden from the daemon waits with no entry there.
+`blocked` names an unfinished issue that it needs or an open child.
+Dispatch's own answer decides whether a waiting issue can take a slot, and `admission.blocked` names the unfinished needed issues which that answer showed the daemon.
+An issue whose only unfinished needed issue is hidden from the daemon waits with no entry there.
 `unlisted` covers an issue that the record holds in the workflow and no admission list places.
 An answered root in the admission line reads `waiting`.
 For a root with an unanswered request, see `waitingOn`.
@@ -412,17 +412,17 @@ under a parent of another project is the top of a tree of its own, and runs in i
 Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
 running tree stops the tree as a move to `backlog` does.
 
-A root whose architect asked you a question and now waits only on your answer keeps its slot while
+A root whose architect opened an ask for you and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
 given, the root moves to `awaiting_person`, holding the row it took at its admission, so the
 project admits its next root only as a slot frees elsewhere. Its architect keeps its pod, reading
 your comments and replies as they arrive.
-Its tree stays live for its children, and `waitingOn` in `legion state` names the question and when the
+Its tree stays live for its children, and `waitingOn` in `legion state` names the ask and when the
 wait began. Your act on any ask of the root answers it, whichever ask the wait names: your answer,
 resolution, or reply that hands an open ask back to the agent; so does your approval or changes
 request of the root's spec, and so does the spec's design gate standing open. The wait also ends
-when nothing is asked of you any more: Dispatch retracts the question because its ask block
-left the spec, a session closes it, or a session hands it back to the agent's turn. The answered
+when nothing is asked of you any more: Dispatch retracts the ask because its ask block
+left the spec, an agent closes it, or an agent hands it back to the agent's turn. The answered
 root goes into the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon promotes the root, it gives the same architect session a task that says what answered it and what is still with you.
 The root needs no further slot, even when the cap is full or the design gate is closed. Until the
@@ -472,11 +472,11 @@ asks for approval with a summary of what the tree will do. Where the tree builds
 or changes one a lot, the architect shows you that page first — pictures, or a page you can click
 — and gets your answer before it asks you to approve the spec; a small change, such as a label or
 a style fix, usually carries no pictures, unless the architect is unsure what you want. You
-approve from the document's header or from the approval question in your Dispatch Inbox;
+approve from the document's header or from the approval ask in your Dispatch Inbox;
 **Request changes** sends it back with your reason.
 
 With a Dispatch that sends a digest verdict, the gate follows Dispatch's own verdict on whether your approval still stands for the spec's latest version.
-An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
+An edit that keeps the approved statements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
 So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
 A new version can reach Legion before Dispatch's digest of it.
 While that version owes its digest, the gate holds each member's first phase and each merger that has not started until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
@@ -864,8 +864,8 @@ Dispatch creates no new production tester task at delivery.
 
 If a `Production check of` assignment from the daemon still has an open look, report through `handoff_complete` using the exact `check_opened_at` and `look_id` from the brief.
 Use the result basis the brief names for each check and confirm that the live deployment runs a commit on the compared branch that contains any merge the check requires before recording an observation.
-A requirement that is still unobserved is `pending` and closes the daemon check as `not_run`.
-An observed unmet requirement is a `fail`.
+A statement that is still unobserved is `pending` and closes the daemon check as `not_run`.
+An observed unmet statement is a `fail`.
 The daemon starts no production look.
 It marks any open daemon checks `not_run` on boot, on issue resume or close as `done`, or at linger expiry.
 `legion state` lists any daemon checks that remain open.
@@ -897,10 +897,10 @@ The retro records what the plan taught, a rating and its reason.
 The retro keeps its own assignment if it is still running when the issue closes.
 
 The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
-daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
-the architect of the tree's root, which puts it to you as one decision. A requirement that another
+daemon refuses a backward move of a closed issue. A statement that the retro finds unmet goes to
+the architect of the tree's root, which puts it to you as one decision. A statement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
-its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
+its pull request merged, the retro uses `report_defect` to record the statement for the issue's
 next change.
 
 The retro ends when its agent reports, its claim fails, or the issue moves to another run.

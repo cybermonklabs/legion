@@ -525,7 +525,7 @@ Sign in, then open **Settings**:
 
 ## Rewrite and Define
 
-Rewrite lets a person have an open question rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
+Rewrite lets a person have the question of an open ask rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
 Both are off until you set their model group, and on whenever it is set.
 
 | Setting | Values | Default |

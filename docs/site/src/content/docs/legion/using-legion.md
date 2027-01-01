@@ -86,7 +86,7 @@ options and a recommendation, and it reaches your Inbox.
 
 1. Answer each ask block. The architect reads every answer and revises the spec.
 2. When nothing is open, the architect asks you to approve the spec, with a short summary of what
-   the work will do that you have not already agreed to. Approve it from the approval question in
+   the work will do that you have not already agreed to. Approve it from the approval ask in
    your Inbox or with **Approve** in the document's header.
 3. If it is not right, choose **Request changes** and say why. The architect revises the spec and
    asks again.
@@ -97,7 +97,7 @@ The approval is for that version of the spec: if the spec changes afterwards, yo
 A deployment that sets `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written, and nobody is asked.)
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
-same way: a question in your Inbox that says what is blocked, the options, and what it recommends.
+same way: an ask in your Inbox that says what is blocked, the options, and what it recommends.
 
 ## Follow the work
 
@@ -122,7 +122,7 @@ later phases fill in their own lines:
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
 - **Checks due after delivery** appear in that same read.
-  A check has no result until one is recorded, and a requirement observed as unmet is a `fail`.
+  A check has no result until one is recorded, and a statement observed as unmet is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -146,7 +146,7 @@ The issue closes after its required work is delivered, each applicable check pas
 Dispatch records a check failure after delivery as a defect for the next change of the same issue.
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
-Where the plan names architect acceptance, that task judges its assigned revisions against the goal, requirements and checks.
+Where the plan names architect acceptance, that task judges its assigned revisions against the goal, statements and checks.
 For post-merge checks that still need a pass, Legion sends the close refusal to the architect.
 The architect can run the checks and record the results at each applicable delivering merge or assign the work to a task in the plan.
 The pull request's **Checks** line gives the `dispatch results` command to read the results.

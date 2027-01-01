@@ -27,7 +27,7 @@ such as one that needs a focused row, is greyed out.
 with the keys that also run it. Type to filter those actions and to search all of Dispatch. Use
 the arrow keys and `Enter` to pick a row. Some actions are only in the palette, because a single
 key would be too easy to press by mistake: **Close issue**, **Reopen issue**, and
-**Set priority P0** to **P3**.
+**Set priority level P0** to **P3**.
 
 `/` opens the palette for search alone, with your last search selected so that typing replaces
 it. `g p` opens it as a project list.
@@ -46,7 +46,7 @@ These work on every page.
 | `i` | Open the Inbox as a drawer over the current page (not offered on the Inbox page itself) |
 | `g a` | Go to Agents |
 | `g s` | Go to Settings |
-| `g d` | Go to the current project's Documents (on a project or issue page) |
+| `g d` | Go to the current project's Artifacts (on a project or issue page) |
 | `g p` | Go to project… |
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
@@ -87,9 +87,9 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `l` | Move focus into the reading pane. The arrow keys, Page Up, Page Down, Space, Home and End then scroll it. This shortcut needs an open item and does not run in the drawer |
 | `Space` / `Shift+Space` | Scroll the open document down or up while focus stays in the list. A focused control keeps its own Space action |
 | `g g` / `Shift+G` | Scroll to the start or end of the open document while focus stays in the list |
-| `Enter` | Move the caret into the selected question's answer box. In the single-item layout, open the focused row first |
-| `1` – `9`, `0` | Pick the corresponding option, opening the focused question first in the single-item layout. The digit after the last real option picks **Other**, with `0` for the tenth choice |
-| `o` | Open the document that holds the row's question, decision or comment, at its place. A row in no document opens its ask or thread on its own page |
+| `Enter` | Move the caret into the selected ask's answer box. In the single-item layout, open the focused row first |
+| `1` – `9`, `0` | Pick the corresponding option, opening the focused ask first in the single-item layout. The digit after the last real option picks **Other**, with `0` for the tenth choice |
+| `o` | Open the document that holds the row's ask, decision or comment, at its place. A row in no document opens its ask or thread on its own page |
 | `y` | Copy the selected row's reference. In the single-item layout, open the focused ask and copy from its head |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
@@ -102,13 +102,13 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Shift+F` | Open the filter panel |
 | `Shift+V` | Open the display menu |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
-| `Escape` | Leave the search box for the selected row or the first row. Leave the reading pane for the row `l` was pressed on or the row it shows. In the single-item layout, return to the list after leaving the question or closing its menu. An active text field handles Escape first. Escape leaves the bulk snooze menu for the list. When no row is focused, it clears the selection |
+| `Escape` | Leave the search box for the selected row or the first row. Leave the reading pane for the row `l` was pressed on or the row it shows. In the single-item layout, return to the list after leaving the ask or closing its menu. An active text field handles Escape first. Escape leaves the bulk snooze menu for the list. When no row is focused, it clears the selection |
 
 If you step back to the anchor (the range's starting row) with `Shift+J` or `Shift+K`, the range
 shrinks to that row. The anchor returns to the ticked or unticked state it had when you set it.
 If a step cannot reach another row, no ticks change.
 
-The digit keys and `h` act on questions. An agent-message row has no `dispatch://` reference, so `y`
+The digit keys and `h` act on asks. An agent-message row has no `dispatch://` reference, so `y`
 does nothing on it.
 
 ## Ask card
@@ -116,7 +116,7 @@ does nothing on it.
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
 Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
-`Ctrl+Enter` sends from the answer box, an option or another control of the question, and not from the reading column itself, the card's head or a document the card shows.
+`Ctrl+Enter` sends from the answer box, an option or another control of the ask, and not from the reading column itself, the card's head or a document the card shows.
 
 | Keys | Action |
 | --- | --- |
@@ -125,11 +125,11 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 | `r` | Rewrite the question |
 | `Shift+R` | Rewrite the question with your instructions: open the box above the question |
 | `b` | Send what the answer box holds as a question back |
-| `a` | Hand this question to… |
+| `a` | Hand this ask to… |
 | `n` | Decline to answer |
 | `d` | Define the words selected in the question |
 | `q` | Quote the words selected in the question in your answer |
-| `w` | Show or hide the original wording of a rewritten question |
+| `w` | Show or hide the original wording of a rewritten ask |
 | `Ctrl+Enter` | Send the answer, or the question back |
 | `Escape` | Close a definition |
 
@@ -162,7 +162,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `Shift+L` / `Shift+H` | Move card to the next / previous status |
 | `o` | Open issue |
 | `Enter` | Open the focused card's issue (from the card) |
-| `p` | Focus the card's priority |
+| `p` | Focus the card's priority level |
 | `y` | Copy the card's issue reference |
 | `Shift+Y` | Copy the card's issue key |
 | `Escape` | Back to the card, then off it |
@@ -183,8 +183,8 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | Keys | Action |
 | --- | --- |
 | `s` | Focus the status |
-| `p` | Focus the priority |
-| `0` – `3` | Set priority P0–P3 |
+| `p` | Focus the priority level |
+| `0` – `3` | Set priority level P0–P3 |
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
@@ -197,7 +197,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
 | `t o` | Collaborators tab |
-| `Escape` | Back out of the focused status or priority |
+| `Escape` | Back out of the focused status or priority level |
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.
@@ -215,38 +215,40 @@ first item.
 | --- | --- |
 | `j` / `k` | Next / previous thread. In the two-column layout, the thread opens beside the list. In the single-item layout, only the focus moves until you open a thread |
 | `↓` / `↑` | Next / previous thread while the focus is in the list |
-| `Enter` | Open the focused row. On an open question, move the caret into its answer box |
+| `Enter` | Open the focused row. On an open ask, move the caret into its answer box |
 | `l` | Move the focus from the list into the open thread. Anywhere else on the page, `l` edits the labels |
 | `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
 | `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
 | `r` | Move the caret into the reply box of a comment or message thread |
-| `o` | Open the document that holds the thread's question, decision or comment, at its place. Also works on the thread that is already open. Does nothing, and is not offered, on a thread in no document |
-| `h` | Move the focus to **Snooze** on the open question |
+| `o` | Open the document that holds the thread's ask, decision or comment, at its place. Also works on the thread that is already open. Does nothing, and is not offered, on a thread in no document |
+| `h` | Move the focus to **Snooze** on the open ask |
 | `y` | Copy the thread's reference |
 | `f` | Move the focus to the **Search threads** box |
 | `Escape` | Leave the open thread, or the answer or reply box of any thread, for the row, or the search box for the list. The words stay in the box. In the single-item layout, return to the list, unless the caret is in a text field |
 
-The keys of an open question, such as `n` to decline it, also work with the focus in the list.
-There `1`–`9` and `0` pick an option of the question, and open the focused question first when it is not open.
-On a thread without options, and with the focus outside the list and the question, `0`–`3` set the issue's priority.
+The keys of an open ask, such as `n` to decline it, also work with the focus in the list.
+There `1`–`9` and `0` pick an option of the ask, and open the focused ask first when it is not open.
+On a thread without options, and with the focus outside the list and the ask, `0`–`3` set the issue's priority level.
 The other [Issue](#issue) keys work on this tab as they do on every other tab.
 
-## Priority and status lists
+<a id="priority-and-status-lists"></a>
 
-The open list of a priority control, on any page, and of the status on the default issue page. The
+## Priority level and status lists
+
+The open list of a priority level control, on any page, and of the status on the default issue page. The
 list opens with the current value marked. Nothing is saved before you pick a row.
 
 | Keys | Action |
 | --- | --- |
 | `↓` / `↑` | Next / previous row |
 | `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
-| `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
+| `0` – `3` | Pick P0–P3, in a priority level list. Each row shows its key. A row that your search has hidden is not picked. |
 | `Enter` | Pick the marked row |
 | Any other character | Search the rows |
 | `Escape` or `Tab` | Close the list and keep the value |
 
-On a closed priority or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
-with a search for that letter. A digit on a closed priority control opens the list with that row
+On a closed priority level or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
+with a search for that letter. A digit on a closed priority level control opens the list with that row
 marked, and `Enter` picks it.
 
 ## Conversation tree
@@ -268,7 +270,7 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |
-| `r` | Reject the proposal; a requirement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
+| `r` | Reject the proposal; a statement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
 | `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
 | `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
 
@@ -345,8 +347,8 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | `Enter` in every other box, including each box of the default issue page | New line, or the next option in an ask's option label |
 | `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
-| `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
-| `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
+| `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the agent takes, and in a Send or Aside, the commands and skills the agent lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
+| `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the agent supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
 | `@` at the start of a word | Pick an agent, a role, a person or a Date. Choose a calendar day and an optional time to insert a date. |
 | `#` at the start of a word | List issues in the reference picker. Pick one to insert a link to it. |
 | `[[` at the start of a word | List issues, documents, asks, comments, messages, components, agents, roles and people in the reference picker. Pick one to insert a link to it. |

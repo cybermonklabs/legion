@@ -225,13 +225,13 @@ The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation
 time, the earlier higher, then its key compared as bytes. Its delivery rank is the highest of its
-own rank and the own rank of each issue it blocks through unfinished `blocked_by` links, in any
+own rank and the own rank of each issue that needs it through unfinished `blocked_by` links, in any
 project and down a whole chain of them, where a link is unfinished while neither of its issues is
 `done`. A hold compares delivery ranks alone, so two pull requests whose issues share a delivery
-rank, such as an unfinished prerequisite and an issue it blocks, or two prerequisites of one
+rank, such as an unfinished prerequisite and an issue that needs it, or two prerequisites of one
 issue, hold nothing for each other. Their issues' own ranks order them only where the window puts
 pull requests in a sequence: the order in which the queue cap gives places, and the order in which
-verdicts post. No priority and no project orders them, and no project has a setting the window
+verdicts post. No priority level and no project orders them, and no project has a setting the window
 reads. A pull request with no issue ranks lowest.
 
 The rank of an issue whose dependency closure holds more than 5,000 issues or a cycle is a fact
@@ -273,13 +273,13 @@ pull requests, then the repository's name and the head.
 
 The check run's summary has one line for each pull request at the head, with its rank and its
 readiness. A rank reads `<KEY> at board rank <rank>`, then, where the issue inherits a higher rank,
-`, inheriting the rank of <KEY> at board rank <rank>, which waits on it through blocked_by`, and,
+`, inheriting the rank of <KEY> at board rank <rank>, which needs it`, and,
 for a layer that counts at the rank of a ready layer above it, `, at the rank of #<n> above it`.
 GitHub shows the run to every reader of the repository, so it names nothing of an issue of a
 private project, neither its key nor its board rank, the pull request's own issue included, which a
 rank writes as `an issue of a private project`; where the issue a rank is inherited from is of a
-private project, the line reads `, inheriting a higher rank from an unfinished issue that waits on
-it through blocked_by`. On a public repository, as the reconcile's last read of the repository
+private project, the line reads
+`, inheriting a higher rank from an unfinished issue that needs it`. On a public repository, as the reconcile's last read of the repository
 found it (or where no read recorded it), a pull request whose own issue is of a private project and
 one with no Dispatch issue both read `no public Dispatch issue`, the same text for both. The
 pass's log line, which only operators read, names each issue and its board rank either way.

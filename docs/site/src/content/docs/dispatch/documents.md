@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Every issue has one main document, its **spec**, on its Spec tab. An issue can hold other documents too, listed on its Artifacts tab, and a project can hold documents that
-belong to no single issue, on the project's Documents tab. All of them work the same way.
+belong to no single issue, on the project's Artifacts tab. All of them work the same way.
 
 ![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 
@@ -55,11 +55,11 @@ Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 
 In the document editor, Redo of a list key restores the caret to where the key left it.
-This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet and numbered lists and in checklists.
 An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
-In a textarea, put the caret on a bullet, numbered or task item's marker line.
+In a textarea, put the caret on the marker line of a bullet, a numbered item or a checklist item.
 The item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
 Other lines stay unchanged.
@@ -98,19 +98,21 @@ A project's document and a file that an agent saved open on one kind of page. It
 big the version you read is and when it was saved. For a file, it also shows the start of the
 SHA-256, with a button that copies all of it. The header has these controls:
 
-- **Version** lists the versions that have a name, each with its date. **All versions** adds the
-  ones without a name. While none has a name, the list holds them all.
+- **Version** lists the versions that have a name, each with its age. **All versions** adds the
+  ones without a name, below the ones with a name. When you close the menu, it hides them again,
+  but for the one you read. While none has a name, the list holds them all.
 - **Download** saves the version you read.
 - **Compare** shows what changed from one version to another. For a document, **To** also offers
   **Current**, the text as it is now. For a file, Dispatch compares the size and the SHA-256 alone.
-  A link to a block of the document, or a press on a comment, closes the comparison and shows that
-  place in the text.
+  A link to a block of the document, or a press on a comment, closes the comparison. On the page of
+  the current text, it then shows that place in the text. On the page of an older version, a link
+  shows the block in that version, and a press on a comment shows no place.
 
 On a phone, **Download** and **Compare** are in the header's **More** menu (`⋯`), with a document's
 **Correct title** and **Name version**.
 
 Every version records how big it is stored: a document's markdown in bytes, as a file's are. The
-issue's Artifacts tab and the project's Documents tab show each document's latest size beside its
+issue's Artifacts tab and the project's Artifacts tab show each document's latest size beside its
 kind, so you can find a document close to the 1 MiB limit without opening it. The version list
 under an issue's document shows every version's size.
 
@@ -132,7 +134,9 @@ A person decides this, because the upload replaces the whole document:
 - What was typed after the version you choose is lost. If an open page still shows those words, copy
   them first.
 - Check that the document is still broken just before you upload. An open page can have mended it.
-  Then Dispatch refuses an upload that names no version, and the mended text stays.
+  Then Dispatch refuses an upload that names no version, and the mended text stays. The command
+  below names none. The web page names the version that it finds when you pick the file, so if the
+  document was mended before that, the upload replaces the mended text.
 - Choose the newest version that is whole. In a damaged table one row is short.
 
 **In the web page,** for a document other than a spec:
@@ -145,9 +149,11 @@ A person decides this, because the upload replaces the whole document:
    with a name come first.
 3. Save that version. On a project's document, choose **Download** while the page shows it. Under an
    issue's document, choose its **Download version** in the list **Versions**, after
-   **Show all versions** where the list has that button.
-4. Choose **Current** under **Version**, then **Upload** under the message. Pick the file, and choose
-   **Upload** again: the first one only opens the choice of a file.
+   **Show all versions** where the list has that button. Open the saved file and check its tables:
+   the page can fill a short row with empty cells, so only the file shows that a row is short.
+4. Choose **Current** under **Version**, and load the page again. Go on only if it still shows the
+   message. Choose **Upload** under the message, pick the file, and choose **Upload** again at once:
+   the first one only opens the choice of a file.
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
@@ -177,7 +183,7 @@ A person decides this, because the upload replaces the whole document:
 | --- | --- |
 | The text of the chosen version | There |
 | Words typed after it | Lost. What somebody typed in a page that was offline can come back when that page connects, so look through the document then |
-| Comments, their replies, and questions asked on a selection | There with their quotes, but no longer placed in the text |
+| Comments, their replies, and asks opened on a selection | There with their quotes, but no longer placed in the text |
 | Suggestions | There, but they can no longer be accepted |
 | Ask blocks, open and answered | There, in their places |
 | A person's approval | Kept where the text is exactly the approved version and the approval is still the newest decision (see [Approvals](#approvals)) |
@@ -273,7 +279,7 @@ A bar appears with these actions:
 - **Comment** opens a comment on the selection. `Ctrl+Alt+M` (`⌘+⌥+M` on a Mac) does the same
   from the keyboard.
 - **Suggest** proposes replacement text for the selection.
-- **Ask** opens a question on the selection, with an urgency, options, and **Allow multiple**.
+- **Ask** opens an ask on the selection, with an urgency, options, and **Allow multiple**.
 - **Define** shows what the selected words mean in this document, beside them.
   Dispatch reads the meaning from what it holds on the document's issue or project, and links to where it read it.
   It changes nothing in the document, and nobody else sees it.
@@ -320,7 +326,7 @@ accept or reject one.
 
 ## Ask blocks
 
-An ask block is a question written into the document itself, at the end of the section it is
+An ask block is an ask written into the document itself, at the end of the section it is
 about. It shows as a card with its urgency and the word **Decision**, and its options as rows you
 can pick. It is an ask like any other: it appears in your Inbox too, and an answer or **Ask back**
 made in either place shows in both. Your answer is kept on the ask, not in the document's text:
@@ -382,7 +388,7 @@ The request also reaches your Inbox as an **Approval request** card. Answering e
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
-block left out of both, so you read what changed outside the questions you already answered; the
+block left out of both, so you read what changed outside the asks you already answered; the
 agent's summary names it in a sentence.
 
 An approval stands at the version it names. Dispatch carries it forward to a later version when
@@ -427,11 +433,11 @@ When Legion's design gate is on, Legion waits for this approval before it builds
 issue's spec describes.
 
 Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
-You can approve requirements that divide work already approved for the parent.
+You can approve statements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
 The test plan can add checks or add a missing subject or program mark to an agreed check.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
-Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
+Use `dispatch parent-approve --help` for the maps that link child statements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
 history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
@@ -480,11 +486,11 @@ in its address, so an address you copy from the page keeps working. A short id t
 opens a page listing both.
 
 An issue key on its own, such as `CORE-12`, links to that issue once that issue exists, and `#`
-with a question block's id links to that question of the document the text belongs to. Both show
+with an ask block's id links to that ask of the document the text belongs to. Both show
 their target's title and both join the **Referenced by** list below, as a `dispatch://` reference
 does.
 
-To write a literal `#id` in a document rather than a link to that question, put it in a code
+To write a literal `#id` in a document rather than a link to that ask, put it in a code
 span: a document keeps no escape of its own, since it stores `\#q2` as `#q2`, and code shows as
 text on every surface.
 

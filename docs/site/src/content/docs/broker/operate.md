@@ -1919,7 +1919,7 @@ another session asked for (`POST /api/v1/asks/{id}/resolve`, state `resolved` or
 which only the asking session or the person may make. An agent in the pod acts for its person, and
 each of these is the person's own decision. Nothing is recorded, and the person makes the same
 decision from their own box. Every other write the pod's token makes stands: its session's resolve
-or retract of an ask it asked itself, its close of a question another session asked, and its reword
+or retract of an ask it asked itself, its close of an ask another session opened, and its reword
 of another session's ask, each recorded as the pod's session and never as the person, where the
 person's own token's close or reword of another session's ask is recorded as the person; and an
 agreement mark on an answer, which records the agent that made it as any of the person's agents'
@@ -3516,7 +3516,7 @@ gets one until the broker is rolled forward again.
   A broker serves the capability when its profiles file holds a `dpop` block named `DISPATCH_APPROVE_TOKEN` (`approveCapabilityOf` in `packages/envoy/cmd/cipherd/approve.go`).
 
   A process that copies a sign-in's file holds that sign-in's `approve` where the person granted it.
-  With it, the process reviews documents, answers approval asks, settles decision blocks, and keeps blocks.
+  With it, the process reviews documents, answers approval asks, accepts decisions and agrees with them.
   It also revokes the person's credential grants, machine logins, sign-ins and personal tokens.
   On a broker that serves no approve capability, such a process creates or approves no credential, since such a credential would outlive the sign-in's revoke.
 

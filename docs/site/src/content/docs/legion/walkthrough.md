@@ -61,8 +61,8 @@ Open the issue's Details panel in Dispatch to find the pull request.
 ## 6. The acceptance
 
 In the standard plan, the architect accepts the work once the current test and review results stand.
-It records its decision against the goal, requirements and evidence at the assigned revision.
-If a requirement is unmet, its report names the affected unmerged task.
+It records its decision against the goal, statements and evidence at the assigned revision.
+If a statement is unmet, its report names the affected unmerged task.
 The merger and retro can run together when the required results hold.
 
 ## 7. The merge
@@ -79,7 +79,7 @@ When the approved Verification requires `after_merge` or `default_branch` checks
 Legion sends the close refusal to the architect, who can run and record missing checks or assign them to a task in the plan.
 For checks with `subject` set to `production` or `graph`, use `dispatch results --issue <KEY>` to confirm that the program's deployment runs the required revision.
 The pull request's `Checks:` line gives the command for this issue and the full pull request head.
-A requirement observed as unmet is a `fail`, which Dispatch records as a defect for the architect to address in a new task on the same issue.
+A statement observed as unmet is a `fail`, which Dispatch records as a defect for the architect to address in a new task on the same issue.
 
 When the required deliveries and checks stand, each child is closed and no defect or request remains open, Dispatch sets the issue to `done`.
 

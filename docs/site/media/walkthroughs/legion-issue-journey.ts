@@ -161,7 +161,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         const answer = view.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         await answer.click();
-        const clear = page.getByText("Nothing needs you");
+        const clear = page.getByText("Nothing is waiting on you");
         await expect(clear).toBeVisible();
         await ring(page, clear);
         cue("answered");
