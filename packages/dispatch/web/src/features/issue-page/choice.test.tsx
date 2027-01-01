@@ -6,8 +6,8 @@ import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { treeRowPath } from "../refs/page-routes";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { drawnIssuePage, useIssuePageChoice } from "./choice";
 
 const ALICE_KEY = userPreferenceStorageKey("alice", "issue.page");

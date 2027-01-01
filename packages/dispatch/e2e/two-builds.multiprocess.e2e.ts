@@ -69,6 +69,13 @@ import {
 } from "./test";
 import { PNG_RED } from "./tiny-pictures";
 import {
+  type ErrorAnswers,
+  endedCodeNames,
+  noErrorAnswers,
+  recordErrorAnswer,
+  refusalsOf,
+} from "./two-builds-answers";
+import {
   type Dist,
   distCommit,
   lazyFiles,
@@ -895,8 +902,10 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       addsNoAsset: true,
       route: "/projects/:key/finished",
       shows: (page) => {
+        const done = page.getByRole("table", { exact: true, name: "Done issues table" });
+        if (dist === given.dists.a) return [done];
         const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
-        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+        return [done.or(finished).or(heading(page, "Page not found"))];
       },
       url: "/projects/CORE/finished",
     },
@@ -1068,21 +1077,14 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
-interface VisitReads {
-  readonly ended: { readonly route: string; readonly said: string }[];
-  readonly refused: string[];
+interface VisitReads extends ErrorAnswers {
   readonly unanswered: Set<Request>;
 }
-
-const endedCodes = [
-  ["API_V1_ENDED", "/api/v1/"],
-  ["API_ROUTE_ENDED", "/api/v2/"],
-] as const;
 
 function watchReads(page: Page, dist: Dist) {
   const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
   const visitOf = new WeakMap<Request, VisitReads>();
-  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  const nextVisit = (): VisitReads => ({ ...noErrorAnswers(), unanswered: new Set() });
   let visit = nextVisit();
   let leaving = false;
   page.on("framenavigated", (frame) => {
@@ -1111,22 +1113,16 @@ function watchReads(page: Page, dist: Dist) {
     const reads = visitOf.get(request);
     if (reads === undefined) return;
     if (response.status() >= 400) {
-      const { pathname } = new URL(request.url());
-      const route = `${request.method()} ${pathname}`;
-      const body: { readonly code?: string; readonly error?: string } | null = await response
-        .json()
-        .catch(() => null);
-      if (
-        releasePage &&
-        response.status() === 410 &&
-        endedCodes.some(([code, prefix]) => body?.code === code && pathname.startsWith(prefix))
-      ) {
-        reads.ended.push({ route, said: body?.error ?? "" });
-      } else {
-        reads.refused.push(
-          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
-        );
-      }
+      recordErrorAnswer(
+        reads,
+        {
+          body: await response.text().catch(() => null),
+          method: request.method(),
+          pathname: new URL(request.url()).pathname,
+          status: response.status(),
+        },
+        releasePage
+      );
     }
     reads.unanswered.delete(request);
   });
@@ -1160,7 +1156,7 @@ async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly st
   await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
   await expect(page.locator("#root")).not.toBeEmpty();
   await expect(page.getByTestId("error-boundary")).toHaveCount(0);
-  return reads.refused;
+  return refusalsOf(reads);
 }
 
 interface ExcusedVisit {
@@ -1174,7 +1170,7 @@ function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
 
 function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   const said = [
-    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodes.map(([code]) => code).join(" or ")}`,
+    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodeNames}`,
     ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
   ].join("\n");
   test.info().annotations.push({ description: said, type: "excused visits" });
@@ -1500,7 +1496,7 @@ for (const [pageProcess, assetProcess] of [
   }
 }
 
-test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+test("Done lists a done issue from either Dispatch build while both serve", async ({ browser }) => {
   await createProject({ key: "CLOSED", name: "Closed work" });
   const issue = await createIssue({
     project: "CLOSED",
@@ -1512,36 +1508,30 @@ test("a Finished page reads the same issue across Dispatch builds", async ({ bro
     await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     await signIn(context, "alice");
     const page = await context.newPage();
-    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const newParts: string[] = [];
+    page.on("request", (request) => {
+      if (/[?&](?:include=plan_facts|sort=-closed_at)/u.test(request.url()))
+        newParts.push(request.url());
+    });
+    const doneList = (url: URL) =>
+      url.pathname === "/api/v1/issues" && url.searchParams.get("status") === "done";
     const attribution = responseAttributionHeader.toLowerCase();
     for (const process of ["a", "b"] as const) {
-      await page.route(plans, (route) =>
+      await page.route(doneList, (route) =>
         route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
       );
-      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const answered = page.waitForResponse((response) => doneList(new URL(response.url())));
       const document = await page.goto("/projects/CLOSED/finished");
       expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
       const response = await answered;
       expect(response.status()).toBe(200);
       expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
-      const payload = (await response.json()) as { items: Record<string, unknown>[] };
-      expect(payload.items).toHaveLength(1);
-      const record = payload.items[0];
-      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
-      if (process === "a" || record?.attempts !== undefined) {
-        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
-        console.log(`Finished plans from ${process}: current fields`);
-      } else {
-        expect(record).not.toHaveProperty("attempts");
-        expect(record).not.toHaveProperty("failures");
-        expect(record).not.toHaveProperty("plans");
-        console.log(`Finished plans from ${process}: legacy fields`);
-      }
-      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const table = page.getByRole("table", { exact: true, name: "Done issues table" });
       const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
       await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
-      await page.unroute(plans);
+      await page.unroute(doneList);
     }
+    expect(newParts, "a page of two served builds asks neither for what one may lack").toEqual([]);
   } finally {
     await context.close();
   }

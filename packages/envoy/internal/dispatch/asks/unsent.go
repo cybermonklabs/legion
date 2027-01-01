@@ -30,11 +30,13 @@ type Unsent struct {
 	partReads   map[string]*refs.ItemIndexRead
 	references  map[string][]refs.Target
 	events      []*Event
+	requestless map[string]bool
 }
 
 type known struct {
 	ask       Ask
 	scope     string
+	project   string
 	blockHeld bool
 	opened    *int64
 	changed   bool
@@ -88,12 +90,12 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
-func (u *Unsent) open(ask Ask, scope string, marked bool) {
+func (u *Unsent) open(ask Ask, scope, project string, marked bool) {
 	if u.added == nil {
 		u.added = make(map[string]bool, 1)
 	}
 	u.added[ask.ID] = marked
-	u.change(known{ask: ask, scope: scope})
+	u.change(known{ask: ask, scope: scope, project: project})
 }
 
 func (u *Unsent) isOpening(askID string) bool {
@@ -104,9 +106,9 @@ func (u *Unsent) isOpening(askID string) bool {
 	return opening
 }
 
-func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
+func (u *Unsent) queueReads(ctx context.Context, b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
-	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	parts, err := refs.QueueWholeItemIndex(ctx, u.writes.Tx(), b, refs.ItemAsk, askID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +213,11 @@ func (u *Unsent) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	if !found || !kept.changed || kept.ask.BlockID == nil {
 		return refs.PendingBlockAsk{}, false
 	}
-	return pendingBlockAsk(kept.ask), true
+	pending := pendingBlockAsk(kept.ask)
+	if pending.ArtifactID != nil && kept.project != "" {
+		pending.Project = &kept.project
+	}
+	return pending, true
 }
 
 func pendingBlockAsk(ask Ask) refs.PendingBlockAsk {
@@ -252,6 +258,25 @@ func (u *Unsent) changedRequests(artifactIDs []string) (newest *Ask, changed []s
 		}
 	}
 	return newest, changed
+}
+
+func (u *Unsent) keepRequestless(artifactIDs []string) {
+	if u.requestless == nil {
+		u.requestless = make(map[string]bool, len(artifactIDs))
+	}
+	for _, artifactID := range artifactIDs {
+		u.requestless[artifactID] = true
+	}
+}
+
+// Requestless is whether the transaction read, under the owner's lock, that no open approval
+// request names the document, and has opened none since.
+func (u *Unsent) Requestless(artifactID string) bool {
+	if !u.held() || !u.requestless[artifactID] {
+		return false
+	}
+	newest, _ := u.changedRequests([]string{artifactID})
+	return newest == nil
 }
 
 func isNewerRequest(ask, than Ask) bool {

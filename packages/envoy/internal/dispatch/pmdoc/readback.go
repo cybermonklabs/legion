@@ -12,14 +12,17 @@ import (
 )
 
 type skip struct {
-	names map[string]bool
-	all   bool
-	text  bool
+	names   map[string]bool
+	all     bool
+	text    bool
+	pairing bool
 }
 
-var shapeOnly = skip{all: true, text: true}
+var shapeOnly = skip{all: true, text: true, pairing: true}
 
-func (s skip) has(name string) bool { return s.all || s.names[name] }
+func (s skip) has(nodeType, name string) bool {
+	return s.all || s.names[name] || !s.pairing && nodeType == "heading" && name == "id"
+}
 
 type WrittenReadBack struct {
 	Markdown string
@@ -27,6 +30,19 @@ type WrittenReadBack struct {
 	refused  error
 	reading  TextReading
 	schema   Schema
+	written  *RenderedDocument
+}
+
+// AsStored is r without the document that it read back, and what the text of stored reads back as,
+// where stored is that document as the server keeps it, without the attributes that a writer does
+// not set. The reading says nothing where the blocks that differ cannot decide.
+func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, TextReading) {
+	written := r.written
+	r.written = nil
+	if written == nil || written.Markdown == stored.Markdown {
+		return r, r.reading
+	}
+	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree))
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -156,7 +172,7 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+	r, err := renderDocument(doc, maxSpanCells, true, true)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -167,8 +183,12 @@ func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, f
 	if given != nil && SameRendering(given.Markdown, rendering) {
 		given.Markdown = rendering
 	}
-	reading, refused, err := storedMisread(doc, rendering, given)
-	return reading.read, reading.misread(), refused, err
+	reading, refused, err := misreadAsWritten(doc, r.written, rendering, given)
+	read, found = reading.read, reading.misread()
+	if refused == nil && err == nil && found.reason == "" {
+		read.written = &RenderedDocument{Tree: doc, Markdown: rendering, Offsets: r.blockOffsets, Layout: r.layout.WithReading(read.reading), Schema: read.schema}
+	}
+	return read, found, refused, err
 }
 
 type sameMisread struct{ id, differs string }
@@ -442,6 +462,7 @@ func alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
 func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
 	var pairs [][2]int
 	misread := map[int]string{}
+	ignore.pairing = true
 	i, j := 0, 0
 	for i < len(written) && j < len(back) {
 		reason := readDifference(written[i], back[j], ignore)
@@ -502,7 +523,7 @@ func attributeDrift(doc, back *Node) map[string]bool {
 }
 
 func collectDrift(node, back *Node, drift map[string]bool) {
-	for _, attribute := range attributeDifferences(node, back, skip{names: drift}) {
+	for _, attribute := range attributeDifferences(node, back, skip{names: drift, pairing: true}) {
 		drift[attribute.key] = true
 	}
 	children := back.Children
@@ -529,6 +550,9 @@ func readDifference(want, got *Node, ignore skip) string {
 		return own.text
 	}
 	written := writtenChildren(want)
+	if !ignore.pairing && len(written) == 0 && holdsOnlyAnEmptyParagraph(got) {
+		written = got.Children
+	}
 	for index := range max(len(written), len(got.Children)) {
 		switch {
 		case index >= len(written):
@@ -585,7 +609,7 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 	sort.Strings(keys)
 	var differ []attributeDifference
 	for _, key := range keys {
-		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
+		if !ignore.has(want.Type, key) && !sameRawAttrValue(wanted[key], read[key]) {
 			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
 		}
 	}

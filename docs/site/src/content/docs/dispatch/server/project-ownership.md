@@ -20,7 +20,8 @@ A tie any process writes is announced on `dispatch_session_access_changed`, and 
 The broker can give a session's name to another person, so a session can be tied to two persons in turn, and a token can still name the first one.
 So before a request makes another person the newest, Dispatch asks the broker who holds the name now (`session_held_by_another`), and refuses the request when it gets no answer.
 A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person: a new newest row, or, while another person holds the name of a session that has a row, one just before the newest, once for each person.
-Where the credential does not prove the session that a request names, the person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row for a limited member.
+Where the credential does not prove the session that a request names, the person rule (`refuseSessionOfAnotherPerson`) refuses everyone a Legion daemon's session.
+It refuses any other session to everyone while the newest time names different persons, and otherwise to every person but the one it names; the session content rule reads every row for a limited member.
 For a full member it does not ask who the person is: while a project is private, a member who may not see it finds each agent that Dispatch has a record of, unless a record names that project, such as the list of a credential that the agent used, also if that credential has lost the project.
 Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
 
@@ -49,8 +50,9 @@ No event carries a member that Dispatch stores for its servers alone: `result_so
 With `--project`, the command reads the named projects alone; without it, every public project.
 It takes out of each record what names a private project that it does not read, also where the record is of a private project that `--project` names.
 An event loses the issues and references of such a project (`contracts.DispatchEventProjection`), and the issue there that recorded a check result.
-While there is such a project, a reference that does not say its project goes too: one to a question in a project's document is lost even where the document is visible.
-A check's state then loses each result that was recorded there or is deleted, and each role that only such results count for, but it keeps its answer.
+While there is such a project, a reference that does not say its project goes too: an event that an older server wrote loses one to a question in a project's document even where the document is visible.
+A check's state then loses each result that was recorded there, and each role that only such results count for, but it keeps its answer.
+Where the event does not say in which project its results were recorded, it also loses each one that is deleted.
 A delivery then has an empty `title`, and its error reads `the delivery failed`, because each of the two can hold the key of a private project's issue.
 A child's events stay out whole, so an issue's `seq` can have a gap.
 An agent of such a project reads as `dispatch` where it is the actor of an event, the author or the step's session of a hand-off, or the session or the role of a step.
@@ -58,4 +60,3 @@ Inside an event's payload it reads as `dispatch` too, but a list of authors lose
 The project of an agent is the one on the actor, each one in the name of a Legion daemon or role, or the one that `agent_sessions` stores for the session; an agent that none of them places keeps its name and its session's title.
 An event's payload can still give the bare id of a session of such a project or of a result recorded there, or the name of its Legion role, as in a message's target, a delivery, a follower or a role's holder.
 Text that a person wrote can still name such a project's issues and documents, so search the file for each private project's key before it leaves the operators.
-

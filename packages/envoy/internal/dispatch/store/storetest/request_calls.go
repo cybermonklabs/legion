@@ -665,6 +665,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, cataloguePrivateProject},
 		Calls: ownerCalls(`select public.dispatch_project_hidden_private('CAT', '{}')`),
 	},
+	"dispatch_projects_unseen": {
+		Rows:  []string{catalogueProject},
+		Calls: ownerCalls(`select public.dispatch_projects_unseen(array['CAT', 'NONE'], '{}')`),
+	},
 	"dispatch_projects_cover_all": {
 		Calls: ownerCalls(`select public.dispatch_projects_cover_all(public.dispatch_viewer_projects())`),
 	},

@@ -1,7 +1,13 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
-import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
+import {
+  focusedControlFor,
+  pressArmed,
+  pressMadeIn,
+  scrollToNearest,
+} from "../../components/focus-place";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import {
   moveTheBox,
   scrollportHeight,
@@ -10,12 +16,10 @@ import {
   whereTheReaderIs,
 } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
-import { AnchoringHold } from "./native-anchoring";
 import {
   type AnchorRow,
   beside,
   type FocusSight,
-  focusedControl,
   freedBy,
   type HeldPlace,
   keptIn,
@@ -606,7 +610,7 @@ export class ViewportAnchor extends Component<
     const root = this.root;
     if (root === null) return null;
     const selector = `[${this.props.item}]`;
-    const focused = rowWithin(root, selector, focusedControl());
+    const focused = rowWithin(root, selector, focusedControlFor(root));
     const resting =
       this.hovered !== null && (!this.onOwnCard || refPreviewOpenedIn(this.hovered))
         ? this.hovered

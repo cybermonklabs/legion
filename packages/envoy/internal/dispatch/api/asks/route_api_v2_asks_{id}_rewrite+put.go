@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/asks/{id}/rewrite", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/asks/{id}/rewrite", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, rewrite} and rewrites " +
 			"in the background. rewrite is {state, by, at, original, reason?, instructions?} as every ask read carries it: " +
 			"rewriting while the rewrite runs. GET /asks/{id}/rewrite reads it, and streams its draft.\n\n" +
@@ -24,8 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An ask has one rewrite. A PUT while a run of the ask runs joins it: it starts none (started false) and answers that " +
 			"run's rewrite, whose instructions may be another request's or none. A PUT after the run ended starts a new run, whose " +
 			"rewrite takes the place of the one before. A repeat with the Idempotency-Key of an earlier PUT answers as that PUT " +
-			"did and starts no run. Each request is recorded rewrite_requested.\n\n" +
-			"The rewrite reads Dispatch's record and is applied as soon as the model answers. Where the session that asked the " +
+			"did and starts no run. Each request is recorded rewrite_requested once, but one answered 503 WRITE_CONFLICT is not.\n\n" +
+			"The rewrite reads Dispatch's record and is applied, or fails, once its side question, where one goes, is stored or known not to go, or once the run's bound has passed. Where the session that asked the " +
 			"question is live and its host advertises btw, Dispatch also sends it one side question, as a message on its own " +
 			"conversation, unless a run before still waits for the answer to one, which this run then waits for; an answer within " +
 			"60 s refines the applied rewrite, while nothing has edited the question since, and a later answer or a refused refine " +
@@ -43,10 +44,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A " +
 			"Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no test model.",
 		Handler:  (&Server{Server: s}).putAskRewrite,
-		Resource: "rewrite", Kind: core.KindSingletonForAPI,
+		Resource: "rewrite", Kind: routing.KindSingleton,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.AskRewriteInput{}, Optional: true},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.AskRewriteInput{}, Optional: true},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
 		GoingExempt: core.GoingWriteNoToolYet,
 		IDs:         v2AskIDs(),
 		Refusals: []apicode.Refusal{

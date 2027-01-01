@@ -10,6 +10,7 @@ import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -19,7 +20,6 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { sharedDraftKey } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import { approvalLabel } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/approval-documents";
 import {
@@ -46,6 +46,7 @@ import {
   writeFailure,
 } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
+import { readAfterRefusal, useAskSubmitGuard } from "../writes/second-press";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
@@ -57,7 +58,6 @@ import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { readAfterRefusal, useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({

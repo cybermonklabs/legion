@@ -3,8 +3,10 @@ package mergebotgithub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -38,10 +40,28 @@ func (w LandWrites) WithProfiles(profiles brokertokens.MergeBotProfiles) LandWri
 	return w
 }
 
-func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	call, err := w.checksWrite(ctx, repo)
+func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {
 		return 0, &mergebot.CheckPostNotSent{Cause: err}
+	}
+	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
+	if err != nil {
+		return 0, err
+	}
+	if attempt == 0 {
+		return 0, mergebot.ErrCheckWriteBudget
+	}
+	if beforeSend != nil {
+		if err := beforeSend(call.ctx); err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)
+			if release != nil {
+				return 0, fmt.Errorf("release an unsent check reservation: %w", release)
+			}
+			return 0, err
+		}
 	}
 	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
 	if notSent(err) {
@@ -52,21 +72,6 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 
 const checksScope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
 
-func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, error) {
-	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
-	if err != nil {
-		return grantCall{}, err
-	}
-	id, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
-	if err != nil {
-		return grantCall{}, err
-	}
-	if id == 0 {
-		return grantCall{}, mergebot.ErrCheckWriteBudget
-	}
-	return call, nil
-}
-
 // SquashMerge merges through the merge API with the land profile, which holds the Contents: write
 // GitHub's permission table names for it, taking the grant PrepareMerge took where ctx carries it.
 func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
@@ -75,21 +80,31 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 		return "", err
 	}
 	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head, message)
+	if proxyRefusedBeforeForwarding(err) {
+		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
 	return commit, call.mergeFailure(err)
 }
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
 // GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
-func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
-	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
+	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
 	if notSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
+}
+
+func proxyRefusedBeforeForwarding(err error) bool {
+	var status *githubapp.StatusError
+	var tunnel *brokertokens.TunnelRefused
+	return errors.As(err, &tunnel) ||
+		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
 }
 
 func notSent(err error) bool {

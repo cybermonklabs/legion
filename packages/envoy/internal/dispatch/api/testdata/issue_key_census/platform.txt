@@ -1,0 +1,19 @@
+platform.postPushSubscriptionBody device_label none
+platform.postPushSubscriptionBody endpoint none
+platform.postPushSubscriptionBody keys.auth none
+platform.postPushSubscriptionBody keys.p256dh none
+platform.slowWriteInput delay_ms none
+platform.slowWriteInput method none
+platform.slowWriteInput path none
+platform.slowWriteInput refuse_notice none
+api.writeConflictInput attempts none decoded as 1, 2, 3 or "every", else refused with 400 INVALID_BODY; holds no issue key
+api.writeConflictInput method none
+api.writeConflictInput path none
+api.writeConflictInput place none
+api.writeConflictInput sqlstate none
+api.writeConflictInput statement none
+api.writeConflictInput transaction none
+issues.testEventInput payload none test hook only: stored verbatim as an event payload on the path's issue; the server reads nothing inside it
+issues.testEventInput type none
+path conflicts/{id} none
+path push-subscriptions/{id} none

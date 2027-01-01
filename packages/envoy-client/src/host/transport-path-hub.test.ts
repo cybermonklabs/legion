@@ -11,7 +11,7 @@ import { connect } from "@nats-io/transport-node";
 import { REVIEWER, rightsTo, SESSION } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
 import { NatsCluster } from "../../test/native/nats-cluster";
-import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { useNatsServerDirectory } from "../../test/nats-server";
 import { deliverSubject } from "../consumer-delivery";
@@ -87,6 +87,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
     const controller = createTransportPath({
       context: {},
       capabilities: NATIVE_CAPABLE,
+      servers: PATH_SERVERS,
       firstConnectionStands: true,
       deliveryModes: { kind: "known", takes: [] },
       broker: {
@@ -108,7 +109,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
             env: {},
             session: SESSION,
             tokens,
-            servers: [cluster.url(0)],
+            servers: { urls: [cluster.url(0)], setting: "ENVOY_NATIVE_NATS_URL" },
             connectionName: "native",
             warn: () => {},
             dial,
@@ -212,6 +213,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
     const controller = createTransportPath({
       context: {},
       capabilities: NATIVE_CAPABLE,
+      servers: PATH_SERVERS,
       firstConnectionStands: true,
       deliveryModes: { kind: "known", takes: [] },
       broker: {
@@ -239,7 +241,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
             env: {},
             session: SESSION,
             tokens,
-            servers: [cluster.url(0)],
+            servers: { urls: [cluster.url(0)], setting: "ENVOY_NATIVE_NATS_URL" },
             connectionName: "native",
             warn: (line) => logged.push(line),
             dial,
