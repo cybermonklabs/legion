@@ -50,23 +50,13 @@ cleanup() {
     wait "$pid" || true
   done
   # On a push to main the runner is thrown away after this job, so the trees stay: removing them took up to 108 s
-  # of this step's time. Their Bazel servers are shut down, since each would hold memory in the later steps. A
-  # server can outlive its shutdown, also one that returns zero, and then gets a SIGKILL.
+  # of this step's time. Only their Bazel servers are asked to shut down, since each holds memory.
   if [[ $main_push == true ]]; then
-    local stop_started=$SECONDS killed=0 process
+    local stop_started=$SECONDS failed=0
     for tree in "${own_trees[@]}"; do
-      # Bazel names its server's workspace by the path without symbolic links.
-      tree=$(cd "$tree" && pwd -P) || continue
-      (cd "$tree" && timeout --kill-after=1s 10s "$bazel" shutdown) > /dev/null 2>&1 || true
-      # Only a process with exactly this argument. The argument comes on stdin, so grep doesn't find itself.
-      while IFS= read -r process; do
-        process=${process#/proc/}
-        if kill -KILL "${process%/cmdline}" 2> /dev/null; then
-          killed=$((killed + 1))
-        fi
-      done < <(grep -lszxF -f - -- /proc/[0-9]*/cmdline <<< "--workspace_directory=$tree")
+      (cd "$tree" && timeout --kill-after=1s 10s "$bazel" shutdown) > /dev/null 2>&1 || failed=$((failed + 1))
     done
-    ((${#own_trees[@]} == 0)) || printf 'test inventory: shut down Bazel in %s trees in %s s, servers that needed a SIGKILL: %s\n' "${#own_trees[@]}" "$((SECONDS - stop_started))" "$killed"
+    ((${#own_trees[@]} == 0)) || printf 'test inventory: ran bazel shutdown in %s trees in %s s; failed or cut after 10 s: %s\n' "${#own_trees[@]}" "$((SECONDS - stop_started))" "$failed"
     return
   fi
   for tree in "${own_trees[@]}"; do
