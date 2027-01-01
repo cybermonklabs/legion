@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func noteRefusalGeneration(ctx context.Context, generation string) {
@@ -90,12 +91,12 @@ func InvocationStepsMember(header http.Header) (member string, holds bool) {
 	if header.Get("Content-Encoding") != "" {
 		return "", false
 	}
-	if apirefusal.IsProblem(header) {
-		return apirefusal.InvocationStepsMember(apirefusal.V2Problem), true
+	if refusalform.IsProblem(header) {
+		return refusalform.InvocationStepsMember(refusalform.V2Problem), true
 	}
 	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
 	if err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")) {
-		return apirefusal.InvocationStepsMember(apirefusal.V2), true
+		return refusalform.InvocationStepsMember(refusalform.V2), true
 	}
 	return "", false
 }
