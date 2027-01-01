@@ -133,6 +133,10 @@ mode `0600`, in a directory only its user can enter. A killed agent can leave it
 when nothing answers on the path and it is a socket, the session replaces it. Without the variable
 nothing listens and nothing changes.
 
+Turn admission does not work on Envoy's native path. So while the variable names a path, the session
+takes its messages only over the relay, also where it has servers for the native path
+(`envoy.nativeNatsUrls`, `ENVOY_NATIVE_NATS_URL`), and its start notice says so.
+
 A client connects, writes one line, `status\n`, `close\n` or `open\n`, and reads one JSON line:
 
 ```json

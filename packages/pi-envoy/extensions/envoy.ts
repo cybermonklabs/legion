@@ -115,7 +115,6 @@ import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
   MIN_PASS_DEADLINE_MS,
   type PathServers,
-  pathServers,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings";
@@ -167,6 +166,12 @@ import {
 } from "@legion/envoy-client/host/identity";
 import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
 import {
+  type NativeBuild,
+  nativeWayServers,
+  releasedNative,
+  signInOnDemand,
+} from "@legion/envoy-client/host/native-build";
+import {
   createNativeRegistry,
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
@@ -213,7 +218,12 @@ import type {
   RegistrationAnswer,
   SessionRegistry,
 } from "@legion/envoy-client/host/session-registry";
-import type { NativeSession, SessionTransport } from "@legion/envoy-client/host/session-transport";
+import type {
+  NativeRemovalHost,
+  NativeSession,
+  SessionTransport,
+} from "@legion/envoy-client/host/session-transport";
+import { noPathYet, relayAlone } from "@legion/envoy-client/host/transport-path";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
   type InboundUnavailable,
@@ -224,7 +234,6 @@ import {
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
 import { machineID, machineLabel } from "@legion/envoy-client/machine";
-import { brokerSignIn } from "@legion/envoy-client/native/broker-sign-in";
 import { systemClock } from "@legion/envoy-client/native/clock";
 import {
   clientBuild,
@@ -430,7 +439,13 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
+import {
+  AdmissionGate,
+  type AdmissionStatus,
+  admissionSocketPath,
+  nativeLeftOut,
+  serveAdmissionSocket,
+} from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -536,14 +551,14 @@ import {
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { bindServiceRequester } from "../src/service-requester";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
-import { recordBeside } from "../src/session-record";
+import { recordBeside, wasOnNative } from "../src/session-record";
 import {
   deregisterAndDrain,
   SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
 import { countedInterval, passiveInterval, passiveTimeout } from "../src/session-timers";
-import { type NativeBuild, openSessionWay, relayLease, type SessionWay } from "../src/session-way";
+import { openSessionWay, relayLease, type SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
@@ -1282,7 +1297,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
 }
 
 interface EnvoyExtensionSetup {
-  readonly nativePath: NativeBuild | undefined;
+  readonly nativePath: NativeBuild;
   readonly pi: PiApi;
   readonly logger: typeof scrubbedHostLogger;
   readonly notify: (
@@ -1395,6 +1410,8 @@ async function dispatchConfigForSession(session: BrokerSessionName): Promise<Act
     await sessionDispatchSettings(CONFIG_FILE, process.env, {
       cwd: process.cwd(),
       session,
+      namesPath: true,
+      nativeLeftOut: nativeLeftOut(),
     })
   ).dispatch;
   const config = activeDispatchSettings(resolution);
@@ -1413,7 +1430,7 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
 
 export default async function envoyExtension(
   hostApi: PiApi,
-  nativePath?: NativeBuild
+  nativePath: NativeBuild = releasedNative
 ): Promise<void> {
   const pi = scrubbedHost(hostApi);
   const vars = newEnvoyExtensionState();
@@ -1427,9 +1444,21 @@ export default async function envoyExtension(
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
+  const later = {} as EnvoyExtensionLater;
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
+    nativeLeftOut: nativeLeftOut(),
+    relayAlone: relayAlone({
+      tell(text) {
+        if (!vars.shuttingDown) later.unwritten.sendNotice(envoyNoticeText({ notice: text }));
+      },
+      async wasNative() {
+        const manager = vars.activeSessionContext?.sessionManager;
+        return manager !== undefined && (await wasOnNative(manager));
+      },
+      waits: false,
+    }),
   });
   const { envoy } = atStart;
   const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
@@ -1453,7 +1482,6 @@ export default async function envoyExtension(
       logger.warn("envoy: turn admission could not hold or let go", { error: messageFor(error) })
     ),
   };
-  const later = {} as EnvoyExtensionLater;
   const askNudgeSettingsPart = installAskNudgeSettings(setup);
   const envoyClientPart = installEnvoyClient(setup, vars);
   const askAwarenessPart = installAskAwareness(vars);
@@ -1729,7 +1757,7 @@ function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
 type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
 
 function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
-  const { nativePath, logger, envoy } = scope;
+  const { logger, envoy } = scope;
   const serverClock = new ServerClock(() => Date.now());
   const active = envoy.enabled
     ? {
@@ -1757,12 +1785,12 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     return active;
   };
   const inbound = active?.settings.inbound;
-  const brokerServers = nativePath && pathServers(inbound);
+  const brokerServers = nativeWayServers(inbound);
   const lacksRelay = (): boolean => brokerServers !== undefined && vars.way?.relay === undefined;
   const sessionRegistry = (): SessionRegistry => {
     if (!lacksRelay()) return requireEnvoy().client;
     const native = nativeOf(vars);
-    if (native === undefined) throw new LoggableError(NO_PATH_YET);
+    if (native === undefined) throw withoutPath(vars);
     return native.registry;
   };
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
@@ -3929,7 +3957,6 @@ interface NativeMail extends SubagentMailOwner {
 
 const LIST_HAS_GAPS =
   "A session that is missing from this list can still be live: the listener does not know every session.";
-const NO_PATH_YET = "this session has no path to Envoy yet";
 const NO_RELAY = "this session's messages do not come over the relay";
 
 function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefined {
@@ -3938,6 +3965,10 @@ function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefi
     way.transport.native() === nativeMail.session
     ? nativeMail
     : undefined;
+}
+
+function withoutPath({ way }: EnvoyExtensionState): LoggableError {
+  return noPathYet(way?.transport.status());
 }
 
 function mailOwner(vars: EnvoyExtensionState): SubagentMailOwner | undefined {
@@ -5965,24 +5996,12 @@ function installDelivery(
       ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
       : undefined;
 
-  const removalHost = (
-    id: string,
-    records: RecordRuntime,
-    signal: AbortSignal,
-    followsBack: Promise<void>
-  ): RemovalHost => ({
-    sessionID: id,
-    signal,
-    followsBack,
+  const nativeRemovals = (id: string): NativeRemovalHost => ({
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
     isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
-    async claim(request, isKept) {
-      await ledgerFollowedChanged();
-      return await records.claimRemoval(request, isKept);
-    },
     async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of [...subagentTargets]) {
@@ -6006,7 +6025,6 @@ function installDelivery(
         .then(() => registerSession())
         .catch(() => undefined);
     },
-    save: (removal) => records.saveRemoval(removal),
     inTurn: (topics, ask) =>
       inTopicTurns(
         topics,
@@ -6016,6 +6034,24 @@ function installDelivery(
         },
         later.sharedInterestTurns
       ),
+    log: (line) => logger.warn(`envoy: ${line}`),
+  });
+
+  const removalHost = (
+    id: string,
+    records: RecordRuntime,
+    signal: AbortSignal,
+    followsBack: Promise<void>
+  ): RemovalHost => ({
+    ...nativeRemovals(id),
+    sessionID: id,
+    signal,
+    followsBack,
+    async claim(request, isKept) {
+      await ledgerFollowedChanged();
+      return await records.claimRemoval(request, isKept);
+    },
+    save: (removal) => records.saveRemoval(removal),
     async unfollow(topics) {
       if (!sessionOpen(id)) return "unanswered";
       const { answer } = await releaseAtListener(id, topics, undefined, {
@@ -6030,7 +6066,6 @@ function installDelivery(
         throw new Error("the session could neither show nor save the notice of a refusal");
       }
     },
-    log: (line) => logger.warn(`envoy: ${line}`),
   });
 
   const transcriptSessionID = (): string | undefined => {
@@ -6939,6 +6974,7 @@ function installDelivery(
     saveRelayFollows,
     saveRepeatedFollows,
     handOnNative,
+    nativeRemovals,
     untoldHost,
     createRelay,
     tellUntold,
@@ -8874,7 +8910,7 @@ function installRegistration(
     if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const native = nativeOf(vars);
     if (native !== undefined) return registerNative(native, sent);
-    if (lacksRelay()) return Promise.reject(new LoggableError(NO_PATH_YET));
+    if (lacksRelay()) return Promise.reject(withoutPath(vars));
     const place = tmuxPlaces.place();
     const registeringFor = vars.sessionID;
     const visit = registrations.visit();
@@ -9207,11 +9243,11 @@ function installMailHarness(
       unwritten,
       showsEveryEvent: isController,
       requireHere() {
-        if (!later.sessionOpen(session)) throw new LoggableError(NO_PATH_YET);
+        if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
       handOn(message) {
         const mail = native();
-        if (mail === undefined) throw new LoggableError(NO_PATH_YET);
+        if (mail === undefined) throw withoutPath(vars);
         return handOnNative(mail, message);
       },
       post: (delivery, result, client) =>
@@ -9224,7 +9260,7 @@ function installMailHarness(
         acceptUnlessStopped({
           actorId: session,
           checkRecipient: () => {
-            if (native() === undefined) throw new LoggableError(NO_PATH_YET);
+            if (native() === undefined) throw withoutPath(vars);
           },
           dispatch,
           frame: undefined,
@@ -9306,7 +9342,7 @@ function installMailHarness(
           return { kind: "answered-command", shown: false, answer: records.answered(delivery) };
         });
         const heard = await Promise.race([reply.promise, answer.then(() => undefined)]);
-        if (heard === undefined) throw new LoggableError(NO_PATH_YET);
+        if (heard === undefined) throw withoutPath(vars);
         answers.delete(answerKey(address));
         return heard;
       },
@@ -9359,6 +9395,7 @@ function installSessionWays(
     closeRelay,
     enterAgentStream,
     takeNativeOrders,
+    nativeRemovals,
     untoldHost,
     roleTopicFollows,
     registrationState,
@@ -9592,6 +9629,7 @@ function installSessionWays(
         takes: sideTurn(context) === undefined ? CAPABILITIES_WITHOUT_BTW : DELIVERY_CAPABILITIES,
       },
       harness: harnessFor(sessionID, records),
+      removals: nativeRemovals(sessionID),
       told: toldIn(sessionID),
       clock: systemClock,
       clockOffset: () => serverClock.offset(),
@@ -9607,7 +9645,7 @@ function installSessionWays(
             },
           }),
       signIn: (tokens, chosen) =>
-        brokerSignIn({
+        signInOnDemand({
           env: process.env,
           session: () => sessionID,
           ...(tokens === undefined ? {} : { tokens }),
@@ -9714,7 +9752,7 @@ function installSessionWays(
     context: SessionContext,
     handle: TaskHandle
   ): Promise<SessionWay | undefined> => {
-    if (nativePath === undefined || brokerServers === undefined) return undefined;
+    if (brokerServers === undefined) return undefined;
     const host = context.sessionManager.getSessionId();
     const { way } = vars;
     if (way === undefined || way.sessionID !== host || way.hasLeft) {
@@ -12709,7 +12747,7 @@ function installAdmissionSocket(
   later: EnvoyExtensionLater
 ): void {
   const { pi, logger, admission, heldSessions, unwritten, askCheckBusy } = scope;
-  const path = process.env.AGENT_ADMISSION_SOCKET ?? "";
+  const path = admissionSocketPath();
   if (path === "") {
     later.admission = { started: async () => undefined, switched: () => {}, stopped: () => {} };
     return;

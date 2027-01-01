@@ -1,4 +1,5 @@
 import { messageFor } from "@legion/envoy-client/errors"
+import type { NativeBuild } from "@legion/envoy-client/host/native-build"
 import type {
   HostWord,
   TokenPathRequest,
@@ -7,11 +8,7 @@ import type {
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
 import { pathToken } from "@legion/envoy-client/test/path-token"
 import { Timeline } from "@legion/envoy-client/test/timeline"
-import {
-  type CodexNativeBuild,
-  runCodexEnvoyServer,
-  runCodexEnvoyStandby,
-} from "../src/codex/codex-server"
+import { runCodexEnvoyServer, runCodexEnvoyStandby } from "../src/codex/codex-server"
 import { exitProcess } from "../src/process-exit"
 import { StandInLibrary } from "./stand-in-library"
 import { askAllTheTime, WatchedService } from "./watched-service"
@@ -20,7 +17,6 @@ const STEP_MS = 20
 
 export interface NativeSettings {
   readonly path: "native" | "legacy"
-  readonly takesBackQueued?: boolean
 }
 
 export interface LibrarySeen {
@@ -151,9 +147,8 @@ export interface NativeAnswer {
   readonly error?: string
 }
 
-const build: CodexNativeBuild = {
+const build: NativeBuild = {
   removalRequestsAndReports: true,
-  ...(settings.takesBackQueued === undefined ? {} : { takesBackQueued: settings.takesBackQueued }),
   openSessionMail(opening) {
     const library = new StandInLibrary(opening, () => undefined, { service, clock })
     libraries.push(library)
