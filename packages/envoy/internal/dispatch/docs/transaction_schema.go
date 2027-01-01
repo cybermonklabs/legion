@@ -41,7 +41,7 @@ func UnderTransactionSchema[T any](ctx context.Context, step func(context.Contex
 	var state *transactionSchema
 	ctx, release := store.KeepPlaceForRepeat(ctx, func() bool { return state.overtaken() })
 	defer release()
-	for {
+	for attempt := 0; ; attempt++ {
 		state = &transactionSchema{schema: pmdoc.ServedSchema()}
 		made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
 		var refusal writeRefusal
@@ -50,6 +50,10 @@ func UnderTransactionSchema[T any](ctx context.Context, step func(context.Contex
 		}
 		if !state.overtaken() {
 			return made, err
+		}
+		if attempt == 1 {
+			var zero T
+			return zero, errSchemaMoved
 		}
 		if err := ctx.Err(); err != nil {
 			var zero T
