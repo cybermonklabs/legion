@@ -293,6 +293,13 @@ func HidesDispatchActor(actor model.Actor, source string, sees func(string) bool
 	return attribution.HiddenFrom(source, sees)
 }
 
+// RunSeen answers by the maker of a historical run whether the caller of ctx sees it, by the rule of the issue lists: one
+// that an agent of a private project recorded is hidden from a caller who does not see that project.
+func RunSeen(ctx context.Context) func(maker model.Actor) bool {
+	hides, sees := ViewerHidesRows(ctx), ReferenceSeen(ctx)
+	return func(maker model.Actor) bool { return !hides || !HidesDispatchActor(maker, "", sees) }
+}
+
 // VisibleActor is actor as the request's caller may see it in a row of the project source: an agent of a
 // private project that the caller does not see is shown as Dispatch itself.
 func VisibleActor(ctx context.Context, source string, actor model.Actor) model.Actor {
