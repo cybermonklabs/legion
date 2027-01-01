@@ -49,8 +49,10 @@ func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimSta
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
+// terminalUnapplied settles c's terminal fact that the daemon could not apply for cause, as a fact that fails to apply
+// live: a store failure stops the daemon, and another cause leaves the fact unapplied with an alert.
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
-	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
@@ -67,10 +69,13 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 	custody, err := w.taskClaimCustody(c, state)
 	if err != nil {
-		// The terminal fact of a claim whose task custody the daemon could not read stays unapplied, as one that fails to
-		// apply does: an alert names it, and the boot replay reads the custody again.
+		// The terminal fact of a claim whose task custody the daemon could not read is not applied, as one that fails to
+		// apply is not (terminalUnapplied), and the boot replay reads the custody again. A state with no terminal fact
+		// has only the log.
 		if state == supervise.StateReady || supervise.IsGone(state) {
 			w.terminalUnapplied(pg.Worker(context.Background(), pg.ClassSupervise), c, state, err)
+		} else {
+			w.log.Warn(custodyUnreadLine, "claim", c.Token, "issue", c.Issue, "state", state, "error", err)
 		}
 		return
 	}

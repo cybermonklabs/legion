@@ -230,7 +230,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		"task", task, "running", plan.kind == retroCloseRunning)
 	if plan.agentGone {
 		// The retro ends as its agent's failure would have ended it, had the failure come after the retro opened.
-		return e.endRetrosOfGoneAgent(ctx, tx, issue, plan.agent)
+		return e.endRetrosOfGoneAgent(ctx, tx, issue, plan.agent, time.Time{})
 	}
 	if !plan.handsTask() {
 		return nil
@@ -510,7 +510,7 @@ func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue rec
 			return err
 		}
 	}
-	return e.endRetrosOfGoneAgent(ctx, tx, issue, worker)
+	return e.endRetrosOfGoneAgent(ctx, tx, issue, worker, fact.FailedAt)
 }
 
 // endRetrosOfFailedAgents ends, at each boot, the open retros whose agent's claim failed with no start queued to launch
@@ -552,21 +552,24 @@ func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
 				continue
 			}
 		}
-		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent); err != nil {
+		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent, time.Time{}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// endRetrosOfGoneAgent ends each open retro of issue whose agent is worker, stopped by its agent's going.
-func (e *Engine) endRetrosOfGoneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token) error {
+// endRetrosOfGoneAgent ends each open retro of issue whose agent is worker, stopped by its agent's going. With failedAt
+// set, it leaves a retro that opened after that failure: a close opened it on the already failed agent, and the close
+// ended it or queued the retro start that launches the agent again. The boot ends such a retro once no start is
+// queued (endRetrosOfFailedAgents).
+func (e *Engine) endRetrosOfGoneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token, failedAt time.Time) error {
 	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil || len(open) == 0 {
 		return err
 	}
 	for _, retro := range open {
-		if retro.Agent != worker {
+		if retro.Agent != worker || !failedAt.IsZero() && retro.OpenedAt != nil && retro.OpenedAt.After(failedAt) {
 			continue
 		}
 		ended, ok, err := e.stopRetro(ctx, tx, issue, retro, record.RetroEndAgentGone)
