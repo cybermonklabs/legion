@@ -7,8 +7,12 @@ if [[ $mode == outer ]]; then
   printf 'exit=%s\n' "$status" >>"$1/out.txt"
   exit "$status"
 fi
-R=$1 view=$2 bwrap=$3 docker_guard=$4 n=$5
-shift 5
+R=$1 view=$2 docker_guard=$3 n=$4
+shift 4
+launcher=("${@:1:n}")
+shift "$n"
+n=$1
+shift
 cap=("${@:1:n}")
 shift "$n"
 n=$1
@@ -23,7 +27,7 @@ if [[ -f $R/system-prompt-path ]]; then
   system_prompt_path=$(<"$R/system-prompt-path") || exit
   system=(--append-system-prompt "$system_prompt_path")
 fi
-exec "${cap[@]}" env -i "$bwrap" --args 3 --args 4 -- "${run[@]}" -p "$prompt" "$@" "${system[@]}" \
+exec "${cap[@]}" env -i "${launcher[@]}" --args 3 --args 4 -- "${run[@]}" -p "$prompt" "$@" "${system[@]}" \
   --session-dir "$R/home/.omp/sessions" 3<"$view" \
   4< <(
     for var in "${vars[@]}"; do

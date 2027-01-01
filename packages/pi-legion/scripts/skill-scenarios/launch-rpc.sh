@@ -3,8 +3,12 @@ if [[ $1 != clean ]]; then
   exec env -i "$BASH" "${BASH_SOURCE[0]}" clean "$@"
 fi
 shift
-rpc_fd=$1 rpc_wake=$2 rpc_answered=$3 rpc_ended=$4 R=$5 cwd=$6 sessions=$7 omp=$8
+rpc_fd=$1 rpc_wake=$2 rpc_answered=$3 rpc_ended=$4 R=$5 cwd=$6 sessions=$7 n=$8
 shift 8
+launcher=("${@:1:n}")
+shift "$n"
+omp=$1
+shift
 exec {rpc_fd}>&- {rpc_wake}>&- {rpc_answered}>&-
 cd -- "$cwd" || exit
 export -n PWD OLDPWD
@@ -12,9 +16,10 @@ mapfile -t vars <"$R/pane.env"
 for var in "${vars[@]}"; do export "$var"; done
 set -o pipefail
 {
-  exec env -u SHLVL "$omp" --model @default --mode rpc --append-system-prompt "$R/system-prompt.md" \
+  exec env -u SHLVL "${launcher[@]}" "$omp" --model @default --mode rpc --append-system-prompt "$R/system-prompt.md" \
     --session-dir "$sessions" "$@"
-} <"$R/rpc.in" 2>>"$R/omp-stderr.txt" {rpc_ended}>&- |
+} <"$R/rpc.in" 2>>"$R/omp-stderr.txt" 3<"$R/rpc-view" \
+  4< <(for var in "${vars[@]}"; do [ -z "$var" ] || [ "${var%%=*}" = SHLVL ] || printf '%s\0' --setenv "${var%%=*}" "${var#*=}"; done) {rpc_ended}>&- |
   {
     export TZ=UTC
     while IFS= read -r frame || [ -n "$frame" ]; do

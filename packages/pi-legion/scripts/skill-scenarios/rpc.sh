@@ -462,8 +462,23 @@ rpc_end() {
   return "$stopped"
 }
 
+rpc_network() {
+  local bwrap resolver network=() view=(--bind / / --proc /proc --unshare-net) bound=()
+  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent needs a private network"
+  pid_view
+  if [ -d /run/systemd/resolve ]; then
+    view+=(--tmpfs /run/systemd/resolve)
+    resolver=$(realpath -e -- /etc/resolv.conf 2>/dev/null) || resolver=
+    case $resolver in /run/systemd/resolve/*) view_bind --ro-bind "$resolver" ;; esac
+  fi
+  if [ -x "$P/key/hawk-token" ]; then fresh_gateway_key; fi
+  launch_network "$R/home/.omp/profiles/$profile/agent/models.yml"
+  printf '%s\0' "${view[@]}" >"$R/rpc-view"
+  launcher=("${network[@]}" "$bwrap" --args 3 --args 4 --)
+}
+
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched session=() end_ms ended status
+  local bound=$1 starts=() thens=() omp file since launched session=() end_ms ended status launcher=()
   local -x TZ=UTC
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -473,6 +488,7 @@ launch_rpc() {
   [ $# = 0 ] || shift
   thens=("$@")
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
+  rpc_network
   [ -z "${rpc_session:-}" ] || session=(--session-id "$rpc_session")
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
@@ -491,7 +507,8 @@ launch_rpc() {
     rpc_controller_started_ms=$launched
   fi
   start_process omp bash "$rpc_dir/launch-rpc.sh" \
-    "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" "$omp" "${session[@]}"
+    "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" \
+    "${#launcher[@]}" "${launcher[@]}" "$omp" "${session[@]}"
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended
   rpc_ready || exit 1

@@ -546,9 +546,9 @@
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
 #     whole machine (`find / -name …`) would read other labels' profiles in older work directories,
-#     and the operator's own plugins. It shares the host's network, so over loopback it still
-#     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
-#     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
+#     and the operator's own plugins. Its private network namespace reaches the configured model,
+#     the run's own services and the batch's shared Envoy and NATS.
+#     visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
 #     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
 #     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
@@ -585,9 +585,8 @@
 # held.txt says what held the run. owner-walk's
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
 # one kind share one role token on the listener.
-# launch_rpc starts Oh My Pi with neither launch's systemd scope nor its bubblewrap view, so an
-# agent can read the whole machine, the map among it: of "Each run" above, the view and its PID
-# namespace hold for launch's agents alone.
+# launch_rpc gives its agent a private network and PID namespace.
+# It retains access to the host's files, including the map, and has no systemd scope.
 #
 # An owner-cases run (owner-cases.sh: run_owner_cases, owner_cases_session) is an owner's run on a rebuilt case in
 # place of owner-walk's world: owner-cases-run.ts rebuilds the case's staged bundle with rebuild.ts
@@ -1249,6 +1248,10 @@ system_view() {
   for link in /etc/*; do
     [ -L "$link" ] || continue
     target=$(realpath -e -- "$link" 2>/dev/null) || continue
+    if [ "${1:-}" = network ] && [ "$link" = /etc/resolv.conf ]; then
+      view_bind --ro-bind "$target"
+      continue
+    fi
     case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
   done
   view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
@@ -1314,7 +1317,7 @@ fresh_gateway_key() {
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
-  system_view
+  system_view network
   view_bind --bind "$R/tmp" /tmp
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
@@ -1430,9 +1433,25 @@ memory_cap_remove() {
   return "$status"
 }
 
+launch_network() {
+  local python models=$1 urls='[]'
+  python=$(PATH=/usr/bin:/bin:$PATH command -v python3) || fail "python3 is not on PATH: a run's agent needs the network relay"
+  if [ -f "$models" ]; then
+    urls=$("$bun_bin" -e '
+      const { providers } = Bun.YAML.parse(await Bun.file(process.argv[1]).text());
+      console.log(JSON.stringify(Object.values(providers).flatMap(provider =>
+        (provider.models?.length ? provider.models : [{}]).map(model => model.baseUrl ?? provider.baseUrl)
+      ).filter(Boolean)));
+    ' "$models") || fail "cannot read the profile's model destinations"
+  fi
+  "$python" -I "$here/launch-network.py" prepare "$R/pane.env" "${2:-}" \
+    "$R/network.json" <<<"$urls" || fail "cannot prepare the agent's network"
+  network=("$python" -I "$here/launch-network.py" run "$R/network.json")
+}
+
 launch() {
   local omp mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local docker_path='' cap=() run=()
+  local docker_path='' cap=() network=() run=() launcher=()
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   # The sandbox finds the refusal at a place that names no checkout (docker_refusal_view).
   [ -z "${LEGION_E2E_DOCKER_GUARD:-}" ] || docker_path=/opt/rig/docker-path
@@ -1454,21 +1473,23 @@ launch() {
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
   memory_cap "$memory_max" "${R##*/}" agent '' ''
-  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in PID and network namespaces and a view of its own"
   command_service
+  launch_network "$P/home/.omp/profiles/$profile/agent/models.yml" "$evidence/logs/command.log"
   agent_view "$omp" "$mise"
   pid_view
-  view+=(--chdir "$R/cwd")
+  view+=(--unshare-net --chdir "$R/cwd")
   # Mount the refusal after every other mount: a later mount over a parent directory hides it.
   # launch-pane.sh adds only --setenv options to Bubblewrap after this view.
   docker_refusal_view "$commands/docker-path" "$docker_path"
   view_check_checkouts agent
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
+  launcher=("${network[@]}" "$bwrap")
   : >"$R/out.txt"
   if ! tmux new-session -d -s "$session" -x 200 -y 50 \
     bash "$here/launch-pane.sh" \
-      outer "$R" "$work/views/${R##*/}" "$bwrap" "$docker_path" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
+      outer "$R" "$work/views/${R##*/}" "$docker_path" "${#launcher[@]}" "${launcher[@]}" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
     fail "cannot start the agent's tmux session $session"
   fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -3217,7 +3238,7 @@ daemon_request() {
   *) fail "SKILL_SCENARIOS_PATH_CONTROL is '$SKILL_SCENARIOS_PATH_CONTROL': it is intercept, or unset" ;;
   esac
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "http://127.0.0.1:$dispatch_port" \
+  jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "${2:-http://127.0.0.1:$dispatch_port}" \
     --arg dispatchToken "$work/services/dispatch-token" --arg broker "http://127.0.0.1:$broker_port" --arg envoy "$(service_value ENVOY_URL)" \
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
@@ -3385,7 +3406,14 @@ fetch_case_repository() {
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
+  local daemon_dir dispatch_endpoint='' classification_fixture=''
   local -a delivery=()
+  case $3 in
+    merge-conflict-approved | merge-conflict-unknown)
+      dir=$evidence/case-world
+      classification_fixture=$evidence/forward-merge.json
+      ;;
+  esac
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
     "$bun_bin" "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
@@ -3403,8 +3431,18 @@ run_forward() {
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
   require_label_texts "$co" "$4"
   why=$("$bun_bin" "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
-  cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
-  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$maps/built-from/$1"
+  daemon_dir=$dir
+  cp "$dir/fixtures.json" "$R/"
+  if [ -z "$classification_fixture" ]; then
+    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  else
+    (umask 077 && "$bun_bin" "$here/case-world.ts" classification "$SKILL_SCENARIOS_CASE_BUNDLE" >"$classification_fixture") ||
+      fail "could not load the classification response for the recorded merge"
+    daemon_dir=$evidence/daemon-world
+    mkdir -m 700 "$daemon_dir"
+    jq '.world = "merging" | .case.id = "" | del(.scenario, .case.source)' "$dir/world.json" >"$daemon_dir/world.json"
+  fi
+  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$dir/world.json" >>"$maps/built-from/$1"
   if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
@@ -3419,6 +3457,11 @@ run_forward() {
     SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
     pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
   )
+  if [ -n "$classification_fixture" ]; then
+    start_listening proxy "$bound" "the Dispatch proxy to listen" '^listening on (.+)$' dispatch_endpoint \
+      "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
+      --forward-merge "$classification_fixture" "$evidence/forward-merge-reads.jsonl"
+  fi
   printf 'seed\n' >>"$R/forward-stages"
   base_env
   if [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
@@ -3434,7 +3477,7 @@ run_forward() {
   pod_standins
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
-  daemon_request "$dir" >"$R/daemon-request.json"
+  daemon_request "$daemon_dir" "$dispatch_endpoint" >"$R/daemon-request.json"
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
@@ -3452,6 +3495,9 @@ run_forward() {
     echo exit=bound >>"$R/out.txt"
   fi
   forward_end
+  if [ -n "$classification_fixture" ]; then
+    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  fi
   seed_ts capture-forward "$R/fixture.json" "$R"
 }
 

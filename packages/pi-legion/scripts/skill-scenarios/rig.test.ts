@@ -81,7 +81,7 @@ function expectRefusalVisible(text: string, guard: string) {
   expect(
     others.filter(
       (arg) =>
-        !/^--(?:unshare-user|unshare-pid|die-with-parent|chdir|perms|size|overlay-src|setenv)( |$)/.test(
+        !/^--(?:unshare-user|unshare-pid|unshare-net|die-with-parent|chdir|perms|size|overlay-src|setenv)( |$)/.test(
           arg
         )
     )
@@ -2982,7 +2982,8 @@ describe("launch", () => {
   function launchRun(
     args: string,
     env: Record<string, string> = {},
-    before?: (dirs: Dirs) => void
+    before?: (dirs: Dirs) => void,
+    network = false
   ) {
     const work = freshDir("launch-work");
     const run = path.join(work, "runs", "0123456789abcdef");
@@ -3113,7 +3114,12 @@ fi\nexec "$@"\n`,
     );
     before?.({ run, profile, bin, tools });
     const standIns = `
-command_service() { mkdir -p "$commands"; touch "$commands/gh" "$commands/bun"; }
+command_service() {
+  mkdir -p "$commands" "$evidence/logs"
+  touch "$commands/gh" "$commands/bun"
+  printf 'listening on 127.0.0.1:1\\n' >"$evidence/logs/command.log"
+}
+${network ? "" : "launch_network() { :; }"}
 tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && "\${@:9}") & ;; esac; }
 open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f "$R/pane-gate"; fi; }
 sleep() { open_gate; command sleep 0.05; }`;
@@ -3136,14 +3142,19 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_refuse",
       "memory_cap",
       "memory_cap_remove",
+      "launch_network",
       "launch",
     ];
     const launcher = freshDir("launch-functions");
     const extracted = path.join(launcher, "rig.sh");
     writeFileSync(extracted, defs(...functions));
     cpSync(path.join(import.meta.dir, "launch-pane.sh"), path.join(launcher, "launch-pane.sh"));
+    cpSync(
+      path.join(import.meta.dir, "launch-network.py"),
+      path.join(launcher, "launch-network.py")
+    );
     const result = bash(
-      `. ${JSON.stringify(extracted)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nhere=${JSON.stringify(launcher)} R=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `. ${JSON.stringify(extracted)}\n${standIns}\n${bunBinLine(network ? process.execPath : path.join(bin, "bun-real"))}\nhere=${JSON.stringify(launcher)} R=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills evidence=$1\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, "omp@pin", "5".repeat(64)],
       { PATH: `${bin}:${callerPath}`, ...env }
     );
@@ -3152,6 +3163,124 @@ sleep() { open_gate; command sleep 0.05; }`;
   }
 
   const systemSources = new Set(systemMountSources());
+  if (existsSync("/etc/resolv.conf")) systemSources.add(realpathSync("/etc/resolv.conf"));
+
+  const realBwrap = process.env.TEST_SRCDIR
+    ? process.env.LEGION_TEST_BWRAP &&
+      path.join(process.env.TEST_SRCDIR, process.env.LEGION_TEST_BWRAP)
+    : hostTool("bwrap");
+
+  test.skipIf(!realBwrap && process.env.TEST_SRCDIR !== undefined)(
+    "launch reaches the configured model host and its own Dispatch, and refuses other destinations",
+    async () => {
+      if (!realBwrap || !existsSync("/usr/bin/python3"))
+        throw new Error("The launch network test needs Bubblewrap and system Python 3");
+      useRowGuard(5_000);
+      const server = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const routes = [
+            ["127.0.0.2", "model"],
+            ["127.0.0.1", "dispatch"],
+            ["127.0.0.3", "other-host"],
+            ["127.0.0.1", "other-run"],
+            ["127.0.0.1", "nats"],
+            ["127.0.0.1", "envoy"],
+          ].map(([hostname, text]) =>
+            Bun.serve({ hostname, port: 0, fetch: () => new Response(text) }).url.href);
+          console.log(JSON.stringify(routes));`,
+        ],
+        { stdout: "pipe", stderr: "inherit" }
+      );
+      const lines = server.stdout.pipeThrough(new TextDecoderStream());
+      const reader = lines.getReader();
+      try {
+        let ready = "";
+        while (!ready.includes("\n")) {
+          const { done, value } = await reader.read();
+          if (done) throw new Error("The destination fixtures did not start");
+          ready += value;
+        }
+        const routes: string[] = JSON.parse(ready.trim());
+        expect(await Promise.all(routes.map(async (url) => (await fetch(url)).text()))).toEqual([
+          "model",
+          "dispatch",
+          "other-host",
+          "other-run",
+          "nats",
+          "envoy",
+        ]);
+        const { code, stdout, stderr, read } = launchRun(
+          "",
+          {},
+          ({ run, profile, bin }) => {
+            const model = { providers: { rig: { baseUrl: routes[0] } } };
+            const relative = "home/.omp/profiles/skills/agent/models.yml";
+            mkdirSync(path.dirname(path.join(profile, relative)), { recursive: true });
+            writeFileSync(path.join(profile, relative), JSON.stringify(model));
+            writeFileSync(path.join(run, relative), JSON.stringify(model));
+            appendFileSync(
+              path.join(run, "pane.env"),
+              `DISPATCH_URL=${routes[1]}\nENVOY_NATS_URL=${new URL(routes[4]).host}\nENVOY_URL=${routes[5]}\n`
+            );
+            rmSync(path.join(bin, "bwrap"));
+            symlinkSync(realBwrap, path.join(bin, "bwrap"));
+            writeFileSync(
+              path.join(bin, "mise"),
+              `#!/bin/sh\nif [ "$1" = where ]; then echo "${bin}/pin"; exit 0; fi\nshift 3\nexec "$@"\n`,
+              { mode: 0o755 }
+            );
+            writeFileSync(
+              path.join(bin, "pin", "bin", "omp"),
+              `#!/usr/bin/python3\nimport json, os, socket, urllib.request\nroutes = ${JSON.stringify(routes)}
+routes[1] = os.environ["DISPATCH_URL"]
+routes[4] = "http://" + os.environ["ENVOY_NATS_URL"]
+routes[5] = os.environ["ENVOY_URL"]
+results = []
+for url in routes:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            results.append(response.read().decode())
+    except OSError:
+        results.append("refused")
+with socket.socket(socket.AF_UNIX) as resolver:
+    try:
+        resolver.connect("/run/systemd/resolve/io.systemd.Resolve")
+    except OSError:
+        resolver_visible = False
+    else:
+        resolver_visible = True
+print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results,
+                  "resolverVisible": resolver_visible}))\n`,
+              { mode: 0o755 }
+            );
+          },
+          true
+        );
+        expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" });
+        const output = read("seen");
+        expect(output.split("\n").at(-2)).toBe("exit=0");
+        const { namespace, results, resolverVisible } = JSON.parse(output.split("\n")[0]);
+        const hostNamespace = readlinkSync("/proc/self/ns/net");
+        expect(namespace).toMatch(/^net:\[\d+\]$/);
+        expect(namespace).not.toBe(hostNamespace);
+        expect(results).toEqual(["model", "dispatch", "refused", "refused", "nats", "envoy"]);
+        expect(resolverVisible).toBe(false);
+        console.log(`Host network namespace ${hostNamespace}`);
+        console.log(`Agent network namespace ${namespace}`);
+        console.log("Model stand-in answered");
+        console.log("Own Dispatch answered");
+        console.log("Own Envoy answered");
+        console.log("Other run port refused");
+        console.log("Outside host refused (127.0.0.3 fixture)");
+      } finally {
+        reader.releaseLock();
+        server.kill();
+        await server.exited;
+      }
+    }
+  );
 
   test("launch mounts the refusal read-only without giving the pane the checkout", () => {
     const checkout = freshDir("pane-checkout");
@@ -3561,6 +3690,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "--tmpfs /var/tmp",
       "--unshare-pid",
       "--die-with-parent",
+      "--unshare-net",
       `--chdir ${run}/cwd`,
     ]);
     for (const other of others.filter((one) => one.startsWith("--symlink usr/")))
@@ -3921,7 +4051,8 @@ done
         'base_env "$R/bin" "$R/tmp"',
         "pod_standins",
         "owner_launch http://127.0.0.1:1",
-        'bash "$here/launch-rpc.sh" 20 21 22 23 "$R" "$R/cwd" "$R/sessions" "$6"',
+        ': >"$R/rpc-view"',
+        'bash "$here/launch-rpc.sh" 20 21 22 23 "$R" "$R/cwd" "$R/sessions" 0 "$6"',
       ].join("\n"),
       [R, co, work, services, scenarios, omp],
       { USER: "rig", LEGION_E2E_DOCKER_GUARD: guard, PATH: `${guard}:${host}:${callerPath}` }
