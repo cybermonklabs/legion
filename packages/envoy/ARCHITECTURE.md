@@ -925,6 +925,12 @@ The four share one module, which pins their dependency versions, and one image; 
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
   The shares of the caches and of the open documents follow the container's memory, or `GOMEMLIMIT` where it is set, and never this limit.
 
+- Stored display trees and version-text shortcuts carry the effective schema's content digest, never a process-local serial.
+  The key of a display tree is the text's sum qualified by that digest, so a process finds only the trees that its own schema made, also while two builds serve side by side.
+  The background passes over a document compare the digest of its stored version too: a version that another schema made, or that names none (an empty digest), is read back where its text differs from the document's.
+  An edit and the carry of an approval compare the texts alone.
+  The rows that a process keeps of a comment list hold display trees, so they are kept under the block schema that was served before the list was read.
+
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
   Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
   A document that does not fit closes others that nothing uses, the one used longest ago first and one that an agent's edit keeps open too.

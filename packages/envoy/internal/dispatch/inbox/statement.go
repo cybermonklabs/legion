@@ -462,7 +462,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	)`
 		columns = append(columns, `array(select row(tree.*) from (`+bindFragment(texttrees.ReadStatement,
 			b.bind(func(Request) any { return pmdoc.DisplayTreeVersionNow() }),
-			`array(select t.sum from page_texts t order by t.n)`, `array(select t.mode from page_texts t order by t.n)`)+`) tree)`)
+			`array(select t.sum from page_texts t order by t.n)`, `array(select t.mode from page_texts t order by t.n)`,
+			b.bind(func(r Request) any { return r.Schema.Digest() }))+`) tree)`)
 	} else {
 		columns = append(columns, `null::record[]`)
 	}
