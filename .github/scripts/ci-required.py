@@ -642,8 +642,9 @@ def workspace_manifest(paths):
 def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
     """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
     change has an input of the graph and does not already select each package whose tests the graph serves."""
-    graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
-    return DISPATCH_WEB in old_tree and bool(dispatch_inputs) and not graphed <= changed
+    graphed = {DISPATCH_WEB, *(label_package(label) for label in GRAPH_TESTS)}
+    return (DISPATCH_WEB in old_tree and bool(dispatch_inputs) and
+            not graphed <= {table_name(package) for package in changed})
 
 
 def owners(base, head):
@@ -888,8 +889,9 @@ def public_test(label):
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
-EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS, *GRAPH_TESTS,
-               *ALWAYS_REQUIRED, *BUILD_SERVICE_REQUIRED,
+EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS,
+               *(name for label in GRAPH_TESTS for name in label_places(label)), *ALWAYS_REQUIRED,
+               *BUILD_SERVICE_REQUIRED,
                *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
                *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
 
@@ -1260,7 +1262,8 @@ def graph_targets(query, workspace):
 
 
 def graph_test(label, rule_class):
-    return rule_class.endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:') or label in GRAPH_TESTS)
+    return rule_class.endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:')
+                                             or bool(label_places(label) & GRAPH_TESTS))
 
 
 def label_package(label):
@@ -1305,7 +1308,7 @@ def updated_graph(graph, base, entries, declared):
                 return None
             inputs.update((label, names) for label, names in added.items() if label_package(label) in unread)
             tests.update(label for label, (kind, size) in rules.items()
-                         if graph_test(label, kind) and (size == 'small' or label in GRAPH_TESTS))
+                         if graph_test(label, kind) and (size == 'small' or label_places(label) & GRAPH_TESTS))
             loads.update(label for label in files if label.startswith('//') and label.endswith(('.bzl', '.scl')))
             read |= unread
         found, queue, unread, readers = set(tests), list(tests), set(), {}
@@ -1346,9 +1349,9 @@ def dispatch_graph_query(entries):
     package that the tree lacks, so it names neither: it takes the tests of GRAPH_TESTS by name from those of their
     packages that the tree holds. The graph then leaves out such a test, and each selection takes every test of the
     graph (broken_dispatch_rows)."""
-    packages = sorted({package for package in map(label_package, GRAPH_TESTS)
-                       if any(f'{package}/{name}'.lstrip('/') in entries for name in ('BUILD', 'BUILD.bazel'))})
-    names = '|'.join(re.escape(label) for label in sorted(GRAPH_TESTS))
+    packages = sorted({path for label in GRAPH_TESTS for path in places(label_package(label))
+                       if any(f'{path}/{name}'.lstrip('/') in entries for name in ('BUILD', 'BUILD.bazel'))})
+    names = '|'.join(re.escape(name) for label in sorted(GRAPH_TESTS) for name in sorted(label_places(label)))
     pool = ' '.join(f'//{package}:*' for package in packages)
     graphed = f' + kind(".*_test rule$", filter("^({names})$", set({pool})))' if packages else ''
     return (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:*)){graphed} in '
@@ -1452,7 +1455,7 @@ def broken_dispatch_rows(graph, reads):
         if missing := sorted(tests - graph_readers(graph, {name})):
             broken.append(f'Bazel\'s graph shows no path from {name} to {missing}, which GRAPH_FILE_READERS says '
                           'read it')
-    if missing := sorted(GRAPH_TESTS - set(graph['tests'])):
+    if missing := sorted(GRAPH_TESTS - {name for test in graph['tests'] for name in label_places(test)}):
         broken.append(f'Bazel\'s graph holds no test {missing}, which GRAPH_TESTS names')
     if missing := sorted(set().union(*GRAPH_GAPS.values()) - set(graph['targets'])):
         broken.append(f'Bazel\'s graph holds no target {missing}, which GRAPH_GAPS names')
@@ -1524,31 +1527,42 @@ def check_kept(omitted, packages):
                  'request.')
 
 
+def among(labels, tree):
+    """Each of labels that tree holds, by the label at which tree holds it, with the label that was asked. Without a
+    tree, each of labels by itself."""
+    if tree is None:
+        return {label: label for label in labels}
+    return {label_at(label, tree): label for label in labels if place(label_package(label), tree) in tree}
+
+
 def required_tests_among(labels, tree=None, cwd=None):
-    """Which of labels are small or medium nonmanual tests of the tested checkout, or of the checkout in cwd."""
-    held = {label for label in labels if tree is None or label_package(label) in tree}
-    return (query_labels(set(), 'required', cwd=cwd, related=held) |
-            query_labels(set(), 'required medium', cwd=cwd, related=held))
+    """Which of labels are small or medium nonmanual tests of the tested checkout, or of the checkout in cwd, wherever
+    tree holds them."""
+    held = among(labels, tree)
+    found = (query_labels(set(), 'required', cwd=cwd, related=set(held)) |
+             query_labels(set(), 'required medium', cwd=cwd, related=set(held)))
+    return {held.get(label, label) for label in found}
 
 
 def test_rules_among(labels, tree=None, cwd=None):
-    """Which of labels are test rules of any size and tags, of the tested checkout or of the checkout in cwd."""
-    held = {label for label in labels if tree is None or label_package(label) in tree}
-    return query_labels(set(), 'test rules', cwd=cwd, related=held) & held
+    """Which of labels are test rules of any size and tags, of the tested checkout or of the checkout in cwd, wherever
+    tree holds them."""
+    held = among(labels, tree)
+    return {held[label] for label in query_labels(set(), 'test rules', cwd=cwd, related=set(held)) if label in held}
 
 
-def check_graph_tests(unselected, tree, added, base):
+def check_graph_tests(unselected, tree, added, base, old_tree=None):
     """Refuse the change where a test of GRAPH_TESTS that it adds, or that it could change, is no small or medium
     nonmanual test of the head. The graph takes each by name, of any size and tags, so without it each selection on the
     next base would take every test of the graph, and the required job would not run an ineligible one. Of the base's
     own tests, it refuses what the change does: removing a test rule that the base holds, or making one that the base
-    runs ineligible."""
+    runs ineligible. Each tree holds such a test below DISPATCH or at DISPATCH_MODULE."""
     ineligible = unselected - required_tests_among(unselected, tree)
     refused = ineligible & added
     if before := ineligible - added:
         workspace, kept = comparison_workspace(base), test_rules_among(before, tree)
-        refused |= ((test_rules_among(before, cwd=workspace) - kept) |
-                    (required_tests_among(before, cwd=workspace) & kept))
+        refused |= ((test_rules_among(before, old_tree, cwd=workspace) - kept) |
+                    (required_tests_among(before, old_tree, cwd=workspace) & kept))
     if refused:
         sys.exit(f'GRAPH_TESTS names {", ".join(sorted(refused))}, which is no small or medium nonmanual test of the '
                  'head. Keep each such a test, or first merge a selector that no longer names it.')
@@ -1668,7 +1682,7 @@ def select(base, head, mode='required'):
             if broken := broken_dispatch_rows(graph, reads):
                 print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
                       f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
-                whole, reached = {DISPATCH_WEB}, set(GRAPH_TESTS)
+                whole, reached = {DISPATCH_WEB}, {label_at(label, old_tree) for label in GRAPH_TESTS}
             else:
                 reached = dispatch_readers(graph, dispatch_inputs)
                 print(f'Tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
@@ -1677,8 +1691,9 @@ def select(base, head, mode='required'):
             # The change selects each package of the graph's tests, so the graph adds no small test, and each test of
             # GRAPH_TESTS of a larger size still runs.
             reached = set(GRAPH_TESTS)
-        # A test that the head deleted with its package runs nowhere.
-        reached = {label for label in reached if label_package(label) in new_tree}
+        # A test that the head deleted with its package runs nowhere, and each other where the head holds it.
+        reached = {label_at(label, new_tree) for label in reached
+                   if place(label_package(label), new_tree) in new_tree}
         macros = macros_changed(base, head)
         # Without a test of GRAPH_TESTS, each selection takes every test of the graph. So a change that could remove or
         # rename one of the base's, tag it manual or make it large, and each label that the change adds to
@@ -1701,10 +1716,10 @@ def select(base, head, mode='required'):
                           related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
-    if mode == 'required' and (larger := reached & GRAPH_TESTS - labels):
+    if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):
         labels |= query_labels(set(), 'required medium', related=larger)
-    if watched - labels:
-        check_graph_tests(watched - labels, new_tree, added, base)
+    if unselected := {label for label in watched if label_at(label, new_tree) not in labels}:
+        check_graph_tests(unselected, new_tree, added, base, old_tree)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

@@ -1094,10 +1094,10 @@ class ReachedGraphTestsTest(unittest.TestCase):
         self.base[self.other] = ('medium', [])
 
     def select(self, changed, head_packages, *, head=None, reads_graph=False, reached=(), macros=False, added=(),
-               base=None):
+               base=None, base_packages=None):
         head = self.base if head is None else head
         base = self.base if base is None else base
-        old_tree = {package: '100644' for package in self.packages}
+        old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
         new_tree = {package: '100644' for package in head_packages}
         inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, (),
                   {('x',)}, set())
@@ -1200,6 +1200,36 @@ class ReachedGraphTestsTest(unittest.TestCase):
                 else:
                     self.assertEqual({f'//{self.store}:small_test'},
                                      self.select({self.store}, head_packages, reads_graph=True, added={label})[0])
+
+    def moved(self, label):
+        """The label at which a tree holds a test of sight once Dispatch's packages stand at DISPATCH_MODULE."""
+        dispatch, module = self.selector['DISPATCH'], self.selector['DISPATCH_MODULE']
+        return label.replace(f'//{dispatch}/', f'//{module}/') if label.startswith(f'//{self.sight}:') else label
+
+    def test_a_test_of_the_graph_at_dispatch_internal_runs_where_the_tree_holds_it(self):
+        """GRAPH_TESTS names each census below DISPATCH, and a tree can hold its package at DISPATCH_MODULE: first the
+        change that moves it there, then a change on a base that holds it there."""
+        moved_tree = {self.moved(label): value for label, value in self.base.items()}
+        moved_sight = self.moved(f'//{self.sight}:x')[2:].partition(':')[0]
+        moved_packages = self.packages - {self.sight} | {moved_sight}
+        medium, small = self.moved(self.medium), self.moved(self.small)
+        with self.subTest(tree='head'):
+            selected, _ = self.select({self.store, self.sight, moved_sight}, moved_packages, head=moved_tree,
+                                      reads_graph=True, reached={self.medium})
+            self.assertEqual({f'//{self.store}:small_test', f'//{moved_sight}:small_test', small, medium}, selected)
+        with self.subTest(tree='base and head'):
+            selected, _ = self.select({self.store}, moved_packages, head=moved_tree, base=moved_tree,
+                                      base_packages=moved_packages, reads_graph=True, reached={medium})
+            self.assertEqual({f'//{self.store}:small_test', medium}, selected)
+
+    def test_the_graph_takes_a_test_of_graph_tests_at_dispatch_internal(self):
+        moved_sight = self.moved(f'//{self.sight}:x')[2:].partition(':')[0]
+        query = self.selector['dispatch_graph_query']({f'{moved_sight}/BUILD.bazel': ('100644', '0')})
+        self.assertIn(f'//{moved_sight}:*', query)
+        self.assertNotIn(f'//{self.sight}:*', query)
+        names = re.search(r'filter\("\^\((.*)\)\$"', query)[1]
+        self.assertTrue(re.fullmatch(names, self.moved(self.medium)))
+        self.assertTrue(self.selector['graph_test'](self.moved(self.medium), 'go_test'))
 
 
 class AddedGraphTestsTest(unittest.TestCase):
