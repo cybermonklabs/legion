@@ -2689,6 +2689,20 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	} else if facts.RankRefresh {
 		a.askRank(ctx, rankAskOf(a.project, judgement))
 	}
+	{
+		names := []string{}
+		for _, c := range line {
+			names = append(names, c.Issue.Key)
+		}
+		a.log.Info("DBG line", "line", names, "rankCurrent", facts.RankCurrent, "fallback", facts.RankFallback, "ranked", facts.RankRanked, "refresh", facts.RankRefresh, "slotLeft", a.slotLeft, "owed", a.owed, "paid", a.paid, "pass", fmt.Sprintf("%+v", run))
+	}
+	defer func() {
+		names := []string{}
+		for key := range pending {
+			names = append(names, key)
+		}
+		a.log.Info("DBG end", "pending", names, "owes", a.fact.owes, "admitted", admitted, "err", fmt.Sprint(err), "pass", fmt.Sprintf("%+v", run))
+	}()
 	if a.cap <= 0 {
 		return 0, released, nil
 	}
