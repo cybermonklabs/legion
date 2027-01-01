@@ -648,9 +648,10 @@ def one_line(reason):
 def closure_changes(base, merge, paths):
     """Return the paths that the base's or the merge's closure holds (holds). A replayed test can name any
     path, so each change but an empty one lists both closures."""
-    if not paths:
-        return []
     listings = {commit: go_directories(commit) for commit in (base, merge)}
+    if not any(posixpath.basename(path) in ('go.mod', 'go.sum', 'go.work', 'go.work.sum', GIT_ATTRIBUTES)
+               or package_directory(path, *listings[commit]) is not None for path in paths for commit in listings):
+        return []
     selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
         beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
