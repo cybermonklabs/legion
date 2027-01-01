@@ -676,7 +676,7 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	}
 	key, retry := f.TaskWorkflowRig.ReadTaskRetry(t, "work", "", originalReceipt, []string{receipt.ID})
 	path := "/tasks/" + url.PathEscape(key) + "/take"
-	apitest.RequireRefusedNaming(t, "return without the query guard", f.Call(t, http.MethodPost, path, f.Daemon, retry),
+	apitest.RequireRefused(t, f.Call(t, http.MethodPost, path, f.Daemon, retry),
 		http.StatusBadRequest, "RUN_REPORT_INPUT", "return=true")
 	path += "?return=true"
 	granted := apitest.WantStatus(t, "return the attested producer from the settled round",
