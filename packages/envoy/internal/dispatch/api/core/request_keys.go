@@ -383,7 +383,7 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 // (AuthorizeStoredSuccess), its hook returns the answer that this caller gets, the kept one or a cut of it, which goes
 // back as every other repeat does; or it writes the answer itself and returns false, a refusal or an answer of its own,
 // as the repeat of a thread's follow does for a title its caller may no longer see and the repeat of a run's stop does
-// with a fresh read of the run.
+// with a fresh read of the run where its caller's sight can hide a row.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended {
 		kept := held.Response
