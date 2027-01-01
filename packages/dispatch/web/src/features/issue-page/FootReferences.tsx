@@ -7,6 +7,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useRetryHandOff } from "./details-error";
 import { LIST_MORE_WORDS } from "./details-leaves";
 import { referencedByControlName } from "./details-names";
+import { FOOT_REFERENCES_ATTRIBUTE } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { firstUsable } from "./usable-control";
 
@@ -26,6 +27,7 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
       aria-label={referencedByControlName(undefined)}
       className="flex min-w-0 flex-col items-start gap-2"
       data-testid="issue-foot-references"
+      {...{ [FOOT_REFERENCES_ATTRIBUTE]: "" }}
       ref={value}
     >
       <PaletteScope name="page">

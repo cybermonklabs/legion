@@ -36,14 +36,14 @@ const FootContents = memo(function FootContents({
   useFootInset(wrapper, shown && !threads, "page");
   return (
     <>
-      <div className="order-1 min-w-0 pt-3">
-        <FootReferences issueKey={issue.key} />
-      </div>
       {place.viewOn || place.documentOpen ? null : (
         <div className="relative order-1 top-[calc(var(--issue-composer-height,0px)-0.75rem)]">
           <IssueReadMark issueKey={issue.key} />
         </div>
       )}
+      <div className="order-1 min-w-0 pt-3">
+        <FootReferences issueKey={issue.key} />
+      </div>
       {threads ? null : (
         <div
           className="sticky bottom-0 z-(--layer-page-bar) order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
