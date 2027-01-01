@@ -278,11 +278,10 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 }
 
 // TestGitHubReadinessReadOfALargeRepositoryCompletes paces a readiness read whose GitHub time, under
-// its share (windowReadinessSweepShare), takes longer than windowReadinessSweepTimeout. So did each
-// read of theorem-labs/agent-infra, 1,110 open pull requests, on 2027-01-01 (INFRA-8862): every
-// try ended at that bound, the repository never got a completion, and the window gave way on every
-// pull request. A read's bound grows with the open pull requests Dispatch holds of the repository,
-// so this read of 400 completes.
+// its share (windowReadinessSweepShare), takes longer than windowReadinessSweepTimeout, as a read of
+// 1,110 open pull requests does. A read that ends at that bound gives its repository no completion,
+// and the window gives way on every pull request. A read's bound grows with the open pull requests
+// Dispatch holds of the repository, so this read of 400 completes.
 func TestGitHubReadinessReadOfALargeRepositoryCompletes(t *testing.T) {
 	t.Parallel()
 	const pulls = 400
@@ -336,13 +335,12 @@ func TestGitHubReadinessReadOfALargeRepositoryCompletes(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessReadCompletesAtProductionSizeThroughChurn is INFRA-7179's measure of a readiness
-// read: at production size, with pull requests opening while it confirms its full read, each read
-// renews its repository's completion within its bound (readinessSweepTimeout: 6m30 and 0.5 s for
-// each open pull request Dispatch holds). On 2027-01-01 theorem-labs/agent-infra held about 1,100
-// open pull requests and cybermonklabs/legion about 700, about three pull requests opened or closed
-// each minute, and a read took about 0.37 s of wall time for each open pull request under its share
-// (legion's first read: 710 in 4m20s) and about 0.06 s for each in a confirming read; the share's
+// TestGitHubReadinessReadCompletesAtProductionSizeThroughChurn measures a readiness read at
+// production size, with pull requests opening while it confirms its full read: each read renews its
+// repository's completion within its bound (readinessSweepTimeout: 6m30 and 0.5 s for each open pull
+// request Dispatch holds). The cases hold 700 and 1,100 open pull requests, with about three pull
+// requests opening or closing each minute. A read takes about 0.37 s of wall time for each open pull
+// request under its share (710 in 4m20s) and about 0.06 s for each in a confirming read; the share's
 // pacing makes wall time about 3.3 times GitHub's time. Here GitHub answers each page of the full
 // read in 11.1 s and each page of a confirming read in 1.8 s, 37 s and 6 s of wall time, and a pull
 // request opens every 20 s, so every confirming list sees the open count move. In

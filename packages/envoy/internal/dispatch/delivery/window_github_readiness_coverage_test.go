@@ -205,10 +205,9 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessCompletesThroughConfirmationChurn: in cybermonklabs/legion on 2027-01-01 about
-// three pull requests opened or closed each minute, and a read whose confirming read saw the open
-// count move threw away its whole full read; 29 of 61 reads ended so (INFRA-8862), and a read that
-// did not throw it away still renewed no completion once the repository had one. Here a pull request
+// TestGitHubReadinessCompletesThroughConfirmationChurn: in a repository where about three pull
+// requests open or close each minute, a confirming read often sees the open count move. Such a read
+// must keep its full read, and must renew a completion the repository already has. Here a pull request
 // opens during every confirming read: the full read runs once, the confirming read runs
 // windowReadinessConfirmations times, each pull request only a confirming read names is read on its
 // own, and the completion clock is renewed, or recorded where the repository has none. A list that

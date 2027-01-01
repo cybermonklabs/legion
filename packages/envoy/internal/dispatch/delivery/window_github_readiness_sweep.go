@@ -321,7 +321,7 @@ func (r *WindowReconcile) readUnheldReadinessSubjects(ctx context.Context, repo 
 	if err != nil || len(unheld) == 0 {
 		return err
 	}
-	return r.readDirect(ctx, repo, unheld, cost)
+	return r.readDirectWithRepairs(ctx, repo, unheld, cost, nil)
 }
 
 type windowReadinessCensus struct {
