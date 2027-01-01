@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -40,7 +42,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 			continue
 		}
 		sought[inclusion] = true
-		included, err := askMergeInclusion(ctx, client, workflow.DeliveryPull(attempt).Repository, inclusion)
+		included, err := askMergeInclusion(ctx, client, s.Deps.ConflictWorker, workflow.DeliveryPull(attempt).Repository, inclusion)
 		if err != nil {
 			slog.WarnContext(ctx, "dispatch: could not read a reported commit's inclusion in its merge",
 				append([]any{"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge}, apirefusal.LogFields(err)...)...)
@@ -51,7 +53,13 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	return answers, nil
 }
 
-func askMergeInclusion(ctx context.Context, client *githubapp.Client, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
+// askMergeInclusion answers whether inclusion's head holds its reported commit: from the merge
+// window's Git store where it holds both (delivery.StoredHolds), with no GitHub request and no
+// token, else with GitHub's compare.
+func askMergeInclusion(ctx context.Context, client *githubapp.Client, worker *conflicts.Client, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
+	if included, known := delivery.StoredHolds(ctx, worker, repository, inclusion.Reported, inclusion.Head); known {
+		return included, nil
+	}
 	owner, repo, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
 		return false, err

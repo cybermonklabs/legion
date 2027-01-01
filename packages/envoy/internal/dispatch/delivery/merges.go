@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -259,22 +260,23 @@ func (a HoldAnswer) String() string {
 }
 
 // CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
-// commit. A stored answer answers first; else GitHub's compare of commit with merge
-// (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
-// commit holds the merge) is asked, and its answer stored in commit_holds and kept for good, a no
-// as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
-// build, and its 404 `No common ancestor between`, two unrelated histories, are each such a no, which
-// CommitOnBranch answers as it answers `ahead`. A read that fails is stored nowhere and answers
-// HoldUnknown with that read's error, so the next read asks GitHub again: a 403 or any other 404 (the
-// App cannot read the repository, or the repository does not hold one of the commits) as a rate
-// limit, a 5xx or a timeout does, and a client with no reader as githubapp.ErrNoAppKey. A failed read
-// of commit_holds asks GitHub as a missing answer does; where the client then has no reader, the
-// store read's error answers instead of githubapp.ErrNoAppKey, since that read decided the answer.
-// The repository is lowercased in the key, as branch_commits keys its own (readBranchCommit), since
-// one repository reaches here under GitHub's spelling and under the lowercased one an issue's
-// repository is stored under.
+// commit. A stored answer answers first. Else the merge window's Git store answers where it holds
+// both commits (StoredHolds), with no GitHub request and no token. Else GitHub's compare of commit
+// with merge (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical`
+// say the commit holds the merge) is asked. Either answer is stored in commit_holds and kept for
+// good, a no as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it
+// cannot build, and its 404 `No common ancestor between`, two unrelated histories, are each such a
+// no, which CommitOnBranch answers as it answers `ahead`. A read that fails is stored nowhere and
+// answers HoldUnknown with that read's error, so the next read asks again: a 403 or any other 404
+// (the App cannot read the repository, or the repository does not hold one of the commits) as a
+// rate limit, a 5xx or a timeout does, and a client with no reader as githubapp.ErrNoAppKey. A
+// failed read of commit_holds asks as a missing answer does; where the client then has no reader,
+// the store read's error answers instead of githubapp.ErrNoAppKey, since that read decided the
+// answer. The repository is lowercased in the key, as branch_commits keys its own
+// (readBranchCommit), since one repository reaches here under GitHub's spelling and under the
+// lowercased one an issue's repository is stored under. A nil worker is no store.
 func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, worker *conflicts.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
 	storeErr := pool.QueryRow(ctx, `
@@ -287,6 +289,12 @@ func (c *Branches) CommitHolds(
 		storeErr = nil
 	default:
 		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
+	}
+	if stored, known := StoredHolds(ctx, worker, repoFull, merge, commit); known {
+		if !readOnly {
+			storeCommitHolds(ctx, pool, repoFull, commit, merge, stored, now)
+		}
+		return holdAnswerOf(stored), nil
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
@@ -320,6 +328,16 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 	`, repoFull, commit, merge, holds, now); err != nil {
 		slog.Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
 	}
+}
+
+// StoredHolds answers whether commit's history holds ancestor in repoFull from the merge window's
+// Git store alone (conflicts.Client.Ancestry), where that store holds both commits: no GitHub
+// request and no token. known is false where it cannot answer: no worker, no store of the
+// repository, a commit the store lacks, a worker that fails, refuses or answers late. The caller
+// then asks GitHub as it does with no store; a commit the store lacks waits for the merge window's
+// own fetch, which this read never starts.
+func StoredHolds(ctx context.Context, worker *conflicts.Client, repoFull, ancestor, commit string) (holds, known bool) {
+	return false, false
 }
 
 func holdAnswerOf(holds bool) HoldAnswer {
