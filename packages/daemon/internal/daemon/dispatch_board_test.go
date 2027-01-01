@@ -281,16 +281,21 @@ type liveDispatchWrite struct {
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
-	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
+	b := newLiveDispatchWithoutServer(t, project)
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
+	t.Cleanup(server.Close)
+	b.url = server.URL
+	return b
+}
+
+func newLiveDispatchWithoutServer(t *testing.T, project string) *liveDispatch {
+	t.Helper()
+	return &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
-	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
-	t.Cleanup(server.Close)
-	b.url = server.URL
-	return b
 }
 
 func (b *liveDispatch) show(key, status string) {
