@@ -593,6 +593,13 @@ fn cases() -> Vec<Case> {
         all.push(asks(changed("link a")).change(remove("a")));
         all.push(asks(Want::Same).change(new()));
     }
+    for call in ["fanotify_mark", "F_NOTIFY"] {
+        all.push(odd(
+            "who wants to hear of each open",
+            &["tries", call, "{d}"],
+            gap(&format!("{call}: the work hears of")),
+        ));
+    }
     for call in ["readlink", "readlinkat"] {
         let step = odd("a link by one call", &["raw", call, "{d}/l"], changed("link l"));
         all.push(step.setup(link("l", "a")).change(link("l", "b")));
@@ -980,7 +987,8 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_capset SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
+    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fanotify_mark
+    SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fremovexattr SYS_fsetxattr SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
