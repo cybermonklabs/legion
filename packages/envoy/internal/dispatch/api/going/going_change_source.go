@@ -42,7 +42,7 @@ func (w *changeWork) answer(ctx context.Context, path string, query url.Values) 
 	}
 	seen, err := w.a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
-		return agentwire.CallAnswer{}, Of(w.a.S).GoingWorkerError(agentwire.CallCall, w.run.ID, err)
+		return agentwire.CallAnswer{}, Of(w.a.S).GoingWorkerError(ctx, agentwire.CallCall, w.run.ID, err)
 	}
 	asked := path
 	if len(query) != 0 {
@@ -59,7 +59,7 @@ func (w *changeWork) answer(ctx context.Context, path string, query url.Values) 
 	}
 	if err := goingrun.NoteSources(ctx, w.a.S.Deps.Store.Pool, w.run.ID, w.run.LeaseToken, caller.Actor, seen,
 		goingrun.Sources{Named: projectsNamedIn([]byte(asked), answer.Body)}); err != nil {
-		return agentwire.CallAnswer{}, Of(w.a.S).GoingWorkerError(agentwire.CallCall, w.run.ID, err)
+		return agentwire.CallAnswer{}, Of(w.a.S).GoingWorkerError(ctx, agentwire.CallCall, w.run.ID, err)
 	}
 	return answer, nil
 }

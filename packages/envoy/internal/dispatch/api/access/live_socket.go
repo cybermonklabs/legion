@@ -137,7 +137,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	if s.RefusedBySocketCheck(w, r) || apirefusal.WriteWaitRefusal(w, r, core.RequestRefusalForm(r), err) {
 		return
 	}
-	if err != nil {
+	if err != nil && !accesslog.ClientEnded(r.Context()) {
 		s.Log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer, HandshakeTimeout: docs.UpgradeWriteWait}
