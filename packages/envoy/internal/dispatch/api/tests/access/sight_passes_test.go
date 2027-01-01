@@ -682,9 +682,6 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 	}
 }
 
-// TestWhatALimitedMemberMayGetPassesByItsValueAlone holds the passes of the world where no project is
-// private to what stands beside them: another hidden word in the field of an agent's title or id, the
-// 403 at something hidden that is no agent, and the same answers in the private world.
 func TestTheWalkSkipsAnAnswerItReadOnceOnlyWhereItHoldsNothingHidden(t *testing.T) {
 	t.Parallel()
 	const comment, agents = "/api/v2/comments/{id}", "/api/v2/agents"
@@ -713,6 +710,9 @@ func TestTheWalkSkipsAnAnswerItReadOnceOnlyWhereItHoldsNothingHidden(t *testing.
 	}
 }
 
+// TestWhatALimitedMemberMayGetPassesByItsValueAlone holds the passes of the world where no project is
+// private to what stands beside them: another hidden word in the field of an agent's title or id, the
+// 403 at something hidden that is no agent, and the same answers in the private world.
 func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 	t.Parallel()
 	const events, claim, comments, comment = "/api/v2/issues/{key}/events", "/api/v2/issues/{key}/claim", "/api/v2/issues/{key}/comments", "/api/v2/comments/{id}"
