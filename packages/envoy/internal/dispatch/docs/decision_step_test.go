@@ -224,6 +224,63 @@ func (p *tickProbes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (*tickProbes) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type afterProbe struct{ act func() }
+
+type probeRead struct{}
+
+func (*afterProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == recountProbe {
+		return context.WithValue(ctx, probeRead{}, true)
+	}
+	return ctx
+}
+
+func (a *afterProbe) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if act := a.act; ctx.Value(probeRead{}) != nil && act != nil {
+		a.act = nil
+		act()
+	}
+}
+
+func TestAnIndexOwedAfterTheProbeHasTheNextTickCountAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-left urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	probed := &afterProbe{}
+	step := NewDecisionStep(storetest.TracedStore(t, issue.database, probed), decisionStepCommit, nil)
+	for step.backfillUnknown || step.recount {
+		if err := step.Tick(ctx); err != nil {
+			t.Fatalf("run the ticks before the spec loses its ask: %v", err)
+		}
+	}
+	issue.answer(issue.spec, "q-left", "The base release.")
+	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
+	if _, err := recordIssueEvent(ctx, issue.database.Pool, issue.key, "artifact.version", aliceActor, versionEventPayload(t, issue.spec, "spec.md", 2)); err != nil {
+		t.Fatal(err)
+	}
+	probed.act = func() {
+		marked, err := issue.database.Pool.Exec(context.Background(), `update document_block_versions set version = null where artifact_id = $1`, issue.spec)
+		if err != nil || marked.RowsAffected() != 1 {
+			t.Errorf("mark the spec as owing its block index after the probe: %d rows, %v", marked.RowsAffected(), err)
+		}
+	}
+	before := step.Owed()
+	if err := step.Tick(ctx); err != nil {
+		t.Fatalf("run the tick in which the spec comes to owe its index: %v", err)
+	}
+	if owed := step.Owed(); owed == before || *owed != (DecisionStepOwed{}) || step.recount {
+		t.Fatalf("the tick in which the spec comes to owe its index left the count %+v, made again %t, and a count due for another cause %t, want a new zero and no other cause: this test would prove nothing",
+			owed, owed != before, step.recount)
+	}
+	drainBlockIndex(t, issue.service, "the spec owed its block index")
+	if err := step.Tick(ctx); err != nil {
+		t.Fatalf("run a tick once the spec's index is done: %v", err)
+	}
+	if owed := *step.Owed(); owed != (DecisionStepOwed{AnswersLeftSpec: 1, Total: 1}) {
+		t.Errorf("once the spec's index is done the step counts %+v, want the one answer whose block left the spec", owed)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 	t.Parallel()
@@ -455,17 +512,14 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 }
 
-func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
+func registerTheReleaseBefore(t *testing.T, database *store.Store) {
 	t.Helper()
-	var instance string
-	if err := database.Pool.QueryRow(context.Background(), `
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $3)
-		returning instance::text
-	`, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable, store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("register a live process of the release before: %v", err)
 	}
-	return instance
 }
 
 type joiningBuild struct {
