@@ -413,8 +413,8 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 	return seen, mentioned, lost, nil
 }
 
-func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
-	words, returned := goingAnswerRead(answer, path != goingProjectList)
+func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer *goingAnswerBody) (read, mentioned []string, err error) {
+	words, returned := answer.words(path != goingProjectList)
 	answered, addressed := goingNamesIn(words), goingNamesIn(path)
 	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
 	if err != nil {
