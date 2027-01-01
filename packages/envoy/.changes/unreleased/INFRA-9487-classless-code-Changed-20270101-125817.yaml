@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The listener's 503 to a live send or publish of Dispatch's that names no controller delivery class, on `/v1/messages/send`, `/v1/messages/publish` and their routine forms, now carries the code `controller_delivery_class_missing` (`listenerwire.CodeControllerDeliveryClassMissing`), as every listener 503 names its cause. Its status, `Retry-After: 1`, error words and `expected: ["controller_delivery"]` are unchanged.
+time: 2027-01-01T12:58:17Z
+custom:
+  Issue: INFRA-9487
