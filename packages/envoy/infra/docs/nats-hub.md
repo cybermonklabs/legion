@@ -2518,6 +2518,7 @@ Never set it on a hub that has stores: nats-server keeps a stream under the name
 
 Everybody connects through the auth service, whose user is the one user of the file, in nats-server's global account.
 The render refuses each other user, a right of that user beyond the auth service's own, and `accountLayoutEdgeMachines`.
+The component also refuses each input that starts a program without a place there: `listener`, `tailnet.listener`, `bucketProvisioning` and `waitingItemsMetricsImage`.
 The servers carry the tag `envoy-layout-native`, and an auth service whose release does not carry that layout refuses each sign-in there with `layout_unknown`.
 
 Four accounts have stores, and no program stands in them:
@@ -2549,14 +2550,18 @@ The logins stand in seven accounts without stores:
 
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 
-What a session hears from a program crosses from `CLIENTS` to `SESSION` as a service that `SESSION` offers.
-nats-server carries no answer of its own through a service import, so nobody can have the answer to a question delivered to a session by naming the session's subject as its reply address.
+What the read service and the role service send a session crosses from `CLIENTS` to `SESSION` as services that `SESSION` offers.
+nats-server carries no answer of its own through a service import, so nobody can have the server's answer to a question delivered to a session by naming one of these subjects as its reply address.
+What Dispatch sends a session for the live view crosses as streams: `agentstream.*.control`, `envoy.acp.*.open` and `envoy.acp.*.down.*`.
+A stream can carry an answer of the server, so a login of `CLIENTS` that may ask the server something can aim the answer at one of these.
+In `CLIENTS` no login may send a session's call, and only the login that answers a call may hear it or send at the session's address for the answer.
 The copies of a session's stored mail cross as a stream from `MAILBOXES`, where no program stands.
 A session can send no call that the server itself answers.
 
 A call on a store crosses by the name that the login's right gives it.
 An import of a call carries `share: true`, so the server's report on the call names the login that made it.
-The reports of each account with stores reach the audit reader in `CLIENTS` as `envoy.audit.<account>`, with the account's name in lower case.
+The reports of each account with stores cross into `CLIENTS` as `envoy.audit.<account>`, with the account's name in lower case.
+The login of the audit reader may hear them there, but its program does not ask for them yet: it listens to `$JS.EVENT.ADVISORY.API` alone.
 
 A login that moves to another account of this layout needs a new name of the layout and a new login level, because servers and auth services of two releases run side by side while they are replaced.
 

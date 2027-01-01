@@ -98,8 +98,9 @@ var nativeWhys = map[string]string{
 	StoreAccount:          "The four buckets on which no program but the job that makes them may make a reader.",
 	SessionAccount: "Every session. No store sits here, and a session may send no call that the server itself answers, so no answer " +
 		"of the server can be aimed at another session.",
-	ClientsAccount: "The programs that answer sessions, Dispatch, the administrator's reads and the audit reader. What they send a " +
-		"session goes through the services that the sessions' account offers, which carry no answer of the server.",
+	ClientsAccount: "The programs that answer sessions, Dispatch, the administrator's reads and the audit reader. What the read service " +
+		"and the role service send a session goes through the services that the sessions' account offers, which carry no answer of " +
+		"the server. What Dispatch sends for the live view crosses as streams, which can carry one.",
 	CatchupStoreAccount: "The read service's login for its stores alone, since a login that also answered sessions could aim a store's " +
 		"answer at one.",
 	RoleAccount:     "The role service's login for its stores alone: no other identity writes a lease, a succession, an outcome or a role's mail.",
