@@ -2656,7 +2656,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     async () => {
       if (!realBwrap || !existsSync("/usr/bin/python3"))
         throw new Error("The launch network test needs Bubblewrap and system Python 3");
-      useRowGuard(30_000);
+      useRowGuard(5_000);
       const server = Bun.spawn(
         [
           process.execPath,
@@ -2760,8 +2760,7 @@ print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": resu
         server.kill();
         await server.exited;
       }
-    },
-    30_000
+    }
   );
 
   test("launch passes the system prompt by its path in the agent's HOME", () => {

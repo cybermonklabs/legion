@@ -1084,7 +1084,7 @@ print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": resu
   }
 );
 
-describe("launch_rpc", () => {
+describe("launch_rpc lifecycle", () => {
   test("a child that never reports ready fails naming claims/ready", () => {
     const run = rpcRun("rpc-not-ready", { omitReady: true }, [], {});
     expect(run.code).toBe(1);
@@ -1364,7 +1364,9 @@ describe("launch_rpc", () => {
       expect(existsSync(path.join(run.R, "rpc.jsonl"))).toBe(false);
     }
   });
+});
 
+describe("launch_rpc planning", () => {
   const sentOf = (R: string) =>
     readFileSync(path.join(R, "rpc-sent.jsonl"), "utf8")
       .trim()
@@ -1521,12 +1523,14 @@ describe("launch_rpc", () => {
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
   });
 
-  test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {
-    const next = "2026-12-14T21:00:00.000Z";
-    for (const [name, sessions] of [
-      ["rpc-reminders-question", freshDir("rpc-reminders-owner-sessions")],
-      ["rpc-reminders-own", undefined],
-    ] as const) {
+  for (const [name, location] of [
+    ["rpc-reminders-question", "the RPC session directory"],
+    ["rpc-reminders-own", "the run's session directory"],
+  ]) {
+    test(`a run held at its bound by an armed reminder counts reminders in ${location}`, () => {
+      const next = "2026-12-14T21:00:00.000Z";
+      const sessions =
+        name === "rpc-reminders-question" ? freshDir("rpc-reminders-owner-sessions") : undefined;
       const ran = rpcRun(
         name,
         { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
@@ -1547,8 +1551,8 @@ describe("launch_rpc", () => {
         out: "exit=bound\n",
         held: `the run did not end within 2 seconds: a reminder armed for ${next}, after 2 reminders\n`,
       });
-    }
-  });
+    });
+  }
 
   test("a write of the planning part's end that fails fails the run, naming the file, and sends no question", () => {
     const check = path.join(freshDir("rpc-part-unwritten-check"), "check.sh");
@@ -1579,7 +1583,9 @@ describe("launch_rpc", () => {
       });
     }
   });
+});
 
+describe("launch_rpc completion", () => {
   test("a turn's agent_end wakes the look at the run's end, which no poll of the row could reach", () => {
     const run = rpcRun(
       "rpc-wake",
