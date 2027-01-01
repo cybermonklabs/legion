@@ -55,11 +55,11 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			comment := rig.mention(t, "Whoever takes the review first, a word.", nil, "role:"+role)
 			intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 			created := eventOfPost(t, rig.database, "comment.created", comment)
-			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, created); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, created); err != nil {
 				t.Fatalf("publish the comment's event: %v", err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
-				update events
+				update event_delivery_state
 				set published_at = null, owed_keys = array[$2], owed_seq = (select last_seq from issues where key = $3),
 				    attempt_count = 1, next_attempt_at = now() + interval '1 hour'
 				where id = $1
@@ -79,7 +79,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 				if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending {
 					t.Fatalf("the mention's intent reads %+v while the earlier event owed its key, want it pending", held)
 				}
-				if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, earlier.ID); err != nil {
+				if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, earlier.ID); err != nil {
 					t.Fatalf("publish the earlier event: %v", err)
 				}
 			}

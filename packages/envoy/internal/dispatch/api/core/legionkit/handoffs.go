@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -40,7 +41,7 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func ScanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {
