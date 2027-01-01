@@ -222,6 +222,10 @@ var resultFields = regexp.MustCompile(`^(probed|skipped)` +
 
 var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
 
+var ansiEscape = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+
+func StripANSI(s string) string { return ansiEscape.ReplaceAllString(s, "") }
+
 const natsUserLabel = "probe-image: nats-nkey-user"
 const natsUserPrefix = natsUserLabel + "="
 
@@ -280,6 +284,7 @@ func ParseResult(output string) (Result, error) {
 }
 
 func parseResultLine(record string) (Result, error) {
+	record = StripANSI(record)
 	body, starts := strings.CutPrefix(record, OKPrefix+" (")
 	end := strings.LastIndex(body, resultPathEnd)
 	if !finalContract.MatchString(record) {

@@ -89,7 +89,7 @@ It then prints the table, one `probe-image: capability <name>: <status> (<detail
 the build runs under no operator overlay, where a probe pod reads the operator's value;
 the mark reads `unread` when the probe could not read `retry.modelFallback` under the pod's Oh My Pi settings
 — the probe pod's log says why — and the daemon's report shows the row open).
-`omp-version` is the first non-blank line that the image's `omp --version` prints, with each run of whitespace in it written as `_`.
+`omp-version` is the first non-blank line that the image's `omp --version` prints, without its ANSI control sequences (such as colours), with each run of whitespace in it written as `_`.
 `omp-session-id` and `omp-resume-in-cwd` are the two states read from one `omp --help`.
 Each is `taken`, `absent`, or `unread` when that help read failed before the probe's deadline.
 The probe pod's log says why a read failed.
@@ -113,6 +113,8 @@ An ordinary boot probe's OK line says `session-storage=skipped`:
 After the probe container succeeds, the daemon requires exactly one `probe-image: OK` record in the log stream Kubernetes returns for that container.
 The record contains the ordered check results and ends with the numeric daemon contract.
 The worker escapes control characters in the Oh My Pi path so the path stays on that one line.
+The daemon removes ANSI control sequences from the record before it checks it, so a record with a coloured `omp-version` passes.
+It refuses a record that holds any other control character.
 If the worker reports a NATS user, its single `probe-image: nats-nkey-user` line must precede the result and match the daemon's user when configured.
 The daemon retries if it cannot finish reading the returned stream within 1 MiB.
 It keeps a separate, redacted tail for diagnostics.

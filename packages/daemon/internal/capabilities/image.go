@@ -110,7 +110,7 @@ func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	first, _, _ := strings.Cut(strings.TrimSpace(r.stdout), "\n")
+	first, _, _ := strings.Cut(strings.TrimSpace(bootprobe.StripANSI(r.stdout)), "\n")
 	if first = strings.TrimSpace(first); first == "" {
 		return "", fmt.Errorf("%s %s printed no version: %s", img.shown(), args, r.output())
 	}

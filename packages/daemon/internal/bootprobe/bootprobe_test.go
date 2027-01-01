@@ -301,6 +301,43 @@ func TestOKLineEscapesControlCharactersInThePath(t *testing.T) {
 	}
 }
 
+func TestParseResultReadsAColouredOmpVersionWithoutItsEscapes(t *testing.T) {
+	t.Parallel()
+	const coloured = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=\x1b[32momp/18.18.6\x1b[0m omp-session-id=taken omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3"
+	result, err := ParseResult(coloured + "\n")
+	expected := Result{
+		OmpPath: "/opt/omp/bin/omp", Contract: 3, SessionStorage: "skipped", ExtensionsDiscovered: true,
+		AgentModels: "resolved", Capabilities: "checked", ModelFallback: "off", OmpVersion: "omp/18.18.6",
+		SessionID: "taken", ResumeInCWD: "taken", VwsdRunnable: true,
+	}
+	if err != nil || result != expected {
+		t.Fatalf("ParseResult = %+v, %v, want %+v", result, err, expected)
+	}
+	for name, record := range map[string]string{
+		"a bell":               strings.Replace(coloured, "\x1b[32m", "\x07", 1),
+		"an unfinished escape": strings.Replace(coloured, "\x1b[0m", "\x1b[", 1),
+	} {
+		if _, err := ParseResult(record + "\n"); err == nil || err.Error() != "malformed probe-image: OK record" {
+			t.Errorf("ParseResult with %s = %v, want the malformed record error", name, err)
+		}
+	}
+}
+
+func TestStripANSIRemovesOnlyControlSequences(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct{ in, want string }{
+		{"\x1b[32momp/18.18.6\x1b[0m", "omp/18.18.6"},
+		{"\x1b[1;32momp\x1b[m/18.18.6", "omp/18.18.6"},
+		{"omp/18.18.6", "omp/18.18.6"},
+		{"omp/18.18.6 [built 2026-12-30]", "omp/18.18.6 [built 2026-12-30]"},
+		{"\x1bomp", "\x1bomp"},
+	} {
+		if got := StripANSI(testCase.in); got != testCase.want {
+			t.Errorf("StripANSI(%q) = %q, want %q", testCase.in, got, testCase.want)
+		}
+	}
+}
+
 func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	for _, testCase := range []struct{ name, version, want string }{
 		{"spaces and a tab", " omp 18.18.6 \t(sami build) ", "omp_18.18.6_(sami_build)"},
