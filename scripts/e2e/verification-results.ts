@@ -1322,7 +1322,6 @@ async function deliverProof(
 }
 
 async function refreshProof(number: number, pull: FakePullRequest): Promise<void> {
-  // An envelope can stamp checked_at after reading only the commits.
   const updatedAt = proofTime();
   await withoutDeliveryReconcile(async () => {
     await seedRepositories({ [number]: { ...pull, updated_at: updatedAt } });
