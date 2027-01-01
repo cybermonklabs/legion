@@ -19,7 +19,8 @@ Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release 
 An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
@@ -265,7 +266,7 @@ The maximum connections of a process leave it out: no production path prunes, an
 
 Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
 A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
-Where it needs a lock alone that others may share, it keeps no place in Postgres at all, and tries again until nobody has that lock.
+Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.

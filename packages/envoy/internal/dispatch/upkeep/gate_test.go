@@ -106,7 +106,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		f := openFixture(t, false)
 		f.api(t)
 		older := registerOlder(t, f)
-		issue := f.create(t, "Last title before activation", "")
+		exec(t, f.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
+			values ('UP-10000', 'UP', 10000, '', '{"kind":"user","id":"alice"}', 'A')`)
 		olderGone(t, f, older)
 		w, _ := f.worker(t)
 		var output logtest.Buffer
@@ -132,12 +133,15 @@ func TestSearchUpkeepGate(t *testing.T) {
 		testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
 			return strings.Contains(line, "activation waits for")
 		})
-		const title = "Written with the pre-activation snapshot"
-		exec(t, local, `update issues set title = $1 where key = $2`, title, issue.Key)
+		exec(t, local, `update issues set title = 'Written with the pre-activation snapshot' where key = 'UP-10000'`)
 		must(t, local.Commit(t.Context()))
 		must(t, testwait.Receive(t, "activation to finish without waiting for the foreign transaction", activation))
 		gate(t, f, true, false)
-		requireQueue(t, f, issue.Key, title)
+		requireNoMarkLeft(t, f)
+		if n := number(t, f, `select count(*) from search_upkeep_issues where key = 'UP-10000' and has_text`); n != 1 {
+			t.Fatalf("the activation classed the text written without a mark %d times, want once: it did not wait for its transaction", n)
+		}
+		requireHeadCounts(t, f)
 	})
 	t.Run("an older process registers during activation", func(t *testing.T) {
 		for _, during := range []string{"step two", "before step three commits"} {
@@ -152,7 +156,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 					return nil
 				}
 				if during == "step two" {
-					w.BeforeReconcileWrite(register)
+					w.BeforeWindowsDrop(register)
 				} else {
 					w.BeforeActivationFill(func(ctx context.Context, _ pgx.Tx) error { return register(ctx) })
 				}
@@ -164,7 +168,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 					t.Fatal("interrupted activation overwrote the older registration")
 				}
 				olderGone(t, f, older)
-				w.BeforeReconcileWrite(nil)
+				w.BeforeWindowsDrop(nil)
 				w.BeforeActivationFill(nil)
 				must(t, w.Activate(t.Context()))
 				gate(t, f, true, false)
@@ -172,29 +176,25 @@ func TestSearchUpkeepGate(t *testing.T) {
 			})
 		}
 	})
-	t.Run("a lost hold stops activation and its successor reconciles the old shape", func(t *testing.T) {
+	t.Run("a lost hold stops activation and its successor starts it over", func(t *testing.T) {
 		f := openFixture(t, false)
 		f.api(t)
-		older := registerOlder(t, f)
-		a, b := f.create(t, "Waiting to embed", ""), f.create(t, "Dead letter", "")
-		exec(t, f.Pool, `update embeddings set dead = true, dead_model = 'test-model' where kind = 'issue' and id = $1`, b.Key)
-		olderGone(t, f, older)
+		window := queueRemovedWindow(t, f, f.create(t, "The owner of a removed window", "").PrimaryArtifactID)
 		w, hold := f.worker(t)
-		w.BeforeReconcileWrite(func(ctx context.Context) error { return hold.Release(ctx) })
+		w.BeforeWindowsDrop(func(ctx context.Context) error { return hold.Release(ctx) })
 		if err := w.Activate(t.Context()); !errors.Is(err, duty.ErrHoldLost) {
 			t.Fatalf("activation after hold loss: %v", err)
 		}
 		gate(t, f, false, true)
-		if n := number(t, f, `select count(*) from embedding_queue`); n != 0 {
-			t.Fatalf("the former holder committed %d queue rows", n)
+		const queued = `select count(*) from embedding_queue where kind = 'document_block' and id = $1`
+		if n := number(t, f, queued, window); n != 1 {
+			t.Fatalf("the queue holds %d rows of the removed window after the former holder stopped, want its 1: the holder committed its drop", n)
 		}
 		w, _ = f.worker(t)
 		must(t, w.Activate(t.Context()))
-		drain(t, w, f)
-		requireQueue(t, f, a.Key, "Waiting to embed")
-		requireQueue(t, f, b.Key, "Dead letter")
-		if n := number(t, f, `select count(*) from embedding_queue where id = $1 and dead and dead_model = 'test-model'`, b.Key); n != 1 {
-			t.Fatal("the old shape's dead item was not reconciled")
+		gate(t, f, true, false)
+		if n := number(t, f, queued, window); n != 0 {
+			t.Fatalf("the successor's activation left %d rows of the removed window, want none", n)
 		}
 	})
 	t.Run("cold start without the kept triggers preserves a queue-only item", func(t *testing.T) {
@@ -441,7 +441,7 @@ func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool)
 	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the holder to discard or apply the in-flight write's marks", func() bool {
 		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
 	})
-	before := number(t, f, `select count(*) from search_upkeep_enqueues`)
+	before := number(t, f, `select count(*) from enqueues`)
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
 	for i := range 60 {
 		f.title(t, issue.Key, fmt.Sprintf("Title beside the older process %d", i))
@@ -459,7 +459,7 @@ func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool)
 			return number(t, f, ownMarks, upkeep.OwnSources) == 0
 		})
 	}
-	wrote := number(t, f, `select count(*) from search_upkeep_enqueues`)
+	wrote := number(t, f, `select count(*) from enqueues`)
 	if closes && wrote != before {
 		t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
 	}
@@ -468,10 +468,13 @@ func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool)
 	}
 	olderGone(t, f, older)
 	testwait.Eventually(t, "the gate to be on once the older process is gone", func() bool {
-		g, err := upkeep.ReadGate(t.Context(), f.Pool)
+		g, err := upkeep.ReadGate(f.reading, f.Pool)
 		must(t, err)
 		return g.On
 	})
+	if closes {
+		f.cover(t)
+	}
 	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 	testwait.Eventually(t, "no marks left with the gate on", func() bool {
 		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
