@@ -905,6 +905,7 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
           route={routed === undefined ? null : `session:${routed.session_id}`}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </QueryClientProvider>
     </MemoryRouter>

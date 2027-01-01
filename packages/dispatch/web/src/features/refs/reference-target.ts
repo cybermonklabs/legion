@@ -439,6 +439,7 @@ export function useReferenceData(
     (roleRoute !== undefined && recordedRoles(collaborators?.data?.agents).has(roleRoute.role));
   const roleUnknown =
     roleUnheld &&
+    registry.absenceUnknown === false &&
     !roleKnown &&
     (collaborators === undefined ||
       collaborators.data?.legion_registry === "ok" ||

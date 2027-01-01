@@ -23,7 +23,7 @@ import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { seedChunk } from "../../__tests__/registry-states";
+import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -1360,7 +1360,7 @@ test("artifactAtAddress finds an artifact by slug first, then a document by a na
 });
 
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   restore = () => listAgentStates.mockRestore();
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],

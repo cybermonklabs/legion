@@ -9,6 +9,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
+import { statesOf } from "../../__tests__/registry-states";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
 import { artifactVersionUrl } from "../artifacts/version-address";
@@ -519,7 +520,7 @@ test.each<[string, HeldRead]>([
   "a row that reads %s itself draws its kind, then the address",
   async (_name, { address, kind, read }) => {
     const asked = Promise.withResolvers<void>();
-    const agents = spyOn(api, "listAgentStates").mockResolvedValue([]);
+    const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
     const held = read(asked.promise);
     const text = `Shapes ${address}.`;
     const drawn = renderRowText(

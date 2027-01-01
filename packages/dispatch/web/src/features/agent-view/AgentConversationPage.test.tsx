@@ -75,6 +75,7 @@ import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tes
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   AGENT_LIST_REFILLING,
+  type AgentStatesRead,
   ApiError,
   api,
   createApiClient,
@@ -7204,7 +7205,9 @@ function sendHeld(): boolean {
 async function statesRead(client: QueryClient): Promise<void> {
   await waitFor(() =>
     expect(
-      client.getQueriesData({ queryKey: ["agent-states"] }).flatMap(([, rows]) => rows)
+      client
+        .getQueriesData<AgentStatesRead>({ queryKey: ["agent-states"] })
+        .flatMap(([, read]) => read?.rows)
     ).toEqual([expect.objectContaining({ session_id: SESSION })])
   );
   await act(async () => {});

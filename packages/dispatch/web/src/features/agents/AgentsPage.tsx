@@ -21,7 +21,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../../api/client";
+import { AGENTS_RUNNING_UNKNOWN, api } from "../../api/client";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -91,7 +91,7 @@ import { moveTheBox, placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { type AgentState, useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -614,6 +614,7 @@ function AgentRow({
   rolesOpen,
   section,
   selected,
+  state,
   unreadReplies,
   waitingOnAgent,
 }: {
@@ -653,6 +654,7 @@ function AgentRow({
   section: string;
   pod: AgentPodRow | undefined;
   selected: boolean;
+  state: AgentState;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
    *  reads that state once for its grouping and hands each row its own number: a query of the
    *  row's own would be one more subscription to the same key per mounted row. */
@@ -789,14 +791,8 @@ function AgentRow({
             ))}
           </CappedGroup>
         )}
-        {/* A session that has missed its heartbeats is still listed and still worth
-            messaging, so the row says which it is rather than looking like any other: its
-            name's mark alone is a ring a reader would have to hover. */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-          />
+          <AgentUnresponsiveNote lastSeen={agent.last_seen} state={state} />
           <span className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}>
             {agent.last_activity === null ? (
               "No Dispatch activity"
@@ -1553,7 +1549,8 @@ function useGroupingHold(out: boolean): boolean {
  */
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
-  const { agents, current, error, isError, isPending, refilling } = useAgentRows();
+  const { absenceUnknown, agents, current, error, isError, isPending, refilling, state } =
+    useAgentRows();
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
@@ -1838,6 +1835,7 @@ export function AgentsPage(): ReactNode {
       rolesOpen={openedRoles.stateFor(agent.session_id).open}
       section={section.id}
       selected={selected.has(agent.session_id)}
+      state={state(agent.session_id)}
       pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
@@ -1925,10 +1923,13 @@ export function AgentsPage(): ReactNode {
           {pods.rows.size === 0 ? "" : " The pod lines below are from an earlier read."}
         </p>
       )}
-      {/* Only a current list says nobody is connected: one that failed or is refilling keeps
-          the rows it had, and an empty one it had says nothing about now. */}
+      {absenceUnknown === true ? (
+        <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="agents-running-unknown">
+          {AGENTS_RUNNING_UNKNOWN}
+        </p>
+      ) : null}
       {agents.length === 0 ? (
-        current ? (
+        absenceUnknown === false ? (
           <EmptyState label="Agents empty state" message="No agents are connected." />
         ) : null
       ) : (
@@ -1940,7 +1941,7 @@ export function AgentsPage(): ReactNode {
             searchInputRef={searchInputRef}
           />
           <SelectionHeader
-            current={current}
+            current={absenceUnknown === false}
             listed={agents}
             matching={matching}
             onClear={() => setSelected(() => new Set())}
@@ -1950,12 +1951,10 @@ export function AgentsPage(): ReactNode {
           {matching.length === 0 && current ? (
             <EmptyState
               label="Agents filtered empty state"
-              // A role nothing live holds is not a role Dispatch can show as stopped: the
-              // registry lists sessions, and a role is here only while a session carries it.
-              // The words say so, rather than letting the reader read the list as every role
-              // there is.
               message={
-                unheldRoles.length > 0 && unheldRoles.length === filters.roles.length
+                absenceUnknown === false &&
+                unheldRoles.length > 0 &&
+                unheldRoles.length === filters.roles.length
                   ? `No live session holds ${unheldRoles.join(", ")}. Outside an issue, this list holds only the roles a live session carries; Dispatch keeps no list of every role.`
                   : "No agent matches these filters."
               }
@@ -2015,8 +2014,7 @@ export function AgentsPage(): ReactNode {
           ) : null}
         </BroadcastFoot>
       )}
-      {/* A session the list does not hold has ended only when the list is current. */}
-      {current ? <EndedAgentsWithReplies live={agents} /> : null}
+      {absenceUnknown === false ? <EndedAgentsWithReplies live={agents} /> : null}
     </section>
   );
 }

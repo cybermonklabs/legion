@@ -19,7 +19,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
-import { seedChunk } from "../../__tests__/registry-states";
+import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -288,7 +288,7 @@ test("a folded card says who wrote it and when above its words, once", async () 
 });
 
 test("a folded card names an agent's comment by the name the comment carries, with no read", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const agentRoot = comment("root-1", "Root comment", root.created_at, {
     author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },

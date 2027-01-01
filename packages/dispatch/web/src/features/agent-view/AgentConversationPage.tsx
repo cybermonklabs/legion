@@ -22,7 +22,13 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
+import {
+  AGENT_RUNNING_UNKNOWN,
+  ApiError,
+  agentMessageRequest,
+  apiErrorMessage,
+  interruptRequest,
+} from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
@@ -217,7 +223,9 @@ export function AgentConversationPage({
   paneControls?: ReactNode;
   sessionId: string;
 }): ReactNode {
-  const { agents, current, isPending, refilling } = useAgentStates({ sessions: [sessionId] });
+  const { absenceUnknown, agents, current, isPending, refilling, state } = useAgentStates({
+    sessions: [sessionId],
+  });
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
@@ -293,10 +301,11 @@ export function AgentConversationPage({
         ? "This session does not report its turns, so Dispatch cannot stop it."
         : turn?.reason;
   }
+  const agentState = state(sessionId);
   const listFact: ListFact | undefined =
-    agent?.state === "unresponsive"
+    agentState === "unresponsive"
       ? "unresponsive"
-      : agent === undefined && seenListed === sessionId
+      : agentState === "not-running" && seenListed === sessionId
         ? "gone"
         : undefined;
   const shown = livePresence(status, listFact);
@@ -515,10 +524,7 @@ export function AgentConversationPage({
           </span>
         )}
         {agent === undefined ? null : (
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen ?? undefined}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-          />
+          <AgentUnresponsiveNote lastSeen={agent.last_seen ?? undefined} state={agentState} />
         )}
         <PinButton
           label={pinned ? `Unpin ${label}` : `Pin ${label}`}
@@ -609,7 +615,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          sessionListed={current ? agent !== undefined : undefined}
+          sessionListed={absenceUnknown === false ? agent !== undefined : undefined}
           stop={{
             control:
               stopTurn === null
@@ -665,7 +671,12 @@ export function AgentConversationPage({
               </SelectPopup>
             </Select>
             {}
-            {agent === undefined && current ? (
+            {agent === undefined && absenceUnknown === true ? (
+              <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-running-unknown">
+                {AGENT_RUNNING_UNKNOWN}
+              </span>
+            ) : null}
+            {agentState === "not-running" ? (
               <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
                 Not in the live session list — it may have ended.
               </span>

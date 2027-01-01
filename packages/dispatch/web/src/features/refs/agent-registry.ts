@@ -21,6 +21,8 @@ import { useThreadsHere } from "../conversation-tree/tree-here";
 import {
   type AgentRegistry,
   type AgentRow,
+  type AgentState,
+  agentAbsenceQuery,
   agentStatesQuery,
   agentsQuery,
   EMPTY_AGENTS,
@@ -160,7 +162,7 @@ export function useAgentRegistry(
   naming: Naming = {}
 ): AgentRegistry {
   const client = useQueryClient();
-  const { ledger, page } = registryOf(client);
+  const { absence, ledger, page } = registryOf(client);
   const held = useContext(ReferenceReadsHeld);
   const values = useNamedValues(names);
   const draft = useContext(DraftNaming);
@@ -178,6 +180,11 @@ export function useAgentRegistry(
     retryOnMount: false,
     subscribed: !held,
   });
+  const absenceUnknown = useSyncExternalStore(
+    held ? followNothing : absence.subscribe,
+    absence.unknown,
+    absence.unknown
+  );
   const statesOf = useMemo(() => readerStates(ledger, values), [ledger, values]);
   const states = useSyncExternalStore(held ? followNothing : ledger.subscribe, statesOf, statesOf);
   const settled = listSettled(client, { error, errorUpdateCount, status });
@@ -186,9 +193,9 @@ export function useAgentRegistry(
   return useMemo(
     () =>
       fromList
-        ? listRegistry(data, { current, failure, isError, refilling })
+        ? listRegistry(data, { current, failure, isError, refilling }, absenceUnknown)
         : statesRegistry(states, values),
-    [current, data, failure, fromList, isError, refilling, states, values]
+    [absenceUnknown, current, data, failure, fromList, isError, refilling, states, values]
   );
 }
 
@@ -204,17 +211,31 @@ function readerStates(ledger: StatesLedger, values: readonly string[]): () => St
 }
 
 export interface AgentList<Row> {
+  readonly absenceUnknown: boolean | undefined;
   readonly agents: readonly Row[];
   readonly current: boolean;
   readonly error: string | undefined;
   readonly isError: boolean;
   readonly isPending: boolean;
   readonly refilling: boolean;
+  readonly state: (sessionId: string) => AgentState;
 }
 
-function failureText(isError: boolean, failure: Error | undefined): string | undefined {
-  if (!isError) return undefined;
-  return failure instanceof Error ? failure.message : "network error";
+function agentList<Row extends AgentRow>(
+  registry: AgentRegistry,
+  agents: readonly Row[]
+): AgentList<Row> {
+  const { absenceUnknown, failure, isError, known, refilling, state } = registry;
+  return {
+    absenceUnknown,
+    agents,
+    current: known,
+    error: isError ? (failure?.message ?? "network error") : undefined,
+    isError,
+    isPending: !known && !isError,
+    refilling,
+    state,
+  };
 }
 
 export function useAgentStates(
@@ -223,17 +244,7 @@ export function useAgentStates(
   naming: Naming = {}
 ): AgentList<AgentRow> {
   const registry = useAgentRegistry(names, enabled, naming);
-  return useMemo(
-    () => ({
-      agents: registry.rows ?? EMPTY_AGENTS,
-      current: registry.known,
-      error: failureText(registry.isError, registry.failure),
-      isError: registry.isError,
-      isPending: !registry.known && !registry.isError,
-      refilling: registry.refilling,
-    }),
-    [registry]
-  );
+  return useMemo(() => agentList(registry, registry.rows ?? EMPTY_AGENTS), [registry]);
 }
 
 export function cachedAgentStates(
@@ -256,13 +267,20 @@ export function useAgentRows(
   enabled = true
 ): AgentList<Agent> & { readonly refetch: (options?: RefetchOptions) => Promise<unknown> } {
   const client = useQueryClient();
-  const { page } = registryOf(client);
+  const { absence, page } = registryOf(client);
   useEffect(() => (enabled ? page.count("full") : undefined), [enabled, page]);
   const { data, error, errorUpdateCount, refetch, status } = useQuery({
     ...agentsQuery(),
     enabled,
     refetchOnMount: false,
   });
+  useQuery({
+    ...agentAbsenceQuery(),
+    enabled,
+    notifyOnChangeProps: [],
+    refetchOnMount: false,
+  });
+  const absenceUnknown = useSyncExternalStore(absence.subscribe, absence.unknown, absence.unknown);
   const agents = data ?? EMPTY_AGENTS;
   const { current, failure, isError, refilling } = listSettled(client, {
     error,
@@ -271,15 +289,13 @@ export function useAgentRows(
   });
   return useMemo(
     () => ({
-      agents,
-      current,
-      error: failureText(isError, failure),
-      isError,
-      isPending: !current && !isError,
+      ...agentList(
+        listRegistry(agents, { current, failure, isError, refilling }, absenceUnknown),
+        agents
+      ),
       refetch,
-      refilling,
     }),
-    [agents, current, failure, isError, refetch, refilling]
+    [absenceUnknown, agents, current, failure, isError, refetch, refilling]
   );
 }
 
@@ -435,6 +451,12 @@ export function AgentRegistryPoller(): null {
   const chunksPolled = states && !full;
   useQuery({
     ...agentsQuery(),
+    enabled: full,
+    refetchInterval: full ? pollMs : false,
+    staleTime: pollMs,
+  });
+  useQuery({
+    ...agentAbsenceQuery(),
     enabled: full,
     refetchInterval: full ? pollMs : false,
     staleTime: pollMs,

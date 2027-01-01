@@ -1009,7 +1009,10 @@ const MOUNTS: readonly Mount[] = [
 function routeMarkers(nobody = "role:architect", unresponsive = "role:reviewer"): ReactNode {
   return (
     <>
-      <RouteReachUnknownMarker testId="route-unknown" />
+      <RouteReachUnknownMarker
+        issue={{ route: nobody, route_status_reason: "unreachable" }}
+        testId="route-unknown"
+      />
       <UnreachableRouteMarker
         issue={{
           route: nobody,

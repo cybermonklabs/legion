@@ -1,12 +1,12 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { Actor, Agent, AgentStateRow } from "@legion/contracts";
+import type { Actor, Agent } from "@legion/contracts";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { type AgentStatesRead, ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import {
@@ -219,7 +219,7 @@ test("the control variant keeps the host control around a user or system actor's
 
 test("before any registry read lands, the state is unknown, never not running", async () => {
   const agents = spyOn(api, "listAgentStates").mockReturnValue(
-    new Promise<AgentStateRow[]>(() => {})
+    new Promise<AgentStatesRead>(() => {})
   );
   const { view } = renderWith(
     <AgentName actor={{ id: LISTED_ID, kind: "session", origin: { session_title: "Stamped" } }} />
@@ -760,7 +760,7 @@ test("a list that has only failed as refilling still says so while a read is out
   try {
     await tick(1);
     expect(screen.getByTestId("first").textContent).toBe("refilling");
-    listAgentStates.mockReturnValue(new Promise<AgentStateRow[]>(() => undefined));
+    listAgentStates.mockReturnValue(new Promise<AgentStatesRead>(() => undefined));
     act(() => {
       void client.refetchQueries({ queryKey: ["agent-states"] });
     });
@@ -799,7 +799,7 @@ test("once a read of the list succeeds, a later failure names its own reason, no
       await client.refetchQueries({ queryKey: ["agent-states"] });
     });
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("unreachable"));
-    listAgentStates.mockReturnValue(new Promise<AgentStateRow[]>(() => undefined));
+    listAgentStates.mockReturnValue(new Promise<AgentStatesRead>(() => undefined));
     act(() => {
       void client.refetchQueries({ queryKey: ["agent-states"] });
     });

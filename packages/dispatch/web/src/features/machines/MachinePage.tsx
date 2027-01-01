@@ -27,7 +27,7 @@ import { AGENT_GROUP_LABELS, AGENT_GROUPS, groupAgents } from "../agents/agent-g
 import { agentsAddress } from "../agents/agent-search";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { type AgentState, useAgentRows } from "../refs/agent-registry";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -74,7 +74,7 @@ export function MachinePage(): ReactNode {
 
 function MachineView({ machine }: { machine: string }): ReactNode {
   useDocumentTitle(`${machine} · Machines · Dispatch`);
-  const { agents, error, isError, isPending } = useAgentRows();
+  const { agents, error, isError, isPending, state } = useAgentRows();
   const [picked] = useCappedAddressParam("window");
   const sessionCounts = useSessionAskCounts().data;
   const agentState = useQuery(userAgentStateQuery()).data;
@@ -154,6 +154,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
               counts={counts}
               now={now}
               sessions={model.outsideTmux}
+              state={state}
               states={agentState ?? {}}
             />
           )}
@@ -167,11 +168,13 @@ function OutsideTmuxPart({
   counts,
   now,
   sessions,
+  state,
   states,
 }: {
   counts: PaneCounts;
   now: number;
   sessions: readonly Agent[];
+  state: (sessionId: string) => AgentState;
   states: UserAgentStates;
 }): ReactNode {
   const grouped = groupAgents(sessions, [], counts.asksForYou, states, now);
@@ -199,10 +202,7 @@ function OutsideTmuxPart({
               >
                 {AGENT_GROUP_LABELS[group]}
               </span>
-              <AgentUnresponsiveNote
-                lastSeen={agent.last_seen}
-                state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-              />
+              <AgentUnresponsiveNote lastSeen={agent.last_seen} state={state(agent.session_id)} />
             </li>
           ))
         )}
