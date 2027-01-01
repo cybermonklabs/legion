@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Test hook: wait until the document's compaction reaches the armed pause.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).awaitCompactionParked(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).awaitCompactionParked(arg0, arg1)
 	},
 	TestHook: true,
 	ID:       &routing.IDRoute{Reason: "a test hook's document id, naming the document a compaction will reach"},

@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Test hook: pause the next compaction after-fold, after it owns the document and folds its rows, before its write transaction.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).armCompactionPause(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).armCompactionPause(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: routing.ScopeProject,

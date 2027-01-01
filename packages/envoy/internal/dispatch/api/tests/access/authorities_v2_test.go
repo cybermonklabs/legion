@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -386,19 +386,19 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 							t.Fatalf("the mounted mark route answered %d %s for the proven session, want 200", response.Code, response.Body.String())
 						}
 						if write.name == "single" {
-							mark := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, response)
+							mark := apitest.DecodeBody[apiinbox.MarkV2ForTest](t, response)
 							if mark.Kind != "agent" || mark.ID != apitest.BrokerTestSession || mark.Pinned == nil || !*mark.Pinned {
 								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
 							}
 						} else {
-							if updates := apitest.DecodeBody[apiMoveInbox.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
+							if updates := apitest.DecodeBody[apiinbox.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
 								t.Errorf("the own-session bulk pin updated %d marks, want 1", updates.Updated)
 							}
 							read := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me/marks/agent/"+apitest.BrokerTestSession, token, nil))
 							if read.Code != http.StatusOK {
 								t.Fatalf("read the own-session mark: %d %s", read.Code, read.Body.String())
 							}
-							if mark := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, read); mark.Pinned == nil || !*mark.Pinned {
+							if mark := apitest.DecodeBody[apiinbox.MarkV2ForTest](t, read); mark.Pinned == nil || !*mark.Pinned {
 								t.Errorf("the own-session bulk pin left %+v, want the mark pinned", mark)
 							}
 						}

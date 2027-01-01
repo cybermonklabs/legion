@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -19,42 +18,22 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-var sessionContext = strings.Repeat("c4", 32)
-
-func sessionPublish(t *testing.T) []string {
-	t.Helper()
-	position, err := native.NativePositionKeySubject("ses_a", sessionContext)
-	require.NoError(t, err)
-	return []string{
-		"$KV." + native.PresenceBucket + ".ses_a.*",
-		"$KV." + native.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
-		position,
-	}
-}
-
-func sessionAccountsConfig(adminKey, sessionKey string, publish []string) string {
-	services := []string{"$KV." + native.PresenceBucket + ".>", "$KV." + native.PositionsBucket + ".>"}
-	quoted := make([]string, len(publish))
-	for i, subject := range publish {
-		quoted[i] = fmt.Sprintf("%q", subject)
-	}
+func sessionAccountsConfig(adminKey, sessionKey string) string {
+	service, publish := "$KV."+native.PresenceBucket+".>", "$KV."+native.PresenceBucket+".ses_a.*"
 	return fmt.Sprintf(`jetstream {}
 accounts {
   STORE: {
     jetstream: enabled
     users: [ { nkey: %q } ]
-    exports: [ { service: %q }, { service: %q } ]
+    exports: [ { service: %q } ]
   }
   SESSION: {
-    users: [ { nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%q] } } } ]
-    imports: [
-      { service: { account: "STORE", subject: %q } },
-      { service: { account: "STORE", subject: %q } }
-    ]
+    users: [ { nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { allow: [%q] } } } ]
+    imports: [ { service: { account: "STORE", subject: %q } } ]
   }
 }
 no_auth_user: %q
-`, adminKey, services[0], services[1], sessionKey, strings.Join(quoted, ", "), natsgo.InboxPrefix+">", services[0], services[1], adminKey)
+`, adminKey, service, sessionKey, publish, natsgo.InboxPrefix+">", service, adminKey)
 }
 
 type sessionAccounts struct {
@@ -68,12 +47,10 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	t.Helper()
 	_, adminKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish(t)), nil, true)
+	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey), nil, true)
 	store := testnats.Connect(t, url)
 	t.Cleanup(store.Close)
-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
-		testnats.CreateKeyValueOn(t, store, &natsgo.KeyValueConfig{Bucket: bucket})
-	}
+	testnats.CreateKeyValueOn(t, store, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
 	js, err := jetstream.New(store, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	session, errs := connectSeed(t, url, sessionSeed)

@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightDeployment,
 	Description: "Test hook: close every live document on every process and finish the settlements in flight.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).quiesceDocuments(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).quiesceDocuments(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: routing.ScopeDeployment,

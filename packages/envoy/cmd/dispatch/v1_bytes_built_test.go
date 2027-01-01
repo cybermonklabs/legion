@@ -47,7 +47,7 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	if baseServer == "" {
 		t.Skip(v1CompareBaseServerEnv + " is unset: it must name an envoy-dispatch built at the base commit, as " +
 			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch ` +
-			"builds one; CI never sets it")
+			"builds one, and the base commit must be legion-envoy-v51.5.9 or later, since an earlier release reads tables that the head's migrations drop; CI never sets it")
 	}
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()

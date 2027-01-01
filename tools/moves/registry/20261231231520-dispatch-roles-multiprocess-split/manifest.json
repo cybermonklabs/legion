@@ -1,0 +1,31 @@
+{
+  "id": "20261231231520-dispatch-roles-multiprocess-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/cmd/dispatch/roles_multiprocess_test.go"],
+  "destinations": [
+    "packages/envoy/cmd/dispatch/role_sweeps_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/roles_boot_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/roles_rooms_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/roles_serving_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_deliveries_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_documents_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_rig_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_fills_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_takeover_rig_multiprocess_test.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/cmd/dispatch/roles_multiprocess_test.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/cmd/dispatch/roles_multiprocess_test.go"],
+  "reads": ["packages/envoy/cmd/dispatch/roles_multiprocess_test.go"],
+  "writes": [
+    "packages/envoy/cmd/dispatch/roles_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/role_sweeps_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/roles_boot_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/roles_rooms_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/roles_serving_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_deliveries_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_documents_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_rig_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_fills_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_takeover_rig_multiprocess_test.go"
+  ]
+}

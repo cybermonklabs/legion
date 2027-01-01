@@ -81,6 +81,8 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/issues/{key}/role-failures",
+	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
@@ -192,6 +194,7 @@ func repeatHiddenPart(t *testing.T) {
 	}
 	slices.Sort(found.sentByAToken)
 	slices.Sort(found.stillTaken)
+	slices.Sort(found.kept)
 	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
 		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
 	}

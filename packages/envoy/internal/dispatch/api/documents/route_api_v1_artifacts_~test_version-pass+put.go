@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightDeployment,
 	Description: "Test hook: run the version pass in this process until no document is owed and its sweep has finished, and answer its totals.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).runVersionPassHook(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).runVersionPassHook(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: routing.ScopeDeployment,

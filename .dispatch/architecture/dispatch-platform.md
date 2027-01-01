@@ -52,6 +52,7 @@ paths:
   - packages/envoy/internal/dispatch/platform/threadpage
   - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
+  - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/pgchannels
   - packages/envoy/internal/dispatch/testlimits

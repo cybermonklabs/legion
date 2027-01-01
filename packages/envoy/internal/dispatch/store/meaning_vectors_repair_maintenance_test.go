@@ -177,31 +177,33 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				}
 				return w
 			}
-			testwait.Until(t, "the command to wait on the other login", func() (string, bool) {
-				select {
-				case <-finished:
-					t.Fatalf("the command ended before it waited on the other login: %v", ran)
-				default:
-				}
-				if waiting() {
-					return "waiting", true
-				}
-				var seen string
-				if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s %s/%s', pid, backend_type, wait_event_type, wait_event), '; '), 'none')
-					from pg_stat_activity where pid = $1 or leader_pid = $1`, pid).Scan(&seen); err != nil {
-					t.Fatal(err)
-				}
-				return "its backend and workers: " + seen, false
-			})
+			untilWaiting := func(when string) {
+				t.Helper()
+				testwait.Until(t, "the command to wait on the other login "+when, func() (string, bool) {
+					select {
+					case <-finished:
+						t.Fatalf("the command ended, and did not wait on the other login %s: %v", when, ran)
+					default:
+					}
+					if waiting() {
+						return "waiting", true
+					}
+					var seen string
+					if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s %s/%s', pid, backend_type, wait_event_type, wait_event), '; '), 'none')
+						from pg_stat_activity where pid = $1 or leader_pid = $1`, pid).Scan(&seen); err != nil {
+						t.Fatal(err)
+					}
+					return "its backend and workers: " + seen, false
+				})
+			}
+			untilWaiting("before the pass")
 			pass(t, "queue a repair while the command waits")
 			var hasXID bool
 			if err := db.Pool.QueryRow(ctx, `select backend_xid is not null from pg_stat_activity where pid = $1`, pid).Scan(&hasXID); err != nil {
 				t.Fatal(err)
 			}
 			t.Logf("maintenance command has assigned xid: %t", hasXID)
-			if !waiting() {
-				t.Fatal("the command no longer waits after the pass, so the pass did not run beside it")
-			}
+			untilWaiting("after the pass")
 			if c.holds {
 				if !queued(t) {
 					t.Error("a repair observed after the command's transaction began was claimed while it stayed open")
@@ -219,9 +221,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				if !queued(t) {
 					t.Error("control: a repair observed after an ordinary transaction of the dispatch login began was claimed while that transaction stayed open")
 				}
-				if !waiting() {
-					t.Fatal("the command no longer waits after the control's pass")
-				}
+				untilWaiting("after the control's pass")
 				if err := older.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}

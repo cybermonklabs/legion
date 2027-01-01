@@ -128,6 +128,19 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 
 const processHoldsAtMost = 1 << 20
 
+// A close makes the last page leave, and a last page that leaves settles the document. That settlement
+// loads the document again, into a room that these tests keep open for an hour. So the document is
+// settled first, in the way that a leaving page does it.
+func closeSettledRoom(t *testing.T, service *Service, id string) {
+	t.Helper()
+	testwait.Until(t, "the document to owe no settlement", func() (string, bool) {
+		service.settleLastPeer(context.Background(), id)
+		underway := settlementUnderway(service, id)
+		return fmt.Sprintf("settlement underway %t", underway), !underway
+	})
+	closeDocumentRoom(t, service, id)
+}
+
 func openAndCloseFirstDocument(t *testing.T, service *Service, serverURL, id string) {
 	t.Helper()
 	before := heldHeap(service)
@@ -136,7 +149,7 @@ func openAndCloseFirstDocument(t *testing.T, service *Service, serverURL, id str
 	waitForLandedAppends(t, service, id)
 	foldAgedRows(t, service, id)
 	rereadRooms(t, service)
-	closeDocumentRoom(t, service, id)
+	closeSettledRoom(t, service, id)
 	held := heldHeap(service) - before
 	t.Logf("CHARGE|%s|the first document closed|heap %d", t.Name(), held)
 	if held > processHoldsAtMost {
@@ -216,7 +229,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			editOnServer(t, service, id)
 			chargeCoversHeap(t, service, id, "after an edit", before)
 			if shape.clients != "" {
-				closeDocumentRoom(t, service, id)
+				closeSettledRoom(t, service, id)
 				closedDocumentLeavesNothing(t, service, before)
 			}
 		})
@@ -293,7 +306,7 @@ func TestTheChargeCoversPastesThatArriveInOneRelay(t *testing.T) {
 		t.Fatalf("the relay left the document at %v, want %v", held, written)
 	}
 	foldAgedRows(t, there, id)
-	closeDocumentRoom(t, there, id)
+	closeSettledRoom(t, there, id)
 	rereadRooms(t, here)
 	chargeCoversHeap(t, here, id, "folded", before)
 	if here.srv.GetDoc(id) != live {

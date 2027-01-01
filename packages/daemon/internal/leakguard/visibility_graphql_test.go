@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -167,13 +166,12 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 			var sources []VisibilitySource
 			visibility, err := New(Options{
 				Clock:        &visibilityTestClock{now: now},
-				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
 					return "", &rateLimitError{reset: reset}
 				},
-			}).Visibility(bound(t), theRepo)
+			}).FreshVisibility(bound(t), theRepo)
 			if got := countLines(t, graphql); got != 1 {
 				t.Errorf("gh's GraphQL read ran %d times, want once", got)
 			}
@@ -231,10 +229,9 @@ func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
 		`printf 'nocolor=%s\tclicolor=%s\n' "${NO_COLOR-unset}" "${CLICOLOR_FORCE-unset}" >> `+shQuote(rest)+"\n"+spentRateLimit(now.Add(30*time.Minute), reads),
 		graphQLAnswers(graphql, "PUBLIC")))
 	visibility, err := New(Options{
-		Clock:     &visibilityTestClock{now: now},
-		RoleState: t.TempDir(),
-		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "CLICOLOR_FORCE=1"),
-	}).Visibility(bound(t), theRepo)
+		Clock: &visibilityTestClock{now: now},
+		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "CLICOLOR_FORCE=1"),
+	}).FreshVisibility(bound(t), theRepo)
 	if err != nil || visibility != Public {
 		t.Fatalf("read %q, %v; want public", visibility, err)
 	}
@@ -331,10 +328,9 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 				ctx = boundPastAWait(t)
 			}
 			visibility, err := New(Options{
-				Clock:     clock,
-				RoleState: t.TempDir(),
-				Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
-			}).Visibility(ctx, theRepo)
+				Clock: clock,
+				Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+			}).FreshVisibility(ctx, theRepo)
 			if tc.want != "" && (err != nil || visibility != tc.want) {
 				t.Errorf("read %q, %v; want %s", visibility, err, tc.want)
 			}
@@ -367,14 +363,13 @@ func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
 	t.Cleanup(cancel)
 	var reads int
 	visibility, err := New(Options{
-		Clock:     clock,
-		RoleState: t.TempDir(),
-		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Clock: clock,
+		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			reads++
 			return "", &rateLimitError{reset: reset}
 		},
-	}).Visibility(ctx, theRepo)
+	}).FreshVisibility(ctx, theRepo)
 	if err != nil || visibility != Private {
 		t.Fatalf("read %q, %v; want private from GraphQL", visibility, err)
 	}
@@ -449,137 +444,6 @@ func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
 	}
 }
 
-func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
-	reset := now.Add(30 * time.Minute)
-	scanned := func(source VisibilitySource) func(*testing.T, error, []VisibilitySource) {
-		return func(t *testing.T, err error, sources []VisibilitySource) {
-			t.Helper()
-			if refused := refusal(t, err); refused.By != byRules {
-				t.Errorf("the push was refused by %q, want the rules: a public destination is scanned", refused.By)
-			}
-			if want := []VisibilitySource{source}; !slices.Equal(sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", sources, want)
-			}
-		}
-	}
-	unscanned := func(t *testing.T, err error, sources []VisibilitySource) {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("the push to a private or internal destination: %v; want it passed, unscanned", err)
-		}
-		if want := []VisibilitySource{VisibilityFromGraphQL}; !slices.Equal(sources, want) {
-			t.Errorf("the guard reported the sources %q, want %q", sources, want)
-		}
-	}
-	refusedSaying := func(wants ...string) func(*testing.T, error, []VisibilitySource) {
-		return func(t *testing.T, err error, sources []VisibilitySource) {
-			t.Helper()
-			says(t, setupFailure(t, err), append([]string{
-				"the visibility of " + theRepo + " could not be read",
-				"the installation's rate limit is spent until " + reset.Format(time.RFC3339),
-			}, wants...)...)
-			if len(sources) != 0 {
-				t.Errorf("the guard reported the sources %q for a read that failed, want none", sources)
-			}
-		}
-	}
-	answers := func(visibility string) func(string) string {
-		return func(record string) string { return graphQLAnswers(record, visibility) }
-	}
-	for _, tc := range []struct {
-		name    string
-		graphql func(record string) string
-		git     string
-		gitRuns int
-		check   func(t *testing.T, err error, sources []VisibilitySource)
-	}{
-		{name: "GraphQL answers public", graphql: answers("PUBLIC"), git: answersTheRefs, check: scanned(VisibilityFromGraphQL)},
-		{name: "GraphQL answers private", graphql: answers("PRIVATE"), git: answersTheRefs, check: unscanned},
-		{name: "GraphQL answers internal", graphql: answers("INTERNAL"), git: answersTheRefs, check: unscanned},
-		{
-			name:    "GraphQL could not resolve the repository",
-			graphql: graphQLNotFound,
-			git:     answersTheRefs,
-			check:   refusedSaying("GraphQL could not answer", "NOT_FOUND"),
-		},
-		{
-			name:    "GraphQL is rate-limited and ls-remote answers",
-			graphql: graphQLRateLimited,
-			git:     answersTheRefs,
-			gitRuns: 1,
-			check:   scanned(VisibilityFromLsRemote),
-		},
-		{
-			name:    "GraphQL is rate-limited and GitHub asks ls-remote for a credential",
-			graphql: graphQLRateLimited,
-			git:     asksForACredential,
-			gitRuns: 1,
-			check:   refusedSaying("GraphQL's rate limit is spent too", "could not read Username"),
-		},
-		{
-			name:    "GraphQL is rate-limited and ls-remote fails another way",
-			graphql: graphQLRateLimited,
-			git:     cannotConnect,
-			gitRuns: 1,
-			check:   refusedSaying("GraphQL's rate limit is spent too", "Could not resolve host"),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bin, records := t.TempDir(), t.TempDir()
-			reads, graphql, record := filepath.Join(records, "reads"), filepath.Join(records, "graphql"), filepath.Join(records, "git")
-			writeProgram(t, bin, "gh", ghStandIn(spentRateLimit(reset, reads), tc.graphql(graphql)))
-			writeProgram(t, bin, "git", recordsItsCall(record)+tc.git)
-			clock := &visibilityTestClock{now: now}
-			var sources []VisibilitySource
-			guard := New(Options{
-				Check:        leakguardtest.Write(t, t.TempDir(), passes),
-				Clock:        clock,
-				RoleState:    t.TempDir(),
-				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir())),
-			})
-			err := guard.Push(bound(t), PushRequest{
-				Dir:     t.TempDir(),
-				Remote:  "origin",
-				URL:     theURL,
-				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + leakguardtest.RulesHost, RemoteSHA: noSHA}},
-			})
-			tc.check(t, err, sources)
-			if got := countLines(t, reads); got != 1 {
-				t.Errorf("gh's REST read ran %d times, want once", got)
-			}
-			if len(clock.waits) != 0 {
-				t.Errorf("the waits are %v, want none: the reset is past the wait bound", clock.waits)
-			}
-			queries := readCalls(t, graphql)
-			if len(queries) != 1 {
-				t.Fatalf("gh's GraphQL read ran %d times, want once", len(queries))
-			}
-			if want := strings.Join(VisibilityGraphQLArgs(theRepo), " "); queries[0]["argv"] != want {
-				t.Errorf("gh's GraphQL read ran as\n%s\nwant\n%s", queries[0]["argv"], want)
-			}
-			if queries[0]["read"] != theRepo || queries[0]["host"] != "github.com" {
-				t.Errorf("gh's GraphQL read ran with %s=%q and GH_HOST=%q, want %q and github.com", VisibilityReadVar, queries[0]["read"], queries[0]["host"], theRepo)
-			}
-			calls := readCalls(t, record)
-			if len(calls) != tc.gitRuns {
-				t.Fatalf("git ran %d times, want %d", len(calls), tc.gitRuns)
-			}
-			if tc.gitRuns == 0 {
-				return
-			}
-			if want := strings.Join(gitPins, " ") + " " + theResets + " ls-remote " + theURL + " HEAD"; calls[0]["argv"] != want {
-				t.Errorf("git ran as\n%s\nwant\n%s", calls[0]["argv"], want)
-			}
-			if calls[0]["prompt"] != "0" {
-				t.Errorf("git ran with GIT_TERMINAL_PROMPT=%s, want 0", calls[0]["prompt"])
-			}
-		})
-	}
-}
-
 func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
@@ -596,15 +460,14 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 		close(ctx.done)
 	})
 	guard := New(Options{
-		Clock:     clock,
-		RoleState: t.TempDir(),
-		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Clock: clock,
+		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			return "", &rateLimitError{reset: reset}
 		},
 	})
 	var err error
-	answered(t, "the visibility read whose gh never answers", func() { _, err = guard.Visibility(ctx, theRepo) })
+	answered(t, "the visibility read whose gh never answers", func() { _, err = guard.FreshVisibility(ctx, theRepo) })
 	if err == nil {
 		t.Fatal("the visibility read passed while gh never answered")
 	}
@@ -621,83 +484,5 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 	}
 	if calls := readCalls(t, record); len(calls) != 0 {
 		t.Errorf("git ran %d times, want none: the caller's bound is spent", len(calls))
-	}
-}
-
-func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
-	reset := now.Add(30 * time.Minute)
-	answers := func(visibility string) func(string) string {
-		return func(record string) string { return graphQLAnswers(record, visibility) }
-	}
-	for _, tc := range []struct {
-		name    string
-		graphql func(record string) string
-		want    Visibility
-		reads   int
-		gitRuns int
-		sources []VisibilitySource
-	}{
-		{
-			name:    "GraphQL's public",
-			graphql: answers("PUBLIC"),
-			want:    Public,
-			reads:   1,
-			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromCache},
-		},
-		{
-			name:    "GraphQL's private",
-			graphql: answers("PRIVATE"),
-			want:    Private,
-			reads:   1,
-			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromCache},
-		},
-		{
-			name:    "GraphQL's internal",
-			graphql: answers("INTERNAL"),
-			want:    Internal,
-			reads:   1,
-			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromCache},
-		},
-		{
-			name:    "ls-remote's public",
-			graphql: graphQLRateLimited,
-			want:    Public,
-			reads:   1,
-			gitRuns: 1,
-			sources: []VisibilitySource{VisibilityFromLsRemote, VisibilityFromCache},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bin, state, roleState, records := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-			reads, graphql, record := filepath.Join(records, "reads"), filepath.Join(records, "graphql"), filepath.Join(records, "git")
-			writeProgram(t, bin, "gh", ghStandIn(spentRateLimit(reset, reads), tc.graphql(graphql)))
-			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
-			var sources []VisibilitySource
-			for range 2 {
-				visibility, err := New(Options{
-					Clock:        &visibilityTestClock{now: now},
-					RoleState:    roleState,
-					OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-					Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+state),
-				}).Visibility(bound(t), theRepo)
-				if err != nil || visibility != tc.want {
-					t.Fatalf("read %q, %v; want %s", visibility, err, tc.want)
-				}
-			}
-			if !slices.Equal(sources, tc.sources) {
-				t.Errorf("the guards reported the sources %q, want %q", sources, tc.sources)
-			}
-			if got := countLines(t, reads); got != tc.reads {
-				t.Errorf("gh's REST read ran %d times, want %d", got, tc.reads)
-			}
-			if got := len(readCalls(t, graphql)); got != tc.reads {
-				t.Errorf("gh's GraphQL read ran %d times, want %d", got, tc.reads)
-			}
-			if got := len(readCalls(t, record)); got != tc.gitRuns {
-				t.Errorf("git ran %d times, want %d", got, tc.gitRuns)
-			}
-		})
 	}
 }

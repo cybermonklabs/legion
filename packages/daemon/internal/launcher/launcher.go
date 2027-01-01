@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -68,6 +69,13 @@ type Config struct {
 	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
 
+	// PaneDispatch gives Dispatch with the login of the tmux pane that the launcher runs in. The agent's own
+	// commands have the same one, and it lasts longer than a run. It is nil in a pod.
+	PaneDispatch func() (*dispatch.HTTPClient, error)
+
+	// DispatchContract is the version of the daemon's contract that each request to Dispatch names.
+	DispatchContract int
+
 	containerInit                                        func() bool
 	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
 	newGuest                                             func(memoryguard.GuestConfig) *memoryguard.Guest
@@ -83,9 +91,10 @@ type Config struct {
 	gitLock                                              gitLockConfig
 	peerProc, ptraceScopeFile                            string
 	launcherExecutable                                   func() (string, error)
+	forgetCodegraphBuild                                 func(dir, run string) error
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
-	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
+	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
 	redialClock                                          redialClock
@@ -322,6 +331,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	defer m.takeReports(nil)
+	m.sendReports(ctx)
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -407,7 +417,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if err := m.state(); err != nil {
 		return true, err
 	}
-	m.sendReports(ctx)
 	connected, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	go m.watchReports(connected)
@@ -812,8 +821,11 @@ type manager struct {
 	mu         sync.Mutex
 	stateSend  sync.Mutex
 	told       reportCount
-	answered   map[string]bool
-	child      *child
+	// reportTries has what came of the last send of each saved report: nil is the final answer, which the disk
+	// may not have taken.
+	reportTries map[string]error
+	reportTried chan struct{} // Closed at the next result. See nextTry.
+	child       *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit
@@ -847,6 +859,7 @@ type manager struct {
 	commandsEnded      map[uint64]bool
 	commandsLeft       atomic.Int64
 	declaredWaits      bool
+	paneState          string // Where the agent of a tmux pane keeps its files, as its last order says.
 	agentCalls         *agentCalls
 
 	// scope is the generation begun last. Only it can have a process below a launcher with
@@ -908,6 +921,11 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 func (m *manager) stateHome() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.paneState != "" {
+		return m.paneState
+	}
 	if m.cfg.StateHome == "" {
 		return RoleStateHome(m.role)
 	}
@@ -932,7 +950,7 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
-	m.told = m.countReports()
+	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
 		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
 	}
@@ -985,7 +1003,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
 	}
+	if m.cfg.PaneDispatch != nil {
+		m.paneState = shimwire.EnvValue(command.Env, "XDG_STATE_HOME")
+	}
 	m.mu.Unlock()
+	if why := m.waitForReports(ctx, mark); why != "" {
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d waits: %s", command.Generation, why), WaitsFor: why}
+	}
 	if err := m.beginScope(command.Generation); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
 	}

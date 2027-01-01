@@ -1,4 +1,4 @@
-# nats-loss-counted-after-the-approver: a trade reads its counts only after the question about the approver, so a limited member still counts as a full one there.
+# nats-loss-counted-after-the-approver: a trade reads its counts only after the question about the approver, which compares none, so a limited member still counts as a full one there.
 # package: ./internal/cipher/oauth/
 # must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
@@ -8,7 +8,7 @@
  
  func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 -	ctx := accesscount.Track(r.Context())
-+	ctx := r.Context()
++	ctx := projectaccess.EndedWithToken(r.Context())
  	if slices.Contains(r.PostForm[FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession) {
  		p.delegationGrant(w, r)
  		return
@@ -16,7 +16,7 @@
  		}
  	}
  	decided := session.Decided
-+	ctx = accesscount.Track(ctx)
++	ctx = accesscount.Track(r.Context())
  	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
  	if p.isPilotExchange(session.Principal, subjectTokenType) && (read || placeholderTrade) {
  		p.writeError(ctx, w, request, oauth2.ErrInvalidScope.WithHint("The actor pilot exchanges for its configured session access token only."))

@@ -1545,8 +1545,8 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // credential that names no person may not read. A key statement of a first page with
 // continuation=true, in each form of the priority and advances terms and its routes form, is read
 // through such a first page, the keys its continuation kept are held to the oracle, and its text
-// holds the terms its form names and no other. Twelve tests read the rows, each on a corpus of its
-// own: this one and its parts 2 to 12, so that none holds Bazel's 60 s case cap. The targets, each
+// holds the terms its form names and no other. Sixteen tests read the rows, each on a corpus of its
+// own: this one and its parts 2 to 16, so that none holds Bazel's 60 s case cap. The targets, each
 // in one state of the server, are dealt out by their load, the heaviest first, each to the part
 // with the least so far. The rows of a target in one state judge one answer to it, each by its own
 // text among the statements that answer sent. This one also holds the table to the builder and runs
@@ -1611,7 +1611,27 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart12(t *testing.T
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 11)
 }
 
-const v2InventoryParts = 12
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart13(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 12)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart14(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 13)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart15(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 14)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart16(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 15)
+}
+
+const v2InventoryParts = 16
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
@@ -1782,7 +1802,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		continued    bool
 		stored       bool
 		drops        bool
-		ordered      bool
+		once         bool
 		refused      bool
 		pastEnd      bool
 		everyCred    bool
@@ -2032,7 +2052,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
-				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
+				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, once: !row.stored, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
 					every := ordered
 					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")
@@ -2074,12 +2094,19 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	// A list that names no project is narrowed to the one project its reader sees, so of the requests
 	// above only the member's send a plain text, and a text that lost its access clause would show
 	// the member nothing it may not read. With both projects named, the outsider's send it too.
+	//
+	// These plain texts can still lose their access clause unseen:
+	//   - plain_index_board_counted_keys and plain_project_index_board_counted_keys: each private
+	//     issue hangs under a public one, so roots=true keeps none, and q= itself looks only in the
+	//     projects its reader sees;
+	//   - plain_routes, in each order: the roster is down, so both readers get the same refusal;
+	//   - plain_every_project_*: of the two readers, only the one who sees every project gets them.
 	for _, row := range slices.Clone(inventory) {
 		if !strings.HasPrefix(row.name, "plain_") || strings.HasPrefix(row.name, "plain_every_project_") || strings.Contains(row.target, "project=") {
 			continue
 		}
 		both := row
-		both.target, both.ordered, both.everyCred = apitest.WithQuery(row.target, bothProjects), true, false
+		both.target, both.once, both.everyCred = apitest.WithQuery(row.target, bothProjects), true, false
 		if row.stored {
 			both.target = apitest.WithQuery(both.target, "priority="+strconv.Itoa(int(level))+"&advances=any")
 			both.expected = func(c accessCred) []apitest.StoredIssueMeta {
@@ -2088,6 +2115,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		inventory = append(inventory, both)
 	}
+	// AboveHidden's children have one priority and advance only what they inherit, so own=true and
+	// advances=none keep none of them. Root's children differ in both.
+	inventory = append(inventory, textRow{
+		name: "plain_stored_keys", target: "/api/v2/issues?parent=" + corpus.Root, stored: true,
+		expected: func(c accessCred) []apitest.StoredIssueMeta {
+			return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root })
+		},
+	})
 	for _, keyRow := range []struct {
 		name, target string
 		keep         func(apitest.StoredIssueMeta) bool
@@ -2199,7 +2234,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, once: !row.stored, stored: row.stored, drops: row.drops,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2337,7 +2372,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					got, total := read(row.target)
 					want := row.expected(cred)
 					hold(row.target, got, total, want)
-					if !cred.sight || (row.ordered && !row.stored) {
+					if !cred.sight || row.once {
 						return
 					}
 					prioritySets := []struct {
@@ -2405,14 +2440,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		rowsOf[state] = append(rowsOf[state], row)
 	}
-	// load weighs a state by the requests its rows send, eight times over where nothing narrows the
-	// list: a page of every issue takes about eight times as long as a page of a few.
+	// load is a rough weight, not a count: the most requests that a row of the state can send, though
+	// a target that already names priority= or advances= sends fewer. It counts eight times where
+	// nothing narrows the list, since a page of every issue takes about eight times as long as a page
+	// of a few. ancestor= narrows nothing here: Root's tree takes as long to read as the whole list.
 	load := func(state rowState) int {
 		row, requests := rowsOf[state][0], 7
 		switch {
 		case row.everyCred:
 			requests = 10
-		case row.refused, row.pastEnd, row.ordered && !row.stored:
+		case row.refused, row.pastEnd, row.once:
 			requests = 1
 		}
 		narrowed := row.changedAfter || strings.Count(row.target, "project=") == 1 ||
@@ -2701,6 +2738,11 @@ func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
 func requireExaminedAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
 	t.Helper()
 	assertNoUnclassified(t, label, rep)
+	requireExaminedCountAtMost(t, label, rep, bound)
+}
+
+func requireExaminedCountAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
+	t.Helper()
 	examined, ok := rep.maxExamined()
 	if !ok {
 		t.Errorf("%s: no statement examined issues through changed_candidates\n%s", label, strings.Join(rep.Outlines, "\n"))
@@ -2955,25 +2997,16 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	exec := func(statement string, arguments ...any) {
-		if err == nil {
-			if _, err = tx.Exec(ctx, statement, arguments...); err != nil {
-				err = fmt.Errorf("%.80s: %w", strings.TrimSpace(statement), err)
-			}
+	extraTriggers := []string{"issues_embeddings_enqueue", "search_coverage_issues_rows"}
+	if err := issuestest.WithIssueFixtureTriggers(ctx, tx, extraTriggers, func(exec func(string, ...any)) {
+		exec(insert, arguments...)
+		exec(apitest.IssueEmbeddingsInsert(`$1::text[]`), keys)
+	}, func(exec func(string, ...any)) {
+		for batch := range slices.Chunk(keys, 500) {
+			exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
+			exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
 		}
-	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
-	exec(insert, arguments...)
-	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
-	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
-	for batch := range slices.Chunk(keys, 500) {
-		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
-		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
-	}
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -3111,15 +3144,19 @@ func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handle
 // changed_after fixture (changedAfterFixture), one row after another: changed_after=0; the exact set
 // and order, total null and last_event_id on each item, a read from changed_through, an issue changed
 // twice, pages that fill and reads that examine every issue up to the horizon; 60 changes of the
-// private project, none of which a reader who may not read it examines or names in changed_through;
-// the offset and the cursor's refusals; child.added; a task-progress reconciliation; and the horizon
-// held by a lower event id open while a higher one commits, then committed or rolled back. The reads
+// private project, none of which a reader who may not read it examines, or names in changed_through or
+// in an item's last_event_id; the offset and the cursor's refusals; child.added; a task-progress
+// reconciliation; and the horizon held by a lower event id open while a higher one commits, then
+// committed or rolled back. The reads
 // over more than 1,000 changes start at one cursor, behind it 1,050 flat issues, the first 1,000 in
 // the reverse of their order, and then the issues of each other kind, so that the read from the
 // 1,000th change examines a page of 50 flat issues before the two that inherit a match: a dense page,
 // the sparse status=retro read, ancestor=, inherited priority= and advances=, key= and ref=, key= of a
 // parent of 99 changed children, route_status=live, and a cursor above the horizon. Reads
-// whose rows the rule bounds are replayed under EXPLAIN (v2IssueScanRig). The negative control: a
+// whose rows the rule bounds are replayed under EXPLAIN (v2IssueScanRig). The reads of a
+// reader without the private project may look the blockers up through issues_project_and_key: on a
+// board this small it costs PostgreSQL as much as issues_pkey, so it may plan either. The negative
+// control: a
 // scan of every issue's changes in order for key= reads the 1,050 other changes, and the count names
 // it.
 func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T) {
@@ -3313,12 +3350,13 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 					} else if limit > len(row.keys) {
 						var rep issueScanReport
 						got, rep = measured(t, outsider, fromCursor(target, from))
-						// The count alone: on a board this small PostgreSQL reads the blockers through
-						// issues_pkey or through issues_project_and_key at one cost, so which scans it plans says nothing.
-						if examined, ok := rep.maxExamined(); !ok || examined > float64(len(row.keys)) {
-							t.Errorf("%s as the outsider: a statement examined %.0f issues, want at most the %d public ones\n%s",
-								target, examined, len(row.keys), strings.Join(rep.Outlines, "\n"))
+						label := target + " as the outsider"
+						for _, scan := range rep.unclassified() {
+							if scan.CTE != "page_targets" || scan.Index != "issues_project_and_key" || scan.IndexCond == "" {
+								t.Errorf("%s has an unclassified scan of issues or issue_last_event: %s", label, scan)
+							}
 						}
+						requireExaminedCountAtMost(t, label, rep, float64(len(row.keys)))
 					} else {
 						got = read(t, outsider, fromCursor(target, from))
 					}
@@ -3328,6 +3366,11 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 					if !slices.Equal(got.Keys(), page.keys) || got.ChangedThrough != page.through || got.ChangedComplete != page.complete {
 						t.Fatalf("%s page %d from %d as the outsider: %v changed_through=%d changed_complete=%v, want %v, %d and %v, as with no private change",
 							target, index, from, got.Keys(), got.ChangedThrough, got.ChangedComplete, page.keys, page.through, page.complete)
+					}
+					for _, item := range got.Items {
+						if *item.LastEventID != ids[item.Key] {
+							t.Errorf("%s from %d as the outsider: %s has last_event_id %d, want its own last change %d", target, from, item.Key, *item.LastEventID, ids[item.Key])
+						}
 					}
 					from = got.ChangedThrough
 				}
@@ -3892,6 +3935,12 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 		}
 		return keys, total
 	}
+	requireContinuedAsRead := func(reader, target string, want []string, total int) {
+		t.Helper()
+		if keys, continued := readContinued(reader, target); continued != total || !slices.Equal(keys, want) {
+			t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", target, len(keys), continued, len(want), total)
+		}
+	}
 	counted := func(reader, target string) int {
 		t.Helper()
 		resp := rig.serve(t, reader, target)
@@ -3937,27 +3986,22 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 		if got != total || !slices.Equal(plain, every) {
 			t.Errorf("%s answers %d keys of total %d, want the %d of the list with no filter, in its order", query, len(plain), got, total)
 		}
-		if keys, continued := readContinued(corpus.Outsider, list+"?"+query); continued != got || !slices.Equal(keys, plain) {
-			t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", query, len(keys), continued, len(plain), got)
-		}
+		requireContinuedAsRead(corpus.Outsider, list+"?"+query, plain, got)
 	}
 	project := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 	inProject := project + "?advances=none&advances=any"
+	everyInProject, all := read(corpus.Member, project)
 	plain, got := read(corpus.Member, inProject)
-	if all := counted(corpus.Member, project+"?limit=1"); got != all || got <= 250 {
-		t.Errorf("%s answers %d issues, want the %d of the project's list with no filter, more than one page of 250", inProject, got, all)
+	if got != all || got <= 250 || !slices.Equal(plain, everyInProject) {
+		t.Errorf("%s answers %d keys of total %d, want the %d of the project's list with no filter, in its order, more than one page of 250", inProject, len(plain), got, all)
 	}
-	if keys, continued := readContinued(corpus.Member, inProject); continued != got || !slices.Equal(keys, plain) {
-		t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", inProject, len(keys), continued, len(plain), got)
-	}
+	requireContinuedAsRead(corpus.Member, inProject, plain, got)
 	const own = "advances=none&advances=any&own=true"
 	plain, got = read(corpus.Outsider, list+"?"+own)
 	if got == 0 || got >= total {
 		t.Errorf("%s answers %d of the list's %d issues, want some and fewer: it keeps only the issues whose own row names a priority", own, got, total)
 	}
-	if keys, continued := readContinued(corpus.Outsider, list+"?"+own); continued != got || !slices.Equal(keys, plain) {
-		t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", own, len(keys), continued, len(plain), got)
-	}
+	requireContinuedAsRead(corpus.Outsider, list+"?"+own, plain, got)
 	const levels = "priority=0&priority=1&priority=2&priority=3"
 	if got := counted(corpus.Outsider, list+"?limit=1&"+levels); got >= total {
 		t.Errorf("control: %s answers %d of the list's %d issues, want fewer, so the partition and the comparison can fail", levels, got, total)

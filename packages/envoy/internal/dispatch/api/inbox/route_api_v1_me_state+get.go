@@ -13,8 +13,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightOpenOnly,
 	Description: "The caller's per-issue read state, without the issues of a project that the caller does not read.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getUserState(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getUserState(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/marks?kind=issue"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},

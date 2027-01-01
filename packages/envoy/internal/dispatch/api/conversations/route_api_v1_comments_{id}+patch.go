@@ -29,11 +29,11 @@ var RoutePatchV1CommentsId = core.DeclareRoute(core.RouteDecl{
 		"node and the comment's words_revision now in current_words_revision. Without words_revision, the edit is " +
 		"written over whatever the comment holds. base_revision refuses no edit. The answer gives the new " +
 		"words_revision. PUT /api/v2/comments/{id}/body holds the edit to the body its editor read.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).editComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).editComment(arg0, arg1)
 	},
-	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: apiMoveServer}).rereadEditedComment(arg0, arg1, arg2, arg3, arg4)
+	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&Server{Server: s}).rereadEditedComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: routing.ScopeProject,
