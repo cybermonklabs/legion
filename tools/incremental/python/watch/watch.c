@@ -79,6 +79,8 @@
 //                          same look stays beside it. A forked process says so of what Python asked there (watch_note)
 //   t <path>               a name whose rights were set (chmod), after the call, where it worked
 //   v                      a variable asked for
+//   V <name>\0<file>       a variable that code of this file asked for: a program, or a library that it loaded, and not one that is
+//                          installed as far as this process knows
 //   p <name>               a program asked for by a name that PATH gives nowhere (execvp, posix_spawnp and the like)
 //   P <process> <parent>   a program has this library
 //   X <process> <path>     that process is about to become this program; x: it did not
@@ -3157,14 +3159,37 @@ OUT int truncate64(const char *p, off64_t n) {
     return (int)cut(real_(p, n), p, n, FROM);
 }
 
+// Beside the v of a variable: which file has the code that asked for it, where that is not installed. Not of a started Python
+// itself, which asks for some thirty at its start.
+static void note_asker(const char *name, const void *from) {
+    if (!listening() || !name || !*name || (!in_stage && from_interpreter(from))) return;
+    int before = errno;
+    size_t size = strnlen(name, PATH_MAX);
+    Dl_info info;
+    struct link_map *object = NULL;
+    if (!seen_before(hash_of(1469598103934665603u ^ 'V' ^ (uint64_t)(uintptr_t)from << 8, name, size)) &&
+        dladdr1(from, &info, (void **)&object, RTLD_DL_LINKMAP) && object) {
+        char *room = take_room();
+        const char *file = object->l_name;
+        if (room && !*file) {  // the loader has no name for the program itself
+            long got = K4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", room, ROOM - 1);
+            if (got > 0) room[got] = 0, file = room;
+        }
+        if (*file && !installed(file)) say_whole('V', (struct part){name, size + 1}, AT_FDCWD, file, NULL);
+        give_room(room);
+    }
+    errno = before;
+}
 OUT char *getenv(const char *n) {
     REAL(getenv, NULL);
     note_at('v', 0, AT_FDCWD, n, FROM);
+    note_asker(n, FROM);
     return real_(n);
 }
 OUT char *secure_getenv(const char *n) {
     REAL(secure_getenv, NULL);
     note_at('v', 0, AT_FDCWD, n, FROM);
+    note_asker(n, FROM);
     return real_(n);
 }
 // Only a program built against a C library older than 2.17 asks for __secure_getenv.
@@ -3172,6 +3197,7 @@ extern char *__secure_getenv(const char *);
 OUT char *old_secure_getenv(const char *n) {
     REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);
     note_at('v', 0, AT_FDCWD, n, FROM);
+    note_asker(n, FROM);
     return real_(n);
 }
 __asm__(".symver old_secure_getenv, __secure_getenv@GLIBC_2.2.5, remove");

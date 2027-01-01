@@ -1295,6 +1295,31 @@ def test_a_variable_counts_that_a_file_of_the_project_asks_for(
     assert record["named"] == ["LEVEL"] * is_named
 
 
+@pytest.mark.parametrize(
+    ("place", "start", "is_of_project"),
+    [
+        ("", "subprocess.run(['./made'])", True),
+        ("lib/site-packages", "subprocess.run(['lib/site-packages/made'])", False),
+        ("..", "subprocess.run(['../made'])", False),
+        ("", "subprocess.run(['./made'], env={'LEVEL': '2'})", False),
+        ("", "ctypes.CDLL('./made').level()", True),
+        ("", "subprocess.run([sys.executable, '-c', CALLS])", True),
+    ],
+)
+def test_a_variable_counts_that_compiled_code_of_the_project_asks_for(
+    place: str, start: str, is_of_project: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """Who asked is known by where the code lies that called the C library."""
+    (root / place).mkdir(parents=True, exist_ok=True)
+    flags = ["-shared", "-fPIC"] if "level()" in start or "CALLS" in start else []
+    text = "#include <stdlib.h>\nint level(void) { return getenv(\"LEVEL\") != 0; }\n"
+    compiled(root / place, text + "int main(void) { return !level(); }\n", *flags)
+    calls = "import ctypes; ctypes.CDLL('./made').level()"
+    (record,) = stages(f"import ctypes, subprocess, sys; CALLS = {calls!r}; {start}", LEVEL="1")
+    assert record["of_project"] == ["LEVEL"] * is_of_project
+    assert "LEVEL" in record["variables"]
+
+
 def test_programs_that_take_a_variable_by_themselves_are_named(stages: Stages) -> None:
     script, child = stages(
         "import subprocess; subprocess.run(['sh', '-c', '. ./level.sh'], check=False)",

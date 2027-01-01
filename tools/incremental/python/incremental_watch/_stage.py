@@ -921,11 +921,17 @@ class Seen:
         own = names | self.set_by_project
         self.own_values = own if self.own_values is None else self.own_values & own
 
-    def asked_in(self, files: Iterable[str]) -> None:
-        """The variables that are named in these files of the project, which its programs read."""
+    def asked_in(self, files: Iterable[str], compiled: set[tuple[str, str]]) -> None:
+        """The variables that are named in these files of the project, which its programs read, and
+        those that C code asked for, each with the file of that code."""
         of_project = [_hooks.source_of(path) for path in files if not _places.is_of_tool(path)]
         # A process that it forked can have started one with other values.
         own = set[str]() if self.has_forked else self.own_values or set()
+        for name, path in sorted(compiled):
+            # Of a program that lies somewhere else, nobody can tell whether it is installed
+            is_of_project = path.startswith(_places.root) and not _places.is_of_tool(path)
+            if is_of_project and name not in own:
+                self.variable(name, by_project=True)
         for text in _texts.look_at_files(of_project, self.programs):
             for name in sorted(text.names - own):
                 self._add_named(name)
@@ -1763,7 +1769,7 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         seen.unheard[_library.LOST.format(lost)] = None
     programs = _Programs(seen)
     looks, lists, changed = [*seen.reads, *seen.links], [*seen.lists], seen.changed()
-    read = dict[str, None]()
+    read, compiled = dict[str, None](), set[tuple[str, str]]()
     for kind, text in found:
         if kind in "PXxSCUA":
             programs.hear(kind, text)
@@ -1774,6 +1780,9 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         elif kind in "vf":
             if kind == "f" or not text.startswith(_OF_THE_SYSTEM):
                 seen.variable(text, by_project=kind == "f")
+        elif kind == "V":
+            name, _, path = text.partition("\0")
+            compiled.add((name, normal(path)))
         elif kind == "p":
             seen.search(text)
         elif kind == "E":
@@ -1818,7 +1827,7 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
             if kind == "r":
                 read[path] = None
     programs.end()
-    seen.asked_in(read)
+    seen.asked_in(read, compiled)
     # Nobody knows whether Python looked there before the notes were written or after.
     since = seen.changed() - changed
     seen.own_seen.update(dict.fromkeys(since.intersection(looks), False))

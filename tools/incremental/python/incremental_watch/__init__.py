@@ -113,6 +113,9 @@ Nothing names these:
   `asked_by_libraries` has it only where the project, or a library that the project called, did.
   Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
+- that the project asked for a variable, where a compiled program outside of it did, `../made`, or a
+  library of the project whose function ends in `return getenv("LEVEL")` and was called by an
+  installed one. The variable is in `variables`, and not in `of_project`;
 - another place in front of the one where a program, a library or a started Python's module was found:
   `PATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` with one more directory. What was found there is
   compared, and each of these where the stage's own Python code asks for it;
