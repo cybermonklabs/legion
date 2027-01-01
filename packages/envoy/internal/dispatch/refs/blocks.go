@@ -1778,44 +1778,6 @@ func (i BlockIndex) NodeOf(blockID string) (string, bool) {
 	return block.node, held && block.node != ""
 }
 
-// heldBlockTypes is the type the store holds for each of ids, blocks of the document refKey
-// names, by id: a block a version deletes keeps the type its node carries, since no block of
-// that version is left to say its type. An id the store holds no node of is absent. The read is
-// the plan's, in its write's read phase.
-func heldBlockTypes(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string]graphstore.NodeType, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `
-		select substr(n.id, length($2) + 2), n.supertag
-		from graph_nodes n
-		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as deleted (id))
-	`, BlockNodeKind, refKey, ids)
-	if err != nil {
-		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)
-	}
-	defer rows.Close()
-	held := make(map[string]graphstore.NodeType, len(ids))
-	for rows.Next() {
-		var id, supertag string
-		if err := rows.Scan(&id, &supertag); err != nil {
-			return nil, fmt.Errorf("scan the supertag of a block of %s: %w", refKey, err)
-		}
-		held[id] = storedBlockType(supertag)
-	}
-	return held, rows.Err()
-}
-
-// storedBlockType is the type of a block's node whose row holds supertag. A type that this build
-// does not declare reads as a plain block, as this build writes a block of such a type while its
-// document holds it.
-func storedBlockType(supertag string) graphstore.NodeType {
-	if declared, ok := graphstore.DeclaredType(BlockNodeKind, supertag); ok {
-		return declared
-	}
-	return graphstore.TypeBlock
-}
-
 // storedBlocks is each block the document's index holds, by id, and, by id, the version its text
 // last changed in for each block whose changed version another renderer version stored or none
 // stamped (pmdoc.OtherRenderer), which a version the document no longer has counts as.

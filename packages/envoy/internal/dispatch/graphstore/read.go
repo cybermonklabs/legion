@@ -94,6 +94,33 @@ func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapeP
 	return node, true, nil
 }
 
+// StoredTypes is the type that the row of each node of kind at addresses holds, by address. A newer
+// build can have stored a type that this build does not declare, and a write of the node keeps it.
+// An address that no node stands at is absent.
+func StoredTypes(ctx context.Context, q store.Queryer, kind string, addresses []string) (map[string]NodeType, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select id, supertag from graph_nodes where kind = $1 and id = any($2::text[])`, kind, addresses)
+	if err != nil {
+		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
+	}
+	defer rows.Close()
+	types := make(map[string]NodeType, len(addresses))
+	for rows.Next() {
+		var address string
+		stored := NodeType{kind: kind}
+		if err := rows.Scan(&address, &stored.supertag); err != nil {
+			return nil, fmt.Errorf("scan the type of a node of kind %s: %w", kind, err)
+		}
+		types[address] = stored
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
+	}
+	return types, nil
+}
+
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties`
 
 func NodeColumnsOf(alias string) string {

@@ -121,7 +121,10 @@ func DeclaredLink(name string) (LinkKind, bool) {
 // DeclaredType finds the declaration of the node type that a stored row or a request names.
 func DeclaredType(kind, supertag string) (NodeType, bool) {
 	named := NodeType{kind: kind, supertag: supertag}
-	return named, declaredTypes[named]
+	if !declaredTypes[named] {
+		return NodeType{}, false
+	}
+	return named, true
 }
 
 // SchemaLink is the link that a field of the installed block schema makes. The store can hold the

@@ -154,7 +154,11 @@ func (b *BlockIndexing) planBlockNodes(
 	if len(sinceStated) > 0 {
 		gone = slices.Concat(b.deleted, sinceStated)
 	}
-	types, err := heldBlockTypes(ctx, q, refKey, gone)
+	addresses := make([]string, len(gone))
+	for position, id := range gone {
+		addresses[position] = blockNodeAddress(refKey, id)
+	}
+	types, err := graphstore.StoredTypes(ctx, q, BlockNodeKind, addresses)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,12 +167,13 @@ func (b *BlockIndexing) planBlockNodes(
 		if !blockIDFits(refKey, id) {
 			continue
 		}
-		nodeType, known := types[id]
-		if !known {
+		address := addresses[position]
+		nodeType, stored := types[address]
+		if !stored {
 			nodeType = graphstore.TypeBlock
 		}
-		goneNodes = append(goneNodes, blockNodeAddress(refKey, id))
-		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, nodeType, position < len(b.deleted)))
+		goneNodes = append(goneNodes, address)
+		blockNodes = append(blockNodes, blockNode(address, record, versionAt, graphstore.StateGone, nodeType, position < len(b.deleted)))
 	}
 	copies, err := heldCopiedFrom(ctx, q, refKey, gone)
 	if err != nil {

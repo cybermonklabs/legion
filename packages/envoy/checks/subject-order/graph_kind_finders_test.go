@@ -32,8 +32,10 @@ var finderUses = map[string]map[string]string{
 		"SchemaLink": "the field of the installed block schema that a stored publication holds",
 	},
 	"internal/dispatch/refs/blocks.go": {
-		"DeclaredType": "the type of a stored block's node",
-		"SchemaLink":   "the field of the installed block schema that a block or a stored link holds",
+		"SchemaLink": "the field of the installed block schema that a block or a stored link holds",
+	},
+	"internal/dispatch/refs/decision_nodes.go": {
+		"DeclaredType": "the type of a stored node that the query takes as a decision or a reading",
 	},
 	"internal/dispatch/refs/held_document_blocks.go": {
 		"WithdrawnLink": "the kind of the stored link that the write withdraws",

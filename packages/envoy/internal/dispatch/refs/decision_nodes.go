@@ -481,9 +481,15 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			rows.Close()
 			return nil, fmt.Errorf("scan a decision or a reading the store places in %s: %w", refKey, err)
 		}
-		if strings.HasPrefix(address, prefix) {
-			held[address] = storedBlockType(supertag)
+		if !strings.HasPrefix(address, prefix) {
+			continue
 		}
+		nodeType, declared := graphstore.DeclaredType(BlockNodeKind, supertag)
+		if !declared {
+			rows.Close()
+			return nil, fmt.Errorf("the store places %s in %s with the undeclared type %q", address, refKey, supertag)
+		}
+		held[address] = nodeType
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
