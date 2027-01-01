@@ -627,6 +627,10 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 	f.commentReceipt(failedMention, answersReader, "failed", cut.Add(5*time.Minute))
 	early := mention(answersReader, "sent", since.Add(10*time.Minute), since.Add(-30*time.Minute))
 	mention(answersAsker, "sent", sent, sent)
+	writtenLater := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "@" + answersReader + ", look at this.", at: sent})
+	f.commentCreated(writtenLater)
+	f.commentDelivery(writtenLater, answersReader, "sent", cut.Add(30*time.Minute))
+	f.commentReceipt(writtenLater, answersReader, "sent", sent)
 	failedMessage := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: sent})
 	f.messageCreated(failedMessage)
 	f.messageDelivery(failedMessage, answersReader, "steer", "failed", sent)
@@ -642,8 +646,8 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		ctx  context.Context
 		want []string
 	}{
-		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
-		{"at the present", t.Context(), []string{early.ID}},
+		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID, writtenLater.ID}},
+		{"at the present", t.Context(), []string{early.ID, writtenLater.ID}},
 	} {
 		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 		if err != nil {
@@ -656,8 +660,8 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		slices.Sort(listed)
 		slices.Sort(read.want)
 		if !slices.Equal(listed, read.want) {
-			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s)",
-				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID)
+			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s, the mention whose row was written after the cut %s)",
+				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID, writtenLater.ID)
 		}
 	}
 }
@@ -783,11 +787,11 @@ var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fi
 // every snapshot in the database sees the insert committed and its commit is flushed, so a server
 // with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
 // a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
-// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
-// transaction created or truncated, marks each page all-visible as it fills it, whatever any
-// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
-// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
-// the statistics. The test reads its window's start off its own clock once the tests run, which
+// marked. So the seed is written frozen, by COPY FREEZE, which writes only into a table its own
+// transaction created or truncated: VACUUM marks the page of a frozen row whatever any snapshot or
+// the WAL flush says. COPY marks no page itself, because the table has a trigger before each row.
+// VACUUM FULL drops the empty pages that COPY's bulk extension leaves past the last row, which a
+// plain VACUUM keeps where they are few, and ANALYZE gathers the statistics. The test reads its window's start off its own clock once the tests run, which
 // moves it by far less than the hour between two rows. Every connection the Fill takes goes back
 // to the store's pool before it returns, its transaction committed or rolled back.
 func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
@@ -815,7 +819,7 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 		fmt.Fprintf(&rows, "%s\t%d\tbtw\tsession-%d\tsent\t%s\n",
 			messageID, n, n%20, now.Add(-time.Duration(n)*time.Hour).Format(time.RFC3339Nano))
 	}
-	if _, err := seed.Conn().PgConn().CopyFrom(ctx, strings.NewReader(rows.String()), `
+	if _, err := storetest.ConnOf(seed).PgConn().CopyFrom(ctx, strings.NewReader(rows.String()), `
 		copy message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		from stdin (freeze)
 	`); err != nil {
@@ -824,8 +828,10 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	if err := seed.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed: %w", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze message_deliveries`); err != nil {
-		return fmt.Errorf("vacuum deliveries: %w", err)
+	for _, statement := range []string{`vacuum full message_deliveries`, `vacuum analyze message_deliveries`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
 	}
 	return nil
 }

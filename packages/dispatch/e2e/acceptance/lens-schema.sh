@@ -40,7 +40,6 @@ readonly lens_census="select (select count(*) from graph_nodes where kind = 'len
   || (select count(*) from graph_tuples where from_kind = 'lens' or (from_kind = 'block' and from_id like 'lens/%'))"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 cleanup() {
   local code=$?
@@ -105,7 +104,7 @@ sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Lens schema check", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
   '{project: $p, title: "Lens schema check", force: true, actor: $a, spec: "The spec a lens is written under."}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"

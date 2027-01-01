@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
+
+var legacyCIPollingBackoff = retry.Backoff{Base: time.Second, Cap: 5 * time.Second}
 
 func recordCIPollingJobs(runner *jobRunner) bool {
 	reconcile := runner.recordJob(jobCIReconcile)
@@ -21,11 +24,7 @@ func recordCIPollingJobs(runner *jobRunner) bool {
 }
 
 func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubreads.Recorder) func(time.Time) {
-	const (
-		retryMin = time.Second
-		retryMax = 5 * time.Second
-	)
-	retryDelay := retryMin
+	var retryDelay time.Duration
 	var retryTimer *time.Timer
 	var stop func()
 	var endWatch func(time.Time)
@@ -37,10 +36,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 			stop()
 		}
 	}()
-	firstTick := duty.TickAfterInterval
-	if s.boot.CIReconcileAtStart {
-		firstTick = duty.TickAtStart
-	}
+	firstTick := s.boot.firstCIReconcileTick(duty.TickAfterInterval)
 	for ctx.Err() == nil {
 		serving, err := cievents.Serving(ctx, s.database.Pool)
 		if ctx.Err() != nil {
@@ -62,9 +58,9 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				firstTick = duty.TickAtStart
 			}
 		case stop == nil:
-			watch := newCIVerifyWatch(s.log)
+			watch := newCIVerifyWatch()
 			r, err := ciReconciler(s.natsClient, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
-				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, s.gitHubConditional, watch, s.ciRecordClock, s.log)
+				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, s.gitHubConditional, watch, s.ciRecordClock)
 			if err != nil {
 				retry = true
 				slog.Error("dispatch: open legacy CI polling", "error", err)
@@ -97,15 +93,15 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		}
 		var retryAt <-chan time.Time
 		if retry {
+			retryDelay = legacyCIPollingBackoff.Next(retryDelay)
 			if retryTimer == nil {
 				retryTimer = time.NewTimer(retryDelay)
 			} else {
 				retryTimer.Reset(retryDelay)
 			}
 			retryAt = retryTimer.C
-			retryDelay = min(2*retryDelay, retryMax)
 		} else {
-			retryDelay = retryMin
+			retryDelay = 0
 		}
 		select {
 		case <-ctx.Done():

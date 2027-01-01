@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -55,7 +56,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		{"both-lists", readers, accounts},
 	} {
 		t.Run(lists.name, func(t *testing.T) {
-			f := newS1AccessFixture(t, issuer, ProjectsDepsInput{
+			f := newS1AccessFixture(t, issuer, apiaccess.ProjectsDepsInput{
 				ProjectRepositoryReaders: lists.readers,
 				AccessAccounts:           lists.accounts,
 			}, core.TestHooks{Enabled: true})
@@ -63,7 +64,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 				t.Fatalf("create SEEN: %d %s", response.Code, response.Body.String())
 			}
 			routes := f.served.routes()
-			if !slices.ContainsFunc(routes, func(route core.ApiRoute) bool { return route.TestHook }) {
+			if !slices.ContainsFunc(routes, func(route core.ApiRoute) bool { return route.TestHook.Marked() }) {
 				t.Fatal("the mounted routes include no test hook to check")
 			}
 			walk := func(t *testing.T, token string, admitted []string) {

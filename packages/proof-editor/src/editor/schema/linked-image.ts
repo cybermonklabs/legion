@@ -11,7 +11,7 @@ import {
 import type { MarkSchema, NodeSchema } from "@milkdown/kit/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { Processor } from "unified";
-import { dispatchHrefAttribute } from "../../dispatch-links";
+import { dispatchHref, dispatchHrefAttribute } from "../../dispatch-links";
 import { sanitizeLinkHref } from "./headless-schemas";
 
 type MdastNode = {
@@ -107,14 +107,9 @@ export function remarkLinkedImages(this: Processor) {
 // any page, so only a dispatch:// address makes an element such a one.
 function drawnAddress(element: Element): string | undefined {
   return (
-    dispatchAddress(element, "data-dispatch-picture") ??
-    dispatchAddress(element, "data-dispatch-doc-picture")
+    dispatchHref(element.getAttribute("data-dispatch-picture")) ??
+    dispatchHref(element.getAttribute("data-dispatch-doc-picture"))
   );
-}
-
-function dispatchAddress(element: Element, attribute: string): string | undefined {
-  const address = element.getAttribute(attribute);
-  return address?.startsWith("dispatch://") ? address : undefined;
 }
 
 // A copy out of Chromium holds, right after a picture that did not load, the browser's own drawing
@@ -131,13 +126,14 @@ function drawsMissingPicture(element: Element): boolean {
       part.nodeName !== "BR" &&
       !(part.nodeName === "IMG" && part.id === "alttext-image" && !part.hasAttribute("src"))
   );
-  const words = picture.getAttribute("alt") ?? picture.getAttribute("title") ?? "";
+  const words = collapsed(picture.getAttribute("alt") ?? picture.getAttribute("title") ?? "");
   return (
     parts.length === 1 &&
     parts[0].nodeName === "SPAN" &&
     parts[0].id === "alttext" &&
     parts[0].childElementCount === 0 &&
-    collapsed(element.textContent ?? "") === collapsed(words)
+    collapsed(parts[0].textContent ?? "") === words &&
+    collapsed(element.textContent ?? "") === words
   );
 }
 
@@ -147,6 +143,7 @@ function collapsed(words: string): string {
 
 const missingPictureRule: TagParseRule = {
   tag: "span#alttext-container",
+  priority: 60,
   ignore: true,
   getAttrs: (element) => (drawsMissingPicture(element) ? null : false),
 };
@@ -190,7 +187,7 @@ function sameAddress(one: string, other: string): boolean {
 // Editor copies keep unresolved references; comment copies make their resolved paths absolute.
 function anchorLink(anchor: Element, nativePath: NativeLinkPath | undefined): string {
   const href = anchor.getAttribute("href") ?? "";
-  const reference = dispatchAddress(anchor, "data-dispatch-href");
+  const reference = dispatchHref(anchor.getAttribute("data-dispatch-href"));
   const drawn = reference === undefined ? undefined : drawnAnchor(reference, null, nativePath);
   return reference !== undefined && drawn !== undefined && sameAddress(drawn.href ?? "", href)
     ? reference

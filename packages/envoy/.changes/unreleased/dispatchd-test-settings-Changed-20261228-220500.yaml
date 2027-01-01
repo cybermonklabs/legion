@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
   The production build of Dispatch's server (`envoy-dispatch`, `go build ./cmd/dispatch`) mounts
-  no test hooks. It names test settings that it refuses at startup, including `DISPATCH_TEST_HOOKS`.
+  no test hooks. It names test settings that it refuses at startup when they are set to a value,
+  including `DISPATCH_TEST_HOOKS`, and ignores one that is set but empty.
   The hold-bound timing divisor is read only by the server built with `-tags testhooks`
   (`dispatchd-test`). That build mounts its hooks without `DISPATCH_TEST_HOOKS=1` and still
   requires it for the hold-bound timing divisor and the stand-in sign-in domain issuer.

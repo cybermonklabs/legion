@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { dispatchApi, expect } from "../harness";
+import { expect } from "../harness";
 import {
   accept,
   admit,
@@ -146,7 +146,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       },
       act: async (page, seeded, cue) => {
         await linger(page, 0.5);
-        const question = row(page, DECISION).getByText(DECISION);
+        const question = row(page, DECISION).getByText(DECISION).locator("..");
         await highlight(page, question);
         cue("question");
         await linger(page, 1.2);
@@ -167,24 +167,18 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         cue("answered");
         await linger(page, 1.7);
         await decisionAnswered(seeded.next, DELIVERY_DATE);
-        const { getArtifactText } = await dispatchApi();
-        await expect
-          .poll(async () => (await getArtifactText(seeded.next.spec)).unsettled)
-          .toBe(false);
         const approval = await requestSpecApproval(seeded.next, DELIVERY_DATE);
         const request = page.locator(`[data-inbox-row="${approval}"]`);
-        const summary = request.getByText(DELIVERY_DATE.approvalSummary, { exact: false });
+        const summary = request
+          .getByText(DELIVERY_DATE.approvalSummary, { exact: false })
+          .locator("..");
         await expect(summary).toBeVisible();
         cue("approval");
         await highlight(page, summary);
         await linger(page, 1.5);
         await summary.click();
-        const readingRow = page.locator(`[data-inbox-reading-row="${approval}"]`);
-        const more = readingRow.getByRole("button", { exact: true, name: "More" });
-        await pointTo(page, more);
-        await more.click();
-        const approve = readingRow
-          .locator("[data-inbox-more-menu]")
+        const approve = view
+          .locator(`[data-ask-card="${approval}"] [data-held-foot]`)
           .getByRole("button", { exact: true, name: "Approve" });
         await highlight(page, approve);
         cue("approve");

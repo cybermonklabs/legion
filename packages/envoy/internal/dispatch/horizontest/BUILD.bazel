@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/horizontest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store",

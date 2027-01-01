@@ -125,38 +125,35 @@ type rigConfig struct {
 	maxConns            int
 	minters             map[string]requests.TypeMinter
 	accessLifetime      time.Duration
+	accessClock         clock.Clock
 	personPods          []personPod
 	exchangeAccounts    string
 	exchangeJobAccounts string
 	podRegistrars       api.PodRegistrars
-	dispatchAccess      func(clock.DurationScale) *projectaccess.Client
+	projectAccess       *projectaccess.Client
 
-	projectAccessNow     func() time.Time
-	projectAccessClock   clock.Clock
-	holdTimingScale      clock.DurationScale
-	exchangeListings     map[string]string
-	personSignIn         *oidctest.Issuer
-	personSignInApproval *oauth.ApproveSettings
+	projectAccessNow func() time.Time
+	dispatchReads    clock.Clock
 
 	projects projectaccess.Access
 
-	profiles          string
-	startAirlock      func(*requests.Machine)
-	edge              bool
-	secondPodIssuer   bool
-	edgeDeviceLimit   *ratelimit.Limit
-	edgeDeviceLogin   func(api.DeviceLoginFunc) api.DeviceLoginFunc
-	dispatchSignInOff bool
-	secretStore       secretstore.Store
-	storeName         string
-	storeFields       map[string]string
-	storePrefix       string
-	openStore         secretstore.Backend
-	rereadBudget      *ratelimit.Limit
-	storeCheck        func(ctx context.Context) error
-	observe           func(*http.Request)
-	admitted          func(*http.Request)
-	renewalAnswer     time.Duration
+	holdRequiresDeadline bool
+	profiles             string
+	startAirlock         func(*requests.Machine)
+	edge                 bool
+	secondPodIssuer      bool
+	edgeDeviceLimit      *ratelimit.Limit
+	edgeDeviceLogin      func(api.DeviceLoginFunc) api.DeviceLoginFunc
+	dispatchSignInOff    bool
+	secretStore          secretstore.Store
+	storeName            string
+	storeFields          map[string]string
+	storePrefix          string
+	openStore            secretstore.Backend
+	rereadBudget         *ratelimit.Limit
+	storeCheck           func(ctx context.Context) error
+	observe              func(*http.Request)
+	renewalAnswer        time.Duration
 }
 
 const (
@@ -184,11 +181,10 @@ type ProviderOption func(*providerConfig)
 
 type providerConfig struct {
 	accessLifetime time.Duration
+	accessClock    clock.Clock
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
 	identities     *identity.Registry
-	approve        *oauth.ApproveSettings
-	personSignIns  bool
 	dispatchSignIn bool
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
@@ -197,6 +193,8 @@ type providerConfig struct {
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
+
+	dispatchReadLimit time.Duration
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -257,46 +255,42 @@ func WithObserver(observe func(*http.Request)) Option {
 	return func(c *rigConfig) { c.observe = observe }
 }
 
-func WithAdmitted(admitted func(*http.Request)) Option {
-	return func(c *rigConfig) { c.admitted = admitted }
+func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(nil, baseURL, account, now)
 }
 
-func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+// WithPatientDispatchAccess is WithDispatchAccess for a test that measures no limit of the broker's reads
+// of Dispatch: each read waits until t gives up, so that a slow machine is not a Dispatch out of order.
+func WithPatientDispatchAccess(t testing.TB, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(clocktest.TimeoutsAtGiveUp(t, clock.Real()), baseURL, account, now)
+}
+
+func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
 	return func(c *rigConfig) {
-		c.dispatchAccess = func(scale clock.DurationScale) *projectaccess.Client {
-			access := projectaccess.NewWithHoldTiming(nil, baseURL, account, nil, scale)
-			if now != nil {
-				access.UseClock(now)
-			}
-			return access
+		c.dispatchReads = clk
+		c.projectAccess = projectaccess.NewOn(clk, baseURL, account, nil)
+		if now != nil {
+			c.projectAccess.UseClock(now)
 		}
 		c.projectAccessNow = now
 	}
-}
-
-func WithHoldAskClock(c clock.Clock) Option {
-	return func(config *rigConfig) { config.projectAccessClock = c }
-}
-
-// WithHoldTimingScale shortens hold and person-access waits without changing credential lifetimes.
-func WithHoldTimingScale(scale clock.DurationScale) Option {
-	return func(c *rigConfig) { c.holdTimingScale = scale }
 }
 
 func WithProjectAccess(access projectaccess.Access) Option {
 	return func(c *rigConfig) { c.projects = access }
 }
 
+func WithHoldRequiresDeadline() Option {
+	return func(c *rigConfig) { c.holdRequiresDeadline = true }
+}
+
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
 }
 
-func WithPersonSignIn(google *oidctest.Issuer) Option {
-	return func(c *rigConfig) { c.personSignIn = google }
-}
-
-func WithPersonSignInApproval(settings *oauth.ApproveSettings) Option {
-	return func(c *rigConfig) { c.personSignInApproval = settings }
+// WithAccessClock selects access-token and hold time without changing proof or I/O clocks.
+func WithAccessClock(c clock.Clock) Option {
+	return func(config *rigConfig) { config.accessClock = c }
 }
 
 func WithProfiles(file string) Option {
@@ -313,24 +307,6 @@ type personPod struct {
 
 func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
-}
-
-func WithExchangeListings(accounts, workflows string) Option {
-	return func(c *rigConfig) {
-		c.exchangeListings = map[string]string{
-			"BROKER_EXCHANGE_ACCOUNTS":  accounts,
-			"BROKER_EXCHANGE_WORKFLOWS": workflows,
-		}
-	}
-}
-
-func WithExchangeReadAccounts(entries string) Option {
-	return func(c *rigConfig) {
-		if c.exchangeListings == nil {
-			c.exchangeListings = make(map[string]string)
-		}
-		c.exchangeListings["BROKER_EXCHANGE_READ_ACCOUNTS"] = entries
-	}
 }
 
 func WithSecretStore(name string, store secretstore.Store, fields map[string]string) Option {
@@ -359,7 +335,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, option := range options {
 		option(&config)
 	}
-	if config.dispatchAccess != nil && config.projects != nil {
+	if config.holdRequiresDeadline && config.projectAccess == nil {
+		t.Fatal("ciphertest: WithHoldRequiresDeadline needs WithDispatchAccess: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, as the broker's boot refuses BROKER_HOLD_REQUIRES_DEADLINE without BROKER_PROJECT_ACCESS_URL")
+	}
+	if config.projectAccess != nil && config.projects != nil {
 		t.Fatal("ciphertest: WithDispatchAccess and WithProjectAccess each give the token exchange its reader of Dispatch; give one")
 	}
 	var params []string
@@ -395,14 +374,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		}
 	}
 	registry := metrics.New()
-	var access *projectaccess.Client
-	if config.dispatchAccess != nil {
-		access = config.dispatchAccess(config.holdTimingScale)
-		access.Keep(st, slog.Default(), registry)
+	if config.projectAccess != nil {
+		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
 	loader.Configuration.Prefix = prefix
-	loader.Configuration.ProjectChecks = access != nil
+	loader.Configuration.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
@@ -469,21 +446,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: loginIssuers}
 	}
 	arm := testwait.BoundArm(t)
-	signInDomain := ""
-	if config.personSignIn != nil {
-		signInDomain = SignInDomain
-	}
-	exchangeListings := make(map[string]string)
-	if config.exchangeAccounts != "" {
-		exchangeListings["BROKER_EXCHANGE_ACCOUNTS"] = config.exchangeAccounts
-	}
-	if config.exchangeJobAccounts != "" {
-		exchangeListings["BROKER_EXCHANGE_JOB_ACCOUNTS"] = config.exchangeJobAccounts
-	}
-	for setting, value := range config.exchangeListings {
-		exchangeListings[setting] = value
-	}
-	booted := newIdentities(t, issuer, config.personSignIn, second, arm, signInDomain, exchangeListings)
+	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
+		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+	})
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -495,8 +461,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	enr.Chain.EdgeAudience = edgeURL
-	if access != nil {
-		enr.Projects = access
+	if config.projectAccess != nil {
+		enr.Projects = config.projectAccess
 	}
 	enr.Sessions = oauthstore.New(st.Pool)
 
@@ -510,20 +476,25 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.startAirlock(reqMachine)
 	}
 	reqMachine.Exchange = identities.Policy()
-	if access != nil {
-		reqMachine.Projects = access
+	if config.projectAccess != nil {
+		reqMachine.Projects = config.projectAccess
 	}
-	providerOptions := []ProviderOption{func(c *providerConfig) {
-		c.identities, c.personSignIns = identities, config.personSignIn != nil
-		c.approve = config.personSignInApproval
-	}}
+	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
 	var gate *hold.Gate
-	if access != nil {
-		gate = hold.New(hold.Config{Access: access, Log: slog.Default(), Metrics: registry,
-			Now: config.projectAccessNow, Clock: config.projectAccessClock, TimingScale: config.holdTimingScale})
+	if config.projectAccess != nil {
+		config.projectAccess.RequireDeadline = config.holdRequiresDeadline
+		now := config.projectAccessNow
+		if config.accessClock != nil {
+			now = config.accessClock.Now
+			config.projectAccess.UseClock(now)
+		}
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now, Clock: config.dispatchReads})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
-			c.projectAccess = access
+			c.projectAccess = config.projectAccess
 			c.hold = gate
+			if config.dispatchReads != nil {
+				c.dispatchReadLimit = 2 * time.Hour
+			}
 		})
 	}
 	if config.projects != nil {
@@ -531,6 +502,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
+		c.accessClock = config.accessClock
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
@@ -561,7 +533,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
-		Admitted: config.admitted,
 		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	if config.rereadBudget != nil {
@@ -591,20 +562,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	return rig
-}
-
-func (r *Rig) MintApproveGrantForTest(t *testing.T, id, thumbprint string) string {
-	t.Helper()
-	grants := oauthstore.ApproveGrants{Store: oauthstore.New(r.Store.Pool)}
-	grant, err := grants.MintedByID(t.Context(), strings.TrimPrefix(id, "approve:"))
-	if err != nil {
-		t.Fatalf("read the test broker's approve grant: %v", err)
-	}
-	token, err := r.deps.OAuth.MintGrantToken(t.Context(), grant, thumbprint)
-	if err != nil {
-		t.Fatalf("mint the test broker's approve grant token: %v", err)
-	}
-	return token
 }
 
 func openSecretStore(t *testing.T, backend secretstore.Backend, prefix string, st *store.Store) (secretstore.Store, string, map[string]string, ratelimit.Limit) {
@@ -651,7 +608,7 @@ const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + Exchang
 	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
 	" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession
 
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, signInDomain string, listings ...map[string]string) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -663,7 +620,9 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 	}
 	for _, listing := range listings {
 		for setting, value := range listing {
-			env[setting] = value
+			if value != "" {
+				env[setting] = value
+			}
 		}
 	}
 	if secondCluster != nil {
@@ -676,12 +635,12 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	return bootIdentities(t, env, arm, identity.Shared{SignInDomain: signInDomain})
+	return bootIdentities(t, env, arm)
 }
 
-func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm, shared identity.Shared) identityboot.Boot {
+func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(shared).WithWaitArm(arm),
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithWaitArm(arm),
 		func(ctx context.Context, url string) (*oidc.Keys, error) {
 			return oidc.NewKeys(ctx, url, oidc.WithWaitArm(arm))
 		})
@@ -693,7 +652,7 @@ func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm, share
 
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
-	return bootIdentities(t, nil, testwait.BoundArm(t), identity.Shared{}).Registry
+	return bootIdentities(t, nil, testwait.BoundArm(t)).Registry
 }
 
 func ClusterCallers(t testing.TB, issuer, audience string) []identity.CallerVerifier {
@@ -708,7 +667,7 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 
 func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
-	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience}, testwait.BoundArm(t), identity.Shared{})
+	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience}, testwait.BoundArm(t))
 }
 
 func identitySettings(t testing.TB, env map[string]string) identityboot.Settings {
@@ -759,7 +718,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, "", pilot, panes,
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes,
 			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
@@ -783,21 +742,29 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
 		ActorPilot:  config.actorPilot,
+
+		DispatchReadLimit: config.dispatchReadLimit,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
 	}
+	var accessNow func() time.Time
+	if config.accessClock != nil {
+		accessNow = config.accessClock.Now
+		exchangeConfig.Clock = clocktest.WithNow(clock.Real(), accessNow)
+	}
 	for _, account := range config.paneAccounts {
 		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
 	}
-	if config.google != nil || config.personSignIns {
+	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
-		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn, Approve: config.approve,
+		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		AccessTokenNow: accessNow, IntrospectionNow: accessNow,
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)

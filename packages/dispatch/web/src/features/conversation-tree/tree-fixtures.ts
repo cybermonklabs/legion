@@ -49,11 +49,13 @@ export function answered(
   node: ConversationNode,
   answer: Partial<NodeAnswer> = {}
 ): ConversationNode {
+  const at = answer.at ?? "2026-12-20T11:00:00Z";
   return {
     ...node,
     answer: {
-      at: "2026-12-20T11:00:00Z",
+      at,
       by: READER,
+      first_at: at,
       selected: [],
       text: "",
       ...answer,
@@ -232,7 +234,12 @@ function askRowOf(node: ConversationNode, options: readonly string[] = []): Issu
     answer:
       answer === undefined
         ? null
-        : { at: answer.at, selected: [...answer.selected], text: answer.text, user: answer.by.id },
+        : {
+            at: answer.at ?? "",
+            selected: [...answer.selected],
+            text: answer.text,
+            user: answer.by?.id ?? "",
+          },
     artifact_id: null,
     asked_of: null,
     asked_of_at: null,
@@ -274,4 +281,36 @@ export function askReadOf(asks: readonly IssueAskRow[], id: string): AskRead | u
     route_status: null,
     route_status_reason: null,
   };
+}
+
+export async function withShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<{ readonly armed: number; readonly value: Value }> {
+  const original = window.setTimeout;
+  const realTimeout = original.bind(window);
+  let armed = 0;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    if (delay !== waitMs) return realTimeout(handler, delay, ...rest);
+    armed += 1;
+    return realTimeout(handler, shortMs, ...rest);
+  }) as typeof window.setTimeout;
+  let value: Value;
+  try {
+    value = await body();
+  } finally {
+    window.setTimeout = original;
+  }
+  return { armed, value };
+}
+
+export async function onShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<Value> {
+  const { armed, value } = await withShortWait(waitMs, shortMs, body);
+  if (armed === 0) throw new Error(`nothing armed a wait of ${waitMs} ms`);
+  return value;
 }

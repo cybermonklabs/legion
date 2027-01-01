@@ -3,7 +3,6 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -101,6 +100,7 @@ func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	if got, err := r.client.MemberKind(t.Context(), person); err != nil || got != kind {
 		t.Fatalf("MemberKind(%s) %s = %q, %v; want %s", person, when, got, err, kind)
 	}
+	r.awaitKept(t)
 }
 
 func (r *keptRig) refused(t *testing.T, person, when string) {
@@ -163,12 +163,15 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 		t.Fatalf(`broker_member_kind_unchecked_total{kept="full"} after five reads of %s in a minute = %d; want 1`, keptAda, got)
 	}
 
-	for _, refused := range []struct{ person, kept string }{{keptBob, "restricted"}, {keptCarol, "none"}} {
+	for _, refused := range []struct {
+		person, kept string
+		want         error
+	}{{keptBob, "restricted", projectaccess.ErrKeptLimited}, {keptCarol, "none", projectaccess.ErrUnchecked}} {
 		for range 2 {
 			r.refused(t, refused.person, "while Dispatch is down, kept "+refused.kept)
 		}
-		if err := projectaccess.ListAllowed(t.Context(), r.client, refused.person, nil); !errors.Is(err, projectaccess.ErrUnchecked) {
-			t.Fatalf("ListAllowed(%s, no projects) while Dispatch is down, kept %s = %v; want ErrUnchecked, as with no keeper", refused.person, refused.kept, err)
+		if err := projectaccess.ListAllowed(t.Context(), r.client, refused.person, nil); !errors.Is(err, refused.want) || errors.Is(err, projectaccess.ErrUnchecked) != (refused.want == projectaccess.ErrUnchecked) {
+			t.Fatalf("ListAllowed(%s, no projects) while Dispatch is down, kept %s = %v; want %v, and ErrUnchecked, which lets the list pass, only for a kept none", refused.person, refused.kept, err, refused.want)
 		}
 		if got := r.unchecked(t, refused.kept); got != 1 {
 			t.Fatalf(`broker_member_kind_unchecked_total{kept=%q} after reading %s five times in a minute = %d; want 1`, refused.kept, refused.person, got)
@@ -261,7 +264,7 @@ func TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown(t *testing.T) {
 
 func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	t.Helper()
-	body := fmt.Sprintf(`{"person":%q,"member_kind":%q,"member_kind_as_of":%[3]q,"held":false,"as_of":%[3]q}`, keptAda, kind, asOf.Format(time.RFC3339Nano))
+	body := `{"person":"` + keptAda + `","member_kind":"` + kind + `","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) + `"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
@@ -338,27 +341,55 @@ func TestADemotionNoWriteKeptStandsOverTheKeptFull(t *testing.T) {
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch is down after the kept promotion")
 }
 
+func TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown(t *testing.T) {
+	url := storetest.URL(t)
+	st := openStore(t, url)
+	t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	var phase atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch phase.Load() {
+		case 0:
+			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"full","held":false,"as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
+		case 1:
+			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"restricted","as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"down"}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	r := newKeptRig(server.URL, "token", st)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "before the demotion")
+	keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
+	phase.Store(1)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers the demotion with held left out")
+	phase.Store(2)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.refused(t, keptAda, "while Dispatch is down after a demotion it answered with held left out")
+	newKeptRig(server.URL, "token", openStore(t, url)).refused(t, keptAda,
+		"at a second process while Dispatch is down after a demotion the first answered with held left out")
+}
+
 func TestOneAnswerIsKeptInBothRowsOrNeither(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 	r := keepingClientOf(dispatch, st)
-	asOf := r.clock.read().Add(-time.Minute)
-	kindAsOf := asOf.Add(-time.Second)
-	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%q,"held":false,"as_of":%q}`, keptAda, kindAsOf.Format(time.RFC3339Nano), asOf.Format(time.RFC3339Nano)))
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
-	if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read"); !got.Equal(kindAsOf) {
-		t.Fatalf("person_member_kind after the first member-kind read = %s, want %s", got, kindAsOf)
-	}
+	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read")
 	if standing, found, err := st.PersonStanding(t.Context(), keptAda); err != nil || !found || standing.Held || !standing.AsOf.Equal(asOf) {
-		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of %v", keptAda, standing, found, err, asOf)
+		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of the kind's as_of %v", keptAda, standing, found, err, asOf)
 	}
 
 	refuseStandingKeeps(t, st)
-	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"restricted","member_kind_as_of":%q,"held":true,"as_of":%q}`, keptAda, asOf.Format(time.RFC3339Nano), asOf.Add(time.Second).Format(time.RFC3339Nano)))
+	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
+	dispatch.SetHeld(keptAda, true)
 	r.clock.advance(projectaccess.CacheTTL)
 	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers her restricted and held")
-	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(kindAsOf) {
-		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, kindAsOf)
+	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(asOf) {
+		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, asOf)
 	}
 
 	dispatch.SetDown(true)
@@ -400,7 +431,7 @@ func stalledDispatch(t *testing.T) (url string, calls func() int) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
+func TestAKeptFullIsServedOnlyWhereDispatchDidNotAnswer(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 	answered := keepingClientOf(dispatch, st)
@@ -481,6 +512,44 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 	})
 }
 
+type waitingKeeper struct {
+	projectaccess.Keeper
+	reading chan<- context.Context
+}
+
+func (k waitingKeeper) KeptMemberKind(ctx context.Context, _ string) (store.MemberKind, bool, error) {
+	k.reading <- ctx
+	<-ctx.Done()
+	return store.MemberKind{}, false, ctx.Err()
+}
+
+func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
+	t.Parallel()
+	stalled, _ := stalledDispatch(t)
+	reading := make(chan context.Context, 1)
+	r := newKeptRig(stalled, "token", waitingKeeper{Keeper: storetest.Open(t), reading: reading})
+	whole, end := context.WithCancel(t.Context())
+	defer end()
+	asking, cancel := context.WithTimeout(whole, 0)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.client.MemberKind(projectaccess.KeptKindWithin(asking, whole), keptAda)
+		done <- err
+	}()
+	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
+	if err := read.Err(); err != nil {
+		t.Fatalf("the read of the kept kind begins with %v, want the rest of its caller's time", err)
+	}
+	end()
+	if read.Err() == nil {
+		t.Error("the kept kind is still read after the whole time of its caller")
+	}
+	if err := testwait.Receive(t, "the caller's answer", done); !projectaccess.Unanswered(err) {
+		t.Errorf("MemberKind(%s) whose kept kind could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+	}
+}
+
 func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 	for _, outage := range []struct {
 		status int
@@ -489,8 +558,9 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 		{http.StatusRequestTimeout, `{"code":"REQUEST_TIMEOUT","error":"not taken in time"}`},
 		{http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"later"}`},
 		{http.StatusServiceUnavailable, `{"error":"a gateway's page"}`},
+		{http.StatusServiceUnavailable, `{"code":"DATABASE_BUSY","error":"later"}`},
 	} {
-		t.Run(strconv.Itoa(outage.status), func(t *testing.T) {
+		t.Run(strconv.Itoa(outage.status)+" "+outage.body, func(t *testing.T) {
 			st := storetest.Open(t)
 			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 			r := keepingClientOf(dispatch, st)
@@ -499,6 +569,77 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 			dispatch.SetAnswer(outage.status, outage.body)
 			r.clock.advance(projectaccess.CacheTTL)
 			r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers "+strconv.Itoa(outage.status))
+		})
+	}
+}
+
+func TestAnAnswerThatIsNoneRefusesTheKeptRestrictedAndServesNobody(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		answers func(*projectaccesstest.Server)
+		is      error
+	}{
+		"a redirect":                 {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusTemporaryRedirect, "") }, nil},
+		"a 404 of no project":        {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusNotFound, `{"code":"NOT_FOUND"}`) }, nil},
+		"a page":                     {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusOK, "<html>") }, nil},
+		"an answer that is too long": {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusOK, strings.Repeat(" ", 1<<17)) }, nil},
+		"a refusal of the broker":    {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusForbidden, `{}`) }, dispatchread.ErrBrokerRefused},
+		"a kind that is not known": {func(d *projectaccesstest.Server) {
+			d.SetMemberKind(keptAda, "guest")
+			d.SetMemberKind(keptBob, "guest")
+		}, projectaccess.ErrUnknownMemberKind},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+			r := keepingClientOf(dispatch, storetest.Open(t))
+			r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+			r.kindOf(t, keptBob, projectaccess.MemberRestricted, "while Dispatch answers")
+			c.answers(dispatch)
+			r.clock.advance(projectaccess.CacheTTL)
+			if err := projectaccess.ListAllowed(t.Context(), r.client, keptBob, nil); !errors.Is(err, projectaccess.ErrKeptLimited) || errors.Is(err, projectaccess.ErrUnchecked) || c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("ListAllowed(%s, no projects), kept restricted = %v; want ErrKeptLimited that is %v too, and not ErrUnchecked, which lets the list pass", keptBob, err, c.is)
+			}
+			if kind, err := r.client.MemberKind(t.Context(), keptAda); err == nil || errors.Is(err, projectaccess.ErrKeptLimited) || c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("MemberKind(%s), kept full = %q, %v; want the failed read itself, since only silence is answered from a kept full", keptAda, kind, err)
+			}
+			if got := r.unchecked(t, "full"); got != 0 {
+				t.Errorf(`broker_member_kind_unchecked_total{kept="full"} = %d, want 0`, got)
+			}
+		})
+	}
+}
+
+// keeperOfNoPerson fails to keep each answer about a person.
+type keeperOfNoPerson struct{ projectaccess.Keeper }
+
+func (keeperOfNoPerson) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time, int64) error {
+	return errors.New("the store takes no answer now")
+}
+
+func TestAnUnknownKindLeavesTheRestrictedBeforeIt(t *testing.T) {
+	t.Parallel()
+	for name, keeper := range map[string]func(*store.Store) projectaccess.Keeper{
+		"in the store":                    func(st *store.Store) projectaccess.Keeper { return st },
+		"in memory while the store fails": func(st *store.Store) projectaccess.Keeper { return keeperOfNoPerson{st} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+			r := keepingClientOf(dispatch, keeper(storetest.Open(t)))
+			r.kindOf(t, keptBob, projectaccess.MemberRestricted, "while Dispatch answers")
+			for _, kind := range []string{"guest", ""} {
+				dispatch.SetMemberKind(keptBob, kind)
+				r.clock.advance(projectaccess.CacheTTL)
+				if got, err := r.client.MemberKind(t.Context(), keptBob); !errors.Is(err, projectaccess.ErrUnknownMemberKind) {
+					t.Fatalf("MemberKind(%s) answered %q = %q, %v; want ErrUnknownMemberKind", keptBob, kind, got, err)
+				}
+			}
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			if err := projectaccess.ListAllowed(t.Context(), r.client, keptBob, nil); !errors.Is(err, projectaccess.ErrKeptLimited) {
+				t.Errorf("ListAllowed(%s, no projects) while Dispatch is down, answered restricted and then two unknown kinds = %v; want ErrKeptLimited", keptBob, err)
+			}
 		})
 	}
 }

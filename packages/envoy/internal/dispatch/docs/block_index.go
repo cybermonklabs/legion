@@ -125,7 +125,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
 // blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
-// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
+// The ticks are duty.RunLeasedAfterEachPassTo's, each one the wait the pass before it asked for after
 // that pass returned, and so is the period each runs under: a tick inside it is one some process
 // already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
 // With a nonzero interval, it waits that interval instead.
@@ -136,10 +136,11 @@ func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.L
 func (s *Service) blockIndexPass() func(context.Context) time.Duration {
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
+	var repair WindowMembershipRepair
 	liveAhead := liveAheadDocuments{}
 	return func(ctx context.Context) time.Duration {
 		var wait time.Duration
-		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
+		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &repair, &logged)
 		return wait
 	}
 }
@@ -151,7 +152,7 @@ func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases 
 	})
 }
 
-func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
+func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, repair *WindowMembershipRepair, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
 	tick, err := s.ReconcileBlockIndex(ctx, cursors, liveAhead)
 	if ctx.Err() != nil {
 		return BlockIndexReconcileInterval, cursors
@@ -159,6 +160,11 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
+	repairFull, repairErr := s.ReconcileWindowMembership(ctx, repair)
+	if repairErr != nil && ctx.Err() == nil {
+		s.log().Error("dispatch: window membership repair", "error", repairErr)
+	}
+	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
@@ -287,7 +293,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	for _, item := range items {
-		indexed, err := refs.ReindexOwed(ctx, s.store.Pool, item, s.origins)
+		indexed, err := s.reindexOwed(ctx, item)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
@@ -306,7 +312,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	for _, item := range itemBlocks {
-		indexed, err := refs.IndexOwedItemBlocks(ctx, s.store.Pool, item, s.origins)
+		indexed, err := s.indexOwedItemBlocks(ctx, item)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
@@ -446,6 +452,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 }
 
 func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -455,110 +462,44 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	if err != nil {
 		return false, err
 	}
+	if s.overtaken(id, schema) {
+		return false, nil
+	}
 	return windowed, tx.Commit(ctx)
 }
 
-var latestDocumentText = `
-		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0) from artifact_versions v
-		where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
-		order by v.number desc limit 1
-	`
-
-func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, err
-	case retired:
-		switch settled, err := s.settleRetiredUnindexedWindows(ctx, artifactID); {
-		case err != nil:
-			return false, err
-		case settled:
-			return false, nil
-		}
-	}
-	read, markdown, blocks, hasState, err := s.stampedText(ctx, artifactID)
-	unreadable := false
-	switch {
-	case ctx.Err() != nil:
-		return false, ctx.Err()
-	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-		unreadable = true
-	case err != nil:
-		return false, err
-	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	if owner.Retired {
-		switch unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); {
-		case err != nil:
-			return false, err
-		case unindexed:
-			return false, tx.Commit(ctx)
-		}
-	}
-	var stored string
-	var declared int
-	err = tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&stored, &declared)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
-	}
-	switch {
-	case unreadable || !hasState:
-		if replaced, err := documentReplaced(ctx, tx, artifactID, read); err != nil || replaced {
-			return false, err
-		}
-		markdown, blocks = stored, nil
-	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
-			return false, newerContent(err)
-		}
-		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
-			"dispatch: block index cannot read back a document version; its windows cover no block")
-		if err != nil {
-			return false, err
-		}
-	}
-	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
+	s.serviceSeams.runBeforeIndexCheck(owner)
+	return pmdoc.ServedSchema() != schema
 }
 
-func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID string) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
+	source, err := s.lockWindowSource(ctx, artifactID, "")
+	if errors.Is(err, ErrSchemaChangedDuringRead) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return true, nil
-	case err != nil:
+	defer source.tx.Rollback(ctx)
+	if source.windowless || source.replaced {
+		return false, source.tx.Commit(ctx)
+	}
+	markdown, blocks, err := source.windowText()
+	var reason lastingRefusal
+	if err != nil && !errors.As(err, &reason) {
 		return false, err
-	case !owner.Retired:
+	}
+	if reason != "" {
+		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(err))
+	}
+	if err := refs.WriteDocumentWindows(ctx, source.tx, artifactID, markdown, blocks); err != nil {
+		return false, err
+	}
+	if s.overtaken(artifactID, source.schema) {
 		return false, nil
 	}
-	unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
-	if err != nil || !unindexed {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	return true, source.tx.Commit(ctx)
 }
 
 type wholeTextOwner struct{ kind, windowKind, ownerPrefix string }
@@ -737,11 +678,12 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, error) {
 	switch source.Kind {
 	case "comment", "ask", "message":
-		return refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
+		return s.reindexOwed(ctx, source)
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
-		if err := s.reindexScope(ctx, source.ID); err != nil {
+		overtaken, err := s.reindexScope(ctx, source.ID)
+		if err != nil || overtaken {
 			return false, err
 		}
 		return refs.SettleOwed(ctx, s.store.Pool, source)
@@ -768,8 +710,20 @@ var oweDocumentIndexStatement = `
 		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
 
+func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
+		update document_block_versions set windows_owed_at = now()
+		where artifact_id = $1::uuid and windows_owed_at is null
+	`, artifactID)
+}
+
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := lockArtifactOwner(ctx, tx, source.ID); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
@@ -784,54 +738,76 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 	return true, tx.Commit(ctx)
 }
 
-func (s *Service) reindexScope(ctx context.Context, doc string) error {
+func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool, err error) {
 	sources, err := refs.ScopeSources(ctx, s.store.Pool, doc)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, source := range sources {
 		if source.Kind != "artifact" {
-			if _, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins); err != nil {
-				return err
+			_, err := s.reindexScopeSource(ctx, source.Kind, source.ID)
+			switch {
+			case errors.Is(err, errIndexSchemaOvertaken):
+				overtaken = true
+			case err != nil:
+				return false, err
 			}
 			continue
 		}
 		body, _, found, err := refs.SourceText(ctx, s.store.Pool, source.Kind, source.ID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
 			continue
 		}
 		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return overtaken, nil
 }
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
 
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
+	type result struct {
+		indexed, liveAhead bool
+	}
+	made, err := underIndexSchema(ctx, func(ctx context.Context) (result, error) {
+		indexed, liveAhead, err := s.indexOwedDocumentAttempt(ctx, document, settle)
+		return result{indexed: indexed, liveAhead: liveAhead}, err
+	})
+	if errors.Is(err, errIndexSchemaOvertaken) {
+		return false, false, nil
+	}
+	return made.indexed, made.liveAhead, err
+}
+
+func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil
 	}
-	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
+	read, rendered, hasState, err := s.stampedText(ctx, document.id)
+	markdown, blocks := rendered.markdown, rendered.offsets
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
+	case errors.Is(err, ErrSchemaChangedDuringRead):
+		return false, false, nil
 	case err != nil:
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	if err != nil {
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
+	tx = FenceTransactionSchema(ctx, tx)
 	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -847,23 +823,24 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var stored string
 	var stamp *int
 	var declared int
+	var cursor int64
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
+		select v.number, v.text, v.renderer_version, v.declared, v.doc_update_version, v.created_at,
 		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
 			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
+			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.doc_update_version, latest.created_at
 			from artifact_versions latest
 			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
 			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &cursor, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -883,12 +860,22 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 				"artifact", document.id, "error", LoggedError(unreadable))
 		}
 		markdown, blocks = stored, nil
-	case markedAt != nil && markdown != stored:
-		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
-		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-			"artifact", document.id, "version", version)
-		return false, false, nil
+	default:
+		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
+		case liveIsAhead:
+			return false, true, nil
+		case liveIsStray:
+			latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
+			unchanged, err := unchangedSinceOlderRendering(queued, tx, document.id, latest, cursor, rendered.loaded)
+			if err != nil {
+				return false, false, err
+			}
+			if !unchanged {
+				s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+					"artifact", document.id, "version", version)
+				return false, false, nil
+			}
+		}
 	}
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)
@@ -897,13 +884,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		}
 	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
-	if err != nil {
+	if err := s.serviceSeams.runAfterBlockIndexWrite(document.id, err); err != nil {
 		return false, false, err
-	}
-	if s.afterBlockIndexWrite != nil {
-		if err := s.afterBlockIndexWrite(document.id); err != nil {
-			return false, false, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
@@ -912,6 +894,17 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		s.events.Publish(published)
 	}
 	return true, false, nil
+}
+
+func unchangedSinceOlderRendering(ctx context.Context, tx pgx.Tx, artifactID string, latest versions.Stored, cursor int64, loaded DocumentStamp) (bool, error) {
+	if latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
+		return false, nil
+	}
+	if _, err := latest.Tree(); err != nil {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	return !changed, err
 }
 
 func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {
@@ -940,10 +933,8 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	var published model.Event
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		if publishes {
-			if err := s.events.QueueAppend(b, model.Event{
-				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
-				Payload: payload,
-			}, func(event model.Event) { published = event }); err != nil {
+			if err := s.events.QueueAppend(b, model.ReferencesPublished.New(model.Event{}, model.Actor{Kind: "system", ID: "block-index"}, payload),
+				func(event model.Event) { published = event }); err != nil {
 				return err
 			}
 			refs.QueueStamp(b, "artifact", artifactID)

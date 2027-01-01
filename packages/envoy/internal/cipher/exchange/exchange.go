@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -86,23 +86,24 @@ func (s ProjectScope) String() string {
 }
 
 type Claims struct {
-	Session      string
-	Person       string
-	Service      string
-	Scope        ProjectScope
-	Projects     []string
-	Consented    []string
-	Job          bool
-	LegionStatus bool
-	IssueCreate  bool
-	Principal    string
-	Instance     string
-	PersonPod    bool
-	SandboxUID   string
-	Fleet        string
-	Actor        string
-	CI           *oauthwire.CIRun
-	Lifetime     time.Duration
+	Session                     string
+	Person                      string
+	Service                     string
+	Scope                       ProjectScope
+	Projects                    []string
+	Consented                   []string
+	Job                         bool
+	LegionStatus                bool
+	IssueCreate                 bool
+	Principal                   string
+	Instance                    string
+	PersonPod                   bool
+	SandboxUID                  string
+	Fleet                       string
+	Actor                       string
+	CI                          *oauthwire.CIRun
+	Lifetime                    time.Duration
+	PriorRegistrationAnnotation string
 }
 
 type Reservation struct {
@@ -113,7 +114,6 @@ type Reservation struct {
 type Listing struct {
 	Where, Principal, Person, Project, Service string
 	Session                                    FixedSessions
-	OtherPersons                               []string
 	Job                                        JobProjects
 	Issuers                                    []string
 }
@@ -181,7 +181,6 @@ type Set struct {
 	reservations []Reservation
 	mapped       map[string]mapping
 	listed       map[string]Listing
-	named        map[string]int
 }
 
 type mapping struct {
@@ -200,7 +199,7 @@ func mappingOf(person, project string, job JobProjects) mapping {
 }
 
 func NewSet(listings []Listing) (*Set, error) {
-	set := &Set{mapped: make(map[string]mapping, len(listings)), listed: make(map[string]Listing, len(listings)), named: map[string]int{}}
+	set := &Set{mapped: make(map[string]mapping, len(listings)), listed: make(map[string]Listing, len(listings))}
 	fixedBy := map[string]string{}
 	for _, listing := range listings {
 		if other, listed := set.listed[listing.Principal]; listed {
@@ -214,13 +213,8 @@ func NewSet(listings []Listing) (*Set, error) {
 			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
 		}
 		listing.Issuers = slices.Clone(listing.Issuers)
-		listing.OtherPersons = slices.Clone(listing.OtherPersons)
 		set.listed[listing.Principal] = listing
 		set.mapped[listing.Principal] = mappingOf(listing.Person, listing.Project, listing.Job)
-		set.name(listing.Person)
-		for _, person := range listing.OtherPersons {
-			set.name(person)
-		}
 	}
 	return set, nil
 }
@@ -255,19 +249,6 @@ func (s *Set) Listed(principal string) (Listing, bool) {
 	}
 	listing, ok := s.listed[principal]
 	return listing, ok
-}
-
-func (s *Set) name(person string) {
-	if person = record.CanonicalLogin(person); person != "" {
-		s.named[person]++
-	}
-}
-
-func (s *Set) EntriesNaming(person string) int {
-	if s == nil {
-		return 0
-	}
-	return s.named[record.CanonicalLogin(person)]
 }
 
 func EntryProjects(identity, project string, asked []string) ([]string, error) {
@@ -447,6 +428,20 @@ func ValidPersonPodSession(name string) bool {
 // writer refuses any other, so a stored name it refuses was written before those refusals.
 func ValidStoredSession(name string) bool {
 	return ValidSession(name) || ValidPersonPodSession(name)
+}
+
+// ReceiptSessionRule is the part of ReceiptSession's rule that ValidStoredSession does not hold, in
+// words, for a refusal.
+const ReceiptSessionRule = "it holds no '.', is not takeover and does not open " + contracts.TaskSubagentPrefix + ", since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"
+
+// ReceiptSession is the rule for storing a session name: every writer of the broker stores, for an
+// enrollment or a request, only a name it takes. It takes a name some writer of the broker may
+// store (ValidStoredSession) that Envoy's listener takes as the target of the broker's receipt
+// (contracts.ServiceSendTarget). A broker with BROKER_ENVOY_WAKE_LANE set sends its receipts on a
+// lane that takes fewer names (package wake), so on that broker a name this rule takes can still
+// get no receipt.
+func ReceiptSession(name string) bool {
+	return ValidStoredSession(name) && contracts.ServiceSendTarget(name)
 }
 
 func validSessionSyntax(name string) bool {

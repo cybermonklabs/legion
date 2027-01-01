@@ -2,7 +2,7 @@
 
 `//scripts:child_adoption_test` boots the daemon through the same `run` function as `legion start`.
 The driver uses the real HTTP API, PostgreSQL store, outbox, and JetStream consumers.
-It supplies a Dispatch stand-in, GitHub responses, and a runtime that records launch requests.
+It supplies a Dispatch stand-in, an Envoy listener stand-in that accepts and records notices, GitHub responses, and a runtime that records launch requests.
 
 The driver seeds three slotted trees and holds controller ticks.
 The live tree's Dispatch plan names its two adopting children with `child_issue`.
@@ -10,7 +10,7 @@ For each update it publishes, the driver advances the Dispatch issue's row and e
 
 | Step | What the driver checks |
 | :--- | :--- |
-| `queued-root-leaves-the-line` | The labelled root first waits for a slot. A parent-only update moves its record to the live tree at the new parent. The typed parent keeps its original slot, and the child waits while all three slots are held. Parking the spare tree frees the slot that the child takes. The child moves to `in_progress` and gets its own architect claim and launch. Any remaining admission line entry shows that the child already holds its slot. The listener accepts a `child-status` notice about the adoption on the parent architect's topic. |
+| `queued-root-leaves-the-line` | The labelled root first waits for a slot. A parent-only update moves its record to the live tree at the new parent. The typed parent keeps its original slot, and the child waits while all three slots are held. Parking the spare tree frees the slot that the child takes. The child moves to `in_progress` and gets its own architect claim and launch. Any remaining admission line entry shows that the child already holds its slot. The parent architect's topic gets no `child-status` notice. |
 | `reparented-root-waits-for-a-slot` | A second re-parented root joins the same tree and waits in `admission.waiting` with neither slot nor architect. Parking the first child frees the slot the second child takes. The second child gets its own architect and releases its slot when parked. The parent keeps its original slot throughout. |
 | `held-under-an-unreleased-child` | A labelled issue under a parked, unrecorded descendant stays in its own tree, outside the admission line, with neither slot nor architect even after a slot frees. |
 | `child-of-an-ancestry-held-root-waits-with-it` | A child joins the ancestry-held root's tree. Both remain outside the line, and neither gets a slot or architect while slots are free. |
@@ -19,11 +19,12 @@ For each update it publishes, the driver advances the Dispatch issue's row and e
 | `a-root-that-ran-keeps-queueing` | A root with an existing workflow lifecycle takes a free slot in its own tree even though its Dispatch parent sits under the live tree. |
 | `ancestry-held-root-queues-once-a-recorded-ancestor-leaves` | Detaching a recorded ancestor frees the held root to take a slot in its own tree with its own architect. The intermediate ancestor stays unrecorded. |
 | `ancestry-held-root-queues-when-its-parent-closes-and-leaves` | One ordinary `issue.closed` event closes and detaches an unrecorded ancestor. When the close is stored, its queued descendant is still at revision 1 in Dispatch and in the local record. After delivery the descendant keeps its own tree, drops the old live tree from its chain, takes a free slot, and launches its own architect. The worker reads the stored close event once. |
-| `committed-descendant-stop-survives-close-and-detach` | One write closes and detaches a labelled ancestor, removes its label, and records the descendant's stop. The driver delivers only the close event. The daemon recovers the stop from the descendant's history. The descendant stays `todo` with no slot, architect launch, or `in_progress` write. |
+| `committed-descendant-stop-survives-close-and-detach` | One write closes and detaches a labelled ancestor, removes its label, and records the descendant's stop. The driver delivers only the close event. The daemon recovers the stop from the descendant's history. The descendant stays `todo` with no slot, architect launch, or `in_progress` write throughout the settling window. |
 | `descendant-label-removal-survives-close-and-detach` | Two label-only updates remove the queued descendant's Legion label at revision 2 and restore it at revision 3. The driver withholds both notifications and delivers the ordinary close and detach of its unlabelled ancestor. The worker takes the descendant's own stop from revision 2. The descendant stays `todo` with no slot, architect launch, or `in_progress` write. |
 
-Run the Bazel target or supply a loopback PostgreSQL address to the script directly.
-The caller supplies [loopback PostgreSQL](lib/loopback-dsn.md), and the direct script exits 2 during prerequisites if the address is outside loopback.
+The Bazel target starts PostgreSQL and supplies its address to the script.
+For a direct run, supply a [loopback PostgreSQL](lib/loopback-dsn.md) address.
+The script exits 2 during prerequisites if the address is outside loopback.
 The script starts a NATS server of its own with JetStream on a loopback port.
 
 ```sh

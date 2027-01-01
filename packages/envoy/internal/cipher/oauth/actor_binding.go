@@ -11,6 +11,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -116,16 +117,6 @@ func (p *Provider) pilotHolds(b oauthstore.ActorBinding, jkt string) bool {
 		b.Thumbprint == jkt
 }
 
-// CountLiveActorBindings reports the person's persisted exchange access for the sign-out check.
-func (p *Provider) CountLiveActorBindings(ctx context.Context, person string) (int, error) {
-	var pilot oauthstore.ActorBinding
-	if configured := p.exchange.ActorPilot; configured != nil {
-		pilot = oauthstore.ActorBinding{Session: configured.Session, ActorUID: configured.ActorUID,
-			Registrar: configured.Registrar, Owner: configured.Owner}
-	}
-	return p.store.CountLiveActorBindings(ctx, person, pilot)
-}
-
 // lockActorBinding locks the binding the mint read, in the mint transaction, and refuses the mint
 // when an end took the binding since.
 func (p *Provider) lockActorBinding(ctx context.Context, id string) (oauthstore.ActorBinding, error) {
@@ -174,7 +165,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		http.NotFound(w, r)
 		return
 	}
-	ctx := r.Context()
+	ctx := accesscount.Track(r.Context())
 	proofs := r.Header.Values("DPoP")
 	if len(proofs) != 1 {
 		p.writeError(ctx, w, nil, oauth2.ErrInvalidDPoPProof)
@@ -201,6 +192,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	}
 	claims := oauthwire.Claims{Introspectors: p.exchange.introspectorsOf(pilot.Principal())}
 	stampActorClaims(&claims, b)
+	expectProjects(ctx, claims.Projects)
 	if err := p.heldRefusal(ctx, claims.Person); err != nil {
 		p.writeError(ctx, w, nil, err)
 		return
@@ -231,6 +223,9 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 		return fail(err)
 	}
 	defer p.store.Rollback(tx)
+	if err := p.holdAccess(tx, claims); err != nil {
+		return nil, nil, err
+	}
 	b, err := p.lockActorBinding(tx, id)
 	if err != nil {
 		return nil, nil, err
@@ -262,6 +257,7 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
+	stateAuthority(response, request, claims)
 	if err := p.store.Commit(tx); err != nil {
 		return fail(err)
 	}

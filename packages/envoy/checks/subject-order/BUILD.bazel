@@ -1,30 +1,8 @@
+load("@envoy_release_platforms//:platforms.bzl", "PLATFORMS")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 all_files()
-
-_PACKAGES = [
-    "./cmd/dispatch/...",
-    "./cmd/dispatch-freeze-test/...",
-    "./cmd/dispatch-grant/...",
-    "./cmd/dispatch-migrate/...",
-    "./cmd/dispatch-seed/...",
-    "./cmd/dispatch-write-counts-test/...",
-    "./cmd/merge-bot-check/...",
-    "./cmd/merge-groups/...",
-    "./cmd/merge-window/...",
-    "./dispatchbody/...",
-    "./dispatchwire/...",
-    "./going/...",
-    "./internal/cistore/...",
-    "./internal/contracts/...",
-    "./internal/dispatch/...",
-    "./internal/tests3/...",
-    "./loadtest/...",
-    "./mergegroupcancel/...",
-    "./poolguard/...",
-    "./steprecord/...",
-]
 
 # keep
 [with_tools_test(
@@ -35,11 +13,13 @@ _PACKAGES = [
         "packages/envoy",
         "--",
         "env",
+        "CGO_ENABLED=1",
         "GOCACHE=$${TEST_TMPDIR}/go-cache",
         "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
         "GOMODCACHE=$${TEST_TMPDIR}/go-mod",
         "GOPATH=$${TEST_TMPDIR}/go-path",
         "GOPROXY=off",
+    ] + environment + [
         "golangci-lint",
         "run",
         "--allow-parallel-runners",
@@ -57,21 +37,40 @@ _PACKAGES = [
         "golangci_lint",
         "source_tree",
     ],
-) for name, arguments, data in [
+) for name, environment, arguments, data in [
     (
-        "subject_order_test",
-        _PACKAGES,
+        "subject_order%s_test" % ("" if platform == "linux/amd64" else "_" + platform.replace("/", "_")),
+        [
+            "GOOS=%s" % platform.split("/")[0],
+            "GOARCH=%s" % platform.split("/")[1],
+        ],
+        ["./..."],
+        [],
+    )
+    for platform in PLATFORMS
+] + [
+    (
+        "subject_order_windows_test",
+        ["GOOS=windows"],
+        ["./..."],
         [],
     ),
     (
         "subject_order_testhooks_test",
-        ["--build-tags=testhooks"] + _PACKAGES,
+        [],
+        [
+            "--build-tags=testhooks",
+            "--disable=revive",
+            "./...",
+        ],
         [],
     ),
     (
         "subject_order_test_files_test",
+        [],
         [
             "--tests",
+            "--disable=revive",
             "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
             "./internal/dispatch/asks/...",
         ],

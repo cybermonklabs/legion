@@ -1,0 +1,11 @@
+# nats-mailrules-takeover-repeats-noted-gap: each takeover notes an already persisted recovery loss again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALostWritingNotesItsGapBeforeWaiting
+# must fail: TestAWaitingWritingIsNotTakenUpOrGivenAnotherGap
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -100,3 +100,3 @@
+-	if f.Lost && !f.GapNoted {
++	if f.Lost {
+ 		out.NoteGap = true
+ 		return out

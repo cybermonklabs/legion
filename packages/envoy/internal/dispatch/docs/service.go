@@ -22,7 +22,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -33,11 +32,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
@@ -52,10 +53,11 @@ var (
 	// EarlierPageRefusedMessage.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
 	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
-	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
+	// below the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
 	// document has been deleted since the caller read the text it wrote against, and maybe
 	// restored, so the write can carry what the delete took away. Nothing is written, and the
-	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage.
+	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage. A count above
+	// the document's is ErrDeleteCountNotRead.
 	ErrDocumentDeletedSinceRead = errors.New("the write was refused: the document has been deleted since its text was read")
 	errRoomReloading            = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
 )
@@ -72,7 +74,6 @@ const DocumentDeletedSinceReadMessage = "This document has been deleted since th
 const maxSettleFailures = 3
 
 const (
-	maxLiveRooms       = 1_000
 	maxRoomConnections = 1_000
 	roomIdleTimeout    = time.Minute
 )
@@ -80,37 +81,36 @@ const (
 const DefaultSettle = 2 * time.Second
 
 type Deps struct {
-	Store                         *store.Store
-	Persistence                   VersionedStore
-	Events                        *events.Broker
-	Identity                      identity.Identity
-	Origins                       text.Origins
-	Settle                        time.Duration
-	MarkWait                      time.Duration
-	UnrecordedMarkTTL             time.Duration
-	MaxLiveRooms                  int
-	MaxDocConnections             int
-	DeferBlockIndexBlocks         int
-	TestHooks                     TestHooks
-	Rooms                         roombus.Transport
-	RoomFaults                    roombus.FaultSettings
-	SafeDeleteHooks               *safedeletehooks.Switches
-	EditNoticeQuiet               time.Duration
-	ShutdownDrainDeadline         clock.Deadline
-	ShutdownLeavesOwedSettlements bool
-	PeerWriteDeadline             clock.Deadline
-	CloseFrameDeadline            clock.Deadline
-	StoreDeliveryLimit            time.Duration
-	PeerWriteQueueBytes           int64
-	RoomQueryDeadline             clock.Deadline
-	Clock                         clock.Clock
-	BuildCommit                   string
-	RoomIdleTimeout               time.Duration
-	CloseMargin                   time.Duration
-	IssueSettleBudget             time.Duration
-	Logger                        *slog.Logger
-	Metrics                       *metrics.Registry
-	SettlementResumePeriod        time.Duration
+	faultDeps
+	Store                  *store.Store
+	Persistence            VersionedStore
+	Events                 *events.Broker
+	Identity               identity.Identity
+	Origins                text.Origins
+	Settle                 time.Duration
+	MarkWait               time.Duration
+	UnrecordedMarkTTL      time.Duration
+	MaxDocConnections      int
+	DeferBlockIndexBlocks  int
+	TestHooks              TestHooks
+	Rooms                  roombus.Transport
+	SafeDeleteHooks        *safedeletehooks.Switches
+	EditNoticeQuiet        time.Duration
+	ShutdownDrainDeadline  clock.Deadline
+	PeerWriteDeadline      clock.Deadline
+	CloseFrameDeadline     clock.Deadline
+	StoreDeliveryLimit     time.Duration
+	PeerWriteQueueBytes    int64
+	RoomQueryDeadline      clock.Deadline
+	Clock                  clock.Clock
+	BuildCommit            string
+	ProcessID              string
+	RoomIdleTimeout        time.Duration
+	CloseMargin            time.Duration
+	IssueSettleBudget      time.Duration
+	Logger                 *slog.Logger
+	Metrics                *metrics.Registry
+	SettlementResumePeriod time.Duration
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }
@@ -121,13 +121,15 @@ type VersionedStore interface {
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
-	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
+	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored []BrowserUpdate, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
+	RebuildSource(ctx context.Context, room string) (RebuildSource, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
 	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
+	LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error)
 	LoadRoom(ctx context.Context, room string) (StoredLoad, error)
 	historyHead(ctx context.Context, room string) (historyHead, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
@@ -143,162 +145,99 @@ type VersionedStore interface {
 type Service struct {
 	settleSeams
 	issueSeams
-	srv                         *roomServer
-	store                       *store.Store
-	persistence                 VersionedStore
-	events                      *events.Broker
-	identity                    identity.Identity
-	origins                     text.Origins
-	formGate                    atomic.Pointer[FormGate]
-	settle                      time.Duration
-	resumePeriod                time.Duration
-	markWait                    time.Duration
-	writerWait                  time.Duration
-	writerGrace                 time.Duration
-	unrecordedMarkTTL           time.Duration
-	editNoticeQuiet             time.Duration
-	shutdownDrain               clock.Deadline
-	issueSettleBudget           time.Duration
-	leaveOwedOnStop             bool
-	clock                       clock.Clock
-	excerptClock                clock.Clock
-	buildCommit                 string
-	markingRule                 int
-	blockIndexBound             int
-	formsDutyIdle               time.Duration
-	horizonOnce                 sync.Once
-	eventHorizon                *events.Horizon
-	objectPassFinished          atomic.Int64
-	maxPendingItems             int
-	roomItemLimit               int
-	afterEditNoticeIDs          func(ids []string)
-	afterEditNoticeRead         func(artifactID string)
-	rooms                       sync.Map
-	shutdownRooms               sync.Map
-	nextConnection              atomic.Uint64
-	stopping                    atomic.Bool
-	quiesce                     quiesceState
-	afterSettleWarm             func(room string)
-	beforeAwarenessWatch        func(room string, aw *awareness.Awareness)
-	beforeAwarenessRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
-	beforeAwarenessAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
-	beforeAwarenessResolve      func(room string, batch map[uint64]awarenessEntry)
-	afterReadWarm               func(room string)
-	afterMarkMiss               func(room string)
-	afterCaptureAuthorsTake     func(room string)
-	afterForkAuthorsTake        func(room string)
-	beforeCaptureMeasure        func(room string)
-	afterCaptureFork            func(room string)
-	afterForkRead               func(room string)
-	afterAnchorRefresh          func(artifactID string, refreshed int)
-	checkRendering              func(at string, write *liveWrite)
-	beforePublish               func(write *liveWrite)
-	afterSettleAuthorsTake      func(room string)
-	afterSettleRead             func(room string)
-	afterSettleTreeRead         func(room string, read *pmdoc.Node)
-	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
-	afterSettleReconcile        func(room string)
-	afterSettleItemsCounted     func()
-	afterSettleVersionRead      func(room string)
-	afterBlockIndexWrite        func(artifactID string) error
-	afterExcerptRead            func(artifactID string)
-	afterExcerptLock            func(artifactID string)
-	taskProgressTest            *taskProgressTest
-	beforeSettleCommit          func(room string)
-	afterSettleCommitFailed     func(room string)
-	beforeObserveUpdate         func(room string)
-	afterCreditUpdate           func(room string)
-	afterLiveCommit             func(room string)
-	beforeFlushMeasure          func(room string)
-	afterBackfillRead           func(room string)
-	afterPublishRefused         func(room string)
-	afterStateLookup            func(room string)
-	beforeCloseBehindHeadLock   func(room string)
-	afterRoomCloseReserved      func(room string)
-	afterRoomClosePinned        func(room string)
-	afterRoomClosed             func(room string)
-	beforeFailedEviction        func(room string)
-	excerptWaiting              func(at time.Time, ok bool)
-	awaitingCloseFrames         func(room string)
-	beforeRefusedAppendClose    func(room string)
-	beforeParkedAppend          func(room string)
-	awaitingParkedAppends       func()
-	whileComputing              func()
-	settlementWoke              func(room string)
-	admissionRendered           func(room string)
-	afterSocketIssueRead        func(room string)
-	afterLoadDeletesRead        func(room string)
-	afterLoadDeletesVerified    func(room string)
-	afterSocketAdmitted         func(room string)
-	afterSocketPreload          func(room string, loaded *persistence.LoadResult)
-	beforeUnloadEndsLoad        func(room string)
-	retireEntered               func(room string)
-	afterRetireReserved         func(room string)
-	afterRetireLeft             func(room string)
-	awaitingRetirement          func(room string)
-	bootstrapping               func(room string, state []byte)
-	inServiceTransaction        func(txn *crdt.Transaction)
-	markTimer                   func(time.Duration) (<-chan time.Time, func() bool)
-	now                         func() time.Time
-	settles                     duty.Work
-	evictions                   duty.Work
-	parkedAppends               duty.Work
-	refusals                    duty.Work
-	pageApplies                 sync.Map
-	pageCheckJudged             func(crdt.InsertedItem)
-	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
-	gateMu                      sync.Mutex
-	nextSettleTimer             atomic.Uint64
-	roomGenerations             atomic.Uint64
-	timerMu                     sync.Mutex
-	timers                      map[uint64]clock.Timer
-	suppressMu                  sync.Mutex
-	suppressed                  map[string][]*suppressSlot
-	serviceOrigins              sync.Map
-	conditionalGates            sync.Map
-	rebuilding                  sync.Map
-	preloads                    sync.Map
-	schemaAdmissions            schemaAdmissions
-	schemaRechecks              schemaRecheckCounts
-	renderings                  sync.Map
-	renderPaths                 renderPathCounts
-	commitHooks                 commitHooks
-	forkTrees                   forkTreeCounts
-	instances                   sync.Map
-	roomLoads                   sync.Map
-	reads                       *documentReads
-	roomCap                     int
-	connectionCap               int
-	roomSlots                   roomSlots
-	residentRooms               atomic.Int64
-	connections                 atomic.Int64
-	documentSockets             sync.Map
-	schemaSwitches              atomic.Uint64
-	residentBytes               atomic.Int64
-	metered                     roomMetrics
-	appendFigures               roomAppendFigures
-	holdTimings                 holdTimings
-	settlementWakeups           atomic.Uint64
-	warmingAppends              atomic.Bool
-	hooks                       *testHooks
-	safeDeleteHooks             *safedeletehooks.Switches
-	storeDelivery               time.Duration
-	compactions                 *compactionQueue
-	processID                   string
-	roomSyncSender              *roomSyncSender
-	catchUps                    *roomCatchUps
-	awarenessRelay              *awarenessRelay
-	roomQueries                 *roomQueries
-	roomBus                     *roombus.Bus
-	roomFaults                  *roombus.Faults
-	roomReread                  *roomReread
-	roomOwners                  *roomowner.Owners
-	roomQuestionHistory         roomQuestionHistory
-	hostname                    string
-	logger                      *slog.Logger
-	beforePeerApply             func(room string)
-
-	afterConditionalEditAdmission func(artifactID string)
+	serviceSeams
+	srv                 *roomServer
+	store               *store.Store
+	persistence         VersionedStore
+	events              *events.Broker
+	identity            identity.Identity
+	origins             text.Origins
+	formGate            atomic.Pointer[FormGate]
+	settle              time.Duration
+	resumePeriod        time.Duration
+	markWait            time.Duration
+	writerWait          time.Duration
+	writerGrace         time.Duration
+	unrecordedMarkTTL   time.Duration
+	editNoticeQuiet     time.Duration
+	shutdownDrain       clock.Deadline
+	issueSettleBudget   time.Duration
+	clock               clock.Clock
+	excerptClock        clock.Clock
+	buildCommit         string
+	markingRule         int
+	blockIndexBound     int
+	formsDutyIdle       time.Duration
+	horizonOnce         sync.Once
+	eventHorizon        *events.Horizon
+	objectPassFinished  atomic.Int64
+	maxPendingItems     int
+	historySizeLimit    time.Duration
+	roomItemLimit       int
+	rooms               sync.Map
+	shutdownRooms       sync.Map
+	nextConnection      atomic.Uint64
+	stopping            atomic.Bool
+	quiesce             quiesceState
+	taskProgressTest    *taskProgressTest
+	markTimer           func(time.Duration) (<-chan time.Time, func() bool)
+	now                 func() time.Time
+	settles             duty.Work
+	evictions           duty.Work
+	parkedAppends       duty.Work
+	refusals            duty.Work
+	pageApplies         sync.Map
+	gateMu              sync.Mutex
+	nextSettleTimer     atomic.Uint64
+	roomGenerations     atomic.Uint64
+	timerMu             sync.Mutex
+	timers              map[uint64]clock.Timer
+	suppressMu          sync.Mutex
+	suppressed          map[string][]*suppressSlot
+	serviceOrigins      sync.Map
+	rebuilding          sync.Map
+	preloads            sync.Map
+	schemaAdmissions    schemaAdmissions
+	schemaRechecks      schemaRecheckCounts
+	renderings          sync.Map
+	renderPaths         renderPathCounts
+	commitHooks         commitHooks
+	forkTrees           forkTreeCounts
+	instances           sync.Map
+	clients             sync.Map
+	roomLoads           sync.Map
+	reads               *documentReads
+	connectionCap       int
+	roomSlots           roomSlots
+	limitTurn           chan struct{}
+	limitCloses         atomic.Int64
+	busy                busyRefusals
+	residentRooms       atomic.Int64
+	connections         atomic.Int64
+	documentSockets     sync.Map
+	schemaSwitches      atomic.Uint64
+	residentBytes       atomic.Int64
+	metered             roomMetrics
+	appendFigures       roomAppendFigures
+	holdTimings         holdTimings
+	settlementWakeups   atomic.Uint64
+	warmingAppends      atomic.Bool
+	hooks               *testHooks
+	safeDeleteHooks     *safedeletehooks.Switches
+	storeDelivery       time.Duration
+	compactions         *compactionQueue
+	processID           string
+	catchUps            *roomCatchUps
+	awarenessRelay      *awarenessRelay
+	roomAnswerWait      func() time.Duration
+	roomBus             *roombus.Bus
+	roomFaults          *roombus.Faults
+	roomReread          *roomReread
+	roomOwners          *roomowner.Owners
+	roomQuestionHistory roomQuestionHistory
+	hostname            string
+	logger              *slog.Logger
+	readsBehind         chan struct{}
 }
 
 func (s *Service) log() *slog.Logger {
@@ -590,12 +529,6 @@ func (s *Service) purgeSuppressedPersistence(room string) {
 	delete(s.suppressed, room)
 }
 
-var newServiceHook func(*Service)
-
-var shutdownStartedHook func(*Service)
-
-var shutdownServiceHook func(*Service)
-
 func New(deps Deps) *Service {
 	settle := deps.Settle
 	if settle <= 0 {
@@ -620,10 +553,7 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	roomCap := deps.MaxLiveRooms
-	if roomCap <= 0 {
-		roomCap = maxLiveRooms
-	}
+	roomLimit := roomLimitFor(memorybudget.Limit())
 	connectionCap := deps.MaxDocConnections
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
@@ -632,8 +562,12 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	readsBehind := int32(store.DocumentChecksPoolSize)
+	if deps.Store != nil {
+		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
+	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	processID := uuid.NewString()
+	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)
@@ -663,41 +597,44 @@ func New(deps Deps) *Service {
 		excerptClock:      deps.Clock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		issueSettleBudget: cmp.Or(deps.IssueSettleBudget, issueSettleBudget),
-		leaveOwedOnStop:   deps.ShutdownLeavesOwedSettlements,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
-		roomCap:           roomCap,
+		readsBehind:       make(chan struct{}, readsBehind),
+		roomSlots:         roomSlots{limit: roomLimit},
+		limitTurn:         make(chan struct{}, 1),
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		roomItemLimit:     maxUpdateItems,
 		logger:            deps.Logger,
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
+		taskProgressTest:  &taskProgressTest{},
+		historySizeLimit:  historySizeLimit,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
+		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	transport := deps.Rooms
 	if transport == nil {
 		transport = roombus.Unreachable()
 	}
-	service.roomFaults = deps.roomFaults()
+	service.roomFaults = deps.roomFaults(deps.TestHooks)
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
 	})
-	service.roomOwners = roomowner.New(processID, service.roomBus.Probe)
+	service.roomOwners = roomowner.New(processID, service.probeRoomOwner)
 	pg := persist.pgVersioned()
 	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
 	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
+	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
-	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service)
+	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
-		service.roomQueries.waitEach = func() time.Duration {
+		service.roomAnswerWait = func() time.Duration {
 			span, bounded := end.Within(clock.Real(), roomQueryWait)
 			if !bounded {
 				return math.MaxInt64
@@ -721,7 +658,6 @@ func New(deps Deps) *Service {
 	}
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
-	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -748,12 +684,14 @@ func New(deps Deps) *Service {
 	service.srv = newRoomServer(srv)
 	service.srv.beforeClose = service.removeLocalAwareness
 	service.srv.afterClose = func(room string) { service.hooks.countRoomClose(room) }
+	service.srv.afterUse = service.closeOverLimit
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
 	}
-	srv.Authorize = service.authorize
+	srv.Authorize = admittedConfig
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
+	srv.OnStateAnswer = service.refuseReplacedHistory
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnPeerSend = service.onPeerSend
 	srv.OnPeerJoin = service.joinDelivery
@@ -769,9 +707,7 @@ func New(deps Deps) *Service {
 	srv.OnLastPeer = service.settleLastPeer
 	srv.OnUnloadDocument = service.releaseUnloadedRoom
 
-	if newServiceHook != nil {
-		newServiceHook(service)
-	}
+	service.serviceSeams.runAfterNew(service)
 
 	return service
 }
@@ -800,6 +736,10 @@ type RoomFigures struct {
 	ReadCache          ReadCacheFigures             `json:"read_cache"`
 	Preloads           int                          `json:"preloads"`
 	ResidentBytes      int64                        `json:"resident_bytes"`
+	ChargedBytes       int64                        `json:"charged_bytes"`
+	LimitBytes         int64                        `json:"limit_bytes"`
+	LimitCloses        int64                        `json:"limit_closes"`
+	RefusedPages       int64                        `json:"refused_pages"`
 	SettlementWakeups  uint64                       `json:"settlement_wakeups"`
 	HoldMs             map[string]map[string]uint64 `json:"hold_ms"`
 }
@@ -832,9 +772,16 @@ func (s *Service) RoomFigures() RoomFigures {
 		BatchSizes:        make(map[string]uint64, len(roomAppendBatchSizes)),
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
+		LimitCloses:       s.limitCloses.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
 		HoldMs:            s.holdTimings.figures(),
 	}
+	s.roomSlots.mu.Lock()
+	figures.ChargedBytes, figures.LimitBytes = s.roomSlots.charged, s.roomSlots.limit
+	s.roomSlots.mu.Unlock()
+	s.busy.mu.Lock()
+	figures.RefusedPages = s.busy.total
+	s.busy.mu.Unlock()
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {
 		label := strconv.Itoa(upper)
@@ -885,45 +832,19 @@ const ShutdownDrainBudget = 9 * time.Second
 const (
 	shutdownReleaseReserve = 2 * time.Second
 	shutdownFlushReserve   = 500 * time.Millisecond
+	shutdownReleaseLimit   = 5 * time.Second
+	shutdownFlushLimit     = 2 * time.Second
 )
 
 func (s *Service) Shutdown(ctx context.Context) error {
-	if shutdownStartedHook != nil {
-		shutdownStartedHook(s)
-	}
-	defer func() {
-		if shutdownServiceHook != nil {
-			shutdownServiceHook(s)
-		}
-	}()
-	caller := ctx
-	defer func() {
-		limit := 5 * time.Second
-		if end, bounded := caller.Deadline(); bounded {
-			limit = min(limit, time.Until(end)-shutdownFlushReserve)
-		}
-		releasing, cancelRelease := context.WithTimeout(caller, limit)
-		defer cancelRelease()
-		var relay duty.Work
-		relay.Go(func() { _ = s.awarenessRelay.Close() })
-		if s.store != nil {
-			if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
-				s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
-			}
-		}
-		_ = relay.WaitContext(releasing)
-		flushing, cancel := context.WithTimeout(caller, 2*time.Second)
-		defer cancel()
-		s.roomBus.Flush(flushing)
-		s.roomSyncSender.close()
-	}()
+	defer s.giveUpRooms(ctx)
 	drainClock := s.clock
 	if !s.shutdownDrain.IsZero() {
 		drainClock = clock.Real()
 	}
-	if end, bounded := caller.Deadline(); bounded {
+	if end, bounded := ctx.Deadline(); bounded {
 		var stop context.CancelFunc
-		ctx, stop = drainClock.WithTimeout(caller, time.Until(end)-shutdownReleaseReserve)
+		ctx, stop = drainClock.WithTimeout(ctx, time.Until(end)-shutdownReleaseReserve)
 		defer stop()
 	}
 	s.compactions.shutDown()
@@ -941,7 +862,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		state := value.(*roomState)
 		s.shutdownRooms.Store(name, struct{}{})
 		state.mu.Lock()
-		state.settling++
+		state.retained++
 		loaded = append(loaded, loadedRoom{
 			name: name, state: state, generation: state.roomGeneration, connected: len(state.connected) > 0,
 			armed: s.isSettleTimerArmed(state.settle),
@@ -952,13 +873,11 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.stopAllSettleTimers()
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
-	var rooms []string
-	if !s.leaveOwedOnStop {
-		rooms = make([]string, 0, len(loaded))
-		for _, room := range loaded {
-			rooms = append(rooms, room.name)
-		}
+	rooms := make([]string, 0, len(loaded))
+	for _, room := range loaded {
+		rooms = append(rooms, room.name)
 	}
+	rooms = s.serviceSeams.roomsSettledAtStop(rooms)
 	owed := make(map[string]bool, len(rooms))
 	var (
 		mu       sync.Mutex
@@ -969,7 +888,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		workers.Go(func() {
 			defer func() {
 				room.state.mu.Lock()
-				room.state.settling--
+				room.state.retained--
 				s.unlockState(room.name, room.state)
 			}()
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
@@ -977,19 +896,21 @@ func (s *Service) Shutdown(ctx context.Context) error {
 				mu.Lock()
 				drainErr = err
 				mu.Unlock()
-			} else if !s.leaveOwedOnStop {
-				owes, err := settlementPending(drainCtx, s.store.Pool, room.name)
-				if err != nil {
-					s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
-					owes = true
-				} else {
-					mu.Lock()
-					owed[room.name] = owes
-					mu.Unlock()
-				}
-				if owes {
-					s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
-				}
+			} else {
+				s.serviceSeams.settlementAtStop(func() {
+					owes, err := settlementPending(drainCtx, s.store.Pool, room.name)
+					if err != nil {
+						s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
+						owes = true
+					} else {
+						mu.Lock()
+						owed[room.name] = owes
+						mu.Unlock()
+					}
+					if owes {
+						s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+					}
+				})()
 			}
 			if room.connected {
 				if err := s.srv.closeRoom(ctx, room.name, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
@@ -1018,10 +939,29 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		return drainErr
 	}
 	err := s.srv.Shutdown(ctx)
-	if s.awaitingParkedAppends != nil {
-		s.awaitingParkedAppends()
-	}
+	s.serviceSeams.runAwaitingParkedAppends()
 	return errors.Join(err, s.parkedAppends.WaitContext(ctx))
+}
+
+func (s *Service) giveUpRooms(ctx context.Context) {
+	limit := shutdownReleaseLimit
+	if end, bounded := ctx.Deadline(); bounded {
+		limit = min(limit, time.Until(end)-shutdownFlushReserve)
+	}
+	releasing, cancelRelease := context.WithTimeout(ctx, limit)
+	defer cancelRelease()
+	var closing duty.Work
+	closing.Go(func() { _ = s.awarenessRelay.Close() })
+	if s.store != nil {
+		if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
+			s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
+		}
+	}
+	s.compactions.awaitStopped(releasing)
+	_ = closing.WaitContext(releasing)
+	flushing, cancel := context.WithTimeout(ctx, shutdownFlushLimit)
+	defer cancel()
+	s.roomBus.Flush(flushing)
 }
 
 func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map[string]bool, error) {
@@ -1242,20 +1182,9 @@ func (s *Service) rearmSettle(room string) {
 	s.scheduleSettleLocked(room, state)
 }
 
-func (s *Service) settleAfter(artifactID string, delay time.Duration) {
-	if s.stopping.Load() || s.shuttingDown(artifactID) {
-		return
-	}
-	state := s.lockState(artifactID)
-	defer s.unlockState(artifactID, state)
-	s.scheduleSettleAfterLocked(artifactID, state, delay)
-}
-
 func (s *Service) settlementWokeUp(room string) {
 	s.settlementWakeups.Add(1)
-	if s.settlementWoke != nil {
-		s.settlementWoke(room)
-	}
+	s.serviceSeams.runSettlementWoke(room)
 }
 
 func (s *Service) nextRoomGeneration() uint64 {
@@ -1293,36 +1222,54 @@ func ArtifactVersionEventPayload(
 	version model.Version,
 	diff *string,
 	changes model.ReferenceChanges,
-) map[string]any {
-	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
-	if diff != nil {
-		payload["diff"] = *diff
+) model.ArtifactVersionEventPayload {
+	return model.ArtifactVersionEventPayload{
+		ArtifactID: artifactID, Name: name, Version: version, Diff: diff,
+		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 	}
-	model.NameReferenceChanges(payload, changes)
-	return payload
 }
 
-func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
-	return stampBlockIDsWith(doc, at, nil, func(rewrite func(*crdt.Transaction) error) error {
+type stampedDocument struct {
+	tree    *pmdoc.Node
+	minted  int
+	renamed []stampedAsk
+	places  settledPlaces
+}
+
+func (s *Service) stampDocument(ctx context.Context, doc *crdt.Doc, origin any, marks []anchoredMark, at func()) (stampedDocument, error) {
+	return stampDocumentWith(doc, marks, at, nil, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 }
 
-func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, int, []stampedAsk, error) {
-	minted := 0
-	var stamped []stampedAsk
+func stampDocumentWith(doc *crdt.Doc, marks []anchoredMark, at func(), mint func() string, transact func(rewrite liveRewrite) error) (stampedDocument, error) {
+	var stamped stampedDocument
+	var decideErr error
 	tree, err := rewriteLiveWith(doc, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(live)
-		minted, stamped = pmdoc.EnsureBlockIDsWith(live, mint), nil
-		if minted > 0 && len(before) > 0 {
-			stamped = stampedAskBlocks(before, askBlockOrder(live))
+		var decision placeDecision
+		if decision, decideErr = decidePlaces(live, marks); decideErr != nil {
+			return false
 		}
-		return minted > 0
+		stamped.minted, stamped.renamed = stampAskBlockIDsWith(live, mint)
+		if decideErr = decision.nameBlocks(live); decideErr != nil {
+			return false
+		}
+		stamped.places = decision.settledPlaces
+		kept, unmarked := pmdoc.KeepMarksWithin(live, decision.kept)
+		*live = *kept
+		return stamped.minted > 0 || unmarked
 	}, writeJudged, transact)
-	return tree, minted, stamped, err
+	if err == nil {
+		err = decideErr
+	}
+	if err != nil {
+		return stampedDocument{}, err
+	}
+	stamped.tree = tree
+	return stamped, nil
 }
 
 type settlementVersionCredit struct {
@@ -1347,11 +1294,9 @@ type settlementRead struct {
 	through uint64
 }
 
-func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool) (settlementRead, error) {
+func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, followUp bool) (settlementRead, error) {
 	through := state.creditSeq.Load()
-	if afterTake != nil {
-		afterTake(room)
-	}
+	s.serviceSeams.runAfterSettleAuthorsTake(room)
 	tree, point, settles, err := s.treePoint(room, doc)
 	if settles && followUp {
 		s.scheduleSettle(room)
@@ -1414,6 +1359,7 @@ const (
 	settleRefusedInShutdown
 	settleRoomFailed
 	settleReloaded
+	settleOvertaken
 )
 
 type settleOutcome struct {
@@ -1434,7 +1380,18 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
+	case settleOvertaken:
+		s.log().Info("dispatch: a document settlement was overtaken and stored no version; its next pass settles the document as it is then", "room", room, "error", outcome.err)
+		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
+	}
+}
+
+func (s *Service) settleAgain(room string, generation uint64) {
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	if state.roomGeneration == generation {
+		s.scheduleSettleLocked(room, state)
 	}
 }
 
@@ -1445,31 +1402,34 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	exposedRepair := false
 	defer func() {
 		resolveInFlightRuns(inFlight, false)
-		if err != nil && s.afterSettleCommitFailed != nil {
-			s.afterSettleCommitFailed(room)
-		}
+		s.serviceSeams.runAfterSettleCommitFailed(room, err)
 	}()
-	if flush := ledger.flushFor(room); flush != nil {
+	flush := ledger.flushFor(room)
+	if flush != nil {
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
 		exposedRepair = len(flush.repairs) > 0
 		if advanced {
-			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
+			inFlight = recordInFlightRun(inFlight, flush.cursor, appended, inFlightHeld)
 		}
 		captures = append(captures, flushCapture(flush))
 	}
 	ledger.flushes = nil
-	if s.beforeSettleCommit != nil {
-		s.beforeSettleCommit(room)
-	}
+	s.serviceSeams.runBeforeSettleCommit(room)
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
-		if !exposedRepair && store.CommitWasNotSent(err) {
-			return false, err
+	if err = s.commitConsuming(ctx, tx.Commit, captures, func(err error) []roomFailure {
+		if ended != nil {
+			ended(err)
 		}
-		if advanced {
-			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
+		if err == nil || !advanced {
+			return nil
 		}
+		if !exposedRepair && store.CommitStoredNothing(err) {
+			advanced = false
+			return nil
+		}
+		return []roomFailure{{room: room, state: flush.state, cause: fmt.Errorf("commit document updates and repairs: %w", err)}}
+	}); err != nil {
 		return advanced, err
 	}
 	resolveInFlightRuns(inFlight, true)
@@ -1539,9 +1499,7 @@ func (s *Service) reloadReplacedRoom(ctx context.Context, room string, state *ro
 var errRoomCloseHeldOff = errors.New("the close of the room is held off")
 
 func (s *Service) closeRoomBehindHead(ctx context.Context, room string, live *crdt.Doc) (closed bool, err error) {
-	if s.beforeCloseBehindHeadLock != nil {
-		s.beforeCloseBehindHeadLock(room)
-	}
+	s.serviceSeams.runBeforeCloseBehindHeadLock(room)
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -1590,13 +1548,9 @@ func (s *Service) reserveRoomCloseLocked(room string, state *roomState, live *cr
 }
 
 func (s *Service) closeReservedRoom(ctx context.Context, reservation roomCloseReservation) (closed bool, err error) {
-	if s.afterRoomCloseReserved != nil {
-		s.afterRoomCloseReserved(reservation.room)
-	}
+	s.serviceSeams.runAfterRoomCloseReserved(reservation.room)
 	closed, err = s.closeRoomInstance(ctx, reservation.room, reservation.live)
-	if s.afterRoomClosed != nil {
-		s.afterRoomClosed(reservation.room)
-	}
+	s.serviceSeams.runAfterRoomClosed(reservation.room)
 	state := reservation.state
 	state.mu.Lock()
 	if !state.released {
@@ -1619,9 +1573,7 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 		if held != live {
 			return
 		}
-		if s.afterRoomClosePinned != nil {
-			s.afterRoomClosePinned(room)
-		}
+		s.serviceSeams.runAfterRoomClosePinned(room)
 		closed, closeErr = s.srv.closeInstance(ctx, room, live)
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
@@ -1646,16 +1598,6 @@ func currentHistoryHead(ctx context.Context, q store.Queryer, artifactID string)
 	return stored, deletes, nil
 }
 
-func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID string) (head, deletes int64, err error) {
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
-		from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&head, &deletes); err != nil {
-		return 0, 0, fmt.Errorf("read document update cursor: %w", err)
-	}
-	return head, deletes, nil
-}
-
 func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (historyHead, error) {
 	if pending := pendingRoomOf(ctx, tx, artifactID); pending != nil {
 		return pending.historyHead(), nil
@@ -1668,42 +1610,39 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the savepoint of the document cursor lock's wait during shutdown: %w", err)
+	}
 	var previous string
 	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	var locks advisorystore.Batch
+	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
+	err = locks.Send(ctx, savepoint, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
-			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the savepoint of the document cursor lock's wait during shutdown: %w", err)
 	}
 	return nil
 }
 
 func (s *Service) ScheduleSettlement(artifactID string) {
 	s.scheduleSettle(artifactID)
-}
-
-func (s *Service) SettleNow(artifactID string) {
-	s.settleAfter(artifactID, 0)
 }
 
 type BlockIDBackfill struct {
@@ -1752,29 +1691,41 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		report.Skipped = "service stopping"
 		return report
 	}
+	held := s.holdForAdmission(artifactID)
+	defer func() {
+		s.releaseAdmission(artifactID, held)
+		s.closeOverLimit()
+	}()
+	if err := s.awaitRoomRetirement(ctx, artifactID); err != nil {
+		report.Err = fmt.Errorf("wait for the document to close: %w", err)
+		return report
+	}
 
 	backfillCtx := withOwnerVerified(ctx)
-	var renamed []stampedAsk
+	var stamped stampedDocument
 	var cursor *roomCursor
-	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
-		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(doc)
-		if err != nil {
-			return err
-		}
-		if pmdoc.BlockIDRepairCount(read) == 0 {
+	var slot *suppressSlot
+	var update []byte
+	marks, err := s.marksInRoom(backfillCtx, artifactID)
+	if err == nil {
+		slot, update, err = s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
+			cursor = s.cursorOf(doc)
+			read, err := s.liveTree(doc)
+			if err != nil {
+				return err
+			}
+			decision, err := decidePlaces(read, marks)
+			if err != nil || (pmdoc.BlockIDRepairCount(read) == 0 && !decision.outside) {
+				return err
+			}
+			s.serviceSeams.runAfterBackfillRead(artifactID)
+			if stamped, err = s.stampDocument(backfillCtx, doc, origin, marks, nil); err != nil {
+				return err
+			}
+			report.Stamped = stamped.minted
 			return nil
-		}
-		if s.afterBackfillRead != nil {
-			s.afterBackfillRead(artifactID)
-		}
-		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil)
-		if err != nil {
-			return err
-		}
-		report.Stamped, renamed = minted, stampRenamed
-		return nil
-	})
+		})
+	}
 	if slot == nil {
 		if err != nil {
 			var removed bool
@@ -1787,7 +1738,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return report
 	}
 	state := s.lockState(artifactID)
-	carried := state.recordStampedAskBlocks(renamed)
+	carried := state.recordStampedAskBlocks(stamped.renamed)
 	s.unlockState(artifactID, state)
 	abandon := func(err error) BlockIDBackfill {
 		s.failRoom(artifactID, err)
@@ -1808,7 +1759,10 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
-	tx, err := s.store.Pool.Begin(storeCtx)
+	tx, err := s.store.Pool.BeginInTurn(storeCtx, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := lockArtifactOwner(ctx, tx, artifactID)
+		return err
+	})
 	if err != nil {
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -1825,14 +1779,41 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
 		return abandon(fmt.Errorf("append identity update: %w", err))
 	}
-	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, renamed, carried); err != nil {
+	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, stamped.renamed, carried); err != nil {
+		return abandon(err)
+	}
+	stored, err := s.committedTree(storeCtx, tx, artifactID, nil)
+	if err != nil {
+		return abandon(err)
+	}
+	ledger.openQueue(tx)
+	if err := s.endWithoutVersion(storeCtx, tx, artifactID, stored, SettlementActor, &stamped.places); err != nil {
+		return abandon(err)
+	}
+	if err := ledger.writes.Send(storeCtx); err != nil {
 		return abandon(err)
 	}
 	if _, err := s.commitSettlement(storeCtx, tx, ledger, artifactID, authorCapture{}, nil); err != nil {
 		return abandon(fmt.Errorf("commit identity update: %w", err))
 	}
 	s.finishSuppressedPersistence(slot, update)
+	ledger.publishEvents()
 	return report
+}
+
+func (s *Service) marksInRoom(ctx context.Context, room string) ([]anchoredMark, error) {
+	var tree *pmdoc.Node
+	var readErr error
+	err := s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		tree, readErr = s.liveTree(doc)
+	})
+	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		return nil, err
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return s.marksToPlace(ctx, s.store.Pool, room, tree)
 }
 
 func (s *Service) stopAccepting() {
@@ -1842,6 +1823,7 @@ func (s *Service) stopAccepting() {
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
+	s.busy.stop()
 }
 
 func (s *Service) admit(group *duty.Work) bool {
@@ -1900,25 +1882,35 @@ const deletedRoomCloseTimeout = time.Minute
 // CloseDeletedRoom waits at most a minute for a deleted document's room to be free. A close
 // that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
-	return s.closeRemovedRoom(ctx, artifactID)
-}
-
-func (s *Service) closeDeletedRoomLocked(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, err error) error {
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
+	if err := ctx.Err(); err != nil {
 		return err
-	case !owner.Removed && !owner.Retired:
+	}
+	if !s.roomHeld(artifactID) {
 		return nil
 	}
-	if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
+	var owner artifactOwner
+	var missing bool
+	return s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
+		var err error
+		owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
+		missing = errors.Is(err, pgx.ErrNoRows)
+		if missing {
+			return nil
+		}
 		return err
-	}
-	if owner.Removed {
-		s.closeDeletedRoomSockets(artifactID)
-	}
-	return store.Within(ctx, s.log(), deletedRoomCloseTimeout, "a deleted document's room to be free", func(ctx context.Context) error {
-		return s.Evict(ctx, artifactID)
+	}, func(tx pgx.Tx) error {
+		if !missing && !owner.Removed && !owner.Retired {
+			return nil
+		}
+		if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
+			return err
+		}
+		if !missing && owner.Removed {
+			s.closeDeletedRoomSockets(artifactID)
+		}
+		return store.Within(ctx, s.log(), deletedRoomCloseTimeout, "a deleted document's room to be free", func(ctx context.Context) error {
+			return s.Evict(ctx, artifactID)
+		})
 	})
 }
 
@@ -1970,9 +1962,7 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		if tracked {
 			defer s.evictions.Done()
 		}
-		if refusal != appendCloseAccess && s.beforeRefusedAppendClose != nil {
-			s.beforeRefusedAppendClose(room)
-		}
+		s.serviceSeams.runBeforeRefusedAppendClose(room, refusal)
 		if instance == nil {
 			ctx := poolguard.WithTransactionTracking(context.Background())
 			if refusal == appendCloseIssue {
@@ -2157,9 +2147,7 @@ func (s *Service) closePinnedRoom(ctx context.Context, room string, owns func(he
 			if !owns(held) {
 				return
 			}
-			if s.afterRoomClosePinned != nil {
-				s.afterRoomClosePinned(room)
-			}
+			s.serviceSeams.runAfterRoomClosePinned(room)
 			beforeClose()
 			_, closeErr = s.srv.closeWithin(room, held)
 		})
@@ -2221,9 +2209,7 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		return fmt.Errorf("evict live document: %w", err)
 	}
-	if s.afterRoomClosed != nil {
-		s.afterRoomClosed(room)
-	}
+	s.serviceSeams.runAfterRoomClosed(room)
 	if state != nil {
 		state.mu.Lock()
 		if !state.released {
@@ -2270,9 +2256,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if tracked {
 			defer s.evictions.Done()
 		}
-		if s.beforeFailedEviction != nil {
-			s.beforeFailedEviction(room)
-		}
+		s.serviceSeams.runBeforeFailedEviction(room)
 		s.awaitCloseFrames(room, failed)
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
@@ -2343,10 +2327,6 @@ func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (i
 		return 0, fmt.Errorf("read the live document's count of deletes: the document is marked deleted: %w", pgx.ErrNoRows)
 	}
 	return deletes, nil
-}
-
-func (s *Service) waitForPendingUpdates(ctx context.Context, room string) error {
-	return s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked)
 }
 
 func (s *Service) waitForDurableAppends(ctx context.Context, room string) error {

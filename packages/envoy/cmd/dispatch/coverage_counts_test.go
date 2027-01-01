@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -96,29 +97,41 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-func requireHeld(t *testing.T, hold pgx.Tx, what string) {
+const coverageApplication = "dispatch-coverage"
+
+func coverageOptions(options dispatchOptions) dispatchOptions {
+	options.Env = namedApplication(options.Env, coverageApplication)
+	return options
+}
+
+// requireRecountHeld waits for a backend of the coverage server (coverageOptions) running the
+// recount of the components to queue behind hold, so no other backend's lock wait answers for it.
+func requireRecountHeld(t *testing.T, database *store.Store, hold pgx.Tx) {
+	t.Helper()
+	statement := embedqueue.RecountStatementOf("component")
+	if statement == "" {
+		t.Fatal("embedqueue counts no group of kind component, so no recount reads components")
+	}
+	t.Log("waiting for the server's recount to wait on the hold")
+	storetest.WaitForSessionBehind(t, database, hold, coverageApplication, statement)
+}
+
+func requireHeld(t *testing.T, hold pgx.Tx, what string) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	t.Logf("waiting for the server's %s to wait on the hold", what)
 	storetest.WaitForLockWaiters(t, hold, 1)
 }
 
-type coverageServer struct {
-	*dispatchProcess
-	host string
-}
-
-func (s coverageServer) coverage(t *testing.T) httpAnswer {
+func (p *dispatchProcess) coverage(t *testing.T) httpAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url("/api/v1/search/coverage"), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/api/v1/search/coverage"), nil)
 	if err != nil {
 		t.Fatalf("build the coverage request: %v", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+dispatchTestAgentToken)
-	if s.host != "" {
-		request.Host = s.host
-	}
+	request.Host = devSignInHost
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET /api/v1/search/coverage: %v", err)
@@ -131,7 +144,7 @@ func (s coverageServer) coverage(t *testing.T) httpAnswer {
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
 }
 
-func requireCoverageRefused(t *testing.T, server coverageServer, code, mention string) {
+func requireCoverageRefused(t *testing.T, server *dispatchProcess, code, mention string) {
 	t.Helper()
 	answer := server.coverage(t)
 	var refusal struct {
@@ -466,7 +479,7 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blo
 	}
 }
 
-func requireCoverageIsMains(t *testing.T, server coverageServer, database *store.Store) {
+func requireCoverageIsMains(t *testing.T, server *dispatchProcess, database *store.Store) {
 	t.Helper()
 	oracles := readCoverageOracles(t)
 	storetest.WithCoverageComparison(t, database, false, func(time.Time) {
@@ -494,37 +507,36 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_IDENTITY":                "cookie",
 	"DISPATCH_IDENTITY_HEADER_TRUSTED": "",
 	"DISPATCH_INSECURE_COOKIE":         "1",
-	"DISPATCH_SERVER_URL":              "http://127.0.0.1",
+	"DISPATCH_SERVER_URL":              "http://" + devSignInHost,
 }}
 
 func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
-		name, host string
-		options    dispatchOptions
-	}{{"no embedder", "", dispatchOptions{}}, {"the dev embedder", "127.0.0.1", devEmbedderOptions}} {
+		name    string
+		options dispatchOptions
+	}{{"no embedder", dispatchOptions{}}, {"the dev embedder", devEmbedderOptions}} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
 			database := coverageDatabase(t)
 			hold := coverageHold(t, database, "components")
-			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), run.options)
-			server := coverageServer{process, run.host}
-			requireHeld(t, hold, "recount")
+			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), coverageOptions(run.options))
+			requireRecountHeld(t, database, hold)
 			requireHealthy(t, process)
-			answer := server.coverage(t)
+			answer := process.coverage(t)
 			var kept model.SearchCoverage
 			if err := json.Unmarshal(answer.body, &kept); err != nil || answer.status != http.StatusOK ||
 				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
 				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)
 			}
-			process.awaitLinesQueuedSoFarAt(t, run.host)
+			process.awaitLinesQueuedSoFar(t)
 			if process.loggedLine(coverageRecountedLine) {
 				t.Fatal("the recount ended while it was held")
 			}
 
 			endHold(t, hold)
 			process.awaitLoggedLine(t, coverageRecountedLine)
-			requireCoverageIsMains(t, server, database)
+			requireCoverageIsMains(t, process, database)
 		})
 	}
 }
@@ -537,9 +549,9 @@ func TestARecountCutOffByAStopRunsAgainAtTheNextStart(t *testing.T) {
 		t.Fatalf("empty the kept counts: %v", err)
 	}
 	hold := coverageHold(t, database, "components")
-	first := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
+	first := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), coverageOptions(dispatchOptions{}))
 	first.waitHealthy(t)
-	requireHeld(t, hold, "recount")
+	requireRecountHeld(t, database, hold)
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	if first.loggedLine(coverageRecountedLine) {
@@ -550,7 +562,7 @@ func TestARecountCutOffByAStopRunsAgainAtTheNextStart(t *testing.T) {
 	second := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	second.waitHealthy(t)
 	second.awaitLoggedLine(t, coverageRecountedLine)
-	requireCoverageIsMains(t, coverageServer{dispatchProcess: second}, database)
+	requireCoverageIsMains(t, second, database)
 }
 
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
@@ -575,7 +587,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 		from generate_series(1, 100001) g`); err != nil {
 		t.Fatalf("leave 100,001 delta rows unfolded: %v", err)
 	}
-	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_FOLD_BEHIND", "100,000")
+	requireCoverageRefused(t, process, "SEARCH_COVERAGE_FOLD_BEHIND", "100,000")
 }
 
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
@@ -587,7 +599,7 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	process.waitHealthy(t)
 	process.awaitLoggedLine(t, coverageRecountedLine)
 	coverageHold(t, database, "search_coverage_counts")
-	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
+	requireCoverageRefused(t, process, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }
 
 func upkeepExec(t *testing.T, db *store.Store, sql string, args ...any) {

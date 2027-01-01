@@ -28,7 +28,7 @@ import (
 
 func seedServiceTokenIssue(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -66,7 +66,7 @@ func TestAServiceTokenIsRefusedAtWhoami(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
-	requireServiceTokenRefused(t, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience)))
+	requireServiceTokenRefused(t, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience)))
 }
 
 func requireServiceTokenRefused(t *testing.T, response *httptest.ResponseRecorder) {
@@ -82,7 +82,7 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 
-	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, "envoy"))
+	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, issuer.MintMethod(t, "envoy"))
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong-audience token: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -108,12 +108,12 @@ func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *test
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuerDownVerifier{}, Identity: signInDownIdentity{}})
 
-	service := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "header.payload.signature")
+	service := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "header.payload.signature")
 	if service.Code != http.StatusServiceUnavailable || !strings.Contains(service.Body.String(), `"code":"OIDC_ISSUER_UNAVAILABLE"`) {
 		t.Errorf("a service-account token while its issuer is down: status=%d body=%s, want 503 OIDC_ISSUER_UNAVAILABLE", service.Code, service.Body.String())
 	}
 	person := httptest.NewRecorder()
-	handler.ServeHTTP(person, httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil))
+	handler.ServeHTTP(person, httptest.NewRequest(http.MethodGet, "/api/v2/me", nil))
 	if person.Code != http.StatusServiceUnavailable || !strings.Contains(person.Body.String(), `"code":"SIGNIN_UNAVAILABLE"`) {
 		t.Errorf("a person while the sign-in issuer is down: status=%d body=%s, want 503 SIGNIN_UNAVAILABLE", person.Code, person.Body.String())
 	}
@@ -167,7 +167,7 @@ func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
-	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil,
+	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil,
 		issuer.Mint(t, issuer.Signing, claims))
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("foreign-issuer token: status=%d body=%s", response.Code, response.Body.String())
@@ -187,7 +187,7 @@ func TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath(t *testing.T)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 
-	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
+	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unconfigured JWT bearer: status=%d body=%s", response.Code, response.Body.String())
 	}

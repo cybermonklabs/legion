@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,11 +38,11 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	expires := time.Now().Add(time.Hour).Truncate(time.Second)
 	mint := func(session string) string {
 		t.Helper()
-		token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), oauthstore.MintedGrant{
+		token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
 			ID: session, Session: session, Principal: "ada@example.com", Subject: "ada@example.com", ExpiresAt: expires,
 			Claims: oauthwire.Claims{Session: session, Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"},
 				Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"}},
-		}, "path-test-key")
+		}), "path-test-key")
 		if err != nil {
 			t.Fatalf("mint a token of %s: %v", session, err)
 		}
@@ -65,9 +68,10 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		return response.StatusCode, string(raw)
 	}
 	plain := func(session string) string {
-		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
+		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":6,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
 			session, expires.Unix())
 	}
+	const authority = `,"authority":{"scope":"person","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0,"on_behalf_of":"person:ada@example.com"}`
 	for _, row := range []struct {
 		name, session, asks string
 		path                string
@@ -86,7 +90,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		}
 		asked.Store(0)
 		status, body := post("/v1/oauth/introspect", "application/x-www-form-urlencoded", form.Encode())
-		if want := plain(row.session) + row.path + "}\n"; status != http.StatusOK || body != want {
+		if want := plain(row.session) + row.path + authority + "}\n"; status != http.StatusOK || body != want {
 			t.Errorf("the introspection %s = %d %s, want 200 %s", row.name, status, body, want)
 		}
 		if got := asked.Load(); got != row.questions {
@@ -97,11 +101,69 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	asked.Store(0)
 	token := mint("session-batch")
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q]}`, token)); status != http.StatusOK ||
-		body != `{"results":[{"answer":`+plain("session-batch")+"}}]}\n" || asked.Load() != 0 {
+		body != `{"results":[{"answer":`+plain("session-batch")+authority+"}}]}\n" || asked.Load() != 0 {
 		t.Errorf("the batch route = %d %s after %d questions, want the answer without a path and no question", status, body, asked.Load())
 	}
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q],"envoy_path":"stored"}`, token)); status != http.StatusBadRequest ||
 		!strings.Contains(body, "INVALID_REQUEST") {
 		t.Errorf("the batch route asked for a path = %d %s, want 400 INVALID_REQUEST", status, body)
+	}
+}
+
+func TestOnlyAListenerSaysThatItServesASession(t *testing.T) {
+	t.Parallel()
+	const readerAccount = "system:serviceaccount:example-ns:example-token-reader"
+	var asked, served atomic.Int64
+	answers := func(count *atomic.Int64, path string) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+		return func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+			count.Add(1)
+			return sessionpath.Standing{Path: path, Place: new(int64(0))}, nil
+		}
+	}
+	provider := withProvider(t, func(c *oauth.Config) {
+		c.Paths = oauth.PathSettings{Stored: answers(&asked, "none"), Serves: answers(&served, "legacy")}
+	})
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		provider(d)
+		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
+		d.APIAccounts[inCluster(readerAccount)] = ciphertest.Caller(t, "token-reader")
+	})
+	token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
+		ID: "session-served", Session: "session-served", Principal: "ada@example.com", Subject: "ada@example.com", ExpiresAt: time.Now().Add(time.Hour),
+		Claims: oauthwire.Claims{Session: "session-served", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"}},
+	}), "serves-test-key")
+	if err != nil {
+		t.Fatalf("mint a token: %v", err)
+	}
+	const stored, word = "envoy_path=stored", "envoy_serves=legacy"
+	for _, row := range []struct {
+		name, account, form string
+		status              int
+		answer              string
+		asked, served       int64
+	}{
+		{"a-listener-that-serves", listenerAccount, stored + "&" + word, http.StatusOK, `"envoy_stored_path":"legacy"`, 0, 1},
+		{"a-listener-that-asks", listenerAccount, stored, http.StatusOK, `"envoy_stored_path":"none"`, 1, 0},
+		{"dispatch-that-serves", dispatchAccount, stored + "&" + word, http.StatusForbidden, "ACCOUNT_LACKS_POWER", 0, 0},
+		{"dispatch-that-asks", dispatchAccount, stored, http.StatusOK, `"envoy_stored_path":"none"`, 1, 0},
+		{"a-reader-that-serves", readerAccount, stored + "&" + word, http.StatusForbidden, "ACCOUNT_LACKS_POWER", 0, 0},
+		{"a-reader-that-asks", readerAccount, stored, http.StatusOK, `"envoy_stored_path":"none"`, 1, 0},
+		{"the-word-alone", listenerAccount, word, http.StatusBadRequest, "INVALID_REQUEST", 0, 0},
+		{"another-path", listenerAccount, stored + "&envoy_serves=native", http.StatusBadRequest, "INVALID_REQUEST", 0, 0},
+		{"no-path", listenerAccount, stored + "&envoy_serves=", http.StatusBadRequest, "INVALID_REQUEST", 0, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			asked.Store(0)
+			served.Store(0)
+			status, body := ts.raw(t, http.MethodPost, "/v1/oauth/introspect", map[string]string{
+				"Content-Type": "application/x-www-form-urlencoded", "Authorization": "Bearer " + ts.accountToken(t, row.account, "", time.Hour),
+			}, strings.NewReader("token="+url.QueryEscape(token)+"&"+row.form))
+			if status != row.status || !strings.Contains(string(body), row.answer) {
+				t.Errorf("the introspection = %d %s, want %d with %s", status, body, row.status, row.answer)
+			}
+			if asked.Load() != row.asked || served.Load() != row.served {
+				t.Errorf("it asked for the path %d times and told the store %d times that the session is served, want %d and %d", asked.Load(), served.Load(), row.asked, row.served)
+			}
+		})
 	}
 }

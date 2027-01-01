@@ -3,6 +3,8 @@ package workflowstore
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -55,11 +57,19 @@ func signalBeforeMarker(t *testing.T, pool *store.Pool, conn *pgx.Conn, after st
 func requireOneRunsSignal(t *testing.T, pool *store.Pool, conn *pgx.Conn, issue, after string) {
 	t.Helper()
 	signal := nextRunsSignal(t, conn, fmt.Sprintf("after %s, no notification on %s: an open page would never hear of the run", after, runsSignalChannel))
-	if signal.Channel != runsSignalChannel || signal.Payload != issue {
-		t.Fatalf("after %s, a notification on %s with payload %q, want %s with the issue %s", after, signal.Channel, signal.Payload, runsSignalChannel, issue)
-	}
+	requireSignalOf(t, pool, signal, runsSignalChannel, issue, after)
 	if again := signalBeforeMarker(t, pool, conn, after); again != nil {
 		t.Fatalf("after %s, a second notification on %s with payload %q, want one", after, again.Channel, again.Payload)
+	}
+}
+
+func requireSignalOf(t *testing.T, pool *store.Pool, signal *pgconn.Notification, channel, issue, after string) {
+	t.Helper()
+	if _, err := strconv.ParseInt(signal.Payload, 10, 64); err != nil || signal.Channel != channel {
+		t.Fatalf("after %s, a notification on %s with payload %q, want %s with the number of a tuple", after, signal.Channel, signal.Payload, channel)
+	}
+	if issues, err := IssuesOfSignals(t.Context(), pool, []string{signal.Payload}); err != nil || !slices.Equal(issues, []string{issue}) {
+		t.Fatalf("after %s, the number %s stands for %v (%v), want the issue %s", after, signal.Payload, issues, err, issue)
 	}
 }
 

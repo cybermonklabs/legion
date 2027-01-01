@@ -116,9 +116,9 @@ GOWORK=off go -C "$work/base/packages/envoy" build -o "$work/bin/envoy-listener-
   fail "the base build's ./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener-head" ./cmd/listener ||
   fail "this checkout's ./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "this checkout's ./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "this checkout's ./internal/testnats/cmd/fixturebuckets did not build"
 
 cat >"$work/rolerecord/main.go" <<'GO'

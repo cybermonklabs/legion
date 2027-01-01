@@ -60,6 +60,8 @@ const delivering = (
 
 const REASON = "a Stop withdrew the message";
 
+const saveStop = async (): Promise<void> => undefined;
+
 interface Handed {
   readonly content: unknown;
   readonly deliverAs: CardDelivery;
@@ -825,7 +827,9 @@ describe("a person's turn withdrawn by Stop", () => {
   test("an accepted turn never handed to the host ends as withdrawn without awaiting a turn", async () => {
     const { frames, state, withdrawn } = harness();
     const { claim, became } = notingClaim();
-    expect(await frames.withdrawUnhanded("m-1", turnOf(frameOf(1), claim), REASON)).toBe(true);
+    expect(await frames.withdrawUnhanded("m-1", turnOf(frameOf(1), claim), REASON, saveStop)).toBe(
+      true
+    );
 
     expect(frames.typedTurns("s1").size).toBe(0);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
@@ -844,7 +848,8 @@ describe("a person's turn withdrawn by Stop", () => {
       await frames.withdrawUnhanded(
         "m-1",
         { ...turnOf(frameOf(1), claim), mayBeRepeat: true },
-        REASON
+        REASON,
+        saveStop
       )
     ).toBe(false);
     expect(told).toEqual(["event-1"]);
@@ -868,7 +873,8 @@ describe("a person's turn withdrawn by Stop", () => {
       await frames.withdrawUnhanded(
         "m-1",
         { ...turnOf(frameOf(1), claim), mayBeRepeat: true },
-        REASON
+        REASON,
+        saveStop
       )
     ).toBe(false);
     expect(failures).toEqual(["m-1: Dispatch did not answer"]);
@@ -886,8 +892,8 @@ describe("a person's turn withdrawn by Stop", () => {
     const unsaved = notingClaim(false);
     frames.awaitTurn("m-1", turnOf(frameOf(1), unsaved.claim));
 
-    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
-    expect(await frames.turnWithdrawn("m-unknown", REASON)).toBe(false);
+    expect(await frames.turnWithdrawn("m-1", REASON, saveStop)).toBe(false);
+    expect(await frames.turnWithdrawn("m-unknown", REASON, saveStop)).toBe(false);
   });
 
   test("a withdrawal that is not saved in time is told, again when Dispatch did not answer, and ends as not known", async () => {
@@ -896,13 +902,13 @@ describe("a person's turn withdrawn by Stop", () => {
     const { claim, became } = notingClaim(saving.promise);
     frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
     state.refuseTell = true;
-    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
+    expect(await frames.turnWithdrawn("m-1", REASON, saveStop)).toBe(false);
     await settled();
     expect(failures).toEqual(["m-1: Dispatch did not answer"]);
     expect(became).toEqual(["withdrawn", "reopened"]);
 
     state.refuseTell = false;
-    frames.turnStopped("m-1");
+    void frames.turnStopped("m-1", saveStop);
     frames.runAborted();
     frames.handBackWithdrawn();
     await settled();
@@ -921,7 +927,7 @@ describe("a person's turn withdrawn by Stop", () => {
     frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
     frames.releaseTurn("m-1");
     frames.releaseTurn("m-1");
-    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
+    expect(await frames.turnWithdrawn("m-1", REASON, saveStop)).toBe(false);
     frames.turnSubmitted("m-1");
     frames.runAborted();
     frames.handBackWithdrawn();
@@ -935,12 +941,12 @@ describe("a person's turn withdrawn by Stop", () => {
     const { claim, became } = notingClaim();
     frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
 
-    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(true);
+    expect(await frames.turnWithdrawn("m-1", REASON, saveStop)).toBe(true);
     frames.turnSubmitted("m-1");
     state.matched = "m-1";
     await frames.written({ role: "user", tag: "m-1", content: "late host completion" });
     await frames.turnEnded("m-1", SHOWN);
-    await frames.turnWithdrawn("m-1", REASON);
+    await frames.turnWithdrawn("m-1", REASON, saveStop);
     frames.runAborted();
     frames.handBackWithdrawn();
     frames.handBackWithdrawn();
@@ -969,7 +975,7 @@ describe("a person's turn withdrawn by Stop", () => {
     frames.turnSubmitted("m-2");
     frames.turnSubmitted("m-5");
     await frames.turnEnded("m-5", SHOWN);
-    await frames.turnWithdrawn("m-6", REASON);
+    await frames.turnWithdrawn("m-6", REASON, saveStop);
     const card = frameOf(7);
     frames.sendCard(
       "s1",
@@ -990,17 +996,17 @@ describe("a person's turn withdrawn by Stop", () => {
 });
 
 describe("a person's turn a Stop found neither queued nor written", () => {
-  const stopped = (frames: UnwrittenFrames, claim: TurnClaim): void => {
+  const stopped = async (frames: UnwrittenFrames, claim: TurnClaim): Promise<void> => {
     frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
     frames.turnSubmitted("m-1");
-    frames.turnStopped("m-1");
+    await frames.turnStopped("m-1", saveStop);
     frames.runAborted();
   };
 
   test("is told as not known once the host is settled, and is never released", async () => {
     const { frames, state, told, withdrawn } = harness();
     const { claim, became } = notingClaim();
-    stopped(frames, claim);
+    await stopped(frames, claim);
     state.settled = false;
     frames.handBackWithdrawn();
     await settled();
@@ -1017,10 +1023,32 @@ describe("a person's turn a Stop found neither queued nor written", () => {
     expect(told).toEqual(["event-1"]);
   });
 
+  test("is neither told nor released while its Stop is being saved", async () => {
+    const { frames, told } = harness();
+    const { claim, became } = notingClaim();
+    const saving = Promise.withResolvers<void>();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    frames.turnSubmitted("m-1");
+    const saved = frames.turnStopped("m-1", () => saving.promise);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual([]);
+    expect(became).toEqual([]);
+
+    saving.resolve();
+    await saved;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(became).toEqual(["stop-not-known"]);
+  });
+
   test("asks Dispatch again at the next settled moment when it did not answer", async () => {
     const { frames, state, failures } = harness();
     const { claim, became } = notingClaim();
-    stopped(frames, claim);
+    await stopped(frames, claim);
     state.refuseTell = true;
     frames.handBackWithdrawn();
     await settled();
@@ -1036,7 +1064,7 @@ describe("a person's turn a Stop found neither queued nor written", () => {
   test("ends as shown when the host writes it before then", async () => {
     const { frames, state, told } = harness();
     const { claim, became } = notingClaim();
-    stopped(frames, claim);
+    await stopped(frames, claim);
     state.matched = "m-1";
     await frames.written({ role: "user", tag: "m-1" });
     frames.handBackWithdrawn();
@@ -1059,7 +1087,7 @@ describe("a person's turn a Stop found neither queued nor written", () => {
         return true;
       },
     };
-    stopped(frames, claim);
+    await stopped(frames, claim);
     frames.handBackWithdrawn();
     await settled();
     expect(told).toEqual(["event-1"]);
@@ -1067,12 +1095,88 @@ describe("a person's turn a Stop found neither queued nor written", () => {
     expect(became).toEqual([]);
     frames.handBackWithdrawn();
     await settled();
-    expect(told).toEqual(["event-1", "event-1"]);
+    expect(told).toEqual(["event-1"]);
     expect(became).toEqual(["stop-not-known"]);
   });
 });
 
+describe("a person's card that waits at a Stop", () => {
+  test("is told as not known once, is handed again and keeps the message's typed Retry", async () => {
+    const { frames, handed, told, toldAsWithdrawn, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    const delivery = delivering("m-1", { resource: "message" });
+    frames.sendCard("s1", "card", "card", frameOf(1), claim, delivery, true);
+    frames.sendCard("s1", "mention", "card", frameOf(2), notingClaim().claim, delivery);
+
+    await Promise.all(frames.cardsStopped("s1", saveStop));
+    expect(told).toEqual(["event-1"]);
+    expect(toldAsWithdrawn).toEqual([false]);
+    expect(withdrawn).toEqual([]);
+    expect(became).toEqual(["stop-not-known"]);
+
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(handed.map(({ content }) => content)).toEqual(["card", "mention", "card", "mention"]);
+    expect(frames.cardsStopped("s1", saveStop)).toEqual([]);
+    await frames.written({ card: frameOf(1) });
+    expect(told).toEqual(["event-1"]);
+    expect(became).toEqual(["stop-not-known"]);
+  });
+});
+
+describe("two copies of one attempt that a Stop took back", () => {
+  const copies = () => {
+    const first = notingClaim();
+    const second = notingClaim();
+    const turns = [first, second].map(({ claim }, index) => ({
+      ...turnOf(frameOf(index + 1), claim),
+      mayBeRepeat: true,
+    }));
+    return { turns, became: () => [first.became, second.became] };
+  };
+
+  test("share one report, which is tried again for both where Dispatch refused it", async () => {
+    const { frames, state, told, failures } = harness();
+    const { turns, became } = copies();
+    state.refuseTell = true;
+    for (const turn of turns) await frames.tellWithdrawn("m-1", turn);
+    expect(failures).toEqual(["m-1: Dispatch did not answer", "m-1: Dispatch did not answer"]);
+    expect(became()).toEqual([[], []]);
+
+    state.refuseTell = false;
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(became()).toEqual([["stop-not-known"], ["stop-not-known"]]);
+  });
+
+  test("end on one report, where the second comes after Dispatch took it", async () => {
+    const { frames, told } = harness();
+    const { turns, became } = copies();
+    for (const turn of turns) await frames.tellWithdrawn("m-1", turn);
+    expect(told).toEqual(["event-1"]);
+    expect(became()).toEqual([["stop-not-known"], ["stop-not-known"]]);
+  });
+
+  test("do not take the report of another attempt", async () => {
+    const { frames, told } = harness();
+    const { turns, became } = copies();
+    for (const [index, turn] of turns.entries()) {
+      const delivery = { ...turn.delivery, attempt: index + 1 };
+      await frames.tellWithdrawn("m-1", { ...turn, delivery });
+    }
+    expect(told).toEqual(["event-1", "event-2"]);
+    expect(became()).toEqual([["stop-not-known"], ["stop-not-known"]]);
+  });
+});
+
 describe("two attempts of one message under one Stop", () => {
+  const attemptOf = (attempt: number, claim: TurnClaim): HandedTurn => {
+    const turn = turnOf(frameOf(attempt), claim);
+    return { ...turn, delivery: { ...turn.delivery, attempt } };
+  };
+
   const tellingRefused = async (first: "withdrawn" | "unplaced") => {
     const held = harness();
     const { frames, state } = held;
@@ -1082,12 +1186,12 @@ describe("two attempts of one message under one Stop", () => {
       notingClaim(unsaved),
     ] as const;
     state.refuseTell = true;
-    frames.awaitTurn("m-1", turnOf(frameOf(1), attempts[0].claim));
+    frames.awaitTurn("m-1", attemptOf(1, attempts[0].claim));
     frames.turnSubmitted("m-1");
-    if (first === "unplaced") frames.turnStopped("m-1");
+    if (first === "unplaced") void frames.turnStopped("m-1", saveStop);
     await Promise.all([
-      first === "withdrawn" ? frames.turnWithdrawn("m-1", REASON) : undefined,
-      frames.withdrawUnhanded("m-1", turnOf(frameOf(2), attempts[1].claim), REASON),
+      first === "withdrawn" ? frames.turnWithdrawn("m-1", REASON, saveStop) : undefined,
+      frames.withdrawUnhanded("m-1", attemptOf(2, attempts[1].claim), REASON, saveStop),
     ]);
     frames.runAborted();
     frames.handBackWithdrawn();
@@ -1128,7 +1232,7 @@ describe("two attempts of one message under one Stop", () => {
   test("leave its line to a Retry that Dispatch let the session take meanwhile", async () => {
     const { frames, state, told, written, attempts } = await tellingRefused("withdrawn");
     const taken = notingClaim();
-    frames.awaitTurn("m-1", turnOf(frameOf(3), taken.claim));
+    frames.awaitTurn("m-1", attemptOf(3, taken.claim));
     state.matched = "m-1";
     await frames.written({ role: "user", tag: "m-1" });
     state.refuseTell = false;

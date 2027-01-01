@@ -6,13 +6,20 @@ var (
 	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent         = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
-	RunReportPullUnproved   = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
+	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
 	TaskTextAbsent          = Condition{"the launch has no saved task text"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent      = Condition{"this issue does not hold the wait"}
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
 	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
 	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
+)
+
+// The conditions of the plan version an issue's workflow selected, which a close, a check read and
+// an approval each read.
+var (
+	SelectedPlanVersionMissing = Condition{"the selected plan version has no row"}
+	SelectedPlanMalformed      = Condition{"the selected plan version is no valid document"}
 )
 
 var (
@@ -27,6 +34,27 @@ var (
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
+)
+
+// The conditions of a raise of a project's Legion fence, and of a write of an issue's role-holder
+// set that names the revision it replaces.
+var (
+	// FenceRaisedByAnother is a raise of a project's fence by a caller that is not the project's
+	// daemon (FenceWriter).
+	FenceRaisedByAnother = Condition{"fence raised by another than the project's daemon"}
+	// FenceEpochInvalid is a raise whose epoch is no integer literal from 1 to 9223372036854775807
+	// (FenceInput).
+	FenceEpochInvalid = Condition{"fence epoch invalid"}
+	// FenceGateHeld is a raise whose wait for a lock outlasted its bound: the gate, held by a
+	// daemon write's transaction or another raise, or the activation lock, held or waited for by a
+	// server process's registration (FenceBusy).
+	FenceGateHeld = Condition{"fence gate held past the raise's bound"}
+	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
+	// the fence may still serve (FenceNotChecked).
+	FenceUncheckedBuildServes = Condition{"a build that does not check the fence may serve"}
+	// RoleHoldersRevised is a write of an issue's role-holder set whose expected_revision is not
+	// the stored set's revision (RoleHoldersChanged).
+	RoleHoldersRevised = Condition{"role holders revised since the expected revision"}
 )
 
 var (
@@ -92,25 +120,4 @@ var (
 var (
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
-)
-
-// The conditions of a raise of a project's Legion fence, and of a write of an issue's role-holder
-// set that names the revision it replaces.
-var (
-	// FenceRaisedByAnother is a raise of a project's fence by a caller that is not the project's
-	// daemon (FenceWriter).
-	FenceRaisedByAnother = Condition{"fence raised by another than the project's daemon"}
-	// FenceEpochInvalid is a raise whose epoch is no integer literal from 1 to 9223372036854775807
-	// (FenceInput).
-	FenceEpochInvalid = Condition{"fence epoch invalid"}
-	// FenceGateHeld is a raise whose wait for a lock outlasted its bound: the gate, held by a
-	// daemon write's transaction or another raise, or the activation lock, held or waited for by a
-	// server process's registration (FenceBusy).
-	FenceGateHeld = Condition{"fence gate held past the raise's bound"}
-	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
-	// the fence may still serve (FenceNotChecked).
-	FenceUncheckedBuildServes = Condition{"a build that does not check the fence may serve"}
-	// RoleHoldersRevised is a write of an issue's role-holder set whose expected_revision is not
-	// the stored set's revision (RoleHoldersChanged).
-	RoleHoldersRevised = Condition{"role holders revised since the expected revision"}
 )

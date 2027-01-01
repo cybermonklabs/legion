@@ -1,8 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7401
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7401
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7401
 package delivery
 
 import (
@@ -108,9 +103,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if err != nil {
 		return err
 	}
-	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
-		(*hook)()
-	}
+	w.tuning.runAfterRecordWatchAttach()
 	if err := markOpenHeads(ctx, w.pool); err != nil {
 		return err
 	}

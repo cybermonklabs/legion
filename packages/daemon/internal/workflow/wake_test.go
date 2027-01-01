@@ -178,6 +178,36 @@ func TestAnAgentMessageForAnotherDaemonsSessionMarksNothing(t *testing.T) {
 	}
 }
 
+func TestAMessageToASessionTheDaemonDoesNotKnowLeavesNoProcessedEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		wake      intake.ListenerWake
+		noPods    bool
+		processed bool
+	}{
+		{"a message to an unclaimed session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "unclaimed-session"}, false, false},
+		{"control: a message to a claimed session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer"}, false, true},
+		{"a message to an unclaimed role, which no other project's daemon takes", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(wakeToken(t, claim.RoleTester))}, false, true},
+		{"a message to a session, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer"}, true, false},
+		{"a message on a followed topic, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer"}, true, false},
+		{"a message to a role, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(wakeToken(t, claim.RoleImplementer))}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			if tc.noPods {
+				rig.engine.cfg.Pods = nil
+			}
+			tc.wake.At, tc.wake.Report = wakeAt, "report-unclaimed"
+			rig.apply("the-wake", tc.wake)
+			if processed := processedEvent(t, rig.pool, "the-wake"); processed != tc.processed {
+				t.Errorf("processed_events holds the wake: %t, want %t", processed, tc.processed)
+			}
+		})
+	}
+}
+
 func sessionWakeStartOf(t *testing.T, pool *pgxpool.Pool, kind, detail string) record.SuperviseRequest {
 	t.Helper()
 	starts := superviseRowsOf(t, pool, "LEGION-208", "start")
@@ -223,7 +253,9 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 	}
 	setArchitectState := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
 		t.Helper()
-		if _, err := pool.Exec(context.Background(), `update claims set state = $1 where token = $2`, string(state), architect(t)); err != nil {
+		stored, exhausted := storedClaimState(state)
+		if _, err := pool.Exec(context.Background(), `update claims set state = $1, exhausted_at = case when $3 then now() end where token = $2`,
+			stored, architect(t), exhausted); err != nil {
 			t.Fatalf("move the architect's claim to %s: %v", state, err)
 		}
 	}
@@ -238,6 +270,7 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 			supervise.StateWorking:       false,
 			supervise.StateIdle:          false,
 			supervise.StateFailed:        false,
+			supervise.StateExhausted:     false,
 		}
 		for _, state := range supervise.States() {
 			want, ok := wakes[state]
@@ -336,7 +369,11 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		startRetroFixtureRun(t, r, "LEGION-208")
 		r.person(t, "LEGION-208", "done")
 		lingering(t, r.pool, "LEGION-208")
-		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, string(state), "session-architect")
+		stored, exhausted := storedClaimState(state)
+		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, stored, "session-architect")
+		if exhausted {
+			execSQL(t, r.pool, `update claims set exhausted_at = now() where issue = 'LEGION-208' and role = 'architect'`)
+		}
 		return r
 	}
 	architectStarts := func(t *testing.T, r *retroRig) []outboxRow {
@@ -447,4 +484,11 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Fatalf("read the role messages: %v", err)
 	}
 	return tokens
+}
+
+func storedClaimState(state supervise.ClaimState) (string, bool) {
+	if state == supervise.StateExhausted {
+		return string(supervise.StateFailed), true
+	}
+	return string(state), false
 }

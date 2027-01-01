@@ -1,0 +1,3 @@
+v1 v2 MEMBERSHIP_HELD 401, v1 MEMBERSHIP_HELD 401	401	application/json	{}	{"code":"MEMBERSHIP_HELD","error":"m"}
+v2 problem v2 MEMBERSHIP_HELD 401, v1 MEMBERSHIP_HELD 401	401	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#membership_held","title":"Unauthorized","status":401,"detail":"m","code":"MEMBERSHIP_HELD","error":"m"}
+v2 v2 MEMBERSHIP_HELD 401, v1 MEMBERSHIP_HELD 401	401	application/json	{}	{"code":"MEMBERSHIP_HELD","error":"m"}

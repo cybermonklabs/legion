@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -103,7 +105,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		return readWith(windowed, older.Output), windowed
 	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
-		return older.logged(`msg="dispatch embedqueue: coverage counts filled"`) || older.loggedLine(coverageRecountedLine)
+		return older.loggedLine(logLine("dispatch embedqueue: coverage counts filled")) || older.loggedLine(coverageRecountedLine)
 	})
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	windows := upkeepWindows(t, db, releaseBeforeShape)
@@ -584,10 +586,10 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	upkeepWaitFor(t, db, "the second head process to store "+y.Key, storedSince, y.Key, at)
 	at = release(first.model, "the first head process's answer")
 	testwait.Until(t, "the first head process's late answer to meet its store's fence, or to be stored", func() (*cmdtest.LockedBuffer, bool) {
-		if first.process.logged("dispatch embedqueue: scan", "store embeddings: "+duty.ErrHoldLost.Error()) || upkeepSQLBool(t, db, storedSince, y.Key, at) {
+		if first.process.loggedLine(logLine("dispatch embedqueue: scan").holding("error", "store embeddings: "+duty.ErrHoldLost.Error())) || upkeepSQLBool(t, db, storedSince, y.Key, at) {
 			return nil, true
 		}
-		if first.process.logged("dispatch embedqueue: stopped holding the queue", "holder="+former) {
+		if first.process.loggedLine(logLine("dispatch embedqueue: stopped holding the queue", "holder", former)) {
 			t.Fatalf("the first head process saw its hold lost before its late answer reached its store, so no late store was tried:\n%s", first.process.Output.String())
 		}
 		return first.process.Output, false
@@ -639,8 +641,17 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 	testSeededColdStart(t, true)
 }
 
-func testSeededColdStart(t *testing.T, dropped bool) {
+func openColdStartFixture(t *testing.T, dropped bool) *store.Store {
 	t.Helper()
+	if os.Getenv("DISPATCH_TEST_COLD_START_TEMPLATES") == "1" && !storetest.WithoutOwableIndexes() {
+		template := "dispatch_cold_start_kept"
+		if dropped {
+			template = "dispatch_cold_start_dropped"
+		}
+		db := storetest.WithCoverageClock(t, storetest.OpenSnapshot(t, template))
+		holdHeadUpkeepRecount(t, db)
+		return db
+	}
 	db := storetest.WithCoverageClock(t, storetest.Open(t))
 	if dropped {
 		upkeepExec(t, db, kepttriggers.DropSQL)
@@ -651,6 +662,12 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed the cold start: %v\n%s", err, output)
 	}
+	return db
+}
+
+func testSeededColdStart(t *testing.T, dropped bool) {
+	t.Helper()
+	db := openColdStartFixture(t, dropped)
 	var kind, window, first, second string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select kind,id from embedding_queue where kind='document_block' order by id limit 1`).Scan(&kind, &window))
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedding is not null`).Scan(&first, &second))
@@ -1106,6 +1123,20 @@ func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 	})
 }
 
+func readModelRequest(t *testing.T, w http.ResponseWriter, r *http.Request, request any) bool {
+	t.Helper()
+	body, cutOff := io.ReadAll(r.Body)
+	if cutOff != nil {
+		return false
+	}
+	if err := json.Unmarshal(body, request); err != nil {
+		t.Errorf("model request: %v", err)
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64) {
 	t.Helper()
 	calls := new(atomic.Int64)
@@ -1113,9 +1144,7 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 		var request struct {
 			Texts []string `json:"texts"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("model request: %v", err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
+		if !readModelRequest(t, w, r, &request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1177,9 +1206,7 @@ func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel 
 			Texts     []string        `json:"texts"`
 			InputType embed.InputType `json:"input_type"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("model request: %v", err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
+		if !readModelRequest(t, w, r, &request) {
 			return
 		}
 		if request.InputType == embed.InputDocument && held(request.Texts) {

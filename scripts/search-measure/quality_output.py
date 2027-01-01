@@ -16,33 +16,28 @@ class _Text(str):
 
 
 KNOWN_JUDGES = frozenset(("claude-opus-5-5", "openai/gpt-6.2-sol", "kimi-k3.1-pro"))
-TUNING_JUDGMENT_PREFIX = _Text("Tuning judgment: ")
-_ROLES = frozenset(("build", "run", "step", "source", "cases file", "item", "row"))
+_ROLES = frozenset(("run", "step", "source", "cases file", "item", "row"))
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
 _ISSUE = r"[A-Z][A-Z0-9]*-[0-9]+"
 _TOKEN_SHAPES = {
     "commit": (r"[a-fA-F0-9]{40}", "expected a 40-hex SHA"),
     "prompt_hash": (r"[a-f0-9]{12}", "expected a 12-hex prompt hash"),
     "sha256": (r"[a-f0-9]{64}", "expected a 64-hex digest"),
-    "run_id": (r"[a-f0-9]{32}", "expected a 32-hex run ID"),
     "uuid": (_UUID, "expected a UUID"),
     "issue": (_ISSUE, "expected an issue key"),
     "owner": (rf"{_ISSUE}|[A-Z][A-Z0-9]*", "expected an issue or project key"),
-    "date": (r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "expected a date"),
     "timestamp": (r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
                   "expected a timestamp"),
-    "build": (r"build [1-9][0-9]*", "expected a positional build label"),
     "step": (r"step-[1-9][0-9]*", "expected a positional step label"),
     "item": (rf"issue:{_ISSUE}|(?:doc|document|comment|message|ask):{_UUID}", "expected a canonical item key"),
-    "version": (r"[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][a-f0-9]{7,40})?", "expected a version number"),
     "query_id": (r"[A-Za-z0-9._-]{1,64}", "expected a validated query ID"),
     "answer_label": (r"(?:[0-9a-f]{32}-)?build-[1-9][0-9]*(?:-full|-keywords_only)?",
                      "expected a positional answer label"),
     "argument": (r"(?:--[a-z][a-z0-9-]*(?:/--[a-z][a-z0-9-]*)*|[a-z][a-z0-9_-]*)",
                  "expected a registered argument name"),
-    "artifact": (r"(?:copy-run-[a-f0-9]{32}\.json|answers-[a-f0-9]{32}-build-[1-9][0-9]*-(?:full|keywords_only)\.jsonl\.gz)",
-                 "expected a generated artifact name"),
-    "raw_log": (r"(?:dispatch-copy-run-|copy-run-)[A-Za-z0-9_]{8}\.log", "expected a generated log name"),
+    "embedder": (r"[A-Za-z0-9._:/@+-]{1,200}", "expected an embedder identity"),
+    "mark": (r"(?:full|keywords_only):(?:shape-ends|step)=[A-Za-z0-9_+-]{1,64}", "expected a search record mark"),
+    "reason": (r"[A-Za-z0-9 .,;:()'/+_-]{1,200}", "expected a reason in plain words"),
 }
 
 
@@ -122,11 +117,6 @@ def fields(**values):
     return {_Text(key): value for key, value in values.items()}
 
 
-def field_map(values, allowed):
-    """Accept map keys only from the caller's closed record schema."""
-    return {choice(key, allowed, "record field"): value for key, value in values.items()}
-
-
 class PublicOutput:
     """Refuse unchecked values before emitting a line or serializing a record."""
 
@@ -157,10 +147,3 @@ class PublicOutput:
         if isinstance(value, (list, tuple)):
             return [cls._record(child) for child in value]
         return _scalar(value)
-
-
-def tuning_judgment_line(*, result, judge, query_id, item_key):
-    """Encode a tuning failure using a closed schema and checked coordinates."""
-    row = fields(result=choice(result, ("unjudged", "refused"), "judgment result"), judge=model(judge),
-                 query_id=token(query_id, "query ID", "query_id"), item_key=token(item_key, "item key", "item"))
-    return message("{}{}", TUNING_JUDGMENT_PREFIX, PublicOutput().json(row))

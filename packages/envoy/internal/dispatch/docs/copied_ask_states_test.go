@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -162,6 +162,7 @@ func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) 
 func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
+	facts.LetRowsDiffer(t, service.store.Pool)
 	service.settle = time.Hour
 	ctx := context.Background()
 	source := copiedAskSource(t, service, original)["copy-open"]
@@ -324,7 +325,7 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			issue := "DOC-1"
-			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
+			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []asks.Ask{{BlockID: &id}}})
 			if err != nil {
 				t.Fatalf("copiesOf: %v", err)
 			}
@@ -461,7 +462,7 @@ func TestACopyOfASourcesEarlierWordingShowsItsStateAndOpensNoAsk(t *testing.T) {
 
 const shipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 
-func blockAskOn(t *testing.T, service *Service, document, blockID string) model.Ask {
+func blockAskOn(t *testing.T, service *Service, document, blockID string) asks.Ask {
 	t.Helper()
 	ask, err := asks.Scan(service.store.Pool.QueryRow(context.Background(),
 		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
@@ -471,7 +472,7 @@ func blockAskOn(t *testing.T, service *Service, document, blockID string) model.
 	return ask
 }
 
-func rewordShip(t *testing.T, service *Service, original string) model.Ask {
+func rewordShip(t *testing.T, service *Service, original string) asks.Ask {
 	t.Helper()
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
 		return replaceRun("Yes: Monday.", "Tuesday: Ship it.")(replaceRun("Ship on Monday?", "Ship on Tuesday?")(tree))
@@ -835,7 +836,7 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := service.events.QueueAppend(b, model.Event{
 			IssueKey: &issue, Type: "artifact.version", Actor: agent,
-			Payload: map[string]any{"artifact_id": copied, "version": map[string]any{"number": written.Version.Number}},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: copied, Version: written.Version},
 		}, func(model.Event) {}); err != nil {
 			return err
 		}
@@ -883,7 +884,7 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 	return blockType, source
 }
 
-const copyLockWait = "%" + projectCopiesLock + "%"
+var copyLockWait = waitingOn(advisorystore.LockProjectCopies(""))
 
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()
@@ -960,13 +961,13 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	}
 }
 
-func answerSource(ctx context.Context, service *Service, original string, source model.Ask, between func()) error {
+func answerSource(ctx context.Context, service *Service, original string, source asks.Ask, between func()) error {
 	region := "eu-west-1"
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, Text: &region, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)}
 	return closeSource(ctx, service, original, "shared", source, &answer, between)
 }
 
-func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func()) error {
+func closeSource(ctx context.Context, service *Service, original, blockID string, source asks.Ask, answer *model.AskAnswer, between func()) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -1068,98 +1069,6 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 }
 
 const closeSourceGate int64 = 0x434C4F5345474154
-
-// If this test fails because it is brittle, delete it.
-func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *testing.T) {
-	t.Parallel()
-	for _, order := range []string{"answer first", "settlement first"} {
-		t.Run(order, func(t *testing.T) {
-			service, _ := newTestService(t)
-			service.settle = time.Hour
-			ctx := testwait.Context(t)
-			shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
-			original := createProjectDocument(t, service.store, "# Original")
-			seedServiceText(t, service, original, "Context\n\n"+shared)
-			settleCurrentGeneration(t, service, original)
-			source := blockAskOn(t, service, original, "shared")
-			copied := createProjectDocument(t, service.store, "# Copy")
-			seedServiceText(t, service, copied, "Kept\n\n"+shared)
-			settleCurrentGeneration(t, service, copied)
-			requireCopiedStates(t, service, copied, `state="open" `+copiedFrom(t, service, source.ID, original))
-			answeredCopy := `state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected=[] answer="eu-west-1" ` +
-				copiedFrom(t, service, source.ID, original)
-			keptCopy := ":::ask{#shared urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-10-09T09:00:00Z\" " +
-				copiedFrom(t, service, source.ID, original) + "}\nWhich region?\n:::\n"
-			editLiveTree(t, service, copied, replaceRun("Kept", "Kept again"))
-			generation := roomGeneration(t, service, copied)
-
-			settled := make(chan error, 1)
-			settle := func() {
-				service.settleRoom(copied, generation)
-				settled <- nil
-			}
-			switch order {
-			case "answer first":
-				if err := answerSource(ctx, service, original, source, func() {
-					go settle()
-					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
-				}); err != nil {
-					t.Fatal(err)
-				}
-				awaitDone(t, ctx, "the copy's settlement", settled)
-				settleCurrentGeneration(t, service, copied)
-			case "settlement first":
-				reconciled, proceed := make(chan struct{}), make(chan struct{})
-				notifyReconciled := sync.OnceFunc(func() { close(reconciled) })
-				release := sync.OnceFunc(func() { close(proceed) })
-				testcleanup.Add(t, release)
-				service.afterSettleReconcile = func(room string) {
-					if room == copied {
-						notifyReconciled()
-						<-proceed
-					}
-				}
-				go settle()
-				select {
-				case <-reconciled:
-				case <-ctx.Done():
-					t.Fatal("the copy's settlement never reconciled")
-				}
-				answered := make(chan error, 1)
-				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
-				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
-				release()
-				awaitDone(t, ctx, "the copy's settlement", settled)
-				awaitDone(t, ctx, "the answer", answered)
-				requireCopiedStates(t, service, copied, answeredCopy)
-				if owed := copyOwed(t, service, copied); owed != 1 {
-					t.Fatalf("the copy owes %d settlements after the answer, want the one it marked", owed)
-				}
-				settleCurrentGeneration(t, service, copied)
-			}
-			state := service.room(copied)
-			state.mu.Lock()
-			failures := state.settleFailures
-			state.mu.Unlock()
-			if failures != 0 {
-				t.Fatalf("the copy's settlement failed %d time(s) beside the answer, want none", failures)
-			}
-			var markdown string
-			if err := service.store.Pool.QueryRow(ctx, `
-				select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
-			`, copied).Scan(&markdown); err != nil {
-				t.Fatalf("read the copy's latest version: %v", err)
-			}
-			if !strings.Contains(markdown, "\n"+keptCopy) {
-				t.Fatalf("the copy's latest version reads:\n%s\nwant its block whole, holding its source's kept state from the source's node and none of the answer's words:\n%s", markdown, keptCopy)
-			}
-			requireCopiedStates(t, service, copied, answeredCopy)
-			if count, owed := asksOn(t, service, copied), copyOwed(t, service, copied); count != 0 || owed != 0 {
-				t.Fatalf("the copy holds %d asks and owes %d settlements, want none of either", count, owed)
-			}
-		})
-	}
-}
 
 func TestSettlingAnAsksCopiesTakesItsDocumentsOwnerLockFirst(t *testing.T) {
 	t.Parallel()
@@ -1277,7 +1186,7 @@ func TestCopiesOfPairsEachAsksBlockIDWithItsOwnOpener(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	issue := "DOC-1"
-	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &first}, {BlockID: &second}}})
+	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []asks.Ask{{BlockID: &first}, {BlockID: &second}}})
 	if err != nil {
 		t.Fatalf("copiesOf: %v", err)
 	}

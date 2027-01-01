@@ -117,7 +117,9 @@ function keyOf(frame: RowFrame): string {
 }
 
 function shown(frame: RowFrame): unknown {
-  return frame.kind === "message" ? frame.message : frame.result
+  if (frame.kind === "message") return frame.message
+  const { view, ...withoutJoinedChildren } = frame.result
+  return view?.kind === "subagent" ? withoutJoinedChildren : frame.result
 }
 
 function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
@@ -128,7 +130,8 @@ function host(where: Where) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => void warnings.push(text)
-  const found: string[] = []
+  let found = false
+  let holds = 0
   const stream = startCodexAgentStream({
     connection: nats,
     followChild: (id, options) =>
@@ -136,7 +139,15 @@ function host(where: Where) {
         ...options,
         found: (path) => {
           options.found?.(path)
-          found.push(path)
+          found = true
+        },
+        hold: () => {
+          const release = options.hold()
+          holds += 1
+          return () => {
+            release()
+            holds -= 1
+          }
         },
         pollMs: 20,
       }),
@@ -186,7 +197,7 @@ function host(where: Where) {
   return {
     nats,
     warnings,
-    found,
+    subagentRead: () => found && holds === 0,
     frames,
     subagents,
     send,
@@ -374,7 +385,7 @@ describe("a Codex subagent's own pages", () => {
     try {
       await session.follow()
       await writeFile(childFile(where, CHILD), body(lines(`${NESTED}/${CHILD}.jsonl`)))
-      await until("the host finds the subagent's rollout", () => session.found.at(0))
+      await until("the host has read the subagent's rollout", session.subagentRead)
       expect(session.frames()).toEqual([])
       await session.view()
       const first = session.frames().find((frame) => frame.kind === "subagents")
@@ -853,5 +864,31 @@ describe("what a Codex subagent's page draws from its rollout", () => {
       children.clear()
       rollouts.clear()
     }
+  })
+
+  test("a call Codex ran inside a code-mode script keeps one key live, in the replay, on earlier pages and on a subagent's page, with the same fields", async () => {
+    const rollout = padded(lines("work-0.174.0-nested-calls.jsonl"), 260)
+    const isNested = (key: string): boolean => key.includes("exec-")
+    const live = [...new Set((await liveAsSession(body(rollout))).map(keyOf))]
+    expect(live.filter(isNested)).toHaveLength(10)
+    const where = await recorded(new Map())
+    await writeFile(where.path, body(rollout))
+    const session = host(where)
+    let own: RowFrame[]
+    try {
+      await session.watch()
+      const replay = await session.replay()
+      expect(rows(replay.frames).map(keyOf).filter(isNested)).toEqual([])
+      const earlier = older(await session.pages(String(replay.earlier)))
+      own = [...earlier, ...rows(replay.frames)]
+    } finally {
+      await session.stop()
+    }
+    expect(own.map(keyOf)).toEqual(live)
+    const page = await childPage(rollout)
+    expect(page.map(keyOf)).toEqual(live)
+    expect(page.map(shown)).toEqual(own.map(shown))
+    const call = toolCalls(page).get("exec-1f27db29-ddfa-405a-a0c5-d425c9d29c96")
+    expect(call).toMatchObject({ kind: "execute", startedAt: 1_798_586_932_751 })
   })
 })

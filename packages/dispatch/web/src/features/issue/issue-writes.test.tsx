@@ -51,7 +51,18 @@ const issue: IssueDetails = {
       ref_key: "CORE-1/spec",
       session_id: null,
       slug: "spec",
-      versions: [],
+      versions: [
+        {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-09-09T00:00:00Z",
+          mime: "text/markdown",
+          named: false,
+          number: 1,
+          sha256: "spec-sha",
+          size: 10,
+          summary: null,
+        },
+      ],
     },
   ],
   children: [],
@@ -153,14 +164,14 @@ function stubIssueApi() {
   };
 }
 
-async function openTitleEditor(): Promise<HTMLInputElement> {
+async function openTitleEditor(): Promise<HTMLTextAreaElement> {
   const existing = screen.queryByLabelText("Issue title");
-  if (existing instanceof HTMLInputElement) {
+  if (existing instanceof HTMLTextAreaElement) {
     return existing;
   }
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Edit title" }));
-  return (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+  return (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
 }
 
 afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
@@ -383,7 +394,7 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
     await user.click(
       await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
     );
-    let title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    let title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("A");
@@ -394,7 +405,7 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
     );
 
     await user.click(await screen.findByRole("button", { description: "A", name: "Edit title" }));
-    title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("Edited locally");
@@ -860,7 +871,7 @@ test("IssuePage retries an unchanged failed title draft", async () => {
     await user.click(
       await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
     );
-    const title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    const title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("a");
@@ -1759,7 +1770,10 @@ test("IssuePage clears the parent with an empty editor save", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, parent: "CORE-9" });
-  const { unmount } = renderIssuePage();
+  const { queryClient, unmount } = renderIssuePage(childrenTab);
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await openIssueDetails(user);
@@ -1820,13 +1834,15 @@ test("IssuePage says what Retry does after a title save the reader stopped", asy
   const { patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(unreachable);
   const { queryClient, unmount } = renderIssuePage(childrenTab);
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await user.click(
       await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
     );
-    const title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    const title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("Renamed");
@@ -1853,7 +1869,9 @@ test("IssuePage says what saving the parent again does after a save the reader s
   const { patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(unreachable);
   const { queryClient, unmount } = renderIssuePage(childrenTab);
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await openIssueDetails(user);

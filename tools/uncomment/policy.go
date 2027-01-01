@@ -52,6 +52,19 @@ func protectedSources(cwd string) (map[string]bool, error) {
 	return protected, nil
 }
 
+var verbatimCopies = map[string]string{
+	"packages/atefake/internal/fork/": "TestCopiesMatchTheFork in packages/atefake compares each declaration and file header of these copies with the pinned fork's source, so a comment removed here fails that test",
+}
+
+func verbatimCopy(path string) bool {
+	for prefix := range verbatimCopies {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func goFixture(path string) bool {
 	if strings.HasSuffix(path, "_fixture.go") {
 		return true
@@ -108,7 +121,7 @@ func shellHelpHeader(path string) bool {
 		"packages/envoy/loadtest/polls-limits.sh", "packages/envoy/loadtest/restart-step.sh", "packages/envoy/loadtest/run-series.sh",
 		"packages/envoy/loadtest/run-step.sh", "packages/envoy/loadtest/stack.sh", "packages/envoy/loadtest/cluster/cluster.sh",
 		"packages/envoy/loadtest/job/continuation-run.sh",
-		"packages/envoy/loadtest/vm/vm.sh", "packages/envoy/loadtest/cluster/render-nats.sh":
+		"packages/envoy/loadtest/cluster/render-nats.sh":
 		return true
 	}
 	return false

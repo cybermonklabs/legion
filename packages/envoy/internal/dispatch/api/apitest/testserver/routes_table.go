@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -40,8 +40,6 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	case "POST /api/v2/me/capability-checks":
 		return `{"command":"dispatch_issue_update","targets":{"issue":"NONE-1"},"policy":{"title":"probe"}}`
-	case "POST /api/v1/asks/{id}/rewrites":
-		return ""
 	case "POST /api/v1/asks/{id}/instructed-rewrites":
 		return `{"instructions":"probe"}`
 	}
@@ -83,14 +81,14 @@ func PersonalTokenHolding(t *testing.T, database *store.Store, scopes ...string)
 
 func PersonalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
-	plaintext, hash := api.NewAgentTokenForTest()
+	plaintext, hash := access.NewAgentTokenForTest()
 	if scopes == nil {
 		scopes = []string{}
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 		values ($1, $2, $3, $4, $5)
-	`, owner, "probe", hash[:], plaintext[len("dsp_"):len("dsp_")+api.AgentTokenPrefixLengthForTest], scopes); err != nil {
+	`, owner, "probe", hash[:], plaintext[len("dsp_"):len("dsp_")+access.AgentTokenPrefixLengthForTest], scopes); err != nil {
 		t.Fatalf("insert a personal token: %v", err)
 	}
 	return plaintext

@@ -19,8 +19,12 @@ import (
 
 var dumpFlags = []string{
 	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
-	"--exclude-table=public.schema_migrations",
+	"--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
 }
+
+const declarationsTable = "index_build_declarations"
+
+var runnerTables = []string{"schema_migrations", declarationsTable}
 
 var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + dbcompare.RestrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
 
@@ -161,7 +165,7 @@ func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (s
 	if err != nil {
 		return "", err
 	}
-	_, _ = fmt.Fprintf(log, "schema: the lines one dump-and-load round trip of %s absorbed (-) and added (+):\n", label)
+	_, _ = fmt.Fprintf(log, "schema: one dump and load of %s removed (-) and added (+) these lines. Each database of the comparison gets the same dump and load, so these lines are no failure:\n", label)
 	writeWholeDiff(log, label, own, label+" after the round trip", schema)
 	return schema, nil
 }

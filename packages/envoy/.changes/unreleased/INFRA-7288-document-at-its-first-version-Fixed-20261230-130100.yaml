@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A read of a document at exactly the time of its first version finds the document. It answered 404, because the document's own row is dated a moment after that version.
+time: 2026-12-30T13:01:00Z
+custom:
+  Issue: INFRA-7288

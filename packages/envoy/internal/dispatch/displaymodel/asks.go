@@ -38,12 +38,13 @@ type RewriteWordingRead struct {
 }
 
 type AskRewriteRead struct {
-	State        string             `json:"state"`
-	By           string             `json:"by"`
-	At           time.Time          `json:"at"`
-	Original     RewriteWordingRead `json:"original"`
-	Reason       string             `json:"reason,omitempty"`
-	Instructions string             `json:"instructions,omitempty"`
+	State        string                     `json:"state"`
+	By           string                     `json:"by"`
+	At           time.Time                  `json:"at"`
+	Original     RewriteWordingRead         `json:"original"`
+	Reason       string                     `json:"reason,omitempty"`
+	Instructions string                     `json:"instructions,omitempty"`
+	BlockReceipt *model.BlockRewriteReceipt `json:"block_receipt,omitempty"`
 }
 
 type ShapedAsk struct {
@@ -59,7 +60,7 @@ type ShapedAsk struct {
 type InboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
-	Status   *string `json:"status,omitempty"`
+	Status   *string `json:"status,omitempty" closedset:"issue_status"`
 	Assignee *string `json:"assignee"`
 }
 
@@ -86,6 +87,14 @@ type AskReach struct {
 type AskMentionResponse struct {
 	ShapedAsk
 	People []string `json:"people,omitempty"`
+	Under  string   `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
+}
+
+// AskCreatedV2 is the answer to the create of an ask on /api/v2: the ask as its writer reads it, and
+// the node it was written under.
+type AskCreatedV2 struct {
+	AskWriteV2
+	Under string `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
 }
 
 type AskWriteV2 struct {
@@ -99,6 +108,12 @@ type AskWriteV2 struct {
 	LastReply       *model.AskLastReply `json:"last_reply"`
 	QuestionBlockID string              `json:"question_block_id,omitempty"`
 	ScopeArtifactID string              `json:"scope_artifact_id,omitempty"`
+}
+
+// AskEditV2 is the answer to an edit of an ask on /api/v2.
+type AskEditV2 struct {
+	AskWriteV2
+	WordsRevision string `json:"words_revision" description:"The revision of the ask's words, for the words_revision of the next reword."`
 }
 
 type AskV2 struct {

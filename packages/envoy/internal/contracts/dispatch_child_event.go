@@ -1,6 +1,10 @@
 package contracts
 
-import "slices"
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+)
 
 const (
 	DispatchChildAdded    = "child.added"
@@ -40,4 +44,15 @@ func DispatchSecondIssueField(kind string) string {
 		return "issue"
 	}
 	return ""
+}
+
+var resultMembersThatStay = []string{"result_id", "supersedes", "check_issue", "check_artifact_id", "check_block_id", "check_version", "when"}
+
+// HideDispatchResult leaves in the payload of a result event the check and the ids of results, for a reader who sees the check and not
+// the result. The ids stay since Legion's daemon refuses a retraction that names no result, and every route answers for such an id as for
+// one that never existed. Every other member goes, so one that a payload gains later is withheld until it is named above. It reports a change.
+func HideDispatchResult(payload map[string]json.RawMessage) bool {
+	before := len(payload)
+	maps.DeleteFunc(payload, func(member string, _ json.RawMessage) bool { return !slices.Contains(resultMembersThatStay, member) })
+	return len(payload) != before
 }

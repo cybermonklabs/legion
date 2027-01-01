@@ -8,7 +8,9 @@ See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 A project can set both `virtual` and `microvm.keep_volume: true`.
 A virtual pod does not keep a volume:
 its unsnapshotted edits are on `vws-disk`, which is deleted with the pod.
-Ordinary microVM pods still keep their volumes.
+Ordinary microVM pods still keep their volumes, except a new Sandbox that `keep_volume_limit` refuses a kept claim ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+An issue that leaves virtual mode gets a new Sandbox at its next pod, counted against that limit like a new issue:
+it keeps a volume if the count leaves room, and gets a pod-owned disk if not.
 Changing the selector does not change a live pod.
 The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true.
 The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim.
@@ -26,6 +28,7 @@ A launch that keeps a live pod reads that label for the workspace the pod was ma
 
 - The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the repository's address on the git cache, the git cache's CA and the pod's GitHub lease ([The cache](#the-cache)), privileged as root.
   Its startup probe is `vwsd status --run /vws/run`, so the next container starts once vwsd answers, ready or not.
+  The daemon's boot probe runs as user ID 1000, so `/opt/lattice/bin/vwsd` must also be executable by that user.
 
 - `workspace-init` runs `provision --virtual`, with `--listing lazy` where the block's `listing` is `lazy`.
 
@@ -35,7 +38,11 @@ A launch that keeps a live pod reads that label for the workspace the pod was ma
 
 The image of a virtual-mode pod must hold vwsd at `/opt/lattice/bin/vwsd` and lattice's `jj`, whose `jj workspace add` takes `--working-copy`, first on `PATH`.
 Legion's own worker image holds neither; a deployment's worker image copies both in.
-The daemon's boot probe of a deployment that names the block runs `legion probe-image --virtual-workspace`, which refuses an image whose `jj workspace add --help` lists no `--working-copy`, so such an image fails the boot rather than every virtual pod's `workspace-init`.
+The daemon's boot probe passes `--virtual-workspace` to this image's `legion probe-image`.
+It requires `/opt/lattice/bin/vwsd` to be a regular executable file that runs successfully, `jj workspace add --help` to list `--working-copy`, and Oh My Pi to accept `--session-id`.
+The daemon requires one success record in the probe container's log stream returned by Kubernetes.
+The same record must contain the ordered check results, `vwsd=runnable` and the trailing numeric daemon contract.
+The daemon retries when vwsd uses up the command's budget or when it cannot finish reading the returned stream within 1 MiB.
 
 ## Paths
 
@@ -120,7 +127,7 @@ Where the launch names no session, the shim of a virtual-mode pod chooses one an
 
 ## When vwsd cannot mount
 
-An issue volume that holds the issue's checkout, a sidecar that is not ready, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+An issue volume that holds the issue's checkout, a sidecar that is not ready, a SHA-256 origin, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
 A checkout on the volume may hold edits no jj command has snapshotted, which its own working copy alone holds, so the pod keeps it rather than forget its jj workspace.
 `workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
 A clone an earlier virtual provision left with a shallow boundary, one that stopped before `commit-history`, is made whole by the checkout's fetch, with no blob.
@@ -138,7 +145,7 @@ Locally created side heads still count as unpublished work in both release reads
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
 The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
-A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
+A link there to anywhere else is refused by the guards, so the read fails.
 
 ## File monitor
 

@@ -28,6 +28,11 @@ func CreateStagedForTest() (restore func()) {
 	return func() { createStaged.Store(previous) }
 }
 
+// SetCreateStagedForTest turns on or off what CreateStagedForTest turns on, in a running test
+// process: its test-hook route calls it around the write that seeds a document with an element
+// this build stages, which no number of the store can make creatable (Install).
+func SetCreateStagedForTest(on bool) { createStaged.Store(on) }
+
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
 // next read of each text looks for its tree as a process that holds no tree does. The cache is the
 // whole process's, so a test calls it only where no other test of its process runs beside it.
@@ -41,7 +46,9 @@ func ForgetDisplayTreesForTest() {
 // numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
 // (SchemaJSON), the embedded file unless something installed another. The manifest is one
 // atomic value, so a swap races no reader, but an operation that reads it twice may read both
-// manifests: a test installs it before it starts what reads it.
+// manifests: a test installs it before it starts what reads it. restore puts the manifest before
+// back: only a test restores an older manifest, and production installs only through Install, so
+// a manifest a process served before never becomes the served one again there (ServedSchema).
 func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	compiled, err := compileManifest(manifest)
 	if err != nil {
@@ -49,7 +56,7 @@ func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	}
 	previous := active.Load()
 	compiled.json = previous.json
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 
@@ -148,6 +155,9 @@ func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
 	return value, nil
 }
 
+// SetBlockSchemaForTest installs value, as Install would without its store reading, until restore
+// is called, which puts the manifest before back: only a test restores an older manifest
+// (UseManifestForTest).
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -158,7 +168,7 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 		return nil, fmt.Errorf("test block schema: %w", err)
 	}
 	previous := active.Load()
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 

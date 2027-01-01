@@ -252,6 +252,11 @@ func TestEndJudgedEndsInEachMode(t *testing.T) {
 		}
 		row := readPeopleRow(t, database, tc.email)
 		membership := readMembership(t, people, tc.email)
+		var noteAt *time.Time
+		if tc.mode == auth.EndHold {
+			noteAt = row.HeldSince
+		}
+		checkHeldNote(t, database, tc.email, noteAt)
 		switch tc.mode {
 		case auth.EndForget:
 			if row.RefreshToken != nil || row.ConfirmedAt != nil || row.HeldSince != nil || row.SignedOutAt != nil || membership.Held || membership.SignedOut {
@@ -269,6 +274,88 @@ func TestEndJudgedEndsInEachMode(t *testing.T) {
 				t.Errorf("keep: membership %#v; want refresh-1 confirmed now, signed out, not held", membership)
 			}
 		}
+	}
+}
+
+func TestSignInThatHoldsTheEarlierAccountQueuesTheSameHold(t *testing.T) {
+	t.Parallel()
+	requirePeopleDatabase(t)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	const email = "reissued@example.com"
+	signInSubject(t, people, email, "subject-1", "refresh-1", "example.com", nil)
+	if held := signInSubject(t, people, email, "subject-2", "refresh-2", "example.com", func(context.Context, pgx.Tx, string) (bool, error) {
+		return true, nil
+	}); !held {
+		t.Fatal("the replaced account had an outliving credential, but its address was not held")
+	}
+	row := readPeopleRow(t, database, email)
+	if !row.held() {
+		t.Fatal("a held sign-in has no recorded hold")
+	}
+	checkHeldNote(t, database, email, row.HeldSince)
+	if held := signInSubject(t, people, email, "subject-2", "refresh-3", "example.com", func(context.Context, pgx.Tx, string) (bool, error) {
+		return false, nil
+	}); held {
+		t.Fatal("the same account was held after its credential cleared")
+	}
+	checkHeldNote(t, database, email, row.HeldSince)
+}
+
+func TestAFailedHoldNoteRollsBackTheHoldAndTheSessionEnd(t *testing.T) {
+	t.Parallel()
+	requirePeopleDatabase(t)
+	ctx := t.Context()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	sessions := NewPgSessionStore(database.Pool)
+	const email = "atomic@example.com"
+	signInSubject(t, people, email, "subject-1", "refresh-1", "example.com", nil)
+	before := readPeopleRow(t, database, email)
+	membership := readMembership(t, people, email)
+	generation, err := sessions.EnsureSession(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table access_losses add constraint test_refuses_hold check (not held)`); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := people.EndJudged(ctx, email, membership, auth.EndHold)
+	var refused *pgconn.PgError
+	if ended || !errors.As(err, &refused) || refused.ConstraintName != "test_refuses_hold" {
+		t.Fatalf("end a sign-in whose hold note could not be saved: ended=%t, err=%v", ended, err)
+	}
+	if after := readPeopleRow(t, database, email); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the failed note changed the person's row: before=%+v, after=%+v", before, after)
+	}
+	if got, _ := sessionGeneration(t, sessions, email); got != generation {
+		t.Fatalf("the failed note advanced the session generation to %d, want %d", got, generation)
+	}
+	checkHeldNote(t, database, email, nil)
+}
+
+func checkHeldNote(t *testing.T, database *store.Store, email string, want *time.Time) {
+	t.Helper()
+	var count int
+	var held, limited bool
+	var project string
+	var stamp *time.Time
+	err := database.Pool.QueryRow(t.Context(), `
+		select count(*), coalesce(bool_and(held), false), coalesce(bool_or(limited), false),
+		       coalesce(max(project), ''), max(recorded_at)
+		from access_losses where person = $1
+	`, email).Scan(&count, &held, &limited, &project, &stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want == nil {
+		if count != 0 {
+			t.Fatalf("%s: got %d access-loss notes without a hold", email, count)
+		}
+		return
+	}
+	if count != 1 || !held || limited || project != "" || stamp == nil || !stamp.Equal(*want) {
+		t.Fatalf("%s: got %d notes with held=%t limited=%t project=%q recorded_at=%v, want one hold at %s", email, count, held, limited, project, stamp, want)
 	}
 }
 

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -32,10 +31,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		})
 	}
 	w.taskReady = make(chan struct{})
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
-			return err
-		}
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
 	})
 	if err != nil {
@@ -75,26 +71,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
-		check := func() (int64, error) {
-			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
-		}
-		if !r.MoveToActive || r.LocalRevision > r.Revision {
-			return check()
-		}
-		var revision int64
-		var cleanupErr error
-		err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
-			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
-				Operation: "legion:admission:" + r.ID},
-			RetakesSameWrite: true,
-			Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
-				var err error
-				revision, err = check()
-				return revision == 0 && err == nil, err
-			},
-			DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
-		})
-		return revision, errors.Join(err, cleanupErr)
+		return w.taskGrantRevision(ctx, client, r)
 	})
 	return nil
 }
@@ -113,7 +90,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
+		Linger:              cfg.Linger,
 		GoalCheckInterval:   cfg.GoalCheckInterval,
 		TaskPluginFloor:     api.TaskPluginFloor(),
 		LaunchFailureLimit:  cfg.LaunchFailureLimit,

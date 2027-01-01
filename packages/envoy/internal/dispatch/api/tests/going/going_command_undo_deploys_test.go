@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,7 +46,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 		canonical.ServeHTTP(w, r)
 	})
 	*api.ServerGoingWritesForTest(rig.Served) = gate
-	witness := headerCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
+	witness := testserver.HeaderCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
 	path, client := witness.Propose(t, "Publish the tide tables, then close the older issue",
 		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
 			"project": apitest.AfterMergeProject, "title": "Publish the tide tables",
@@ -67,7 +69,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.created, "verification.md", testserver.LiveDeployCheck(""))
 	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 32, undoDeployHead, rig.created, "main", apitest.AfterMergeM)
 	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC1)
-	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.created, nil, false)
+	read, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), rig.created, nil, false)
 	if err != nil || read == nil {
 		t.Fatalf("read the created issue's live check: %+v, %v", read, err)
 	}
@@ -92,7 +94,7 @@ func (rig undoDeployRig) stop(t *testing.T) {
 func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
 	served, handler, pid := rig.Serve(t, nil)
-	alice := headerCommandWitness(handler, rig.Database, served, t.Context()).Alice
+	alice := testserver.HeaderCommandWitness(handler, rig.Database, served, t.Context()).Alice
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.ReverseCommand(alice, apitest.CommandBarRuns+"/"+rig.run.ID) }()
 	return answered, pid
@@ -113,7 +115,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	guard, err := going.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

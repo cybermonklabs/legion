@@ -171,6 +171,7 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+  ["disclosure", "light-dark(var(--color-slate-600), var(--color-slate-400))"],
 ];
 
 const TINT_CONSUMERS: readonly (readonly [
@@ -241,12 +242,6 @@ const TINT_CONSUMERS: readonly (readonly [
     () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
   ],
   [
-    "features/issue-page/IssueActionsMenu.tsx",
-    "menu-shadow",
-    "var(--color-menu-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
-  ],
-  [
     "features/issue-page/contents-frame.tsx",
     "contents-shadow",
     "var(--color-contents-shadow)",
@@ -278,10 +273,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › disclosureButtonText": [
     "hover:text=slate-700/slate-300",
     "text=slate-400/slate-600",
-  ],
-  "shell-classes.ts › dismissButtonText": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
   ],
   "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
   "shell-classes.ts › inputClasses(true)": [
@@ -315,12 +306,9 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › railBadgeText": ["text=slate-950/slate-950"],
   "shell-classes.ts › railBg": ["bg=slate-950/slate-950"],
   "shell-classes.ts › railBorder": ["border=slate-800/slate-800"],
-  "shell-classes.ts › railDangerText": ["text=rose-300/rose-300"],
   "shell-classes.ts › railFocusOverlayBg": ["focus:bg=slate-950/slate-950"],
   "shell-classes.ts › railFocusOverlayText": ["focus:text=slate-100/slate-100"],
   "shell-classes.ts › railHoverBg": ["hover:bg=slate-800/slate-800"],
-  "shell-classes.ts › railHoverText": ["hover:text=slate-100/slate-100"],
-  "shell-classes.ts › railMutedText": ["text=slate-400/slate-400"],
   "shell-classes.ts › railNeedsYouBadgeBg": ["bg=amber-500/amber-500"],
   "shell-classes.ts › railNeedsYouBadgeText": ["text=slate-950/slate-950"],
   "shell-classes.ts › railSecondaryText": ["text=slate-300/slate-300"],
@@ -419,7 +407,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
   "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
   "classes.ts › controlHoverBorder": ["hover:border=sky-500/sky-400"],
-  "classes.ts › dangerHoverBorder": ["hover:border=rose-300/rose-800"],
   "classes.ts › dangerHoverText": ["hover:text=rose-900/rose-300"],
   "classes.ts › decisionUnsureAccent": ["border-l=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › decisionUnsureBorder": ["border-l=amber-700/amber-400"],
@@ -435,9 +422,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › errorCodeBlockText": ["text=slate-900/rose-300"],
   "classes.ts › focusBorder": ["focus:border=sky-600/sky-400"],
   "classes.ts › focusRing": ["focus:ring=sky-600/sky-400"],
-  "classes.ts › forcedColorsPressedOutline": [
-    "forced-colors:aria-pressed:outline=CanvasText/CanvasText",
-  ],
   "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
   "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
   "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
@@ -493,11 +477,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "border=page-ink/slate-100",
     "text=page-paper/slate-950",
   ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
+  "classes.ts › pageComposer.field": ["text=page-ink/slate-100"],
   "classes.ts › pageComposer.option": [
     "aria-pressed:bg=page-waiting-tint/orange-950",
     "aria-pressed:text=page-ink/slate-100",
@@ -537,12 +517,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
   "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
-  "classes.ts › pageHeaderControl": [
-    "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
-    "focus-visible:ring=sky-600/sky-400",
-    "text=page-muted/slate-300",
-  ],
   "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
   "classes.ts › pageInkBorder": ["border=page-ink/slate-100"],
   "classes.ts › pageIssueBg": ["bg=page-issue/stone-300"],
@@ -586,9 +560,9 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
   "classes.ts › pageRowHoverBg": ["hover:bg=page-mark/slate-800"],
   "classes.ts › pageRowOption": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "hover:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:before:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:text=page-ink/slate-100",
+    "hover:before:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
@@ -1067,7 +1041,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1119,7 +1093,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
+    expect(TINT_CONSUMERS).toHaveLength(13);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);

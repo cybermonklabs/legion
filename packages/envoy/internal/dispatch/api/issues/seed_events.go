@@ -1,0 +1,63 @@
+package issues
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func SeedIssueCreatedPayload(ctx context.Context, tx pgx.Tx, key string, created func(*model.Issue)) (model.IssueEventPayload, error) {
+	issue, err := seededIssue(ctx, tx, key)
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	created(&issue)
+	changes, err := issuekit.IssueEdgeChanges(ctx, tx, issuekit.UnsetIssue, issue, false)
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	return issuekit.NewIssueEventPayload(ctx, tx, issue, changes, issuekit.IssueChangedFields(issuekit.UnsetIssue, issue))
+}
+
+func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before, after func(*model.Issue)) (model.IssueEventPayload, error) {
+	from, err := seededIssue(ctx, tx, key)
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	to := from
+	to.Labels, to.BlockedBy = slices.Clone(from.Labels), slices.Clone(from.BlockedBy)
+	before(&from)
+	after(&to)
+	changed := issuekit.IssueChangedFields(from, to)
+	changes, err := issuekit.IssueEdgeChanges(ctx, tx, from, to, slices.Contains(changed, "title"))
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	return issuekit.NewIssueEventPayload(ctx, tx, to, changes, changed)
+}
+
+func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (model.IssueClaimEventPayload, error) {
+	issue, err := seededIssue(ctx, tx, key)
+	if err != nil {
+		return model.IssueClaimEventPayload{}, err
+	}
+	ancestors, err := issuekit.IssueAncestors(ctx, tx, issue)
+	if err != nil {
+		return model.IssueClaimEventPayload{}, err
+	}
+	claimed(&issue)
+	if issue.Claim == nil {
+		return model.IssueClaimEventPayload{}, fmt.Errorf("issue %s holds no claim", key)
+	}
+	return model.IssueClaimed.Payload(issuekit.ClaimEvent(model.IssueClaimed, key, issue.Claim.Actor, issue, nil, "claimed", ancestors))
+}
+
+func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {
+	issue, _, err := issuekit.LoadIssueForm(ctx, tx, key, issuekit.IssueRowForm{Progress: true, Eligibility: true})
+	return issue, err
+}

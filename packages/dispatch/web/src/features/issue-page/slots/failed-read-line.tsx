@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
 import { pageFailedText } from "../../../theme/classes";
+import { pressClearanceAround } from "../../../theme/shell-classes";
 import { PageButton } from "../PageButton";
 import { CONTROL_LABELS } from "../page-words";
 
@@ -38,7 +39,11 @@ export function FailedReadLine({
     [leaves]
   );
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm" data-failed-read="" ref={line}>
+    <div
+      className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}
+      data-failed-read=""
+      ref={line}
+    >
       <p
         className={pageFailedText}
         key={failure ?? next.failures}

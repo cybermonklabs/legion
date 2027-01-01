@@ -14,6 +14,10 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// LossesDeadline is longer than RelayedDeadline since a note of lost access can wait for the trades of
+// its names, and one that is cut off starts from the beginning.
+const LossesDeadline = 15 * time.Second
+
 // CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
 // time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
 // across the network between them. The broker's tests hold each bound above to it, and
@@ -218,25 +222,6 @@ type PersonSignInRevokedResponse struct {
 	// that box under that sign-in. It is 0 for a sign-in revoked already, and for one whose
 	// tokens had all expired.
 	TokensEnded int `json:"tokens_ended"`
-}
-
-type PersonAccessResponse struct {
-	// The person asked about, a login as record.CanonicalLogin spells it.
-	Person string `json:"person"`
-	// How many of the person's own machine logins are live: approved for no service, not
-	// revoked, and unexpired or with a session still running (enroll.Service.OwnLiveCredentials),
-	// a live login of an account BROKER_POD_OPERATORS maps to the person among them. A service's
-	// machine login the person approved is not counted.
-	MachineLogins int `json:"machine_logins"`
-	// How many of the person's sign-ins on a machine are not revoked.
-	SignIns int `json:"signins"`
-	// Configured entries that let a pod, workflow or machine trade for a token naming the person,
-	// plus actor bindings that can still issue for them or have an active, unexpired issued token.
-	ExchangeEntries int `json:"exchange_entries"`
-	// How many Kubernetes service accounts BROKER_POD_OPERATORS maps to the person, whether or not
-	// a pod of one holds a live login: a pod of each can log in as the person at any time with its
-	// own token.
-	PodOperatorMappings int `json:"pod_operator_mappings"`
 }
 
 // RevokePersonSubjectRequest is POST /v1/person-subjects/revoke's body: Dispatch tells the broker
@@ -464,3 +449,29 @@ const HeaderUpstream = "Cipher-Upstream"
 const UpstreamGitHub = "github"
 
 const AppOperationAnswerLimit = 4 << 20
+
+// MaxAccessLosses is the most losses that POST /v1/access-losses takes in one request.
+const MaxAccessLosses = 500
+
+// AccessLoss is one loss of access that Dispatch tells the broker of: a person's in one project, a
+// person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
+// own for the loss, so the broker can tell a repeated note from a second loss.
+type AccessLoss struct {
+	// Dispatch's id for the loss, a UUID.
+	ID string `json:"id"`
+	// The login of the person who lost access; absent where everybody lost it.
+	Person string `json:"person,omitempty"`
+	// The key of the project; absent where the person became a limited member.
+	Project string `json:"project,omitempty"`
+	// Whether the person became a limited member, who sees only the projects that name them.
+	Limited bool `json:"limited,omitempty"`
+	// When Dispatch recorded the loss (RFC 3339).
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// AccessLosses is the body that POST /v1/access-losses takes. A 204 says yes to each loss in it, and any
+// other answer to none.
+type AccessLosses struct {
+	// The losses, 1 to 500 of them.
+	Losses []AccessLoss `json:"losses"`
+}

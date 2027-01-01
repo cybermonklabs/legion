@@ -13,7 +13,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 Runs on any Linux host with `go`, `bun` (and this repository's `bun install`), `jq`, `curl`, `psql` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md)), with no Docker and no root.
 
 The run builds `./cmd/listener` and `./cmd/dispatch` (unless `LISTENER_BIN` and `DISPATCH_BIN` name prebuilt ones) and `./internal/testnats/cmd/fixturebuckets`.
-It starts a nats-server of its own with JetStream, provisions it with the buckets a listener copies, creates a database of its own on the server `LEGION_TEST_PG_DSN` names, and starts the listener and Dispatch with NATS on, each on a port the kernel chose and held until it serves.
+It starts a nats-server of its own with JetStream, provisions it with the operator-managed buckets, creates a database of its own on the server `LEGION_TEST_PG_DSN` names, and starts the listener and Dispatch with NATS on, each on a port the kernel chose and held until it serves.
 Between them sits [`lib/recording-proxy.ts`](../lib/recording-proxy.ts), Dispatch's `ENVOY_URL`, which forwards every request to the listener and, while its recording is on, appends each one to `recorded-requests.txt` in the evidence directory as `METHOD PATH?QUERY`.
 `POST /__record/on` and `POST /__record/off` switch the recording, and `GET /__record/in-flight` answers how many forwarded requests are still unanswered; the proxy forwards none of the three.
 
@@ -24,12 +24,13 @@ Once Dispatch lists the session as the issue's subscriber and no request through
 
 The run prints each recorded line, then fails naming the first line it refuses:
 
-- a `GET /v1/sessions` with no `ids=`, a read of the whole session list;
+- a `GET /v1/sessions` with no `ids=`, a read of the whole session list, or with an empty one, a read that names no session;
 
-- a `GET /v1/interests/` or `GET /v1/interests/{session_id}` with no `subject=`, a read of every interest or of a session's whole record.
+- a `GET /v1/interests/` or `GET /v1/interests/{session_id}` with no `subject=` or an empty one, a read of every interest or of a session's whole record.
 
 It also fails when the recording holds no `GET /v1/sessions?ids=` at all, since a run that made no session read proved nothing about it.
-The recording is held to the subscriber reads because Dispatch's issue reads fetch the route roster with a whole `GET /v1/sessions` by design (`listRouteRoster`), which is no subscriber read.
+A run that passed fails at `cleanup` when it cannot drop its database, and prints the database's name.
+The recording is held to the subscriber reads because Dispatch's issue reads fetch the route roster with a whole `GET /v1/sessions` by design (`ListRouteRoster`), which is no subscriber read.
 
 A server built at the pull request's base reads the whole session list for every subscriber list and a session's whole interest record for a removal, so the run with that `DISPATCH_BIN` fails at `recorded-reads` naming `GET /v1/sessions?include=unresponsive`.
 
@@ -40,7 +41,8 @@ Each item below names an input and its default, then what it means.
 - `LEGION_TEST_PG_DSN` — required
 
   a loopback PostgreSQL with `pgvector` and `pg_textsearch` preloaded, as Dispatch's migrations need;
-  the run creates a database of its own there and drops it on any exit
+  the run creates a database of its own there and drops it on any exit;
+  a DSN with an `sslpassword` is refused, since the run passes it through `pg-url.sh` to `psql`, and `pg-url.sh` takes none
 
 - `LISTENER_BIN` — unset
 

@@ -51,19 +51,12 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
-		Names:     cfg.ConsumerNames,
 		Scoped:    cfg.ScopedNATSIntake,
-		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
-
-			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
-			if err == nil {
-
-				go w.reconnectWatchdogWith(context.Background(), generation, name)
-			}
-			return generation, err
-		},
 	}
 
+	if w.engine != nil {
+		spec.KnowsSession = w.engine.KnowsSession
+	}
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
@@ -71,6 +64,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	if w.taskIssues != nil {
 		w.taskIssues.configureIntake(&spec)
 	}
+	spec.OwnerFaultsFile = intake.OwnerFaultsFileFromEnv()
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
@@ -103,9 +97,6 @@ func (daemonIntakeClock) WithTimeout(ctx context.Context, d time.Duration) (cont
 }
 
 func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string) (*nats.Conn, error) {
-	if w.dialed != nil {
-		w.dialed(name)
-	}
 	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
 	if nc.credential.Source() == natsauth.SourceServiceToken {
 		file, setting, account := nc.credential.ServiceToken()
@@ -240,19 +231,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	group.Go(func() error {
 		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
 		return nil
-	})
-	group.Go(func() error {
-
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
-				w.log.Error("role-lane exception not re-held", "error", err)
-			}
-		})
-		if err != nil {
-			return err
-		}
-		<-running.Done()
-		return sub.Unsubscribe()
 	})
 	group.Go(func() error {
 		select {

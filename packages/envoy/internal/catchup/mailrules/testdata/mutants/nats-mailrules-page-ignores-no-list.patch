@@ -1,0 +1,10 @@
+# nats-mailrules-page-ignores-no-list: a session with no list can read an ordinary page.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAListRefusalDoesNotExposeAnyPage
+--- a/packages/envoy/internal/catchup/mailrules/page.go
++++ b/packages/envoy/internal/catchup/mailrules/page.go
+@@ -61,3 +61,3 @@
+-	if f.SignInFirst || f.NoList {
++	if f.SignInFirst {
+ 		return PageDecision{}, errors.New("mailrules: session has no signed-in list")
+ 	}

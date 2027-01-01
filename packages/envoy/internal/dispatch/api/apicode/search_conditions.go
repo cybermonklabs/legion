@@ -2,8 +2,9 @@ package apicode
 
 var (
 	// SearchRecordMissing is the {id} of a search record (POST
-	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
-	// search's record is not stored yet, which a hit opened before that store ends meets.
+	// /api/v2/search-records/{id}/opened-hits) that names no record the caller may list: no search
+	// made it, the caller may not list it (GET /api/v2/search-records), or the search's record is not
+	// stored yet, which a hit opened before that store ends meets.
 	SearchRecordMissing = Condition{"search record missing"}
 )
 
@@ -33,7 +34,8 @@ var (
 
 var (
 	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
-	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	// kind and id that the caller may see now at the hit's rank, its place in the answer's results
+	// plus the answer's offset.
 	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
 	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
 	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours
@@ -43,8 +45,9 @@ var (
 
 var (
 	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
-	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
-	// access-log line named them, are not those of the caller that reports the hit.
+	// /api/v2/search-records/{id}/opened-hits), in a record the caller may list: the record's caller
+	// kind and id, as the search's access-log line named them, are not those of the caller that
+	// reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 

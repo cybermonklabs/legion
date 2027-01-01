@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -46,54 +47,62 @@ var sweepBatch = 1000
 var sweepMaxBatches = 10
 
 // sweepStatements lists the per-table expiry deletes that Sweep runs before its separate
-// refresh-token pass. Each selects its batch by primary key through 0016's, 0018's, 0021's, 0042's
-// or 0070's *_expires index, 0046's approve_grants_expires or 0052's result_grants_expires, on the
-// predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole. The
-// outer delete repeats the expiry predicate so PostgreSQL tests the updated row's expiry if another
-// transaction renews it while the delete waits for the row lock.
+// refresh-token pass.
 var sweepStatements = []struct{ what, sql string }{
-	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
-		where expires_at < now() - interval '1 hour' order by expires_at limit $1)
-		and expires_at < now() - interval '1 hour'`},
-	{"DPoP proofs", `delete from oauth_dpop_proofs where (jti, htu) in (select jti, htu from oauth_dpop_proofs
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"DPoP nonces", `delete from oauth_dpop_nonces where nonce in (select nonce from oauth_dpop_nonces
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"access tokens", `delete from oauth_access_tokens where signature in (select signature from oauth_access_tokens
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"narrowed access tokens", `delete from oauth_narrowed_access_tokens where signature in (select signature from oauth_narrowed_access_tokens
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"session bindings", `delete from oauth_session_bindings where session in (select session from oauth_session_bindings
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"pane session registrations", `delete from oauth_pane_sessions where (machine, session) in (select machine, session from oauth_pane_sessions
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"result grants", `delete from result_grants where id in (select id from result_grants
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
+	{"device codes", sweepDelete("oauth_device_codes", "expires_at < now() - interval '1 hour'", "signature")},
+	{"DPoP proofs", sweepDelete("oauth_dpop_proofs", "expires_at <= now()", "jti", "htu")},
+	{"DPoP nonces", sweepDelete("oauth_dpop_nonces", "expires_at <= now()", "nonce")},
+	{"access tokens", sweepDelete("oauth_access_tokens", "expires_at <= now()", "signature")},
+	{"narrowed access tokens", sweepDelete("oauth_narrowed_access_tokens", "expires_at <= now()", "signature")},
+	{"session bindings", sweepDelete("oauth_session_bindings", "expires_at <= now()", "session")},
+	{"exchanged JWT ids", sweepDelete("oauth_exchange_jtis", "expires_at <= now()", "jti")},
+	{"pod session registrations", sweepDelete("oauth_pod_sessions", "expires_at <= now()", "pod_uid", "session")},
+	{"pane session registrations", sweepDelete("oauth_pane_sessions", "expires_at <= now()", "machine", "session")},
+	{"result grants", sweepDelete("result_grants", "expires_at <= now()", "id")},
+	{"approve grants", sweepDelete("approve_grants", "expires_at <= now()", "id")},
+	{"losses of access", sweepDelete("access_losses", "expires_at <= now()", "id")},
+}
+
+// sweepDelete is the delete of one batch of a table's spent rows, oldest first, by the table's primary key.
+// The batch is materialized, so it is chosen once and not again for each row of the table.
+// A row that a request or another broker's sweep holds is left out: this sweep does not wait for it, and a later one deletes it.
+// The lock tests a row that changed meanwhile once more, so a row that was renewed stays.
+func sweepDelete(table, spent string, key ...string) string {
+	same := make([]string, len(key))
+	for i, column := range key {
+		same[i] = "t." + column + " = spent." + column
+	}
+	return `with spent as materialized (select ` + strings.Join(key, ", ") + ` from ` + table + `
+		where ` + spent + ` order by expires_at limit $1 for update skip locked)
+		delete from ` + table + ` t using spent where ` + strings.Join(same, " and ")
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
 	where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) order by expires_at, signature limit $1`
 
-const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature = any($1)
+const sweepRefreshDelete = `with spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any($1)
 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
-		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())`
+		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
+	for update of t skip locked)
+	delete from oauth_refresh_tokens t using spent where t.signature = spent.signature`
+
+// sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
+// A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
+const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', true)`
+
+// deleteSpent sends the setting and the delete together, in one transaction and one trip to the database.
+func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, error) {
+	var both pgx.Batch
+	var deleted int64
+	both.Queue(sweepPlans)
+	both.Queue(sql, batch).Exec(func(tag pgconn.CommandTag) error {
+		deleted = tag.RowsAffected()
+		return nil
+	})
+	err := s.db(ctx).SendBatch(ctx, &both).Close()
+	return deleted, err
+}
 
 type sweepCursor struct {
 	expiresAt pgtype.Timestamptz
@@ -101,14 +110,13 @@ type sweepCursor struct {
 }
 
 func (s *Store) Sweep(ctx context.Context) error {
-	db := s.db(ctx)
 	for _, q := range sweepStatements {
 		for range sweepMaxBatches {
-			tag, err := db.Exec(ctx, q.sql, sweepBatch)
+			deleted, err := s.deleteSpent(ctx, q.sql, sweepBatch)
 			if err != nil {
 				return fmt.Errorf("sweep %s: %w", q.what, err)
 			}
-			if tag.RowsAffected() < int64(sweepBatch) {
+			if deleted < int64(sweepBatch) {
 				break
 			}
 		}
@@ -116,7 +124,7 @@ func (s *Store) Sweep(ctx context.Context) error {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
 	for range sweepMaxBatches {
-		rows, err := db.Query(ctx, sweepRefreshCandidates, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature)
+		rows, err := s.db(ctx).Query(ctx, sweepRefreshCandidates, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature)
 		if err != nil {
 			return fmt.Errorf("sweep refresh tokens: %w", err)
 		}
@@ -133,7 +141,7 @@ func (s *Store) Sweep(ctx context.Context) error {
 			return fmt.Errorf("sweep refresh tokens: %w", err)
 		}
 		if len(signatures) > 0 {
-			if _, err := db.Exec(ctx, sweepRefreshDelete, signatures); err != nil {
+			if _, err := s.deleteSpent(ctx, sweepRefreshDelete, signatures); err != nil {
 				return fmt.Errorf("sweep refresh tokens: %w", err)
 			}
 		}
@@ -181,6 +189,7 @@ type Querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
 type txKey struct{}
@@ -191,10 +200,12 @@ type txState struct {
 	// fence is the issuer fence the transaction took, shared by every context that joins it, so
 	// its writes read the generation row once (fenceIssuer). It holds nothing before the first.
 	fence *issuerFence
+	// held are the counts that the transaction has locked (HoldAccess), shared as fence is.
+	held map[accesscount.Name]bool
 }
 
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}})
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}, held: map[accesscount.Name]bool{}})
 }
 
 func TxFrom(ctx context.Context) (pgx.Tx, bool) {
@@ -211,13 +222,13 @@ func (s *Store) db(ctx context.Context) Querier {
 
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
-		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
+		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence, held: state.held}), nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
 	}
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}}), nil
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}, held: map[accesscount.Name]bool{}}), nil
 }
 
 func (s *Store) Commit(ctx context.Context) error {
@@ -531,6 +542,9 @@ func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any,
 
 func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
 	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		if err := s.holdTokenAccess(ctx, request); err != nil {
+			return err
+		}
 		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
 			return s.insertAccessToken(ctx, signature, request, signer)
 		}
@@ -1012,19 +1026,22 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	tag, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID)
 	if err != nil {
 		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
 }
 
-func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
+// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
+// reused when it comes again, and revokes the login.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
 		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
+		return fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return nil
 }

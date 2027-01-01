@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const projectRepositoriesPattern = "/access/projects/{key}/repositories"
-
 var ServiceTokenOffRouteRefusal = apicode.Refusal{Condition: apicode.ServiceAccountOffRoute, Code: apicode.Unauthorized}
 var ErrServiceTokenOffItsRoute = Errorf(ServiceTokenOffRouteRefusal.Code, "invalid bearer token")
 
@@ -67,9 +65,4 @@ func ServiceSubjectOf(caller model.Actor) (subject ServiceSubject, proved bool) 
 		return ServiceSubject{}, false
 	}
 	return ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}, true
-}
-
-func ListsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
-	subject, proved := ServiceSubjectOf(caller)
-	return proved && slices.Contains(subjects, subject)
 }

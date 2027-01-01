@@ -29,9 +29,17 @@ func waitForGroup(cmd *exec.Cmd) error {
 	return err
 }
 
-func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+func (g *pidGuard) endNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+
+func (m *manager) endSpaces(...*roleSpace) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
+
+var errAdoptionNeedsLinux = errors.New("--reap-orphans needs Linux, where a process can adopt the orphans of what it starts")
+
+func adoptOrphans() error { return errAdoptionNeedsLinux }
+
+func (g *pidGuard) endBelow(func() error) error { return errAdoptionNeedsLinux }
 
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,6 +50,9 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
+		}
+		if slices.Contains(reservedTargets, key) {
+			return nil, fmt.Errorf("store: the viewer names the project key %q, which marks a row that no project places", key)
 		}
 	}
 	prepared.args = make([]any, settingCount)
@@ -104,7 +108,7 @@ func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	if err != nil {
 		return err
 	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: asOwnerForTest})
+	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
@@ -134,13 +138,13 @@ type settingsForm int
 const (
 	asRequestRole settingsForm = iota
 	asOwner
-	asOwnerForTest
+	keepingRole
 )
 
 var settingsSQL = [...]string{
-	asRequestRole:  `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
-	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
-	asOwnerForTest: `select ` + viewerSettingsSQL,
+	asRequestRole: `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
+	asOwner:       `select set_config('role', 'none', true), ` + viewerSettingsSQL,
+	keepingRole:   `select ` + viewerSettingsSQL,
 }
 
 type viewerSettings struct {
@@ -152,27 +156,10 @@ func (s *viewerSettings) statement() *pgx.QueuedQuery {
 	return &pgx.QueuedQuery{SQL: settingsSQL[s.form], Arguments: s.args}
 }
 
-func (s *viewerSettings) beginQuery(options pgx.TxOptions) string {
+func (s *viewerSettings) literalStatement() string {
 	literals := make([]string, 0, 2*settingCount)
 	for index, value := range s.settings {
 		literals = append(literals, "$"+strconv.Itoa(index+1), QuoteLiteral(value))
 	}
-	return beginSQL(options) + "; " + strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
-}
-
-func beginSQL(options pgx.TxOptions) string {
-	if options.BeginQuery != "" {
-		return options.BeginQuery
-	}
-	begin := "begin"
-	if options.IsoLevel != "" {
-		begin += " isolation level " + string(options.IsoLevel)
-	}
-	if options.AccessMode != "" {
-		begin += " " + string(options.AccessMode)
-	}
-	if options.DeferrableMode != "" {
-		begin += " " + string(options.DeferrableMode)
-	}
-	return begin
+	return strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
 }

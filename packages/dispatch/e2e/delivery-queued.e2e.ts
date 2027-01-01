@@ -149,7 +149,7 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
     await expect(
       composer.getByRole("button", {
         exact: true,
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
       })
     ).toBeVisible();
     await expect(composer.getByText(/^Excluded:/)).toHaveCount(0);
@@ -255,7 +255,7 @@ test("the broadcast strip counts a queued copy rather than calling the broadcast
     await expect(
       composer.getByRole("button", {
         exact: true,
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
       })
     ).toBeVisible();
     await composer.getByRole("button", { name: "Send to 2" }).click();

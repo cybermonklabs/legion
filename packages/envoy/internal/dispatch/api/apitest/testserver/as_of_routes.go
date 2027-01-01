@@ -64,7 +64,7 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	case core.CallerProjectRepositoryReaderForTest:
 		request.Header.Set("Authorization", "Bearer "+reader)
 	case core.CallerServiceAloneForTest:
-		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, CoveredRepositoriesReader))
+		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, coveredRepositoriesReader))
 	case core.CallerExclusionRosterReaderForTest:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, exclusionRosterReader))
 	default:
@@ -74,7 +74,7 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	return request
 }
 
-var CoveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("covered-repositories-reader"), Credential: &model.Credential{
+var coveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("covered-repositories-reader"), Credential: &model.Credential{
 	ProjectScope: ciphertoken.ProjectScopeNamed, Session: "covered-repositories-reader",
 }}})
 

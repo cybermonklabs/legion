@@ -4,12 +4,13 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,6 +36,7 @@ func TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit(t *testing.T) {
 		payloadBytes = 7_000
 		heapGrowth   = 64 << 20
 	)
+	padding := strings.Repeat("0", payloadBytes)
 	service, _ := newTestServiceInstance(t, storetest.Open(t))
 	heapInUse := func() uint64 {
 		runtime.GC()
@@ -44,22 +44,18 @@ func TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit(t *testing.T) {
 		runtime.ReadMemStats(&stats)
 		return stats.HeapInuse
 	}
-	for _, handler := range newRoomSync(service).handlers() {
-		limit := 1_024
-		names := make([]string, 0, len(handler.channels))
-		for _, channel := range handler.channels {
-			names = append(names, channel.name)
-			if channel.name == documentQueryChannel {
-				limit = 256
-			}
-		}
-		t.Run(strings.Join(names, " and "), func(t *testing.T) {
-			lane := newRoomSyncLane(handler)
+	rs := newRoomSync(service)
+	const limit = 1_024
+	for name, handled := range map[string]func(ctx context.Context, payload string){
+		"catch-ups": func(ctx context.Context, room string) { service.catchUps.catchUp(ctx, room) },
+		"awareness": rs.awareness,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lane := newRoomSyncLane(roomSyncHandler{})
 			before := heapInUse()
 			for sent := range flood {
-				notified := handler.channels[sent%len(handler.channels)].notified
-				payload := fmt.Sprintf("%0*d", payloadBytes, sent)
-				lane.push(func(ctx context.Context) { notified(ctx, payload) })
+				payload := strconv.Itoa(sent) + padding
+				lane.push(func(ctx context.Context) { handled(ctx, payload) })
 			}
 			after := heapInUse()
 			waiting := len(lane.queue)
@@ -72,26 +68,6 @@ func TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit(t *testing.T) {
 			}
 		})
 	}
-}
-
-func runFencedRoomSync(t *testing.T, service *Service) (passFence func(from *Service), stop func()) {
-	t.Helper()
-	const fence = "fence"
-	passed := make(chan struct{}, 1)
-	rs := newRoomSync(service)
-	rs.awareness = func(_ context.Context, payload string) {
-		if payload == fence {
-			passed <- struct{}{}
-		}
-	}
-	stop = runRoomSync(t, rs)
-	return func(from *Service) {
-		t.Helper()
-		if err := from.roomSyncSender.Notify(testwait.Context(t), documentAwarenessChannel, fence); err != nil {
-			t.Fatalf("notify room sync after what came before: %v", err)
-		}
-		testwait.Receive(t, "room sync to hear the notification behind the ones before it", passed)
-	}, stop
 }
 
 func newRereadPair(t *testing.T) processPair {
@@ -123,7 +99,7 @@ func TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained(t *testing.T) {
 	t.Parallel()
 	pair := newRereadPair(t)
 	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
-	passFence, _ := runFencedRoomSync(t, pair.taskA)
+	runRoomSync(t, newRoomSync(pair.taskA))
 	catchUps := pair.taskA.catchUps
 	catchUps.mu.Lock()
 	lane := catchUps.lane
@@ -144,124 +120,64 @@ func TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained(t *testing.T) {
 	}
 
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while task A's lane is full.\n")
-	passFence(pair.taskB)
+	signalWireOf(pair.database).Fence(t, pair.taskB.roomBus)
 	pair.requireTaskABehind(t)
 	setRoomFaults(t, pair.taskA, roombus.FaultSettings{})
 	release()
-	pair.awaitTaskAAtHead(t, "task A's room to reach the head whose notification its full lane dropped")
+	pair.awaitTaskAAtHead(t, "task A's room to reach the head whose catch-up its full lane dropped")
 }
 
-func TestAHeadHeardOnPostgresAloneQueuesItsOwnersCompaction(t *testing.T) {
+func TestAnAwarenessPayloadPastItsLaneIsDroppedAndCounted(t *testing.T) {
 	t.Parallel()
-	pair := newRereadPair(t)
-	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
-	unopened := createDocument(t, pair.database, "# Unopened")
-	seedServiceText(t, pair.taskB, unopened, "Task A owns this and has no room of it.\n")
-	waitForLandedAppends(t, pair.taskB, unopened)
-	takeQueryOwner(t, pair.taskA, unopened)
-	runRoomSync(t, newRoomSync(pair.taskA))
-	if queueHolds(pair.taskA, unopened) {
-		t.Fatal("task A queued the compaction before it heard the head, so nothing here is tested")
+	const sent, limit = 1_500, 1_024
+	database, registry := storetest.Open(t), metrics.New()
+	service := newMeteredService(t, database, registry)
+	rs := newRoomSync(service)
+	entered, released := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	var handled atomic.Int64
+	rs.awareness = func(context.Context, string) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-released
+		handled.Add(1)
 	}
+	runRoomSync(t, rs)
+	testcleanup.Add(t, release)
+	send := func(count int) {
+		t.Helper()
+		if _, err := database.Pool.Exec(testwait.Context(t),
+			`select pg_notify($1, n::text) from generate_series(1, $2::int) n`, documentAwarenessChannel, count); err != nil {
+			t.Fatalf("notify %s %d times: %v", documentAwarenessChannel, count, err)
+		}
+	}
+	send(1)
+	testwait.Receive(t, "the first payload to stop the lane's consumer", entered)
+	send(sent)
 
-	head, err := json.Marshal(documentHead{R: unopened, V: 2, P: pair.taskB.processID})
-	if err != nil {
-		t.Fatalf("encode task B's head: %v", err)
+	drops := func() map[string]int64 {
+		byChannel := make(map[string]int64)
+		for _, sample := range service.metered.syncDrops.Samples() {
+			byChannel[sample.Labels[0][1]] = sample.Value
+		}
+		return byChannel
 	}
-	if err := pair.taskB.roomSyncSender.Notify(testwait.Context(t), documentHeadChannel, string(head)); err != nil {
-		t.Fatalf("notify task A of task B's head: %v", err)
-	}
-	testwait.Eventually(t, "task A to queue the compaction of the document it owns", func() bool {
-		return queueHolds(pair.taskA, unopened)
+	want := map[string]int64{documentAwarenessChannel: sent - limit}
+	testwait.Until(t, "each payload past the lane's limit to be dropped and counted", func() (map[string]int64, bool) {
+		dropped := drops()
+		return dropped, dropped[documentAwarenessChannel] >= want[documentAwarenessChannel]
 	})
-}
-
-func TestAPayloadPastALaneThatNoRereadRepairsIsDroppedAndCounted(t *testing.T) {
-	t.Parallel()
-	const everyChannel = 6
-	query := `{"id":"%s","s":"another process","room":"` + uuid.NewString() + `","kind":"holds"}`
-	for _, row := range []struct {
-		name, channel, payload string
-		sent, limit            int
-		hold                   func(rs *roomSync, held func())
-	}{
-		{
-			name: "awareness", channel: documentAwarenessChannel, payload: "%s", sent: 1_500, limit: 1_024,
-			hold: func(rs *roomSync, held func()) {
-				sender := rs.service.roomSyncSender
-				rs.awareness = func(ctx context.Context, _ string) {
-					held()
-					if err := sender.Notify(ctx, documentAnswerChannel, "{}"); err != nil {
-						rs.service.log().Error("test: note a handled awareness payload", "error", err)
-					}
-				}
-			},
-		},
-		{
-			name: "a query", channel: documentQueryChannel, payload: query, sent: 500, limit: 256,
-			hold: func(rs *roomSync, held func()) {
-				dial := rs.service.roomSyncSender.dial
-				rs.service.roomSyncSender.dial = func(ctx context.Context) (*pgx.Conn, error) {
-					held()
-					return dial(ctx)
-				}
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database, registry := storetest.Open(t), metrics.New()
-			service := newMeteredService(t, database, registry)
-			service.roomQueries.wait = time.Hour
-			rs := newRoomSync(service)
-			entered, released := make(chan struct{}, 1), make(chan struct{})
-			release := sync.OnceFunc(func() { close(released) })
-			row.hold(rs, func() {
-				select {
-				case entered <- struct{}{}:
-				default:
-				}
-				<-released
-			})
-			runRoomSync(t, rs)
-			testcleanup.Add(t, release)
-			send := func(count int) {
-				t.Helper()
-				if _, err := database.Pool.Exec(testwait.Context(t),
-					`select pg_notify($1, format($2, n)) from generate_series(1, $3::int) n`, row.channel, row.payload, count); err != nil {
-					t.Fatalf("notify %s %d times: %v", row.channel, count, err)
-				}
-			}
-			send(1)
-			testwait.Receive(t, "the first payload to stop the lane's consumer", entered)
-			send(row.sent)
-
-			drops := func() (byChannel map[string]int64, total int64) {
-				byChannel = make(map[string]int64, everyChannel)
-				for _, sample := range service.metered.syncDrops.Samples() {
-					byChannel[sample.Labels[0][1]] = sample.Value
-					total += sample.Value
-				}
-				return byChannel, total
-			}
-			dropped := int64(row.sent - row.limit)
-			testwait.Until(t, "each payload past the lane's limit to be dropped and counted", func() (map[string]int64, bool) {
-				byChannel, total := drops()
-				return byChannel, total >= dropped
-			})
-			release()
-			testwait.Until(t, "the released consumer to handle what the lane kept", func() (int64, bool) {
-				handled := roomSyncSends(t, registry)[documentAnswerChannel]
-				return handled, handled >= int64(1+row.limit)
-			})
-			byChannel, total := drops()
-			if len(byChannel) != everyChannel || total != dropped || byChannel[row.channel] != dropped {
-				t.Errorf("the lanes dropped %v, want %d on %s and none on the %d other channels", byChannel, dropped, row.channel, everyChannel-1)
-			}
-			if handled := roomSyncSends(t, registry)[documentAnswerChannel]; handled != int64(1+row.limit) {
-				t.Errorf("the consumer handled %d payloads, want the first and the %d the lane kept", handled, row.limit)
-			}
-		})
+	release()
+	testwait.Until(t, "the released consumer to handle the first payload and what the lane kept", func() (int64, bool) {
+		return handled.Load(), handled.Load() >= 1+limit
+	})
+	if dropped := drops(); !maps.Equal(dropped, want) {
+		t.Errorf("the lanes dropped %v, want %v", dropped, want)
+	}
+	if count := handled.Load(); count != 1+limit {
+		t.Errorf("the consumer handled %d payloads, want the first and the %d the lane kept", count, limit)
 	}
 }
 
@@ -321,43 +237,12 @@ func (b *recordedBus) carry(service *Service) {
 	service.roomBus = roombus.New(b, service.processID, roombus.Options{Logger: slog.New(slog.DiscardHandler)})
 }
 
-func TestARoomBusThatIsConnectedAgainIsReread(t *testing.T) {
-	t.Parallel()
-	busServer, url := testnats.Start(t)
-	rooms := newBusRooms(t, url, "process-a")
-	pair := newRereadPair(t)
-	dropped := []string{documentHeadChannel, documentChangedChannel}
-	faults, err := roombus.NewFaults(roombus.FaultSettings{DropLegacy: dropped, RereadOff: true})
-	if err != nil {
-		t.Fatalf("switch off task A's head notifications and its reread: %v", err)
-	}
-	pair.taskA.roomBus = roombus.New(roombus.Over(rooms), pair.taskA.processID, roombus.Options{})
-	pair.taskA.roomFaults = faults
-	passFence, _ := runFencedRoomSync(t, pair.taskA)
-	other := roombus.New(roombus.Over(rooms), "another process", roombus.Options{})
-	testwait.Eventually(t, "task A to receive on its room bus", func() bool {
-		return other.Probe(testwait.Context(t), pair.taskA.processID) == nil
-	})
-	busServer.Stop(t)
-	testwait.Eventually(t, "task A to lose its room bus", func() bool { return !rooms.Connected() })
-
-	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while task A has no room bus.\n")
-	passFence(pair.taskB)
-	awaitCatchUpLane(t, pair.taskA)
-	pair.requireTaskABehind(t)
-	if err := faults.Set(roombus.FaultSettings{DropLegacy: dropped}); err != nil {
-		t.Fatalf("switch task A's reread on: %v", err)
-	}
-	busServer.Start(t)
-	pair.awaitTaskAAtHead(t, "task A's room to reach the stored head once its room bus is connected again")
-}
-
 func TestRoomSyncReceivesOnTheRoomBusOnceAndLeavesItSendingWhenItEnds(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestServiceInstance(t, storetest.Open(t))
 	bus := newRecordedBus()
 	bus.carry(service)
-	stop := runRoomSync(t, newRoomSync(service))
+	_, stop := startRoomSync(t, newListenerHub(service), newRoomSync(service))
 	want := []string{"awareness", "owner", "query", "relay", "signal"}
 	testwait.Until(t, "room sync to subscribe to each kind of room message", func() ([]string, bool) {
 		kinds := bus.subscribed()
@@ -381,8 +266,15 @@ func TestRoomSyncHearsPostgresWhenTheRoomBusRefusesIt(t *testing.T) {
 	bus := newRecordedBus()
 	bus.refusal = errors.New("test: the bus takes no subscription")
 	bus.carry(service)
-	passFence, stop := runFencedRoomSync(t, service)
+	rs, heard := newRoomSync(service), make(chan string, 1)
+	rs.awareness = func(_ context.Context, payload string) { heard <- payload }
+	listening, _ := startRoomSync(t, newListenerHub(service), rs)
+	testwait.Receive(t, "the room sync's listener hub to listen", listening)
 	testwait.Receive(t, "the room bus to refuse room sync's subscription", bus.refused)
-	passFence(service)
-	stop()
+	if err := service.notifyPostgresAwareness(testwait.Context(t), "sent on PostgreSQL"); err != nil {
+		t.Fatalf("send awareness on PostgreSQL: %v", err)
+	}
+	if got := testwait.Receive(t, "room sync to hear PostgreSQL with the bus refused", heard); got != "sent on PostgreSQL" {
+		t.Fatalf("room sync heard %q, want what was sent", got)
+	}
 }

@@ -154,14 +154,14 @@ func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSessi
 
 	whoami := func() (int, string) {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, rig.Server.URL+"/api/v1/whoami", nil)
+		request, err := http.NewRequest(http.MethodGet, rig.Server.URL+"/api/v2/me", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		request.AddCookie(rig.Cookie)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			t.Fatalf("GET /api/v1/whoami: %v", err)
+			t.Fatalf("GET /api/v2/me: %v", err)
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(response.Body)
@@ -182,7 +182,7 @@ func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSessi
 		return response.StatusCode, string(body)
 	}
 	if status, body := whoami(); status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"SIGNIN_UNAVAILABLE"`) {
-		t.Fatalf("GET /api/v1/whoami while the issuer answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, body)
+		t.Fatalf("GET /api/v2/me while the issuer answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, body)
 	}
 	if status, body := socket(); status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"SIGNIN_UNAVAILABLE"`) {
 		t.Fatalf("the document socket's handshake while the issuer answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, body)
@@ -196,7 +196,7 @@ func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSessi
 
 	rig.Pool.FailToken(0, "")
 	if status, body := whoami(); status != http.StatusOK || !strings.Contains(body, rig.Email) {
-		t.Fatalf("GET /api/v1/whoami once the issuer answers: %d %s, want 200 naming %s", status, body, rig.Email)
+		t.Fatalf("GET /api/v2/me once the issuer answers: %d %s, want 200 naming %s", status, body, rig.Email)
 	}
 	if status, body := socket(); status != http.StatusSwitchingProtocols {
 		t.Fatalf("the document socket's handshake once the issuer answers: %d %s, want 101", status, body)

@@ -162,8 +162,8 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	listed, err := conn.Query(ctx, `select n.nspname, c.relname
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and not c.relispartition and `+userSchema("n.nspname")+`
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
-		order by 1, 2`)
+			and not (n.nspname = 'public' and c.relname = any($1))
+		order by 1, 2`, runnerTables)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
@@ -305,9 +305,9 @@ func cellText(cell *string) string {
 }
 
 type cellDifference struct {
-	column column
-	key    key
-	a, b   *string
+	column     column
+	place, key key
+	a, b       *string
 }
 
 func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(column, key) bool) ([]cellDifference, []string) {
@@ -351,7 +351,7 @@ func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(col
 				if skip != nil && skip(col, ra.place) {
 					continue
 				}
-				cells = append(cells, cellDifference{column: col, key: ra.place, a: ra.cells[i], b: rb.cells[i]})
+				cells = append(cells, cellDifference{column: col, place: ra.place, key: ra.key, a: ra.cells[i], b: rb.cells[i]})
 			}
 		}
 		for _, rb := range tb.rows {
@@ -394,12 +394,16 @@ func capped(table string, problems []string) []string {
 	return shown
 }
 
-func varyingColumns(ctx context.Context, first, second string, read func(context.Context, string) (map[string]*tableRows, error)) (varying map[column][]key, problem string, err error) {
-	a, err := read(ctx, first)
+func atPlace(cell cellDifference) key { return cell.place }
+
+func atKeyOfFirst(cell cellDifference) key { return cell.key }
+
+func varyingColumns(ctx context.Context, first, second string, at func(cellDifference) key) (varying map[column][]key, problem string, err error) {
+	a, err := readPlacedTables(ctx, first)
 	if err != nil {
 		return nil, "", err
 	}
-	b, err := read(ctx, second)
+	b, err := readPlacedTables(ctx, second)
 	if err != nil {
 		return nil, "", err
 	}
@@ -409,7 +413,7 @@ func varyingColumns(ctx context.Context, first, second string, read func(context
 	}
 	varying = map[column][]key{}
 	for _, cell := range cells {
-		varying[cell.column] = append(varying[cell.column], cell.key)
+		varying[cell.column] = append(varying[cell.column], at(cell))
 	}
 	return varying, "", nil
 }
@@ -435,7 +439,7 @@ func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[c
 	byTable := map[string][]string{}
 	for _, cell := range cells {
 		table := cell.column.tableName()
-		byTable[table] = append(byTable[table], fmt.Sprintf("%s of row %s is %s in %s and %s in %s", cell.column.Column, cell.key, cellText(cell.a), aLabel, cellText(cell.b), bLabel))
+		byTable[table] = append(byTable[table], fmt.Sprintf("%s of row %s is %s in %s and %s in %s", cell.column.Column, cell.place, cellText(cell.a), aLabel, cellText(cell.b), bLabel))
 	}
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
 		for _, text := range capped(table, byTable[table]) {

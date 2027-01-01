@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslevel",
@@ -44,9 +45,11 @@ go_test(
     deps = [
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
         "//packages/envoy/natsversion",
         "@com_github_stretchr_testify//require",
     ],

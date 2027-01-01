@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,7 +69,7 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 
 // Snapshot runs read over one snapshot of the database, which its first statement takes.
 func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error { return read(tx) })
+	return r.pool.InSnapshot(ctx, read)
 }
 
 // SnapshotTime is the statement that QueueSnapshotTime queues.
@@ -87,7 +88,7 @@ func QueueSnapshotTime(b *pgx.Batch, at *time.Time) {
 // Pool is what Reads runs its statements on outside a transaction.
 type Pool interface {
 	refs.BatchQueryer
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	InSnapshot(ctx context.Context, read func(pgx.Tx) error) error
 	SendBatchInOneTrip(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults
 }
@@ -132,6 +133,9 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
+	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
+	// and for the other cases.
+	Viewer *model.Viewer
 	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
 	// read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
@@ -191,7 +195,11 @@ func (c Case) Planned() Case {
 }
 
 // Written is One for the answer to a write of the ask.
-func Written(id string) Case { return Case{write: byID(id), hangs: parted, unscoped: true} }
+func Written(id string) Case {
+	written := One(id)
+	written.one, written.hangs, written.unscoped = false, parted, true
+	return written
+}
 
 func byID(id string) func(*statement) {
 	return func(s *statement) {
@@ -469,7 +477,7 @@ var (
 )
 
 func (s *statement) list(reader Reader, c Case, atCut bool) string {
-	priority, snoozed, scope := `null::int, null::text`, `null::timestamptz`, `null::text`
+	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
 	if s.resolved {
 		priority = refs.IssuePriorityColumns
 	}
@@ -483,7 +491,7 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope +
+	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -568,13 +576,21 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
-			shown, err := ScanShown(found, &holder, &scope)
+			var viewer []byte
+			shown, err := ScanShown(found, &holder, &scope, &viewer)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
 			}
 			if err != nil {
 				return err
+			}
+			if viewer != nil && answer.Viewer == nil {
+				chosenBy, err := access.ArgumentViewer(viewer)
+				if err != nil {
+					return err
+				}
+				answer.Viewer = &chosenBy
 			}
 			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue

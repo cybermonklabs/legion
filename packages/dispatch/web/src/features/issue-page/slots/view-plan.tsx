@@ -19,7 +19,7 @@ import { StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
 import { drawnLine, firstLineOf } from "../first-line";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { landOnRow } from "../IssueTree";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
@@ -176,7 +176,13 @@ export function ViewPlanSlot({
           plan={plan}
           published={published}
           reads={reads}
-          renderRuns={(steps) => {
+          {...(request === undefined ? {} : { request })}
+          reveal={savedSteps || address.task !== undefined ? undefined : reveal}
+          root={view.root}
+          rootRow={view.rootRow}
+          stepsRead={stepsRead.data}
+        >
+          {(steps) => {
             if (!answered || (!steps && task === undefined && !fromSteps)) return null;
             const cards = view.root.children.flatMap((node) => {
               const document = documentOfNode(node.id, artifacts);
@@ -189,13 +195,9 @@ export function ViewPlanSlot({
                 <RunDetails
                   arrival={addressed ? arrival : undefined}
                   key={node.id}
-                  label={
-                    <>
-                      <span>Steps and runs</span> · {drawnLine(firstLineOf(nodeWords(node))) || id}
-                    </>
-                  }
+                  label="Steps and runs"
                   replaced={id === task && otherTask !== undefined}
-                  taskId={id}
+                  task={{ id, words: drawnLine(firstLineOf(nodeWords(node))) || id }}
                 >
                   <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
                     <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
@@ -208,7 +210,7 @@ export function ViewPlanSlot({
             const showOther = addressedOther || (address.filter === "" && otherTasks.length > 0);
             if (cards.length === 0 && !showOther) return null;
             return (
-              <div className="mt-2.5 min-w-0 space-y-2">
+              <div className="mt-2 min-w-0 space-y-2">
                 {cards}
                 {showOther ? (
                   <RunDetails
@@ -236,14 +238,9 @@ export function ViewPlanSlot({
               </div>
             );
           }}
-          {...(request === undefined ? {} : { request })}
-          reveal={savedSteps || address.task !== undefined ? undefined : reveal}
-          root={view.root}
-          rootRow={view.rootRow}
-          stepsRead={stepsRead.data}
-        />
+        </PlanFilterBody>
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
   );
 }
@@ -253,13 +250,13 @@ function RunDetails({
   children,
   label,
   replaced,
-  taskId,
+  task,
 }: {
   arrival: string | undefined;
   children: ReactNode;
-  label: ReactNode;
+  label: string;
   replaced: boolean;
-  taskId?: string;
+  task?: { id: string; words: string };
 }): ReactNode {
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
     arrival === undefined ? null : "address"
@@ -272,7 +269,7 @@ function RunDetails({
   return (
     <details
       className="min-w-0 space-y-2"
-      data-plan-task={taskId}
+      data-plan-task={task?.id}
       onToggle={({ currentTarget }) => {
         if (currentTarget.open) {
           setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
@@ -282,7 +279,15 @@ function RunDetails({
       }}
       open={open}
     >
-      <summary className="w-fit cursor-pointer break-words text-sm font-medium">{label}</summary>
+      <summary className="w-fit cursor-pointer break-words text-sm font-medium">
+        {task === undefined ? (
+          label
+        ) : (
+          <>
+            <span>{label}</span> · {task.words}
+          </>
+        )}
+      </summary>
       {open ? children : null}
     </details>
   );

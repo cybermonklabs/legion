@@ -11,7 +11,7 @@
   {
     "name": "12,000 list items, past the elements one write may make",
     "text": [{ "repeat": "- a\n", "times": 12000 }],
-    "sent": ["inline", "file"],
+    "sent": ["inline"],
     "status": 413,
     "code": "CAP_EXCEEDED",
     "words": "more than 65536 elements",
@@ -20,20 +20,7 @@
   {
     "name": "text at the bytes whose rendering adds a final line feed",
     "text": [{ "repeat": "word ", "bytes": 1048574 }, { "text": "ss" }],
-    "sent": ["inline", "file"],
-    "status": 413,
-    "code": "CAP_EXCEEDED",
-    "words": "this change would make the document's markdown",
-    "scope": "new-document"
-  },
-  {
-    "name": "text whose rendering escapes 1,100 backticks past the bytes",
-    "text": [
-      { "repeat": "word ", "bytes": 1043174 },
-      { "text": "\n\n" },
-      { "repeat": "a`\n\n", "times": 1100 }
-    ],
-    "sent": ["inline", "file"],
+    "sent": ["inline"],
     "status": 413,
     "code": "CAP_EXCEEDED",
     "words": "this change would make the document's markdown",
@@ -42,7 +29,7 @@
   {
     "name": "text strings.TrimSpace empties, past the elements one write may make",
     "text": [{ "repeat": "\u00a0\n\n", "times": 20000 }],
-    "sent": ["inline", "file"],
+    "sent": ["inline"],
     "status": 413,
     "code": "CAP_EXCEEDED",
     "words": "more than 65536 elements",

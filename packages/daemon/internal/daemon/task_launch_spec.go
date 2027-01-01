@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type taskLaunchSpecKey struct{}
@@ -22,6 +23,7 @@ type taskLaunchSpecKey struct{}
 type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
+	ImportedWorktree    string
 	ConfirmedReviewBase *string
 	ReviewComparison    *report.ReviewComparison
 	Snapshot            dispatch.WorkflowSnapshot
@@ -30,6 +32,24 @@ type taskLaunchSpec struct {
 	PodUID              string
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
+	RepositoryRole      *stepplan.PlanRole
+}
+
+func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
+	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.generatedRetro(role)
+}
+
+func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
+	d := task.Definition
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+}
+
+func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
+	name := task.ImportedWorktree
+	if name == "" {
+		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
+	}
+	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
 }
 
 func taskRuntimeRole(name string) claim.Role {
@@ -53,11 +73,19 @@ func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 	return task, ok
 }
 
+type undefinedTaskRoleError struct {
+	role  claim.Role
+	issue string
+}
+
+func (e undefinedTaskRoleError) Error() string {
+	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
+}
+
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
-	if c.Role == claim.RoleRetro && d.Role == string(claim.RoleRetro) &&
-		d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/") {
+	if task.generatedRetro(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
@@ -66,10 +94,19 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
 		}
-	} else if !claim.IsBuiltin(c.Role) && s.repositoryRoles != nil && !repo.IsZero() {
-		roles, err := s.repositoryRoles(ctx, repo, branch)
-		if err != nil {
-			return claimRole{}, err
+	} else if !claim.IsBuiltin(c.Role) {
+		var roles []stepplan.PlanRole
+		switch {
+		case task.Outside:
+			if task.RepositoryRole != nil {
+				roles = []stepplan.PlanRole{*task.RepositoryRole}
+			}
+		case s.repositoryRoles != nil && !repo.IsZero():
+			var err error
+			roles, err = s.repositoryRoles(ctx, repo, branch)
+			if err != nil {
+				return claimRole{}, err
+			}
 		}
 		read = func(_ context.Context, _ string, name claim.Role) (record.PlanRole, bool, error) {
 			for _, definition := range roles {
@@ -85,7 +122,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		return claimRole{}, err
 	}
 	if resolved.source == stepplan.SourceNone {
-		return claimRole{}, fmt.Errorf("task role %q is undefined for %s", c.Role, c.Issue)
+		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
 	}
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model

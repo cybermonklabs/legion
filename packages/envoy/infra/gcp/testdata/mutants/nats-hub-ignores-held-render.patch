@@ -3,12 +3,11 @@
 # must fail: TestTheClusteredHubHeldRenderRollsThePods
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -635,8 +635,7 @@
+@@ -455,7 +455,6 @@
  		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
  	}
  	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 -	auth.Held = args.HeldRender
  	auth.LoginLevel = args.LoginLevel
+ 	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
  	auth.StaticUsersTCPOnly = s.websocket != nil
- 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
- 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)

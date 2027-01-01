@@ -173,10 +173,6 @@ type Deps struct {
 	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
 	// holds nobody.
 	Hold *hold.Gate
-	// Admitted is what a test process runs when a request passes its last credential check: before
-	// a route with a hold step serves it, and when introspection answers a live token not held. nil,
-	// which every deployment leaves it, runs nothing.
-	Admitted func(*http.Request)
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
 	//
@@ -219,6 +215,9 @@ type Deps struct {
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
+	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
+	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
+	NATSEnds NATSEnds
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
@@ -333,6 +332,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
 		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
 	}
+	if deps.NATSEnds.On && (deps.NATSEnds.Store.Pool == nil || deps.NATSEnds.Store.Schema == "" || deps.NATSEnds.Account == nil) {
+		panic("api: Deps.NATSEnds needs Store.Pool, Store.Schema and Account where the cut is on")
+	}
 	if deps.SessionPaths.Token != nil && deps.SessionPaths.Store == nil {
 		panic("api: Deps.SessionPaths.Token needs the Store of the sessions' paths")
 	}
@@ -395,7 +397,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
@@ -430,13 +432,8 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 			return
 		}
 		recorder.NoteCaller(who.answerCaller(route.Handler))
-		if route.Handler.hold != nil {
-			if route.Handler.hold(s, w, r, who) {
-				return
-			}
-			if s.deps.Admitted != nil {
-				s.deps.Admitted(r)
-			}
+		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
+			return
 		}
 		route.Handler.serve(s, w, r, who)
 	}
@@ -739,8 +736,8 @@ func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []stri
 // the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
 // with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
 // (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
-// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
-// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// each bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the request first, and a check whose request has ended
 // is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
 // written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
 // cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
@@ -764,8 +761,9 @@ const identityKeysReserve = 2 * time.Second
 // handle arms a route's bound before the check, so a request reaches its check with a little
 // less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
-// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
-// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route under
+// wire.LossesDeadline's 15, or one with no bound of its own, which runs under
+// wire.RequestDeadline, 45 seconds, keeps the whole 2 seconds too, but its
 // wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
 // with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
 // request or at the read's own timeout.

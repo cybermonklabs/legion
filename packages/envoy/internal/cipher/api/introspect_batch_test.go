@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -87,9 +88,7 @@ type batchBroker struct {
 	trace  *batchStatementTracer
 }
 
-// newBatchBroker uses the production gate and its primary-backed keeper, not a bulk hold fake.
-// Its provider has the same secret and library strategy that the scalar route uses.
-func newBatchBroker(t *testing.T) *batchBroker {
+func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
 		heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull,
@@ -100,13 +99,9 @@ func newBatchBroker(t *testing.T) *batchBroker {
 	dispatch.SetNotHeldUntil("carol@example.com", time.Now().Add(-time.Hour))
 	account := &brokerAccount{bearer: dispatch.Token}
 	clock := &gateClock{}
-	access := projectaccess.New(dispatch.URL, account, &http.Client{Transport: repoRoundTripper(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Query().Get("person") == "dave@example.com" {
-			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"code":"ACCESS_ACCOUNT_REQUIRED"}`))}, nil
-		}
-		return http.DefaultTransport.RoundTrip(r)
-	})})
+	access := projectaccess.New(dispatch.URL, account, nil)
 	access.UseClock(clock.now)
+	access.RequireDeadline = requireDeadline
 	tr := &batchStatementTracer{}
 	var traced *store.Store
 	var gate *hold.Gate
@@ -131,7 +126,7 @@ func newBatchBroker(t *testing.T) *batchBroker {
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
 	return &batchBroker{
-		holdBroker: &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
+		holdBroker: &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
 		traced:     traced, trace: tr,
 	}
 }
@@ -147,7 +142,7 @@ func (b *batchBroker) mint(t *testing.T, session, person string, change func(*oa
 	if change != nil {
 		change(&grant)
 	}
-	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), grant, "batch-test-key")
+	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, b.sessions, grant), "batch-test-key")
 	if err != nil {
 		t.Fatalf("mint fixture token: %v", err)
 	}
@@ -262,7 +257,7 @@ func (b *batchBroker) population(t *testing.T, count, revoked int) []string {
 
 func TestOneCallRenewsFiftyThousandTokensOneRevoked(t *testing.T) {
 	t.Parallel()
-	b := newBatchBroker(t)
+	b := newBatchBroker(t, false)
 	const revoked = 24_999
 	tokens := b.population(t, oauthwire.MaxIntrospectionBatchTokens, revoked)
 	var body strings.Builder
@@ -383,7 +378,7 @@ func TestABatchAnswerEchoesNoToken(t *testing.T) {
 	// Not parallel: this test captures the process-wide default logger.
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
-	b := newBatchBroker(t)
+	b := newBatchBroker(t, true)
 	live := b.mint(t, "no-echo-live", servedBob, nil)
 	uncheckable := b.mint(t, "no-echo-uncheckable", "dave@example.com", nil)
 	malformed := b.mint(t, "no-echo-malformed", servedBob, nil)
@@ -423,7 +418,7 @@ func tokenStateStatements(statements []string) []string {
 
 func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 	t.Parallel()
-	b := newBatchBroker(t)
+	b := newBatchBroker(t, false)
 	plain := b.mint(t, "one-query-plain", servedBob, nil)
 	canonical := b.mint(t, "one-query-canonical", "BOB@EXAMPLE.COM", nil)
 	narrowed := b.mint(t, "one-query-narrowed", servedBob, nil)
@@ -466,7 +461,7 @@ func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 
 func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	t.Parallel()
-	b := newBatchBroker(t)
+	b := newBatchBroker(t, true)
 	served := b.mint(t, "mixed-served", servedBob, func(g *oauthstore.MintedGrant) {
 		g.Claims.AccountIssuer = "https://accounts.google.com"
 		g.Claims.AccountSubject = "account-1"
@@ -645,7 +640,7 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 	// Not parallel: captures the process-wide default logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	b := newBatchBroker(t)
+	b := newBatchBroker(t, true)
 	b.account.refused.Store(true)
 	first := b.mint(t, "uncheckable-log-1", servedBob, nil)
 	second := b.mint(t, "uncheckable-log-2", heldAda, nil)

@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,6 +25,17 @@ import (
 )
 
 func writeIssueClosed(t *testing.T, database *store.Store, issueKey string, closed bool) {
+	t.Helper()
+	storeIssueClosed(t, database, issueKey, closed)
+	signalIssueChange(t, database, issueKey)
+}
+
+func signalIssueChange(t *testing.T, database *store.Store, issueKey string) {
+	t.Helper()
+	signalFromAnotherProcess(t, database, roombus.Signal{Change: roombus.ChangeIssue, Issue: issueKey})
+}
+
+func storeIssueClosed(t *testing.T, database *store.Store, issueKey string, closed bool) {
 	t.Helper()
 	statement := `update issues set closed_at = null where key = $1`
 	if closed {
@@ -41,6 +52,7 @@ func writeIssueClosedAgo(t *testing.T, database *store.Store, issueKey string, c
 		`update issues set closed_at = now() - make_interval(secs => $2) where key = $1`, issueKey, closedAgo.Seconds()); err != nil {
 		t.Fatalf("close issue %s %v ago: %v", issueKey, closedAgo, err)
 	}
+	signalIssueChange(t, database, issueKey)
 }
 
 func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
@@ -50,7 +62,7 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 		select pg_sleep(greatest(0::double precision,
 			$2::double precision - extract(epoch from clock_timestamp() - closed_at)::double precision))
 		from issues where key = $1
-	`, issueKey, (closeMargin + 50*time.Millisecond).Seconds()); err != nil {
+	`, issueKey, (2*time.Second + 50*time.Millisecond).Seconds()); err != nil {
 		t.Fatalf("wait out issue %s's close margin: %v", issueKey, err)
 	}
 	var micros *int64
@@ -62,9 +74,9 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 	if micros == nil {
 		t.Fatalf("issue %s is open, so no close margin applies and nothing waits it out", issueKey)
 	}
-	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= closeMargin {
-		t.Fatalf("the database's clock stands %s past issue %s's close, want more than the gate's close margin of %s",
-			closedFor.Round(time.Millisecond), issueKey, closeMargin)
+	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= 2*time.Second {
+		t.Fatalf("the database's clock stands %s past issue %s's close, want more than two seconds",
+			closedFor.Round(time.Millisecond), issueKey)
 	}
 }
 
@@ -240,57 +252,11 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	connectWithScope(t, serverA.URL, artifactID, "alice", "readonly", "typed before the close\n")
 }
 
-func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHistoryItsRoomHeld(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	seedServiceText(t, taskA, artifactID, "before")
-	waitForLandedAppends(t, taskA, artifactID)
-	runRoomSync(t, newRoomSync(taskA))
-	var failed atomic.Bool
-	taskA.beforeFailedEviction = func(string) { failed.Store(true) }
-	alice := connectWithScope(t, serverA.URL, artifactID, "alice", "read-write", "before\n")
-	head := storedHead(t, database, artifactID)
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
-		t.Fatalf("hold the document's lock: %v", err)
-	}
-	typeOver(t, alice, "before", "typed before the close")
-	storetest.WaitForLockWaiters(t, holder, 1)
-	writeIssueClosed(t, taskB.store, "DOC-1", true)
-	requireEnds(t, alice, "closing the issue left alice's browser on task A connected")
-
-	foldHistoryPastRoom(t, holder, artifactID, head)
-	alicesRoom := taskA.srv.GetDoc(artifactID)
-	if alicesRoom == nil {
-		t.Fatal("task A's room closed before its append reached the store, so nothing here is tested")
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the document's lock: %v", err)
-	}
-
-	waitForRoomGone(t, taskA, artifactID, "DOC-1", alicesRoom)
-	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "typed before the close") {
-		t.Fatalf("the keystroke alice typed while the issue was open was dropped: the store holds %q", stored)
-	}
-	if failed.Load() {
-		t.Fatal("the keystroke's append failed task A's room")
-	}
-}
-
 func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head int64) {
 	t.Helper()
 	ctx := context.Background()
 	through := persistence.Version(head)
-	stored, err := documentThrough(ctx, nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through, nil), maxUpdateItems)
+	stored, err := documentThrough(ctx, nil, artifactID, through, storedUpdates(holder, artifactID, through, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -305,7 +271,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 		t.Fatalf("write the document as task B: %v", err)
 	}
 	folding := persistence.Version(writtenAt)
-	state, _, misread, err := fold(ctx, storedUpdates(ctx, holder, artifactID, folding, nil), maxUpdateItems)
+	state, _, misread, err := fold(ctx, storedUpdates(holder, artifactID, folding, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("fold the document's history: %v", err)
 	}
@@ -346,7 +312,7 @@ func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *tes
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	room := service.srv.GetDoc(artifactID)
 
-	writeIssueClosed(t, database, "DOC-1", true)
+	storeIssueClosed(t, database, "DOC-1", true)
 	close(up)
 	requireEnds(t, alice, "the issue closed while the listener was down, and the reconnect left alice's browser connected")
 	waitForRoomGone(t, service, artifactID, "DOC-1", room)

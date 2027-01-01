@@ -30,18 +30,13 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) }},
 		{name: "Dispatch preserves leased attempted and other suspensions", ackLast: true, keepOlder: true, outcome: record.CheckRecorded,
 			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) }},
-		{name: "a person's ordinary close does not settle the check", earlyClose: "ordinary", outcome: record.CheckRecorded,
+		{name: "a person's ordinary close closes the running check as not run", earlyClose: "ordinary", outcome: record.CheckNotRun,
 			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) }},
-		{name: "a cancellation does not settle the check", earlyClose: "cancelled", outcome: record.CheckRecorded,
+		{name: "a cancellation closes the running check as not run", earlyClose: "cancelled", outcome: record.CheckNotRun,
 			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check later passed in production", nil) }},
 		{name: "a fail", outcome: record.CheckDefect,
 			close: func(rig *waitRig) {
 				rig.report(waitChild, 1, "fail", "the widget cache serves a stale page in production", nil)
-			}},
-		{name: "a last look nobody reported, closed as not run", outcome: record.CheckNotRun,
-			close: func(rig *waitRig) {
-				rig.lastLook(waitChild)
-				rig.report(waitChild, 2, "pending", "the requirement is still unobserved", nil)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,30 +48,37 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
 				t.Fatalf("the member's suspensions while its check is open = %+v, want none: its worker looks in the pod", got)
 			}
-			wantPhase := phase.Verifying
 			if tc.earlyClose != "" {
 				close := readLingeringMemberClose(t, rig.issue(waitChild).LastDispatchSeq+1, rig.now, tc.earlyClose, false)
 				mustTake(t, "the member's unverified close", rig.fact(close))
 				if got := rig.issue(waitChild).ClosedOnChecksAt; got != nil {
 					t.Fatalf("the %s close granted verified credit at %s", tc.earlyClose, got)
 				}
-				wantPhase = phase.Done
-				if check := rig.check(waitChild); !check.Open() || !check.LookOpen {
-					t.Fatalf("the member's check after the Dispatch close = %+v, want its look still open", check)
+				if check := rig.check(waitChild); check.Open() || check.LookOpen || check.Outcome != tc.outcome {
+					t.Fatalf("the member's check after the %s Dispatch close = %+v, want it closed as %s: a done close closes the issue's open checks",
+						tc.earlyClose, check, tc.outcome)
 				}
-				if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
-					t.Fatalf("Dispatch closed the member with its check still running, but queued suspensions %+v", got)
+				if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 1 {
+					t.Fatalf("the member's suspensions after the %s Dispatch close = %+v, want one: no check holds the member's pod", tc.earlyClose, got)
 				}
+				tc.close(rig)
+				if check := rig.check(waitChild); check.Open() || check.Outcome != tc.outcome {
+					t.Fatalf("the member's check after a report that came after the %s close = %+v, want it still closed as %s", tc.earlyClose, check, tc.outcome)
+				}
+				if got := rig.issue(waitChild).Phase; got != phase.Done {
+					t.Fatalf("the member after the %s close stands in %s, want %s", tc.earlyClose, got, phase.Done)
+				}
+				return
 			}
 			tc.close(rig)
 			if check := rig.check(waitChild); check.Open() || check.Outcome != tc.outcome {
 				t.Fatalf("the member's check = %+v, want it closed as %s", check, tc.outcome)
 			}
-			if got := rig.issue(waitChild).Phase; got != wantPhase {
-				t.Fatalf("the member at its check's close stands in %s, want %s", got, wantPhase)
+			if got := rig.issue(waitChild).Phase; got != phase.Verifying {
+				t.Fatalf("the member at its check's close stands in %s, want %s", got, phase.Verifying)
 			}
-			if closed := superviseRequests(t, rig.pool, "issue_close"); closed[waitChild+"/"+string(claim.RoleTester)] != 1 {
-				t.Fatalf("issue_close rows at the check's close = %v, want the tester's claim closed once", closed)
+			if closed := superviseRequests(t, rig.pool, "issue_close"); closed[waitChild+"/"+string(claim.RoleTester)] != 0 {
+				t.Fatalf("issue_close rows at the check's close = %v, want none of the tester's claim: a check's close ends no claim", closed)
 			}
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 1 {
 				t.Fatalf("the member's suspensions after its check settled = %+v, want one", got)

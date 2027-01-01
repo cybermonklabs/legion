@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -318,7 +320,7 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 		},
 		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
 		"/": {
-			noCaller: "the dashboard's files, and the JSON 404 of a path no route answers, read no credential",
+			noCaller: "the dashboard's files, and the JSON refusal of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},
 		},
 	}
@@ -564,7 +566,7 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 //     caller's resolution;
 //   - no answer's body differs from what the chain beneath the header wrote: its length is the
 //     bytes its access-log line counted. The header's writer is outermost, outside the line, as
-//     the Link writer of /api/v1 is (linkSuccessor), so a writer that added, dropped or changed a
+//     the Link writer of /api/v1 is (LinkSuccessor), so a writer that added, dropped or changed a
 //     body byte's count makes the two differ; a socket's upgrade has no body of the route's and is
 //     not counted.
 //
@@ -725,5 +727,39 @@ func TestAKeyedReplayNamesTheReplayingCredential(t *testing.T) {
 	}
 	if problem := callerheadertest.Difference(replay.Header().Values(callerheadertest.Header), replaying.me); problem != "" {
 		t.Errorf("the replay, to %s: %s", replaying.name, problem)
+	}
+}
+
+func TestTheHeaderSaysThatACallerHasToSignIn(t *testing.T) {
+	t.Parallel()
+	rig := newCallerRig(t)
+	const machine = "caller-header-machine"
+	service := rig.withMe(t, rig.brokerToken("a service's broker token, with no person", "caller-header-service-token", ciphertoken.Introspection{
+		Active:       true,
+		Session:      callerSession,
+		Service:      machine,
+		ProjectScope: cipheroauth.ProjectScopePerson,
+		Scope:        "dispatch.write",
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
+		ClientID:     cipheroauth.ExchangeClientID,
+		Thumbprint:   rig.holder.JKT(),
+	}))
+	want := []string{`kind="agent", session="` + callerSession + `", service="` + machine + `", project_scope="person", scopes=(), sign_in_required`}
+	for _, request := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{method: http.MethodGet, path: "/api/v1/issues", status: http.StatusOK},
+		{method: http.MethodGet, path: "/api/v2/me", status: http.StatusOK},
+		{method: http.MethodPost, path: "/api/v2/issues", body: `{"project":"` + callerProject + `","title":"x"}`, status: http.StatusForbidden},
+	} {
+		got := rig.send(t, service, request.method, request.path, request.body, request.status).Header().Values(callerheadertest.Header)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s %s names the caller %q, want %q", request.method, request.path, got, want)
+		}
+		if difference := callerheadertest.Difference(got, service.me); difference != "" {
+			t.Errorf("%s %s and GET /api/v2/me name the caller differently: %s", request.method, request.path, difference)
+		}
 	}
 }

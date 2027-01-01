@@ -199,6 +199,7 @@ type MergeEvidence struct {
 	Accepted    bool
 	Missing     []MissingEvidence
 	Carried     []string
+	ForwardFrom string
 	JoinedProof *JoinedMergeProof
 	Basis       MergeEvidenceBasis
 }
@@ -491,14 +492,14 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	var carried, deciding []string
 	var joinedScopes []JoinedContentScope
 	carries := func(a *TaskAttempt, component bool) (bool, error) {
-		if a == nil || !a.PassStands || a.Report == nil || !commitid.Valid(a.Report.Commit) {
+		if a == nil || !a.PassStands || a.Report == nil || !commitid.Valid(checkedCommit(a)) {
 			return false, nil
 		}
-		if !component && a.Report.Commit == head {
+		if !component && checkedCommit(a) == head {
 			deciding = append(deciding, a.Report.ID)
 			return true, nil
 		}
-		checked := checkHead{commit: a.Report.Commit, base: base, joined: component}
+		checked := checkHead{commit: checkedCommit(a), base: base, joined: component}
 		if component {
 			launch := reportLaunch(a, repo)
 			if launch == nil || !commitid.Valid(launch.ReviewBase) {
@@ -588,11 +589,11 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 				expected = joinedHead
 			}
 			if a != nil && a.Report != nil {
-				found = a.Report.Commit
+				found = checkedCommit(a)
 			}
 			if a != nil && a.PassStands && a.Report != nil {
 				for _, key := range a.Independent {
-					unproved[key] = a.Report.Commit
+					unproved[key] = checkedCommit(a)
 				}
 			}
 			missing = append(missing, NewMissingTaskCheck(task.TaskKey(), task.ID, expected, found))
@@ -602,7 +603,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			if contributors[key] == producer || componentPass[key] {
 				passed[key] = true
 			} else {
-				unproved[key] = a.Report.Commit
+				unproved[key] = checkedCommit(a)
 			}
 		}
 	}
@@ -641,6 +642,9 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	}
 	if len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
 		carried = append(carried, producer.Report.ID)
+	}
+	if joinedHead != head {
+		decided.ForwardFrom = joinedHead
 	}
 	decided.Producer, decided.Accepted, decided.Missing = producer, accepted, missing
 	decided.Carried, decided.JoinedProof = carried, joinedProof

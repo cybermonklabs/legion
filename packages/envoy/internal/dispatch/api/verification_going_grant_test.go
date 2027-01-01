@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,9 +33,9 @@ func s1CommandBarRunID(t *testing.T, response *httptest.ResponseRecorder) string
 
 func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 	t.Parallel()
-	hold := newGoogleHold(t)
-	const person = "ada@" + holdDomainOfTheseTests
-	hold.signIn(person, "g-ada")
+	hold := NewGoogleHold(t)
+	const person = "ada@" + HoldDomainOfTheseTests
+	hold.SignIn(person, "g-ada")
 	ctx := t.Context()
 	generation, err := hold.sessions.EnsureSession(ctx, person)
 	if err != nil {
@@ -44,11 +46,11 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler, db, served := newS1TestServer(t, DepsInput{
-		Store:             hold.database,
-		Identity:          identity.CookieIdentity{SigningKey: testSigningKey, Sessions: hold.sessions, Membership: hold.membership},
-		IdentityDepsInput: IdentityDepsInput{Standing: hold.membership},
+		Store:             hold.Database,
+		Identity:          identity.CookieIdentity{SigningKey: testSigningKey, Sessions: hold.sessions, Membership: hold.Membership},
+		IdentityDepsInput: apiaccess.IdentityDepsInput{Standing: hold.Membership},
 	})
-	if _, err := hold.membership.Confirm(ctx, person); err != nil {
+	if _, err := hold.Membership.Confirm(ctx, person); err != nil {
 		t.Fatalf("fixture membership must stand: %v", err)
 	}
 	create := httptest.NewRequest(http.MethodPost, s1CommandBarRuns, strings.NewReader(`{"words":"What changed?"}`))
@@ -62,7 +64,7 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 	run := s1CommandBarRunID(t, response)
 	client, call := claimCommandBarGrant(t, served, run)
 	t.Run("stored sign-in grant refuses a hold", func(t *testing.T) {
-		holdPerson(t, db, person, "")
+		HoldPerson(t, db, person, "")
 		defer releasePerson(t, db, person)
 		requireHeldCommandBarGrant(t, client, call)
 	})
@@ -76,31 +78,31 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 		requireCommandBarGrantRead(t, client, call, person)
 	})
 	t.Run("transaction refuses a lapsed membership without refreshing it", func(t *testing.T) {
-		hold.confirmedAgo(person, 2*time.Hour)
-		before := hold.google.Refreshes()
+		hold.ConfirmedAgo(person, 2*time.Hour)
+		before := hold.Google.Refreshes()
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		_, err = served.GoingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
+		_, err = going.Of(served.Server).GoingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
 		if !errors.Is(err, identity.ErrSignInUnavailable) {
 			t.Fatalf("lapsed membership under the grant lock: got %v, want a refusal without refresh", err)
 		}
-		if got := hold.google.Refreshes(); got != before {
+		if got := hold.Google.Refreshes(); got != before {
 			t.Fatalf("the grant check under the lock asked the issuer %d times, want none", got-before)
 		}
 	})
 	t.Run("worker refreshes the lapsed membership within budget", func(t *testing.T) {
-		before := hold.google.Refreshes()
+		before := hold.Google.Refreshes()
 		requireCommandBarGrantRead(t, client, call, person)
-		if got := hold.google.Refreshes(); got != before+1 {
+		if got := hold.Google.Refreshes(); got != before+1 {
 			t.Fatalf("the worker asked the issuer %d times, want one refresh", got-before)
 		}
 	})
 	t.Run("refused while held within budget", func(t *testing.T) {
-		holdPerson(t, db, person, "")
-		if _, err := hold.membership.Confirm(ctx, person); err != nil {
+		HoldPerson(t, db, person, "")
+		if _, err := hold.Membership.Confirm(ctx, person); err != nil {
 			t.Fatalf("the hold must be what stops the run: membership does not stand: %v", err)
 		}
 		requireHeldCommandBarGrant(t, client, call)
@@ -111,8 +113,8 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		_, err = served.GoingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
-		var ended core.GoingGrantEnded
+		_, err = going.Of(served.Server).GoingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
+		var ended going.GoingGrantEnded
 		if !errors.As(err, &ended) || ended.Reason != "MEMBERSHIP_HELD" {
 			t.Fatalf("stored grant under the lock: got %v, want MEMBERSHIP_HELD", err)
 		}
@@ -130,14 +132,14 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 
 func TestCommandBarWorkerRefusesAHeldPersonalTokenGrant(t *testing.T) {
 	t.Parallel()
-	hold := newGoogleHold(t)
-	const person = "ada@" + holdDomainOfTheseTests
-	hold.signIn(person, "g-ada")
+	hold := NewGoogleHold(t)
+	const person = "ada@" + HoldDomainOfTheseTests
+	hold.SignIn(person, "g-ada")
 	handler, db, served := newS1TestServer(t, DepsInput{
-		Store:             hold.database,
-		IdentityDepsInput: IdentityDepsInput{Standing: hold.membership},
+		Store:             hold.Database,
+		IdentityDepsInput: apiaccess.IdentityDepsInput{Standing: hold.Membership},
 	})
-	token := personalTokenOwnedBy(t, db, person, model.ScopePerson)
+	token := PersonalTokenOwnedBy(t, db, person, model.ScopePerson)
 	create := httptest.NewRequest(http.MethodPost, s1CommandBarRuns, strings.NewReader(`{"words":"What changed?"}`))
 	create.Header.Set("Content-Type", "application/json")
 	create.Header.Set("Authorization", "Bearer "+token)
@@ -151,12 +153,12 @@ func TestCommandBarWorkerRefusesAHeldPersonalTokenGrant(t *testing.T) {
 	requireCommandBarGrantRead(t, client, call, person)
 	t.Run("grace crosses after authorization", func(t *testing.T) {
 		ctx := t.Context()
-		hold.google.FailToken(http.StatusServiceUnavailable, "")
-		defer hold.google.FailToken(0, "")
-		defer hold.confirmedAgo(person, 0)
-		hold.confirmedAgo(person, 24*time.Hour-time.Minute)
+		hold.Google.FailToken(http.StatusServiceUnavailable, "")
+		defer hold.Google.FailToken(0, "")
+		defer hold.ConfirmedAgo(person, 0)
+		hold.ConfirmedAgo(person, 24*time.Hour-time.Minute)
 		requireCommandBarGrantRead(t, client, call, person)
-		refreshes := hold.google.Refreshes()
+		refreshes := hold.Google.Refreshes()
 		locked := func() (core.ResolvedCaller, error) {
 			t.Helper()
 			tx, err := db.Pool.Begin(ctx)
@@ -164,26 +166,26 @@ func TestCommandBarWorkerRefusesAHeldPersonalTokenGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			return served.GoingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
+			return going.Of(served.Server).GoingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
 		}
 		if caller, err := locked(); err != nil || caller.Actor.ID != person {
 			t.Fatalf("locked recheck before grace expires: actor %q, %v; want %s", caller.Actor.ID, err, person)
 		}
-		hold.confirmedAgo(person, 24*time.Hour+time.Second)
-		if hold.recordsAHold(person) {
+		hold.ConfirmedAgo(person, 24*time.Hour+time.Second)
+		if hold.RecordsAHold(person) {
 			t.Fatal("the fixture must cross the grace boundary without recording a hold")
 		}
 		_, err := locked()
-		var ended core.GoingGrantEnded
+		var ended going.GoingGrantEnded
 		if !errors.As(err, &ended) || ended.Reason != "MEMBERSHIP_HELD" {
 			t.Errorf("locked recheck after grace expires: got %v, want MEMBERSHIP_HELD", err)
 		}
-		if got := hold.google.Refreshes(); got != refreshes {
+		if got := hold.Google.Refreshes(); got != refreshes {
 			t.Errorf("locked rechecks asked the issuer %d times, want none", got-refreshes)
 		}
 	})
 	t.Run("refused while held", func(t *testing.T) {
-		holdPerson(t, db, person, "")
+		HoldPerson(t, db, person, "")
 		requireHeldCommandBarGrant(t, client, call)
 	})
 	t.Run("revocation wins over the hold", func(t *testing.T) {
@@ -199,7 +201,7 @@ func TestCommandBarWorkerRefusesAHeldPersonalTokenGrant(t *testing.T) {
 
 func claimCommandBarGrant(t *testing.T, served *server, run string) (agentwire.Client, agentwire.CallRequest) {
 	t.Helper()
-	listener, err := served.listenAgentAtItsDirectory("")
+	listener, err := served.background().ListenAgent("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +231,7 @@ func requireCommandBarGrantRefusal(t *testing.T, client agentwire.Client, call a
 	t.Helper()
 	answer, err := client.Call(t.Context(), call)
 	var refusal *agentwire.Error
-	if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != reason ||
+	if !errors.As(err, &refusal) || refusal.Code != "GRANT_ENDED" || refusal.Reason != reason ||
 		refusal.Message != message || answer.Status != 0 || len(answer.Body) != 0 {
 		t.Fatalf("worker call: HTTP %d %s, %v; want no payload and GRANT_ENDED/%s: %s", answer.Status, answer.Body, err, reason, message)
 	}

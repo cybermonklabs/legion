@@ -312,8 +312,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, answer, _ := live.scalarAnswer(t, held, apiToken)
-			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 8", status, answer)
+			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 6", status, answer)
 			}
 			beforeHold[name] = answer
 		})
@@ -354,7 +354,7 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
-	broker = startBroker(t, brokerOptions{Binary: binary, Env: env})
+	broker = startBroker(t, brokerOptions{Binary: binary, Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
 	live.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
@@ -369,8 +369,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	for name, held := range map[string]string{"session": token, "machine": machine} {
 		t.Run("held "+name, func(t *testing.T) {
 			status, answer, _ := live.scalarAnswer(t, held, apiToken)
-			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 8", name, status, answer)
+			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 6", name, status, answer)
 			}
 			want := beforeHold[name]
 			want.Held, want.ValidFor = true, answer.ValidFor
@@ -379,10 +379,15 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 			}
 		})
 	}
+	status, answer, body := live.scalarAnswer(t, uncheckableToken, apiToken)
+	if status != http.StatusServiceUnavailable || body["code"] != "HOLD_UNCHECKABLE" || body["valid_for"] != nil || answer.Active {
+		t.Fatalf("the uncheckable hold = %d %v, want 503 HOLD_UNCHECKABLE and no validity", status, body)
+	}
+	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when a deadline is required")
 
 	stopBroker(t, broker)
 	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(-time.Hour))
-	broker = startBroker(t, brokerOptions{Binary: binary, Env: env})
+	broker = startBroker(t, brokerOptions{Binary: binary, Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
@@ -391,11 +396,4 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	}
 	live.requireActive(t, token, apiToken, true, "a hold still revokes nothing after restart")
 	live.requireActive(t, read, apiToken, true, "the personless control is unaffected by the passed deadline")
-
-	dispatch.SetAnswer(http.StatusForbidden, `{"code":"ACCESS_ACCOUNT_REQUIRED","error":"the broker's account is not listed"}`)
-	status, answer, body := live.scalarAnswer(t, uncheckableToken, apiToken)
-	if status != http.StatusServiceUnavailable || body["code"] != "HOLD_UNCHECKABLE" || body["valid_for"] != nil || answer.Active {
-		t.Fatalf("the uncheckable hold = %d %v, want 503 HOLD_UNCHECKABLE and no validity", status, body)
-	}
-	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when Dispatch refuses the broker's account")
 }

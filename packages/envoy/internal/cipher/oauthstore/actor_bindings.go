@@ -36,14 +36,18 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 }
 
 // RegisterActorBinding stores the registrar's grant and takes the session name for holder in
-// the same transaction, including on an exact retry. It returns any displaced live holder.
+// the same transaction, including on an exact retry. Every call, a retry whose insert wrote nothing
+// among them, then reads the session's live binding and compares it with b: when there is none, or
+// it differs in actor, generation, registrar, owner, thumbprint, person, project scope or projects,
+// the call is refused ErrActorBindingUnavailable and takes no name. The live-session index
+// serializes simultaneous registrations, the first one included. It returns the stored binding and
+// any displaced live holder.
 func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	defer s.Rollback(ctx)
-	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
 	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (
@@ -53,7 +57,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
-	// Read and compare the row even on a retry. A conflicting write never changes its key or grant.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, "", err
@@ -76,27 +79,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 func (s *Store) ActorBindingForSession(ctx context.Context, session string) (ActorBinding, error) {
 	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
 		from oauth_actor_bindings where session = $1 and ended_at is null`, session))
-}
-
-// CountLiveActorBindings counts bindings that still match the pilot or hold an active access token.
-// A zero pilot counts only issued tokens. The configured person and project do not replace a binding's grant.
-func (s *Store) CountLiveActorBindings(ctx context.Context, person string, pilot ActorBinding) (int, error) {
-	var count int
-	err := s.db(ctx).QueryRow(ctx, `
-		select count(*)
-		from oauth_actor_bindings b
-		where b.person = $1 and b.ended_at is null and b.thumbprint <> ''
-			and (($2 <> '' and b.session = $2 and b.actor_uid = $3 and b.registrar = $4 and b.owner = $5)
-				or exists (
-					select 1 from oauth_actor_access_tokens issued
-					join oauth_access_tokens token on token.signature = issued.signature
-					where issued.binding_id = b.id and token.active and token.expires_at > clock_timestamp()
-				))`,
-		person, pilot.Session, pilot.ActorUID, pilot.Registrar, pilot.Owner).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("count live actor bindings: %w", err)
-	}
-	return count, nil
 }
 
 // LiveActorBinding reads the live binding id names and takes no lock.
@@ -133,9 +115,11 @@ func (s *Store) TrackActorToken(ctx context.Context, b ActorBinding, signature s
 }
 
 // EndActorBinding takes the same lock as issuance and turns off the token rows older readers use.
-// It is one read-committed transaction of its own: after it waits on a mint's lock, its sweep
-// must see the token that mint committed, which a snapshot from before the wait does not hold. So
-// a ctx already carrying a transaction is refused; no caller passes one.
+// It first stores an ended row of the binding's generation where none is stored: an ended row also
+// fences a first registration that has not committed or has not arrived. It is one read-committed
+// transaction of its own: after it waits on a mint's lock, its sweep is a statement that starts
+// after the wait, and must see the token that mint committed, which a snapshot from before the
+// wait does not hold. So a ctx already carrying a transaction is refused; no caller passes one.
 func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	if _, joined := TxFrom(ctx); joined {
 		return errors.New("end the actor binding: the end opens a read-committed transaction of its own, and the context already carries one")
@@ -146,7 +130,6 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	db := tx
-	// An ended row also fences a first registration that has not committed or has not arrived.
 	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
 		values ($1, $2, $3, $4, $5, $6, '', '', '', '{}', now()) on conflict (session, generation) do nothing`,
 		uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner); err != nil {
@@ -162,10 +145,9 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	if err != nil {
 		return err
 	}
-	// This statement starts after the lock, so it sees tokens a concurrent mint committed.
-	if _, err := db.Exec(ctx, `update oauth_access_tokens set active = false where signature in (
+	if _, err := db.Exec(ctx, EndTokensSQL(`signature in (
 		select signature from oauth_actor_access_tokens where binding_id = $1
-	)`, id); err != nil {
+	)`), id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

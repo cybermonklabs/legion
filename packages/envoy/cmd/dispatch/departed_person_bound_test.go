@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -243,8 +244,9 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 		People: r.people, SignIn: signInFlow(boot), Rule: signInRule(boot), TimingScale: scale,
 	}
 	brokerTokenFile := writeFile(t, "pass-broker-account-token", r.broker.UIToken+"\n")
-	outliving := api.PassOutlivingAskOf(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile,
-		dispatchcipher.WithTimeout(scale.Duration(dispatchcipher.CallTimeout))))
+	brokerClient := dispatchcipher.New(r.brokerFront.url, brokerTokenFile)
+	brokerClient.HTTP.Timeout = scale.Duration(dispatchcipher.CallTimeout)
+	outliving := api.PassOutlivingAskOf(pool, brokerClient)
 	pass := identity.MembershipPass{
 		People: people, Membership: membership,
 		Outliving: func(ctx, beforeStart context.Context, email string, mayStart func() bool) (bool, error) {
@@ -263,7 +265,7 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 	defer func() { cancel(); <-finished }()
 	go func() {
 		defer close(finished)
-		api.RunMaintenanceSweep(ctx, pool, scale.Duration(api.MaintenanceSweepInterval), leases, func(ctx context.Context) {
+		usecases.RunMaintenanceSweep(ctx, pool, scale.Duration(usecases.MaintenanceSweepInterval), leases, func(ctx context.Context) {
 			if people.afterEmpty == nil && clock.Real().Sleep(ctx, sweepDelay) != nil {
 				return
 			}

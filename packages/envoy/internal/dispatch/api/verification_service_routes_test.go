@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -59,11 +60,11 @@ type s1AccessFixture struct {
 	served   *server
 }
 
-func newS1AccessFixture(t *testing.T, issuer *s1ServiceIssuer, projects ProjectsDepsInput, hooks core.TestHooks) s1AccessFixture {
+func newS1AccessFixture(t *testing.T, issuer *s1ServiceIssuer, projects apiaccess.ProjectsDepsInput, hooks core.TestHooks) s1AccessFixture {
 	t.Helper()
 	projects.Admins = []string{s1AccessAdmin}
 	handler, database, served := newS1TestServer(t, DepsInput{
-		IdentityDepsInput: IdentityDepsInput{OIDC: issuer.verifier(t)},
+		IdentityDepsInput: apiaccess.IdentityDepsInput{OIDC: issuer.verifier(t)},
 		ProjectsDepsInput: projects,
 		TestHooks:         hooks,
 	})
@@ -172,7 +173,7 @@ func wantS1Access(t *testing.T, what string, response *httptest.ResponseRecorder
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newS1ServiceIssuer(t)
-	f := newS1AccessFixture(t, issuer, ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: s1ServiceTokenSubject}}}, core.TestHooks{})
+	f := newS1AccessFixture(t, issuer, apiaccess.ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: s1ServiceTokenSubject}}}, core.TestHooks{})
 	f.project(t, "PRIV")
 	wantS1Access(t, "the owner lists the restricted member on PRIV", f.send(t, http.MethodPut,
 		"/api/v2/projects/PRIV/access/persons/"+s1AccessRestricted, nil, s1AccessOwner), http.StatusOK, apicode.Code{})
@@ -243,7 +244,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 				version+"/access/person?person="+s1AccessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 		}
 	}
-	unlisted := newS1AccessFixture(t, issuer, ProjectsDepsInput{}, core.TestHooks{})
+	unlisted := newS1AccessFixture(t, issuer, apiaccess.ProjectsDepsInput{}, core.TestHooks{})
 	unlisted.project(t, "OPEN")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		wantS1Access(t, version+" the person answer on a server that lists no access account", s1ServiceRequest(t, unlisted.handler,
@@ -324,7 +325,7 @@ func requireS1PrivacyRefusal(t *testing.T, response *httptest.ResponseRecorder, 
 func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	t.Parallel()
 	issuer := newS1ServiceIssuer(t)
-	options := ProjectsDepsInput{
+	options := apiaccess.ProjectsDepsInput{
 		AccessAccounts: []core.ServiceSubject{{Subject: s1ServiceTokenSubject}},
 		PrivacyStores:  s1PrivacyStores(),
 	}
@@ -381,7 +382,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 				http.StatusNotFound, apicode.ProjectNotFound)
 		}
 	}
-	empty := newS1AccessFixture(t, issuer, ProjectsDepsInput{}, core.TestHooks{})
+	empty := newS1AccessFixture(t, issuer, apiaccess.ProjectsDepsInput{}, core.TestHooks{})
 	empty.project(t, "PHASE")
 	wantS1Access(t, "a service token with no configured store", s1ServiceRequest(t, empty.handler, http.MethodGet,
 		"/api/v2/projects/PHASE/privacy-state", nil, listed), http.StatusUnauthorized, apicode.Unauthorized)
@@ -402,7 +403,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) {
 	t.Parallel()
 	issuer := newS1ServiceIssuer(t)
-	f := newS1AccessFixture(t, issuer, ProjectsDepsInput{PrivacyStores: s1PrivacyStores()}, core.TestHooks{})
+	f := newS1AccessFixture(t, issuer, apiaccess.ProjectsDepsInput{PrivacyStores: s1PrivacyStores()}, core.TestHooks{})
 	f.project(t, "OPEN")
 	f.project(t, "OTHER")
 	listed := issuer.mint(t, s1PrivacyStoreSubject)

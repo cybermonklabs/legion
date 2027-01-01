@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -217,15 +217,15 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
 			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"],"waiting":["LEGION-3","LEGION-9"]}`,
 			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"first":"LEGION-3","holders":[{"issue":"LEGION-4","below_first":true}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
-			want: DeliveryRankAnswer{Decision: &RankDecision{
+			want: DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
 				Project: "LEGION", Setting: "priority_first",
-				Bands: []RankBand{
+				Bands: []issues.RankBand{
 					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
 					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
 				},
-				First:   "LEGION-3",
-				Holders: []RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
-				ReadSet: RankReadSet{
+				First:   new("LEGION-3"),
+				Holders: []issues.RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
+				ReadSet: issues.RankReadSet{
 					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-4": 10, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
 					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
 				},
@@ -235,30 +235,30 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 		{
 			name:     "decision with no first",
 			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"]}`,
 			reply: `{"project":"LEGION","rank_order":"board_rank_alone","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10},"projects":{"LEGION":7}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
-			want: DeliveryRankAnswer{Decision: &RankDecision{
+			want: DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
 				Project: "LEGION", Setting: "board_rank_alone",
-				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
-				Holders: []RankHolder{{Issue: "LEGION-4"}},
-				ReadSet: RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
+				Bands:   []issues.RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []issues.RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: issues.RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
 				ReadAt:  time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
 			}},
 		},
 		{
 			name:     "decision with rank revisions",
 			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"]}`,
 			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2,"LEGION-4":0,"OTHER-5":5},"projects":{"LEGION":1,"OTHER":0}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
-			want: DeliveryRankAnswer{Decision: &RankDecision{
+			want: DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
 				Project: "LEGION", Setting: "priority_first",
-				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
-				Holders: []RankHolder{{Issue: "LEGION-4"}},
-				ReadSet: RankReadSet{
+				Bands:   []issues.RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []issues.RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: issues.RankReadSet{
 					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-4": 10, "OTHER-5": 31},
 					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
 				},
-				Revisions: &RankReadSet{
+				Revisions: &issues.RankReadSet{
 					Issues:   map[string]int64{"LEGION-1": 2, "LEGION-4": 0, "OTHER-5": 5},
 					Projects: map[string]int64{"LEGION": 1, "OTHER": 0},
 				},
@@ -267,15 +267,15 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 		},
 		{
 			name:  "unread",
-			body:  `{"returned":[],"starting":[],"holding":[],"waiting":[]}`,
+			body:  `{"returned":[],"starting":[]}`,
 			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
-			want:  DeliveryRankAnswer{Unread: &RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
+			want:  DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LEGION/delivery-rank" {
-					t.Errorf("request = %s %s, want POST /api/v1/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/LEGION/delivery-rank" {
+					t.Errorf("request = %s %s, want POST /api/v2/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
 				}
 				assertBearer(t, r)
 				var body json.RawMessage
@@ -299,7 +299,7 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 		code, message string
 		missingRoute  bool
 	}{
-		{"NOT_FOUND", "no route for POST /api/v1/projects/LEGION/delivery-rank", true},
+		{"NO_ROUTE", "no route for POST /api/v2/projects/LEGION/delivery-rank", true},
 		{"PROJECT_NOT_FOUND", "project not found", false},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
@@ -319,8 +319,8 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 
 func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues", r.Method, r.URL.Path)
 		}
 		if got := r.URL.Query().Get("project"); got != "LEGION" {
 			t.Fatalf("project query = %q, want LEGION", got)
@@ -329,11 +329,11 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 			t.Fatalf("status query = %q, want no server-side status filter", got)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"key": "LEGION-1", "title": "Triage", "status": "triage", "rank": "a"},
 			{"key": "LEGION-3", "title": "First todo", "status": "todo", "rank": "b", "labels": []string{"frontend", "Legion"}},
 			{"key": "LEGION-2", "title": "Second todo", "status": "todo", "rank": "c", "parent": "LEGION-1", "labels": []string{}},
-		})
+		}))
 	}))
 	defer server.Close()
 
@@ -359,17 +359,17 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 
 func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues", r.Method, r.URL.Path)
 		}
 		if got := r.URL.Query(); got.Get("parent") != "LEGION-1" || got.Has("project") {
 			t.Fatalf("query = %q, want parent LEGION-1 and no project", r.URL.RawQuery)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"key": "LEGION-2", "title": "Own child", "status": "todo", "rank": "a", "parent": "LEGION-1", "labels": []string{"legion"}},
 			{"key": "OTHR-5", "title": "Child of another project", "status": "in_progress", "rank": "b", "parent": "LEGION-1", "last_seq": 7},
-		})
+		}))
 	}))
 	defer server.Close()
 
@@ -385,8 +385,8 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 
 func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues", r.Method, r.URL.Path)
 		}
 		query := r.URL.Query()
 		if got := query.Get("project"); got != "LEGION" {
@@ -399,10 +399,11 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 			t.Fatalf("status query = %q, want [backlog icebox]", got)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
 			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
-		})
+			{"key": "LEGION-6", "title": "Parked issue whose label went while the pages were read", "status": "backlog", "rank": "c", "labels": []string{"other"}, "primary_artifact_id": ""},
+		}))
 	}))
 	defer server.Close()
 
@@ -411,7 +412,7 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 		t.Fatalf("read the parked labelled issues: %v", err)
 	}
 	if len(issues) != 2 {
-		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
+		t.Fatalf("parked labelled issues = %#v, want the two listed rows that hold the label", issues)
 	}
 	root, child := issues[0].Issue(), issues[1].Issue()
 	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
@@ -518,18 +519,6 @@ type madeRead struct {
 	method, path, query string
 }
 
-func issueFallbackWarning(message string, from, to madeRead, status string) loggedLine {
-	request := func(read madeRead) string {
-		if read.query != "" {
-			return read.method + " " + read.path + "?" + read.query
-		}
-		return read.method + " " + read.path
-	}
-	return loggedLine{level: slog.LevelWarn, message: message, attrs: map[string]string{
-		"issue": "ACME-1", "refused": request(from) + ": HTTP " + status, "next_read": request(to),
-	}}
-}
-
 type issueRowAnswer struct {
 	status      int
 	contentType string
@@ -550,48 +539,8 @@ func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	return issueRowAnswer{status: status, contentType: contentType, body: string(body)}
 }
 
-type loggedLine struct {
-	level   slog.Level
-	message string
-	attrs   map[string]string
-}
-
-type keptRecords struct {
-	mu    sync.Mutex
-	lines []loggedLine
-}
-
-func (k *keptRecords) Enabled(context.Context, slog.Level) bool { return true }
-
-func (k *keptRecords) Handle(_ context.Context, record slog.Record) error {
-	line := loggedLine{level: record.Level, message: record.Message, attrs: map[string]string{}}
-	record.Attrs(func(attr slog.Attr) bool {
-		line.attrs[attr.Key] = attr.Value.String()
-		return true
-	})
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.lines = append(k.lines, line)
-	return nil
-}
-
-func (k *keptRecords) WithAttrs([]slog.Attr) slog.Handler { panic("the client derived a logger") }
-func (k *keptRecords) WithGroup(string) slog.Handler      { panic("the client derived a logger") }
-
-func (k *keptRecords) kept() []loggedLine {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return slices.Clone(k.lines)
-}
-
-func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
-	const fallback = "Dispatch does not serve the issue row read; reading the issue's whole detail"
+func TestIssueRowReadsTheRowWithOneRequest(t *testing.T) {
 	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
-	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
-	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", "referenced_by_count=none"}
-	warned := func(from, to madeRead, status string) loggedLine {
-		return issueFallbackWarning(fallback, from, to, status)
-	}
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
 			var refusal *Error
@@ -609,59 +558,36 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
-	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
-	detailV1Body := issueRowFixture(t, http.StatusOK, "detail-v1.json")
-	queryKeyUnknown := issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json")
 	issueNotFound := issueRowFixture(t, http.StatusNotFound, "issue-not-found.json")
 	issueNotFoundProblem := issueRowFixture(t, http.StatusNotFound, "issue-not-found-problem.json")
-	noRouteV1 := issueRowFixture(t, http.StatusNotFound, "no-route-v1.json")
-	noRouteV2 := issueRowFixture(t, http.StatusNotFound, "no-route-v2.json")
 	noRouteV2Problem := issueRowFixture(t, http.StatusNotFound, "no-route-v2-problem.json")
-	notFoundV1 := issueRowFixture(t, http.StatusNotFound, "not-found-v1.json")
 	for _, tc := range []struct {
 		name     string
-		answers  []issueRowAnswer
-		requests []madeRead
+		answer   issueRowAnswer
 		want     Issue
 		fails    func(error) bool
 		missing  bool
-		warns    []loggedLine
 		deadline time.Duration
 	}{
-		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
-		{name: "b. a Dispatch without it", answers: []issueRowAnswer{queryKeyUnknown, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
-		{name: "c. an issue that does not exist", answers: []issueRowAnswer{issueNotFound}, requests: []madeRead{row},
+		{name: "an issue", answer: rowBody, want: acme1},
+		{name: "an issue that does not exist", answer: issueNotFound, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
+		{name: "an issue that does not exist, answered as an RFC 9457 problem", answer: issueNotFoundProblem,
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
-		{name: "d. an issue that does not exist, on a Dispatch without the row read", answers: []issueRowAnswer{queryKeyUnknown, issueNotFound},
-			requests: []madeRead{row, detailV2}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true,
-			warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
-		{name: "e. a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, detailV1Body},
-			requests: []madeRead{row, detailV2, detailV1}, want: acme1,
-			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
-		{name: "f. an issue that does not exist, on a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, notFoundV1},
-			requests: []madeRead{row, detailV2, detailV1}, fails: refused(http.StatusNotFound, "NOT_FOUND"), missing: true,
-			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
-		{name: "g. a /api/v2 router's 404", answers: []issueRowAnswer{noRouteV2, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
-		{name: "g. a /api/v2 router's 404 as a problem", answers: []issueRowAnswer{noRouteV2Problem, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
-		{name: "h. a codeless 404 from a proxy",
-			answers:  []issueRowAnswer{{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
-		{name: "i. a credential the row read refuses",
-			answers: []issueRowAnswer{{status: http.StatusForbidden, contentType: "application/json",
-				body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"this read needs a scope the credential does not hold"}`}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "403 Forbidden")}},
-		{name: "j. an outage", answers: []issueRowAnswer{{status: http.StatusServiceUnavailable, contentType: "application/json", body: `{"error":"maintenance"}`}},
-			requests: []madeRead{row}, fails: refused(http.StatusServiceUnavailable, "")},
-		{name: "k. a rate limit",
-			answers:  []issueRowAnswer{{status: http.StatusTooManyRequests, contentType: "application/json", body: `{"code":"RATE_LIMITED","error":"too many requests"}`}},
-			requests: []madeRead{row}, fails: refused(http.StatusTooManyRequests, "RATE_LIMITED")},
-		{name: "l. a read that outlives its context", answers: []issueRowAnswer{{held: true}}, requests: []madeRead{row},
+		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE"), missing: true},
+		{name: "a codeless 404 from a proxy",
+			answer: issueRowAnswer{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"},
+			fails:  refused(http.StatusNotFound, ""), missing: true},
+		{name: "a credential the read refuses",
+			answer: issueRowAnswer{status: http.StatusForbidden, contentType: "application/json",
+				body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"this read needs a scope the credential does not hold"}`},
+			fails: refused(http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")},
+		{name: "an outage", answer: issueRowAnswer{status: http.StatusServiceUnavailable, contentType: "application/json", body: `{"error":"maintenance"}`},
+			fails: refused(http.StatusServiceUnavailable, "")},
+		{name: "a rate limit",
+			answer: issueRowAnswer{status: http.StatusTooManyRequests, contentType: "application/json", body: `{"code":"RATE_LIMITED","error":"too many requests"}`},
+			fails:  refused(http.StatusTooManyRequests, "RATE_LIMITED")},
+		{name: "a read that outlives its context", answer: issueRowAnswer{held: true},
 			fails: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }, deadline: 50 * time.Millisecond},
-		{name: "m. an issue that does not exist, answered as an RFC 9457 problem", answers: []issueRowAnswer{issueNotFoundProblem},
-			requests: []madeRead{row}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -669,25 +595,17 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				made = append(made, madeRead{r.Method, r.URL.Path, r.URL.RawQuery})
-				n := len(made)
 				mu.Unlock()
-				if n > len(tc.answers) {
-					t.Errorf("request %d, %s %s?%s, is past the row's %d answers", n, r.Method, r.URL.Path, r.URL.RawQuery, len(tc.answers))
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				answer := tc.answers[n-1]
-				if answer.held {
+				if tc.answer.held {
 					<-r.Context().Done()
 					return
 				}
-				w.Header().Set("Content-Type", answer.contentType)
-				w.WriteHeader(answer.status)
-				_, _ = io.WriteString(w, answer.body)
+				w.Header().Set("Content-Type", tc.answer.contentType)
+				w.WriteHeader(tc.answer.status)
+				_, _ = io.WriteString(w, tc.answer.body)
 			}))
 			defer server.Close()
-			records := &keptRecords{}
-			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 			ctx := context.Background()
 			if tc.deadline > 0 {
@@ -711,34 +629,11 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			mu.Lock()
 			requests := slices.Clone(made)
 			mu.Unlock()
-			if !slices.Equal(requests, tc.requests) {
-				t.Errorf("requests = %q, want %q", requests, tc.requests)
-			}
-			if lines := records.kept(); !reflect.DeepEqual(lines, tc.warns) && (len(lines) != 0 || len(tc.warns) != 0) {
-				t.Errorf("logged %#v, want %#v", lines, tc.warns)
+			if !slices.Equal(requests, []madeRead{row}) {
+				t.Errorf("requests = %q, want %q", requests, row)
 			}
 		})
 	}
-	t.Run("a wrapped client supplies its own issue row", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("the wrapped client sent an unexpected %s %s", r.Method, r.URL.RequestURI())
-			w.WriteHeader(http.StatusBadGateway)
-		}))
-		defer server.Close()
-		httpClient := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-		client := issueRowOverride{HTTPClient: httpClient}
-
-		got, path, err := ReadIssueRowWithPath(t.Context(), client, "ACME-1")
-		if err != nil || got.Key != "ACME-1" || path != "" {
-			t.Errorf("issue row = %#v, path = %q, error = %v; want the wrapper's row without an HTTP path", got, path, err)
-		}
-	})
-}
-
-type issueRowOverride struct{ *HTTPClient }
-
-func (issueRowOverride) IssueRow(_ context.Context, key string) (Issue, error) {
-	return Issue{Key: key}, nil
 }
 
 func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
@@ -800,7 +695,7 @@ func TestTheClientNamesItself(t *testing.T) {
 					writeJSON(t, w, map[string]string{"id": "message-5"})
 					return
 				}
-				writeJSON(t, w, []map[string]any{})
+				writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{}))
 			}))
 			defer server.Close()
 
@@ -811,7 +706,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if err := client.PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post comment: %v", err)
 			}
-			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/comments " + tc.want}
+			want := []string{"GET /api/v2/issues " + tc.want, "POST /api/v2/issues/LEGION-5/comments " + tc.want}
 			if !slices.Equal(sent, want) {
 				t.Fatalf("requests = %q, want %q", sent, want)
 			}
@@ -840,15 +735,15 @@ func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 	client := New(server.URL, contract, BearerTransport(dispatchToken, nil))
 	ctx := context.Background()
 
-	answers["GET /api/v1/issues"] = "[]"
+	answers["GET /api/v2/issues"] = `{"items":[],"total":0,"limit":250,"offset":0}`
 	if _, err := client.ListIssues(ctx, "LEGION", nil); err != nil {
 		t.Fatalf("list issues: %v", err)
 	}
-	answers["GET /api/v1/issues/ACME-1/events"] = "[]"
+	answers["GET /api/v2/issues/ACME-1/events"] = string(dispatchtest.RawPage([]byte("[]")))
 	if _, found, err := client.IssueEvent(ctx, "ACME-1", 4); err != nil || found {
 		t.Fatalf("IssueEvent(ACME-1, 4) = %t, %v; want a miss", found, err)
 	}
-	want := []string{"GET /api/v1/issues", "GET /api/v1/issues/ACME-1/events"}
+	want := []string{"GET /api/v2/issues", "GET /api/v2/issues/ACME-1/events"}
 	for _, write := range clientWrites() {
 		answers[write.route] = cmp.Or(write.answer, "{}")
 		if err := write.call(ctx, client); err != nil {
@@ -867,11 +762,11 @@ func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 func TestListAndDetailCarryTheResolvedRepository(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/issues":
-			writeJSON(t, w, []map[string]any{
+		case r.URL.Path == "/api/v2/issues":
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "repo": nil, "resolved_repo": "acme/widgets"},
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "repo": nil, "resolved_repo": nil},
-			})
+			}))
 		case r.URL.Path == "/api/v2/issues/LEGION-3" && r.URL.RawQuery == "exclude=artifacts":
 			writeJSON(t, w, map[string]any{"key": "LEGION-3", "status": "todo", "rank": "c", "repo": "acme/gadgets", "resolved_repo": "acme/gadgets"})
 		default:
@@ -901,9 +796,9 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
-		case "/api/v1/github/app-installation/acme/widgets":
+		case "/api/v2/repositories/acme/widgets/app-installation":
 			writeJSON(t, w, map[string]bool{"installed": true})
-		case "/api/v1/github/app-installation/acme/gadgets":
+		case "/api/v2/repositories/acme/gadgets/app-installation":
 			writeJSON(t, w, map[string]bool{"installed": false})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
@@ -925,14 +820,14 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 
 func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
-			t.Errorf("request = %s %s, want GET /api/v1/projects", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects" {
+			t.Errorf("request = %s %s, want GET /api/v2/projects", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"key": "ACME", "name": "Acme", "default_repo": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
+			{"key": "ACME", "name": "Acme", "default_repository": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
 			{"key": "BARE", "name": "Bare", "open_asks": 2, "gated_steps": []string{"spec"}, "proven_sessions": true},
-		})
+		}))
 	}))
 	defer server.Close()
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
@@ -949,8 +844,8 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 
 func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
-			t.Fatalf("request = %s %s, want PATCH /api/v1/issues/LEGION-4", r.Method, r.URL.Path)
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v2/issues/LEGION-4" {
+			t.Fatalf("request = %s %s, want PATCH /api/v2/issues/LEGION-4", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
 		var body struct {
@@ -995,8 +890,8 @@ func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 
 func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
-			t.Fatalf("request = %s %s, want PATCH /api/v1/issues/LEGION-4", r.Method, r.URL.Path)
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v2/issues/LEGION-4" {
+			t.Fatalf("request = %s %s, want PATCH /api/v2/issues/LEGION-4", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
 		var body struct {
@@ -1031,8 +926,8 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 
 func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/api/v1/issues/LEGION-4/claim" {
-			t.Fatalf("request = %s %s, want DELETE /api/v1/issues/LEGION-4/claim", r.Method, r.URL.EscapedPath())
+		if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/api/v2/issues/LEGION-4/claim" {
+			t.Fatalf("request = %s %s, want DELETE /api/v2/issues/LEGION-4/claim", r.Method, r.URL.EscapedPath())
 		}
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
@@ -1087,15 +982,15 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPut || r.URL.Path != "/api/v1/projects/LEGION/gated-steps" {
-					t.Fatalf("request = %s %s, want PUT /api/v1/projects/LEGION/gated-steps", r.Method, r.URL.Path)
+				if r.Method != http.MethodPatch || r.URL.Path != "/api/v2/projects/LEGION" {
+					t.Fatalf("request = %s %s, want PATCH /api/v2/projects/LEGION", r.Method, r.URL.Path)
 				}
 				assertBearer(t, r)
 				var body map[string]json.RawMessage
 				decodeJSON(t, r, &body)
-				raw, named := body["steps"]
+				raw, named := body["gated_steps"]
 				if !named {
-					t.Fatalf("publish = %s, want a steps list Dispatch will not refuse", mustJSON(t, body))
+					t.Fatalf("publish = %s, want a gated_steps list Dispatch will not refuse", mustJSON(t, body))
 				}
 				var steps []string
 				if err := json.Unmarshal(raw, &steps); err != nil {
@@ -1114,7 +1009,7 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 				if actor.Kind != "session" || actor.ID != "legion-daemon:LEGION" {
 					t.Fatalf("publish actor = %#v, want the legion daemon session", actor)
 				}
-				writeJSON(t, w, map[string]any{"project": "LEGION", "steps": tc.want})
+				writeJSON(t, w, map[string]any{"key": "LEGION", "gated_steps": tc.want})
 			}))
 			defer server.Close()
 
@@ -1127,8 +1022,8 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 
 func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/comments" {
-			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/comments", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-5/comments" {
+			t.Fatalf("request = %s %s, want POST /api/v2/issues/LEGION-5/comments", r.Method, r.URL.Path)
 		}
 		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
 			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
@@ -1166,25 +1061,18 @@ func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 }
 
 func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testing.T) {
-	versions := func(numbers ...int) []map[string]any {
-		listed := make([]map[string]any, 0, len(numbers))
-		for _, number := range numbers {
-			listed = append(listed, map[string]any{"number": number, "named": false, "summary": nil, "authors": []any{}, "created_at": "2026-11-13T10:00:00Z"})
-		}
-		return listed
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-5/artifacts" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"id": "artifact-1", "issue_key": "LEGION-5", "slug": "spec", "name": "spec", "kind": "doc", "primary": true, "versions": versions(1, 2, 3),
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
+			{"id": "artifact-1", "issue_key": "LEGION-5", "slug": "spec", "name": "spec", "kind": "doc", "primary": true, "latest_version": 3, "version_count": 3,
 				"approval": map[string]any{"state": "approved", "latest_version": 3, "version": 3}},
-			{"id": "artifact-2", "issue_key": "LEGION-5", "slug": "verification-md", "name": "verification.md", "kind": "doc", "primary": false, "role": "verification", "versions": versions(1, 2)},
-			{"id": "artifact-3", "issue_key": "LEGION-5", "slug": "plan-md", "name": "plan.md", "kind": "doc", "primary": false, "role": "plan", "versions": versions()},
-			{"id": "artifact-4", "issue_key": "LEGION-5", "slug": "screenshot-png", "name": "screenshot.png", "kind": "image", "primary": false, "versions": versions(1)},
-		})
+			{"id": "artifact-2", "issue_key": "LEGION-5", "slug": "verification-md", "name": "verification.md", "kind": "doc", "primary": false, "role": "verification", "latest_version": 2, "version_count": 2},
+			{"id": "artifact-3", "issue_key": "LEGION-5", "slug": "plan-md", "name": "plan.md", "kind": "doc", "primary": false, "role": "plan", "latest_version": nil, "version_count": 0},
+			{"id": "artifact-4", "issue_key": "LEGION-5", "slug": "screenshot-png", "name": "screenshot.png", "kind": "image", "primary": false, "latest_version": 1, "version_count": 1},
+		}))
 	}))
 	defer server.Close()
 
@@ -1212,11 +1100,11 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 		if r.Method != http.MethodGet {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
-		if r.URL.Path != "/api/v1/artifacts/artifact-6/reviews" {
+		if r.URL.Path != "/api/v2/artifacts/artifact-6/reviews" {
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "ARTIFACT_NOT_FOUND", "error": "artifact not found"})
 			return
 		}
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"id": "review-3", "artifact_id": "artifact-6", "version": 4, "state": "approved", "kind": "person",
 				"actor": map[string]any{"kind": "user", "id": "alice"}, "reason": nil, "ask_id": "ask-approval",
 				"created_at": "2026-11-13T18:00:00.123456Z", "content_sha256": "abc", "content_sha256_source": "markdown"},
@@ -1226,7 +1114,7 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 			{"id": "review-1", "artifact_id": "artifact-6", "version": 2, "state": "approved", "kind": "person",
 				"actor": map[string]any{"kind": "session", "id": "ses_architect", "origin": map[string]any{"title": "architect"}}, "ask_id": nil,
 				"created_at": "2026-11-11T08:00:00+02:00"},
-		})
+		}))
 	}))
 	defer server.Close()
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
@@ -1259,22 +1147,22 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
 		switch r.URL.Path {
-		case "/api/v1/artifacts/artifact-6/versions/3":
+		case "/api/v2/artifacts/artifact-6/versions/3":
 			writeJSON(t, w, map[string]any{
 				"markdown": markdown, "number": 3, "named": true, "summary": "Name the requirement", "authors": []any{},
 				"created_at": "2026-11-13T18:00:00Z", "size": len(markdown), "sha256": "abc",
 			})
-		case "/api/v1/artifacts/artifact-7/versions/1":
+		case "/api/v2/artifacts/artifact-7/versions/1":
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Disposition", `attachment; filename="diagram.png"; filename*=UTF-8''diagram.png`)
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
-		case "/api/v1/artifacts/artifact-8/versions/1":
+		case "/api/v2/artifacts/artifact-8/versions/1":
 			writeJSON(t, w, map[string]any{"number": 1})
-		case "/api/v1/artifacts/artifact-9/versions/1":
+		case "/api/v2/artifacts/artifact-9/versions/1":
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
 			_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
-		case "/api/v1/artifacts/artifact-9/versions/2":
+		case "/api/v2/artifacts/artifact-9/versions/2":
 			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
@@ -1322,8 +1210,8 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-5/artifacts" {
+			t.Fatalf("request = %s %s, want POST /api/v2/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
@@ -1375,87 +1263,6 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 }
 
-func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
-	const standing = "sha256:b"
-	var preconditions, deleteCounts []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4, "delete_count": 2})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": ArtifactNotFound, "error": `document "close-wait-md" not found by slug`})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-7/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts":
-			var body struct {
-				Name         string `json:"name"`
-				Precondition *struct {
-					Document string `json:"document"`
-				} `json:"precondition"`
-				DeleteCount *int64 `json:"delete_count"`
-			}
-			decodeJSON(t, r, &body)
-			named := ""
-			if body.Precondition != nil {
-				named = body.Precondition.Document
-			}
-			preconditions = append(preconditions, named)
-			count := ""
-			if body.DeleteCount != nil {
-				count = strconv.FormatInt(*body.DeleteCount, 10)
-			}
-			deleteCounts = append(deleteCounts, count)
-			if named != "" && named != standing {
-				writeJSONStatus(t, w, http.StatusConflict, map[string]any{"code": "PRECONDITION_FAILED", "error": "document precondition failed",
-					"current": map[string]any{"document": standing, "blocks": []any{}, "version": 4}, "mismatches": []any{}})
-				return
-			}
-			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "close-wait-md", "name": body.Name}, "version": map[string]any{"number": 5}})
-		default:
-			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	ctx := context.Background()
-
-	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
-	if err != nil || read.Token != standing || read.Version != 4 || read.DeleteCount == nil || *read.DeleteCount != 2 {
-		t.Fatalf("token read = %+v, %v; want the token, version and count of deletes Dispatch answered", read, err)
-	}
-	if read, err := client.ArtifactToken(ctx, "LEGION-6", "close-wait-md"); !errors.Is(err, ErrDocumentNotFound) || !Missing(err) {
-		t.Fatalf("token read of a document never written = %+v, %v; want ErrDocumentNotFound around Dispatch's 404", read, err)
-	}
-	uncounted, err := client.ArtifactToken(ctx, "LEGION-7", "close-wait-md")
-	if err != nil || uncounted != (DocumentToken{Token: standing, Version: 4}) {
-		t.Fatalf("token read of a Dispatch that answers no count = %+v, %v; want the token and version, and no count", uncounted, err)
-	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{}); err != nil || slug != "close-wait-md" {
-		t.Fatalf("an upload naming no token = %q, %v; want the slug", slug, err)
-	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", read); err != nil || slug != "close-wait-md" {
-		t.Fatalf("an upload over the standing token = %q, %v; want the slug", slug, err)
-	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", uncounted); err != nil || slug != "close-wait-md" {
-		t.Fatalf("an upload over a read that named no count = %q, %v; want the slug", slug, err)
-	}
-	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:a", DeleteCount: read.DeleteCount})
-	var stale *StaleDocument
-	if !errors.As(err, &stale) || stale.Current != standing {
-		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
-	}
-	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
-		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
-	}
-	if want := []string{"", standing, standing, "sha256:a"}; !slices.Equal(preconditions, want) {
-		t.Fatalf("the uploads named %q, want %q", preconditions, want)
-	}
-	if want := []string{"", "2", "", "2"}; !slices.Equal(deleteCounts, want) {
-		t.Fatalf("the uploads named the counts of deletes %q, want %q", deleteCounts, want)
-	}
-}
-
 var approvedAtLatestBody = map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
 	"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
 	"by": map[string]any{"kind": "user", "id": "alice"}}}
@@ -1467,12 +1274,12 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
 		switch r.URL.Path {
-		case "/api/v1/artifacts/artifact-6":
+		case "/api/v2/artifacts/artifact-6":
 			writeJSON(t, w, approvedAtLatestBody)
-		case "/api/v1/artifacts/artifact-7":
+		case "/api/v2/artifacts/artifact-7":
 			writeJSON(t, w, map[string]any{"id": "artifact-7", "issue_key": "LEGION-7", "approval": map[string]any{
 				"state": "awaiting", "latest_version": 4, "version": 3, "at": "2026-10-23T17:00:00Z"}})
-		case "/api/v1/artifacts/artifact-8":
+		case "/api/v2/artifacts/artifact-8":
 			writeJSON(t, w, map[string]any{"id": "artifact-8", "issue_key": "LEGION-8", "approval": map[string]any{"state": "draft", "latest_version": 1}})
 		default:
 			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
@@ -1510,10 +1317,10 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 func TestApprovalNamesOnlyAnOpenRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v1/artifacts/artifact-7":
+		case "/api/v2/artifacts/artifact-7":
 			writeJSON(t, w, map[string]any{"id": "artifact-7", "issue_key": "LEGION-7", "approval": map[string]any{
 				"state": "awaiting", "latest_version": 4, "ask_id": "ask-approval", "waiting_on": "agent"}})
-		case "/api/v1/artifacts/artifact-9":
+		case "/api/v2/artifacts/artifact-9":
 			writeJSON(t, w, map[string]any{"id": "artifact-9", "issue_key": "LEGION-9", "approval": map[string]any{
 				"state": "changes_requested", "latest_version": 4, "version": 4, "reason": "why", "ask_id": "ask-answered"}})
 		default:
@@ -1543,12 +1350,12 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch row := r.URL.RawQuery == "exclude=artifacts"; {
-		case r.URL.Path == "/api/v1/issues":
-			writeJSON(t, w, []map[string]any{
+		case r.URL.Path == "/api/v2/issues":
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "claim": claimed},
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "claim": nil},
 				{"key": "LEGION-3", "status": "todo", "rank": "c", "claim": actorless},
-			})
+			}))
 		case row && r.URL.Path == "/api/v2/issues/LEGION-1":
 			writeJSON(t, w, map[string]any{"key": "LEGION-1", "status": "todo", "rank": "a", "claim": claimed})
 		case row && r.URL.Path == "/api/v2/issues/LEGION-2":
@@ -1606,105 +1413,6 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testing.T) {
-	const key = "legion-handoff-0123"
-	const daemon = "legion-daemon:LEGION"
-	newestBy, newestStep, newestBody := daemon, "ses_implementer_6", `{"head":"lost"}`
-	answersStep := true
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest":
-			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
-				"author": map[string]any{"kind": "session", "id": newestBy}, "step_session": newestStep, "body": newestBody})
-			return
-		case r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-6/handoffs/implement":
-			t.Fatalf("request = %s %s, want the implement handoff write", r.Method, r.URL.Path)
-		}
-		var body map[string]any
-		decodeJSON(t, r, &body)
-		switch body["body"] {
-		case `{"head":"lost"}`:
-			writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
-		case `{"head":"changed"}`:
-			writeJSONStatus(t, w, http.StatusUnprocessableEntity, map[string]string{"code": IdempotencyKeyReused, "error": "the key was used for another request"})
-		default:
-			if _, named := body["actor"]; named || r.Header.Get(IdempotencyKeyHeader) != key || body["step_session"] != "ses_implementer_6" {
-				t.Fatalf("the write's key %q and body %v, want %q, no actor and the step's session in step_session", r.Header.Get(IdempotencyKeyHeader), body, key)
-			}
-			answer := map[string]any{"id": "h-2", "issue_key": "LEGION-6", "phase": "implement", "version": 2,
-				"author": map[string]any{"kind": "session", "id": daemon}, "created_at": "2026-10-26T08:00:00Z"}
-			if answersStep {
-				answer["step_session"] = body["step_session"]
-			}
-			writeJSONStatus(t, w, http.StatusCreated, answer)
-		}
-	}))
-	defer server.Close()
-
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs(daemon))
-	write := func(body string) (Handoff, error) {
-		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: body, Key: key})
-	}
-	handoff, err := write(`{"head":"c0de"}`)
-	if want := (Handoff{ID: "h-2", IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: daemon}, StepSession: "ses_implementer_6"}); err != nil || handoff != want {
-		t.Fatalf("write handoff = %#v, %v; want %#v", handoff, err, want)
-	}
-	answersStep = false
-	if _, err := write(`{"head":"c0de"}`); err == nil || !strings.Contains(err.Error(), "names no step_session") {
-		t.Fatalf("a 201 that names no step_session = %v, want a failed write naming the missing step_session", err)
-	}
-	answersStep = true
-	var refusal *Error
-	if _, err := write(`{"head":"changed"}`); !errors.As(err, &refusal) || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != IdempotencyKeyReused {
-		t.Fatalf("a changed body under the key = %v, want Dispatch's 422 KEY_REUSED", err)
-	}
-	if recovered, err := write(`{"head":"lost"}`); err != nil || recovered.ID != "h-7" || recovered.Version != 7 || recovered.StepSession != "ses_implementer_6" {
-		t.Fatalf("a lost answer = %#v, %v; want the phase's newest record, the daemon's own for the step's session", recovered, err)
-	}
-	newestBody = `{"head":"c0de"}`
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
-		t.Fatalf("a lost answer whose newest record is the daemon's with another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
-	}
-	newestBy, newestBody = "ses_implementer_6", `{"head":"lost"}`
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "not the daemon's own") {
-		t.Fatalf("a lost answer whose newest record another session wrote for the same step = %v, want the KEY_COMMITTED refusal naming its author", err)
-	}
-	newestBy, newestStep = daemon, "ses_someone_else"
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "ses_someone_else") {
-		t.Fatalf("a lost answer whose newest record the daemon wrote for another step's session = %v, want the KEY_COMMITTED refusal naming it", err)
-	}
-}
-
-func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
-	const daemon = "legion-daemon:LEGION"
-	sent := "{\"head\":\"lost\",\r\n\"note\":\"x\"\r}"
-	newestBody := "{\"head\":\"lost\",\n\"note\":\"x\"\n}"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest" {
-			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
-				"author": map[string]any{"kind": "session", "id": daemon}, "step_session": "ses_implementer_6", "body": newestBody})
-			return
-		}
-		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs(daemon))
-	write := func() (Handoff, error) {
-		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: sent, Key: "legion-handoff-0123"})
-	}
-	if recovered, err := write(); err != nil || recovered.ID != "h-7" || recovered.Version != 7 {
-		t.Fatalf("a lost answer of a report holding a CR = %#v, %v; want the newest record, which holds that report as Dispatch stores it", recovered, err)
-	}
-	newestBody = "{\"head\":\"other\",\n\"note\":\"x\"\n}"
-	if _, err := write(); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
-		t.Fatalf("a lost answer whose newest record holds another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
-	}
-}
-
 func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1712,19 +1420,18 @@ func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
 		switch r.URL.Path {
-		case "/api/v1/asks/ask-resolved":
-			writeJSON(t, w, map[string]any{"ask": map[string]any{"id": "ask-resolved", "kind": "approval", "state": "resolved",
+		case "/api/v2/asks/ask-resolved":
+			writeJSON(t, w, map[string]any{"id": "ask-resolved", "kind": "approval", "state": "resolved",
 				"resolution": map[string]any{"kind": "resolved", "reason": "The request is withdrawn.",
-					"actor": map[string]any{"kind": "session", "id": "ses_architect", "origin": map[string]any{"title": "architect"}}, "at": "2026-11-24T18:00:00Z"}},
-				"replies": []any{}, "followers": []any{}, "claimant": nil, "route": nil})
-		case "/api/v1/asks/ask-answered":
-			writeJSON(t, w, map[string]any{"ask": map[string]any{"id": "ask-answered", "kind": "approval", "state": "answered",
+					"actor": map[string]any{"kind": "session", "id": "ses_architect", "origin": map[string]any{"title": "architect"}}, "at": "2026-11-24T18:00:00Z"}})
+		case "/api/v2/asks/ask-answered":
+			writeJSON(t, w, map[string]any{"id": "ask-answered", "kind": "approval", "state": "answered",
 				"answer": map[string]any{"id": "b4", "user": "alice", "selected": []string{"Request changes"}, "text": "Name the rollback path.",
-					"at": "2026-11-24T18:00:00Z"}}})
-		case "/api/v1/asks/ask-open":
-			writeJSON(t, w, map[string]any{"ask": map[string]any{"id": "ask-open", "kind": "approval", "state": "open"}})
-		case "/api/v1/asks/ask-stateless":
-			writeJSON(t, w, map[string]any{"ask": map[string]any{"id": "ask-stateless"}})
+					"at": "2026-11-24T18:00:00Z"}})
+		case "/api/v2/asks/ask-open":
+			writeJSON(t, w, map[string]any{"id": "ask-open", "kind": "approval", "state": "open"})
+		case "/api/v2/asks/ask-stateless":
+			writeJSON(t, w, map[string]any{"id": "ask-stateless"})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "ask not found"})
 		}
@@ -1954,14 +1661,14 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/LEGION-5/events" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/LEGION-5/events", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-5/events" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues/LEGION-5/events", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
 		requests++
 		switch requests {
 		case 1:
-			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "" {
+			if got := r.URL.Query(); got.Get("sort") != "-seq" || got.Get("limit") != "200" || got.Get("before") != "" {
 				t.Fatalf("first query = %s, want newest-first page", r.URL.RawQuery)
 			}
 			events := make([]map[string]any, 200)
@@ -1977,14 +1684,14 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 			events[2] = map[string]any{"seq": 200, "type": "comment.created", "created_at": "2026-09-23T01:01:20Z",
 				"actor":   map[string]string{"kind": "session", "id": "legion-daemon:LEGION", "owner": "person@example.invalid"},
 				"payload": map[string]string{"body": "A person named the daemon's session."}}
-			writeJSON(t, w, events)
+			writeJSON(t, w, dispatchtest.Page(nil, events))
 		case 2:
-			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "3" {
+			if got := r.URL.Query(); got.Get("sort") != "-seq" || got.Get("limit") != "200" || got.Get("before") != "3" {
 				t.Fatalf("second query = %s, want next newest-first page", r.URL.RawQuery)
 			}
-			writeJSON(t, w, []map[string]any{
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"seq": 2, "type": "comment.created", "created_at": "2026-09-23T00:59:59Z", "payload": map[string]string{"body": "Outside the outbox window."}},
-			})
+			}))
 		default:
 			t.Fatalf("unexpected request %d", requests)
 		}
@@ -2013,21 +1720,22 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
-		case "/api/v1/issues/LEGION-5/events":
-			writeJSON(t, w, []map[string]any{
+		case "/api/v2/issues/LEGION-5/events":
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:00Z",
 					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment[:32000], "body_truncated": true}},
 				{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
 					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message[:32000], "body_truncated": true}},
 				{"seq": 8, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
 					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
-			})
-		case "/api/v1/comments/c0ffee00-0000-4000-8000-000000000003":
+			}))
+		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000003":
 			reads[r.URL.Path]++
-			writeJSON(t, w, map[string]any{"comment": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment}, "replies": []any{}})
-		case "/api/v1/issues/LEGION-5/messages/f1c0ffee-0000-4000-8000-000000000001":
+			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment, "replies": []any{}})
+		case "/api/v2/messages/f1c0ffee-0000-4000-8000-000000000001":
 			reads[r.URL.Path]++
-			writeJSON(t, w, map[string]any{"message": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message}, "replies": []any{}})
+			writeJSON(t, w, map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000000", "body": "The conversation's first message.",
+				"replies": []map[string]any{{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message}}})
 		default:
 			t.Fatalf("request = %s %s, want the issue's events or a cut post", r.Method, r.URL.Path)
 		}
@@ -2043,7 +1751,7 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 		{Event: "message.created", Body: message},
 		{Event: "comment.created", Body: "A short daemon notice."},
 	}
-	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
+	if len(reads) != 2 || reads["/api/v2/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
 		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
 	}
 }
@@ -2053,10 +1761,10 @@ func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.URL.Path != "/api/v1/issues/LEGION-5/events" {
+		if r.URL.Path != "/api/v2/issues/LEGION-5/events" {
 			t.Fatalf("request = %s %s, want the issue's events", r.Method, r.URL.Path)
 		}
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"seq": 12, "type": "comment.created", "created_at": "2026-09-23T01:05:00Z",
 				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000005", "body": "A notice quoted.\n\n<!-- legion-outbox:7 -->", "suggestion": map[string]string{"replace_with": "widgets"}}},
 			{"seq": 11, "type": "comment.created", "created_at": "2026-09-23T01:04:00Z",
@@ -2069,7 +1777,7 @@ func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
 			{"seq": 7, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
 				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
-		})
+		}))
 	}))
 	defer server.Close()
 
@@ -2088,10 +1796,10 @@ func TestNoticeBodiesSinceStillRefusesAStandingPostWithNoBody(t *testing.T) {
 			since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assertBearer(t, r)
-				writeJSON(t, w, []map[string]any{
+				writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 					{"seq": 8, "type": kind, "created_at": "2026-09-23T01:02:00Z",
 						"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001"}},
-				})
+				}))
 			}))
 			defer server.Close()
 
@@ -2121,25 +1829,10 @@ func TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse(t *testing.T) 
 	}
 }
 
-func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T) {
-	for _, field := range []string{"labels_add", "expected_sequence"} {
-		unknown := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: `invalid JSON body: json: unknown field "` + field + `"`}
-		if refusal, permanent := PermanentRefusal(unknown); permanent {
-			t.Fatalf("PermanentRefusal(unknown %s) = %v, permanent; want it ridden out", field, refusal)
-		}
-	}
-	for _, message := range []string{`invalid JSON body: json: unknown field "bogus"`, "invalid JSON body: unexpected EOF"} {
-		refused := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: message}
-		if _, permanent := PermanentRefusal(refused); !permanent {
-			t.Fatalf("PermanentRefusal(%q) = not permanent; want it permanent", message)
-		}
-	}
-}
-
 func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	var afters []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/issues/LEGION-1/events" || r.URL.Query().Get("limit") != "200" {
+		if r.URL.Path != "/api/v2/issues/LEGION-1/events" || r.URL.Query().Get("limit") != "200" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.String())
 		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
@@ -2152,7 +1845,7 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 		for seq := after + 1; seq <= after+int64(count); seq++ {
 			page = append(page, map[string]any{"seq": seq, "type": "comment.created", "issue_key": "LEGION-1"})
 		}
-		writeJSON(t, w, page)
+		writeJSON(t, w, dispatchtest.Page(nil, page))
 	}))
 	defer server.Close()
 
@@ -2171,7 +1864,7 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	}
 
 	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, []map[string]any{{"seq": 7, "type": "comment.created"}})
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{{"seq": 7, "type": "comment.created"}}))
 	}))
 	defer stuck.Close()
 	if _, err := New(stuck.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7); err == nil || !strings.Contains(err.Error(), "non-ascending") {
@@ -2192,14 +1885,12 @@ type clientWrite struct {
 func clientWrites() []clientWrite {
 	const step = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 	const plan = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
-	retro := StepWrite{Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
-		Agent: "legion-other-other-7-implementer", Generation: 2}
-	started := retro
-	at := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
-	started.StartedAt = &at
+	retro := report.StepIdentity{Task: new("default"), Step: new(0), Kind: new("retro"), Role: new("implementer"), Type: new(""),
+		Agent: new("legion-other-other-7-implementer"), Generation: new(int64(2))}
+	const first, last = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	return []clientWrite{
 		{
-			method: "SetStatusAt", route: "PATCH /api/v1/issues/OTHER-7",
+			method: "SetStatusAt", route: "PATCH /api/v2/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.SetStatusAt(ctx, Issue{Key: "OTHER-7", Status: "todo", LastSeq: 12}, "in_progress")
 				return err
@@ -2207,7 +1898,7 @@ func clientWrites() []clientWrite {
 			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "SetStatusAtKeyed", route: "PATCH /api/v1/issues/OTHER-7",
+			method: "SetStatusAtKeyed", route: "PATCH /api/v2/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.SetStatusAtKeyed(ctx, Issue{Key: "OTHER-7", Status: "todo", LastSeq: 12}, "in_progress", "legion:set_status:OTHER-7:key")
 				return err
@@ -2215,21 +1906,21 @@ func clientWrites() []clientWrite {
 			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",
+			method: "ReleaseClaim", route: "DELETE /api/v2/issues/OTHER-7/claim",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.ReleaseClaim(ctx, "OTHER-7")
 			},
 			body: `{"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutGatedSteps", route: "PUT /api/v1/projects/OTHER/gated-steps",
+			method: "PutGatedSteps", route: "PATCH /api/v2/projects/OTHER",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutGatedSteps(ctx, "OTHER", []string{"criteria", "spec"})
 			},
-			body: `{"steps":["criteria","spec"],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"gated_steps":["criteria","spec"],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutProjectController", route: "PUT /api/v1/projects/OTHER/controller",
+			method: "PutProjectController", route: "PUT /api/v2/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				record, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
 					Session: new("ses-controller"), StatusSession: new("ses-controller"), Revision: 7,
@@ -2243,7 +1934,7 @@ func clientWrites() []clientWrite {
 			answer: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
 		},
 		{
-			method: "PutProjectControllerWithoutP0", route: "PUT /api/v1/projects/OTHER/controller",
+			method: "PutProjectControllerWithoutP0", route: "PUT /api/v2/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
 					StatusSession: new("ses-controller"), Revision: 8,
@@ -2268,82 +1959,77 @@ func clientWrites() []clientWrite {
 			body: `{"holders":[{"role":"implementer","session":"ses-implementer"}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStep", route: "PUT /api/v1/issues/OTHER-7/steps/" + step,
+			method: "PutStep", route: "PUT /api/v2/issues/OTHER-7/steps/" + step,
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStep(ctx, "OTHER-7", step, started)
+				return client.PutStep(ctx, "OTHER-7", step, report.StepWrite{StepRun: report.StepRun{StepIdentity: retro,
+					StartedAt: new(time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)), ReturnedTo: new(0), Answers: &[]report.StepAnswerInput{}}})
 			},
-			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"started_at":"2026-11-16T23:00:00Z","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"answers":[],"started_at":"2026-11-16T23:00:00Z","returned_to":0,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStepRating", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/rating",
+			method: "PutStepRating", route: "PUT /api/v2/issues/OTHER-7/steps/" + step + "/rating",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStepRating(ctx, "OTHER-7", step, retro, PlanRating{Rating: 4, Reason: "The plan put the tests after the review."})
+				return client.PutStepRating(ctx, "OTHER-7", step, report.StepRatingWrite{StepRun: report.StepRun{StepIdentity: retro},
+					Rating: new(4), RatingReason: new("The plan put the tests after the review.")})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"rating":4,"rating_reason":"The plan put the tests after the review.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStepExperiment", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/experiment",
+			method: "PutStepExperiment", route: "PUT /api/v2/issues/OTHER-7/steps/" + step + "/experiment",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStepExperiment(ctx, "OTHER-7", step, retro, StepExperiment{Experiment: "memory", Variant: "off"})
+				return client.PutStepExperiment(ctx, "OTHER-7", step, report.StepExperimentWrite{StepRun: report.StepRun{StepIdentity: retro},
+					Experiment: new("memory"), Variant: new("off")})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"experiment":"memory","variant":"off","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStepCommits", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/commit-set",
+			method: "PutStepCommits", route: "PUT /api/v2/issues/OTHER-7/steps/" + step + "/commit-set",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStepCommits(ctx, "OTHER-7", step, retro, StepCommits{StartCommit: "1111111111111111111111111111111111111111",
-					EndCommit: "2222222222222222222222222222222222222222"})
+				return client.PutStepCommits(ctx, "OTHER-7", step, report.StepCommitsWrite{StepIdentity: retro, StartCommit: new(first), EndCommit: new(last)})
 			},
-			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"1111111111111111111111111111111111111111","end_commit":"2222222222222222222222222222222222222222","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"` + first + `","end_commit":"` + last + `","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutPlan", route: "PUT /api/v1/issues/OTHER-7/plans/" + plan,
+			method: "PutPlan", route: "PUT /api/v2/issues/OTHER-7/plans/" + plan,
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutPlan(ctx, "OTHER-7", plan, PlanWrite{Generation: 2, Source: "default",
-					Tasks: []PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}})
+				return client.PutPlan(ctx, "OTHER-7", plan, report.PlanWrite{Generation: new(int64(2)), Source: new("owner"),
+					ArtifactID: new("6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"), Version: new(4), Tasks: []report.PlanTaskInput{
+						{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{}, Attesters: &[]report.PlanAttester{{Task: "api", Place: 1}}},
+						{ID: "api", Steps: []string{"implementer"}}}})
 			},
-			body: `{"generation":2,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"generation":2,"source":"owner","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","version":4,"tasks":[{"id":"ui","steps":["tester","implementer:ui"],"needs":[],"attesters":[{"task":"api","place":1}]},{"id":"api","steps":["implementer"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutAttestation", route: "PUT /api/v1/issues/OTHER-7/attestations/2/a/c/1",
+			method: "PutAttestation", route: "PUT /api/v2/issues/OTHER-7/attestations/2/a/c/1",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutAttestation(ctx, "OTHER-7", AttestationKey{Generation: 2, Task: "a", Attester: "c", Place: 1},
-					AttestationWrite{Step: plan, Entry: 3, Attempt: 1, SourceHead: "1111111111111111111111111111111111111111",
-						ReadHead: "2222222222222222222222222222222222222222", Verdict: "pass"})
+					report.AttestationWrite{Step: new(step), Entry: new(int64(3)), Attempt: new(int64(1)), SourceHead: new(first),
+						ReadHead: new(last), Verdict: new("pass")})
 			},
-			body: `{"step":"` + plan + `","entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"step":"` + step + `","entry":3,"attempt":1,"source_head":"` + first + `","read_head":"` + last + `","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "HandOver", route: "PATCH /api/v1/issues/OTHER-7",
+			method: "HandOver", route: "PATCH /api/v2/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.HandOver(ctx, Issue{Key: "OTHER-7", Status: "in_progress", LastSeq: 7}, "todo")
 			},
 			body: `{"status":"todo","labels_add":["legion"],"expected_sequence":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PostComment", route: "POST /api/v1/issues/OTHER-7/comments",
+			method: "PostComment", route: "POST /api/v2/issues/OTHER-7/comments",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PostComment(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "UploadArtifact", route: "POST /api/v1/issues/OTHER-7/artifacts",
+			method: "UploadArtifact", route: "POST /api/v2/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 			answer: `{"artifact":{"id":"artifact-3","slug":"rescue-pod-9d3f0c7a"}}`,
-		},
-		{
-			method: "UploadArtifactOver", route: "POST /api/v1/issues/OTHER-7/artifacts",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:standing"})
-				return err
-			},
-			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,
-			answer: `{"artifact":{"slug":"close-wait-md"}}`,
 		},
 	}
 }
@@ -2409,10 +2095,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 }
 
 func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
-	var probe struct {
-		Seq int64 `json:"seq"`
-	}
-	undecoded := json.Unmarshal([]byte(`{"seq":"210"}`), &probe)
+	undecoded := json.Unmarshal([]byte(`{"seq":"210"}`), new(Event))
 	for _, tc := range []struct {
 		name string
 		bad  map[string]any
@@ -2432,10 +2115,10 @@ func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
 					for seq := after + 1; seq <= after+200; seq++ {
 						page = append(page, map[string]any{"seq": seq, "type": "comment.created", "issue_key": "LEGION-1"})
 					}
-					writeJSON(t, w, page)
+					writeJSON(t, w, dispatchtest.Page(nil, page))
 					return
 				}
-				writeJSON(t, w, []map[string]any{{"seq": 208, "type": "comment.created"}, {"seq": 209, "type": "comment.created"}, tc.bad})
+				writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{{"seq": 208, "type": "comment.created"}, {"seq": 209, "type": "comment.created"}, tc.bad}))
 			}))
 			defer server.Close()
 

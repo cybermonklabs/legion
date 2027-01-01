@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -154,7 +155,7 @@ func TestInvocationStepsKeepEveryKeyOutcome(t *testing.T) {
 			<-release
 		}
 		if r.PathValue("thing") == "refused" {
-			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "a stored refusal")
+			core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "a stored refusal")
 			return
 		}
 		if r.PathValue("thing") == "committed" {
@@ -246,7 +247,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		request.AddCookie(cookie)
 		return request
 	}
-	projectRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "INVR", "name": "Invocation read controls"}, "", "")
+	projectRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "INVR", "name": "Invocation read controls"}, "", "")
 	projectRequest.AddCookie(cookie)
 	if response := rig.Serve(projectRequest); response.Code != http.StatusCreated {
 		t.Fatalf("create invocation control project: %d %s", response.Code, response.Body)
@@ -270,7 +271,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 			return apitest.BrokerRequest(t, http.MethodGet, path, nil, "Bearer "+token, "")
 		}
 	}
-	readTokenRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/me/agent-tokens",
+	readTokenRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "invocation-reader", "scopes": []string{model.ScopeRead}}, "", "")
 	readTokenRequest.AddCookie(cookie)
 	mintedReadToken := rig.Serve(readTokenRequest)
@@ -312,6 +313,18 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 	for service, invocation := range private {
 		apitest.SeedInvocationReadOwner(t, database, "service:"+service, invocation, strings.Repeat("b", 64))
 	}
+	t.Run("service token", func(t *testing.T) {
+		token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+		before := invocationStorageSnapshot(t, database)
+		response := rig.Serve(bearer(token)("/api/v2/me/invocations/" + id))
+		refusal := apitest.GateRefusalOf(response)
+		if response.Code != http.StatusUnauthorized || refusal.Code != "UNAUTHORIZED" || refusal.Error != "invalid bearer token" {
+			t.Fatalf("service token off its route: %d %s, want 401 UNAUTHORIZED (invalid bearer token)", response.Code, response.Body)
+		}
+		if after := invocationStorageSnapshot(t, database); after != before {
+			t.Fatalf("refused invocation GET changed its stored metadata or steps:\nbefore %s\nafter %s", before, after)
+		}
+	})
 	limits := map[string]struct {
 		token, code string
 		status      int
@@ -337,7 +350,6 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		{"delegated", "A", func(path string) *http.Request {
 			return caller.Presenting(t, http.MethodGet, path, "inv-delegated", nil)
 		}},
-		{"service token", "e", bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))},
 		{"deploys-only", "B", broker("inv-deploy", apitest.DeploysOnlyToken(caller.Jkt))},
 		{"dispatch-judge", "1", broker("inv-judge", reader("dispatch-judge"))},
 		{"legion-full-suite-publisher", "2", broker("inv-publisher", reader("legion-full-suite-publisher"))},
@@ -375,7 +387,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 					method, path string
 					body         any
 				}{
-					{http.MethodGet, "/api/v2/issues/" + issue.Key, nil},
+					{http.MethodGet, "/api/v2/issues/" + issue.Key + "/comments", nil},
 					{http.MethodPost, "/api/v2/issues/" + issue.Key + "/comments", map[string]any{"body": "an invocation read grants no comment write"}},
 				} {
 					refused := rig.Serve(caller.Presenting(t, target.method, target.path, limit.token, target.body))
@@ -390,7 +402,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 			if domainBefore != nil {
 				testserver.AwaitBackgroundWrites(t, rig.Served)
 				domainAfter := apitest.DatabaseFingerprint(t, database)
-				for _, table := range []string{"dpop_proofs", "session_owners"} {
+				for _, table := range []string{"agent_sessions", "dpop_proofs", "session_owners"} {
 					delete(domainBefore, table)
 					delete(domainAfter, table)
 				}

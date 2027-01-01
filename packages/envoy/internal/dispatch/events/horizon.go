@@ -4,17 +4,19 @@
 // its row, which becomes visible only when the transaction commits. Two writes that do not wait
 // for each other can therefore commit out of id order: the write that drew id 7 can still be open
 // after the write that drew id 8 has committed. A reader that pages the log by a global id cursor
-// (id > cursor), read 8 and moved its cursor there would never read 7. Such a reader reads only
-// up to the safe horizon H, the highest id at or below which every event is final: committed and
+// (id > cursor), read 8 and moved its cursor there would never read 7. Such a reader moves its cursor
+// only up to the safe horizon H, the highest id at or below which every event is final: committed and
 // visible to every later statement, or rolled back for good. A Horizon computes H from Postgres's
-// own bookkeeping of the transactions of Dispatch's database that write the event log.
+// own bookkeeping of the transactions of Dispatch's database that write the event log. Most readers
+// also read only up to H; one that acts on an event above it keeps what it took apart from its
+// cursor (Taken, and the relay's read ahead for SubscribeCommitted).
 //
 // An observation is one transaction of its own, sent as one batch, that runs two statements. The
 // first (markSQL) reads A, the newest id visible to its snapshot S, the created_at of the event at
-// A (which persisting H stamps it with), and X, the observer's own transaction id, which
-// pg_current_xact_id assigns while the statement runs, after S was taken. The second
-// (oldestEventWriterSQL), which runs after S, reads the oldest transaction id held by an event
-// writer: a transaction of this database that holds RowExclusiveLock on events, including a
+// A (which persisting H stamps it with), the identity of the log that S sees, and X, the observer's
+// own transaction id, which pg_current_xact_id assigns while the statement runs, after S was taken.
+// The second (oldestEventWriterSQL), which runs after S, reads the oldest transaction id held by an
+// event writer: a transaction of this database that holds RowExclusiveLock on events, including a
 // prepared transaction with that lock. It finds none when no such transaction is open.
 //
 // A is final once no event writer holds a transaction id below X. Take any transaction T that
@@ -44,168 +46,35 @@
 // the database's clock, after its migrations, and that clock does not go back; and the first process
 // that writes after the restore runs this build.
 //
-// Nothing else may draw an event id or move the sequence. Two tests check the migrations for the
-// conditions below, and for no others; semantic review covers every other route outside that
-// default and RaiseIDs.
+// Nothing else may draw an event id or move the sequence. The proof also needs events to stay a
+// plain table with no child or partition, and events_id_seq to keep CACHE 1, INCREMENT 1 and NO
+// CYCLE. TestEventIDSequenceCachesOneValue holds CACHE 1; no test holds the rest, so review covers it
+// (packages/envoy/AGENTS.md).
 //
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
-// each *.up.sql but a migration baseline (below). It fails when it reads none, and otherwise
-// parses each one with libpg_query (eventidtest.Analyze), which reads SQL text as PostgreSQL does
-// under its default settings. It walks each statement's tree, with the bodies of SQL and PL/pgSQL
-// routines and DO blocks (each PL/pgSQL expression read as SQL), constant EXECUTE strings, the
-// statement an EXECUTE's integer format() call (defined below) runs, read with 0 in each %s and
-// '0' in each %L, the statement an EXECUTE's session-name format() call (defined below) runs, read
-// with each literal as %L writes it and the placeholder text in each %I, and the constant query of
-// a direct ts_stat or ts_rewrite call.
-// Here a name is a String node of that tree, compared whole: a part of a name list (a type,
-// operator, collation or column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or
-// other statement names by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an option's
-// value written as a word or a string. A called function's name is not a name: the rules below
-// match a call by the last part of its name, and read the rest only where they say so. A relation
-// held in a RangeVar node (the table of a CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, ALTER TABLE,
-// INSERT or FROM, say; a DROP names its objects by name lists), a column definition's or index's
-// name, an INSERT or UPDATE target column, a select-list alias, a CREATE EXTENSION's name and an
-// option's name are plain fields of their nodes, not names. A string constant is an A_Const string,
-// searched as text; a routine or DO block body is parsed and read as code, not searched, but for
-// the word alias, which the integer format() rule below searches the whole body for, comments and
-// strings included. ALTER TABLE below means every statement libpg_query parses as one: ALTER
-// FOREIGN TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE ... OWNER TO
-// among them. Each comparison a refusal below rests on ignores case, but for extension names and a
-// double-quoted part of a sequence name, which are compared as written; the exempt spellings below
-// must match exactly. White space is PostgreSQL's: a space, tab, newline, carriage return, form
-// feed or vertical tab (eventidtest's whiteSpace). It refuses:
-//   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
-//     resolves to is the catalog guard's check) and its first argument is one string constant,
-//     with no cast, holding a sequence name with or without its schema, each part a plain
-//     identifier (a letter, _ or non-ASCII character, then letters, digits, _, $ or non-ASCII
-//     characters) or a double-quoted one (letters, digits, _, ., $, white space and non-ASCII
-//     characters), with white space allowed around each part, whose last part, an unquoted one
-//     folded to lower case, is not events_id_seq; so an OID, a three-part name, any other
-//     character, and events_id_seq in any schema are refused; and a call of currval other than
-//     pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'));
-//   - nextval or setval as a name, or anywhere in a string constant;
-//   - a routine a statement creates or renames under the name format, in any schema: a CREATE
-//     FUNCTION, CREATE PROCEDURE or CREATE AGGREGATE of that name, or an ALTER FUNCTION,
-//     PROCEDURE, ROUTINE or AGGREGATE ... RENAME TO format;
-//   - an ALTER SEQUENCE, an ALTER TABLE, a rename or a SET SCHEMA whose relation is named
-//     events_id_seq, in any schema; an ALTER TABLE of events (no schema, or public) that sets or
-//     drops column id's default or identity; and every TRUNCATE ... RESTART IDENTITY;
-//   - an INSERT, MERGE or COPY FROM into events (no schema, or public) that lists no columns, and
-//     an INSERT (its ON CONFLICT DO UPDATE included), MERGE, UPDATE or COPY FROM of events (no
-//     schema, or public) that writes column id;
-//   - a CREATE TABLE or CREATE FOREIGN TABLE that inherits from events (no schema, or public), is
-//     a partition of it or copies it with LIKE; an ALTER TABLE ... INHERIT of it; and an ALTER
-//     TABLE of it that attaches a partition;
-//   - standard_conforming_strings, backslash_quote or client_encoding
-//     (eventidtest.TextReadingSettings) as a name, a called function's name or anywhere in a
-//     string constant; RESET ALL; DISCARD ALL; a call of set_config whose first argument is
-//     missing or is not one string constant with no cast; set_config as a name or anywhere in a
-//     string constant; pg_reload_conf, lo_export and adminpack's pg_file_write, pg_file_rename,
-//     pg_file_unlink and pg_file_sync as a name, a called function's name or anywhere in a string
-//     constant; any setting or function this bullet names (but adminpack itself), or any function
-//     the dblink and query-function bullet below names (but its extensions), as the setting a SET
-//     (SET NAMES included), SET LOCAL, RESET, routine SET clause, or ALTER DATABASE, ALTER ROLE,
-//     ALTER SYSTEM, ALTER FUNCTION, ALTER PROCEDURE or ALTER ROUTINE ... SET or RESET names; and
-//     COPY TO a server file;
-//   - an INSERT, UPDATE, DELETE, MERGE or COPY FROM of a relation in pg_catalog or named pg_*, in
-//     any schema; and a view, a materialized view or a rule action whose query names one, at any
-//     depth;
-//   - dblink, dblink_exec, dblink_send_query, dblink_open, query_to_xml, query_to_xmlschema and
-//     query_to_xml_and_xmlschema as a name, a called function's name, or a whole identifier in a
-//     string constant, that is, with no ASCII letter, digit or _ on either side; ts_stat and
-//     ts_rewrite the same, except that a direct call's query is parsed and read when it is one
-//     string constant with no cast (ts_rewrite's three-tsquery form runs none and passes); a
-//     PL/pgSQL FOR ... IN EXECUTE, OPEN ... FOR EXECUTE or RETURN QUERY EXECUTE whose query is not
-//     one string constant with no cast, and an EXECUTE whose query is not that, an integer format()
-//     call or a session-name format() call, a query being read as any of them only where it is the
-//     one target of a SELECT with nothing else (no FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER BY,
-//     LIMIT, OFFSET, DISTINCT, locking clause or set operation); COPY with PROGRAM; and a CREATE
-//     EXTENSION of anything but btree_gin, pg_textsearch and vector. An integer format() call calls
-//     format, spelled bare or as pg_catalog's, with no VARIADIC and no aggregate or window clause
-//     (ORDER BY, FILTER, WITHIN GROUP, OVER, DISTINCT); its first argument is one string constant
-//     with no cast, its template, and it has at least one other, each an integer literal or a
-//     variable named by one bare name, where every variable of that name in the routine is declared
-//     in a DECLARE section as smallint, integer, bigint or int, written unquoted in ASCII letters
-//     of either case with nothing around it but white space (a variable PL/pgSQL declares itself,
-//     such as a parameter or a FOR loop's, is not, nor is one declared with %TYPE, whatever type
-//     that names), and the routine's body holds no word alias; the rule takes those keywords, which
-//     the grammar maps to pg_catalog's int2, int4 and int8 on any search path, to mean those types
-//     as Postgres made them: the catalog guard checks them only after the last migration, and a
-//     migration that renames a type or domain in pg_catalog, moves one into or out of pg_catalog
-//     with SET SCHEMA, or creates one in pg_catalog, and puts the integer types back before the
-//     last migration ends, is covered by review, not by either guard; its template holds no $,
-//     backslash, -- or /*, and no % but one %s or %L for each other argument, each outside every
-//     quote, with the template's edge, white space, ( or , before it and the template's edge, white
-//     space, ) or , after it (what a bare format resolves to is kept pg_catalog's by the routine
-//     rule above and by the catalog guard). A session-name format() call calls format spelled and
-//     shaped as above (bare or as pg_catalog's, no VARIADIC and no aggregate or window clause, a
-//     template of one string constant with no cast and at least one other argument), its template
-//     following the same rules with one %L or %I in place of each %s or %L, one for each other
-//     argument, where a %L writes one string constant with no cast that holds no backslash, as
-//     format() does, and a %I writes a name of the session the statement runs in (current_user,
-//     session_user, current_role or current_catalog, or current_database() spelled bare or as
-//     pg_catalog's, with no argument and no clause); its formatted statement holds the placeholder
-//     text eventidtest_session_name where each %I stands, and that text (compared as written)
-//     nowhere in its parse tree but as the role or the IN DATABASE database of an ALTER ROLE (or
-//     ALTER USER) ... SET or RESET, or as the database of an ALTER DATABASE ... SET or RESET: there
-//     the statement changes that name's default while it reads and runs nothing by it, so any name
-//     is harmless (why a bare current_database(), which may be a migration's own function, may
-//     stand), and the formatted statement is walked as a constant EXECUTE string, which judges the
-//     setting it names;
-//   - a routine or DO block in a language other than sql or plpgsql, a routine with a
-//     SQL-standard body in a language other than sql, or a routine or DO block whose body the
-//     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
-//     or PL/pgSQL expression libpg_query cannot parse; a PL/pgSQL EXECUTE, FOR ... IN EXECUTE,
-//     OPEN or RETURN QUERY node, or the dynamic query of one, of a shape the guard does not
-//     expect; a PL/pgSQL record variable (each PLpgSQL_rec with a line number, but a cursor FOR
-//     loop's variable) whose line holds no token other than comments, or holds a :=, = or
-//     DEFAULT token on that line or, where the line does not end with ';', up to the next ';';
-//     the body of a PL/pgSQL routine or DO block with such a variable, where libpg_query's
-//     scanner cannot read it though its parser accepted it; and a migration libpg_query cannot
-//     parse, or whose parse tree the guard cannot decode, a parser panic in any text it reads
-//     included.
-//
-// store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads the catalog the migrations build,
-// under search_path pg_catalog, pg_temp, with events and events_id_seq meaning public's, and
-// refuses it unless: only events.id's own default depends on events_id_seq in pg_depend (a body
-// written as a string, in SQL or PL/pgSQL, a DO block, an operator or a cast records no
-// dependency, so this check does not see a draw there); that default's text is
-// nextval('public.events_id_seq'::regclass); public.events has no child or partition and is a
-// plain table; events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE; no function but Postgres's
-// own has the name, oid or C function of currval, nextval, setval, lastval or
-// pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf, lo_export or
-// format; pg_catalog's int2, int4 and int8 are Postgres's own base types (oids 21, 23 and 20); no
-// function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
-// language other than sql or plpgsql was made by initdb or belongs to an extension.
-//
-// Four writers move events_id_seq on purpose, outside these checks. RaiseIDs raises events_id_seq
-// to the database's clock in milliseconds before a server or command writes events, serialized with
-// other raisers by an advisory lock and moving only upward past a 60,000 margin. The offline
-// seed copies events with explicit ids and setvals events_id_seq past them
+// Four writers move events_id_seq on purpose. RaiseIDs raises it to the database's clock in
+// milliseconds before a server or command writes events, serialized with other raisers by an
+// advisory lock and moving only upward past a 60,000 margin. The offline seed copies events with
+// explicit ids and setvals events_id_seq past them
 // (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
 // no server is expected to serve while it runs; the seed does not enforce that. The E2E reset
 // deletes the events and restarts their sequence between browser scenarios
 // (packages/dispatch/e2e/reset.ts). An operator's log reset, truncate events restart identity,
 // restarts it the same way, and the readers of packages/envoy/internal/dispatch/events/reset.go
-// tell either reset from a quiet log. A migration's down file (*.down.sql) is a rollback an
-// operator runs by hand, which the store never runs (pgmigrate keeps it as text alone), so it is
-// outside these checks too, and review covers it. A migration baseline (a file whose first line is
-// -- pgmigrate:baseline, internal/pgmigrate/baseline.go) is outside
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault. The store runs its statements only on
-// a database whose version table records nothing (Store.executeBaselineWith). They create events
-// and events_id_seq in the transaction that records the baseline, so no other transaction sees
-// either before it commits; they insert no event; and their setval('public.events_id_seq', 1,
-// false) leaves the sequence as its CREATE SEQUENCE made it. The rest is pg_dump's text of what the
-// files it covers built, each of which that test reads, with the cut's UPDATE statements and a
-// covered file's guard statements. cmd/baseline's proof (baseline_prove_test, in every merge group)
-// holds a database the baseline builds equal to one its files build, sequence states included. The
-// store package's template ladder (openMigratedTestStore) applies each file and only records the
-// baseline, so store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built;
-// storetest.Open's template runs the baseline. Go statements must keep the same writer invariant
-// and id-draw rule. The Go insert guard, the analyzer internal/lint/eventinsert, counts INSERT
-// spelling, not COPY or UPDATE; Go review also covers indirect writer forms outside the SQL
-// guards' stated coverage. LatestEventID reads the insert's currval through pg_catalog's own
-// functions and draws nothing.
+// tell either reset from a quiet log. Each of the two gives events_id_seq a new file, so the log's
+// identity (eventLogIdentitySQL), read from the files of events and its sequence, is another one
+// after it; RaiseIDs keeps both files. A migration's down file (*.down.sql) is a rollback an
+// operator runs by hand, which the store never runs (pgmigrate keeps it as text alone).
+//
+// A migration baseline (a file whose first line is -- pgmigrate:baseline,
+// internal/pgmigrate/baseline.go) moves the sequence too, and no reader can see it: the store runs
+// its statements only on a database whose version table records nothing
+// (Store.executeBaselineWith). They create events and events_id_seq in the transaction that
+// records the baseline, so no other transaction sees either before it commits; they insert no
+// event; and their setval('public.events_id_seq', 1, false) leaves the sequence as its CREATE
+// SEQUENCE made it. cmd/baseline's proof (baseline_prove_test, in the full suite) holds a
+// database the baseline builds equal to one its files build, sequence states included.
+//
+// LatestEventID reads the insert's currval through pg_catalog's own functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not
@@ -217,9 +86,10 @@
 // observation's. An observation whose own read finds no event writer below its X proves itself,
 // and records H = A at once. One whose read finds one waits for a later observation, which proves
 // every pending observation whose X is below the oldest event writer its own read found. H is the
-// A of the newest observation so proven, and it only grows until Reset. The check holds whatever
-// order observations ran in: an event writer that held an earlier observation back stays in every
-// later read until it ends.
+// A of the newest observation so proven, and it only grows until a Reset, or until an observation of
+// a log with another identity, which forgets what was recorded of the log before. The check holds
+// whatever order observations ran in: an event writer that held an earlier observation back stays in
+// every later read until it ends.
 //
 // X, not the snapshot, bounds the writers that can matter, and the xmax hole is why. A snapshot's
 // xmax is one past the newest transaction id that had completed, and a transaction holding an id
@@ -241,21 +111,25 @@
 // writer older than its observer is still open: the reader observes again at once rather than
 // after a delay. When an older observation is still unproven (GapHeld), an event writer older than
 // that observation's observer was still open when the newest read ran, and observing again proves
-// nothing until that writer ends: the reader waits for a commit to be announced, which every
-// event write does (pg_notify on dispatch_events), with a bounded fallback for one that ends
-// unannounced, as a rollback does. Await runs the same cadence with its backoff as that fallback.
+// nothing until that writer ends: the reader waits for its next wake, which comes with each commit
+// and every 250 ms while H stands below the newest id (LogWaker), with a bounded fallback of its own.
+// Await runs the same cadence with its backoff as that fallback.
 //
 // # Costs
 //
 // Only Dispatch's own event writes hold H back. A transaction in another database on the Postgres
 // instance (another service's on the same Cloud SQL instance, an operator's open psql session, a
 // database being dropped) holds no event id, and neither does a transaction of this database that
-// only reads or writes other tables: none of them holds H back, whatever transaction id it holds.
-// So H trails the longest event write open in Dispatch's database. That delays live readers only;
-// it blocks no writer. A pending observation older than five seconds logs a warning naming the event
-// writer that began first and what it waits for, so a stall can be found. An observation that fails
-// logs its error, and an Await whose received observations have all failed for ten seconds returns
-// the last error rather than wait on. One whose statements have run ten seconds without an answer
+// writes no row of events, itself or through a trigger: none of them holds H back, whatever
+// transaction id it holds. A transaction that adds a session, or changes who may read one, does
+// hold H back: the trigger of agent_sessions updates the events that name that session, and that
+// statement takes the writers' lock even when it finds none.
+// So H trails the longest event write open in Dispatch's database. That delays only the readers
+// that read up to H; it blocks no writer. A pending observation older than five seconds logs a
+// warning naming the event writer that began first and what it waits for, so a stall can be found.
+// An observation that fails logs its error, and an Await whose received observations have all failed
+// for ten seconds returns the last error rather than wait on. One whose statements have run ten
+// seconds without an answer
 // (horizonObservationBound) is passed over: its callers start another beside it, with a warning
 // that names it, and send it no cancel. Its eventual result is dropped and counts as neither a
 // success nor a failure for Await's failure interval.
@@ -270,11 +144,13 @@
 // lock held in shared mode while it does, so its cost grows with every lock held on the instance:
 // on PostgreSQL 18.6, with 5,000 locks held in another database, the whole observation took 2 to
 // 6.4 ms with that read and under 0.9 ms without it (pull request #4913). A Horizon observes only
-// when a caller asks it to (Safe, Await): the relay on each dispatch_events
-// notification and, while a gap is open, at once (GapUnproven) or every 10 to 250 ms (GapHeld);
-// a references read since a cursor, the suggestion outcome sweep and the keyword fill on their
-// own reads. No timer of its own starts one, so a process whose readers are idle observes
-// nothing, and concurrent callers share one observation.
+// when a caller asks it to (Safe, Await): the relay on each wake and, while a gap is open, at once
+// (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub as it starts and while it holds
+// events above its position; a references read since a cursor, the Legion facts, the suggestion
+// outcome sweep and the keyword fill on their own reads. No timer of its own starts one, and
+// concurrent callers share one observation. A process's LogWaker observes on a Horizon of its own,
+// only while the newest id stands above that Horizon's H, so while no event is written a process
+// observes nothing.
 //
 // # Primary only
 //
@@ -306,14 +182,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	// horizonPendingLimit bounds the observations waiting for a later one to prove them safe. An
-	// entry is 48 bytes, so the list stays under 48 KiB. Writes that overlap without a break keep
+	// entry is 96 bytes, so the list stays under 96 KiB. Writes that overlap without a break keep
 	// every observation unproven for D, the length of the open transactions they overlap. While
 	// fewer than horizonPendingLimit observations come in D, every one is kept, and H reaches each
 	// as soon as a later observation proves it. Past that, thinPending spreads the kept observations
@@ -492,35 +370,17 @@ type Horizon struct {
 	stallAfter time.Duration
 	warnEvery  time.Duration
 	logger     *slog.Logger
-	// afterObservationParked runs, outside the lock, each time a caller finds an observation
-	// already in flight and parks on it rather than starting one of its own, before it waits on
-	// it. Nothing in production sets it; the package's tests wait on it instead of sleeping for
-	// callers to arrive, and some hold a caller in it, so that it waits only once later
-	// observations have ended.
-	afterObservationParked func()
-	// afterObservationBoundary runs, outside the lock, each time Safe or Await has read the count
-	// of observations started at its call (observationBoundary), before it looks for one. Nothing
-	// in production sets it; the package's tests hold a caller in it to have it look only after
-	// another caller has run an observation to its end.
-	afterObservationBoundary func()
-	// afterObservationStarted runs, outside the lock, each time a caller has started an
-	// observation, before it waits for the whole of its run (finished). Nothing in production
-	// sets it; the package's tests release a persist write they hold in it, so that a caller that
-	// waited only for its observation's end (done), as each caller that joins one does, would
-	// return while that write was still held. Some tests also hold the starter in it until its
-	// observation has gone past its bound and ended (startOverdueStarter).
-	afterObservationStarted func()
-	// beforeOwnRunAwaited runs, outside the lock, each time a caller about to return finds that an
-	// observation it started stood as h.ended and its run has not ended, before it waits for that run
-	// (finished). Nothing in production sets it; the package's tests wait on it to know the caller
-	// holds its return for a persist write they hold.
-	beforeOwnRunAwaited func()
+	horizonHooks
 
 	mu sync.Mutex
-	// generation counts Resets. An observation records only into the generation it started in,
-	// so one in flight across a Reset cannot bring back what the Reset forgot; it never stands as
-	// h.ended, and Safe answers no H from it.
+	// generation counts Resets, and each observation of another log than the one before, which
+	// begins the generation it records into. Any other observation records only into the generation
+	// it started in, so one in flight across a Reset cannot bring back what the Reset forgot; it
+	// never stands as h.ended, and Safe answers no H from it.
 	generation uint64
+	// logID is the identity of the log that the newest recorded observation saw, "" before the
+	// first. A Reset keeps it.
+	logID string
 	// started counts observations ever started and is never reset: an observation's number is
 	// its order, and Safe and Await each wait for one numbered above the count when called.
 	// inFlight is the one a caller joins: the newest started, until it ends or a caller passes
@@ -598,6 +458,7 @@ type horizonObservation struct {
 	// log was empty: what persisting an H of it stamps (persistHorizonSQL).
 	newestAt   time.Time
 	xid        uint64
+	log        string
 	selfProven bool
 	at         time.Time
 }
@@ -659,10 +520,10 @@ func (h *Horizon) PersistProven() { h.persist = true }
 // alone and one that sets neither keeps horizonStallAfter and horizonWarnEvery. Call it before
 // the Horizon is shared.
 //
-// A test process needs shorter ones: warnedAt is one field of the one Horizon per process, shared
-// with the delivery hub's event seed, so at the production horizonWarnEvery a warning logged for
-// the hub can hold the next one back for 30 s, and a test that keys on the warning would then see
-// no signal while a transaction genuinely held the horizon.
+// A test process needs shorter ones: warnedAt is one field of the Horizon that a process's readers
+// share, so at the production horizonWarnEvery a warning logged for one reader can hold the next one
+// back for 30 s, and a test that keys on the warning would then see no signal while a transaction
+// genuinely held the horizon.
 func (h *Horizon) SetStallWarning(stallAfter, warnEvery time.Duration) {
 	if stallAfter > 0 {
 		h.stallAfter = stallAfter
@@ -881,6 +742,14 @@ func (h *Horizon) Proven() int64 {
 	return h.safe
 }
 
+// ProvenLog returns H and the identity of the log that it is of as one coherent pair, without
+// observing. H is 0 before a proof or after Reset, and the identity "" before the first observation.
+func (h *Horizon) ProvenLog() (safe int64, log string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.safe, h.logID
+}
+
 // ProvenEvent returns H and its event's created_at as one coherent pair, without observing.
 // Both are zero before a proof or after Reset. A reader can validate the pair against events
 // while holding the log's ACCESS SHARE lock, even after a peer has repaired a shared cursor.
@@ -917,38 +786,39 @@ func (h *Horizon) Newest() int64 {
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
 // SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
 // while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
-// another pass a gap of its own away, because the end of those open writes need not wake it: an
-// event writer older than the observation holds H back until it ends, and one that ends
-// unannounced, as a rollback does, wakes no pass, so the event would wait for an unrelated wake
-// (the package documentation's "Cadence" section). A gap rather than at once, so a horizon held
-// back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
-// nothing new when it comes reads nothing and writes nothing.
+// another pass a gap of its own away: an event writer older than the observation holds H back until
+// it ends, and the wake that its end brings (LogWaker, the package documentation's "Cadence"
+// section) can come while the reader's pass still runs, or fail to come. A gap rather than at once,
+// so a horizon held back costs one pass per gap rather than a loop re-reading as fast as it can. A
+// pass that finds nothing new when it comes reads nothing and writes nothing.
 //
-// Two answers say an id stands above safe, and the reader needs both: an observation having seen
-// an id above H (a Gap other than GapNone), and H now proven past safe, which is what Gap reads as
+// Three answers say an id can stand above safe, and the reader needs each: an observation having
+// seen an id above H (a Gap other than GapNone); H now proven past safe, which is what Gap reads as
 // closed once another reader of the one Horizon - the event relay, the delivery hub - proves that
-// observation while this reader's pages run. Without the second, a reader whose held-back ids
-// another reader proved meanwhile would ask for nothing and leave those events to the next wake.
+// observation while this reader's pages run; and no observation recorded since a Reset, by which
+// another reader forgot what stood above safe. Without the last two, a reader whose held-back ids
+// another reader proved or forgot meanwhile would ask for nothing and leave those events to the next
+// wake.
 func (h *Horizon) HeldBack(safe int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.gapLocked() != GapNone || h.safe > safe
+	return h.recorded == 0 || h.gapLocked() != GapNone || h.safe > safe
 }
 
 // Mark is one observation of the event log that a reader keeps for itself: Newest, the newest id
-// its snapshot saw, NewestAt, that event's created_at (zero for an empty log), and Xid, the
-// transaction id the observation took after that snapshot.
+// its snapshot saw, Log, the identity of the log that this snapshot saw, and Xid, the transaction
+// id the observation took after that snapshot.
 type Mark struct {
-	Newest   int64
-	NewestAt time.Time
-	Xid      uint64
+	Newest int64
+	Log    string
+	Xid    uint64
 }
 
-// markSQL is one mark's statement: the newest event and its created_at, as the statement's
-// snapshot sees them, and the transaction id pg_current_xact_id assigns while the statement runs,
-// after that snapshot was taken.
-const markSQL = `
-	select coalesce(newest.id, 0), newest.created_at, pg_current_xact_id()::text
+// markSQL is one mark's statement: the newest event, its created_at and the log's identity, as the
+// statement's snapshot sees them, and the transaction id pg_current_xact_id assigns while the
+// statement runs, after that snapshot was taken.
+var markSQL = `
+	select coalesce(newest.id, 0), newest.created_at, pg_current_xact_id()::text, ` + eventLogIdentitySQL + `
 	from (select 1) one
 	left join lateral (select id, created_at from public.events order by id desc limit 1) newest on true
 `
@@ -959,8 +829,8 @@ const markSQL = `
 // A mark bounds the ids a writer can still hold open (WriterFloor): a transaction whose own id
 // came after Xid drew every event id it holds after the mark's snapshot, by the writer invariant,
 // and so above Newest. That holds only while the log the mark saw stands: a reset restarts the ids
-// at 1, and a writer of the new log draws ids at or below Newest after the mark. NewestAt is what
-// tells the two logs apart (WriterFloor).
+// at 1, and a writer of the new log draws ids at or below Newest after the mark. Log is what tells
+// the two logs apart (WriterFloor).
 //
 // It waits for its connection on ctx, so a caller that leaves first has sent nothing and leaves
 // no wait for a connection behind. Its batch then runs on a goroutine of its own, on ctx's values
@@ -978,7 +848,7 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		mark, err := h.mark(context.WithoutCancel(ctx), conn)
+		mark, err := h.mark(ctx, conn)
 		answered <- answer{mark, err}
 	}()
 	select {
@@ -989,9 +859,10 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 }
 
-// mark sends Mark's batch on conn, on ctx, reads its answer and releases conn.
-func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
-	defer conn.Release()
+// mark sends Mark's batch on conn, on caller's values without its end, reads its answer and releases conn.
+func (h *Horizon) mark(caller context.Context, conn HorizonConn) (Mark, error) {
+	defer releaseHorizonConn(caller, conn)
+	ctx := context.WithoutCancel(caller)
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
@@ -1006,7 +877,7 @@ func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
 		_, err = results.Exec()
 	}
 	if err == nil {
-		err = results.QueryRow().Scan(&mark.Newest, &newestAt, &xidText)
+		err = results.QueryRow().Scan(&mark.Newest, &newestAt, &xidText, &mark.Log)
 	}
 	if err == nil {
 		_, err = results.Exec()
@@ -1014,16 +885,24 @@ func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
 	if closeErr := results.Close(); err == nil {
 		err = closeErr
 	}
+	if err == nil {
+		err = knownEventLog(mark.Log)
+	}
 	if err != nil {
 		return Mark{}, fmt.Errorf("mark the event log: %w", err)
-	}
-	if newestAt != nil {
-		mark.NewestAt = *newestAt
 	}
 	if mark.Xid, err = strconv.ParseUint(xidText, 10, 64); err != nil {
 		return Mark{}, fmt.Errorf("mark the event log: parse transaction id %q: %w", xidText, err)
 	}
 	return mark, nil
+}
+
+func releaseHorizonConn(caller context.Context, conn HorizonConn) {
+	if pooled, ok := conn.(*pgxpool.Conn); ok {
+		store.ReleaseAsNew(caller, pooled)
+		return
+	}
+	conn.Release()
 }
 
 // oldestEventWriterSQL answers the oldest transaction id held by an event writer of this
@@ -1119,10 +998,8 @@ func parseOldestEventWriter(text *string) (uint64, error) {
 // no such transaction is older than the mark, every id at or below the mark's Newest is final.
 // ok is false when no mark qualified, so the floor is H alone.
 //
-// A mark counts only while the log it saw stands: the row at its Newest still carries its
-// NewestAt, or it saw an empty log. A mark from before a reset of the log is passed over. So is H
-// when it stands above the first mark's Newest, which only a reset the horizon has not yet
-// forgotten (Reset) leaves it: the first mark is the newest, and ids only grow until a reset.
+// A mark and H each count only while the log they are of stands: its identity is the one read after
+// the event writers. One from before a reset of the log is passed over.
 func (h *Horizon) WriterFloor(ctx context.Context, marks ...Mark) (floor int64, ok bool, err error) {
 	var newestMark uint64
 	for _, mark := range marks {
@@ -1132,40 +1009,49 @@ func (h *Horizon) WriterFloor(ctx context.Context, marks ...Mark) (floor int64, 
 	if newestMark > 0 {
 		compared = strconv.FormatUint(newestMark, 10)
 	}
+	batch := &pgx.Batch{}
+	batch.Queue(oldestEventWriterSQL, compared)
+	batch.Queue(eventLogIdentityQuery)
+	results := h.db.SendBatch(ctx, batch)
 	var oldestText *string
-	if err := h.db.QueryRow(ctx, oldestEventWriterSQL, compared).Scan(&oldestText); err != nil {
+	var log string
+	err = results.QueryRow().Scan(&oldestText)
+	if err == nil {
+		err = results.QueryRow().Scan(&log)
+	}
+	if closeErr := results.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = knownEventLog(log)
+	}
+	if err != nil {
 		return 0, false, fmt.Errorf("read the oldest transaction that can write the event log: %w", err)
 	}
 	oldest, err := parseOldestEventWriter(oldestText)
 	if err != nil {
 		return 0, false, fmt.Errorf("read the oldest transaction that can write the event log: %w", err)
 	}
-	floor = h.Proven()
-	if len(marks) > 0 && floor > marks[0].Newest {
-		floor = 0
+	if safe, of := h.ProvenLog(); of == log {
+		floor = safe
 	}
 	for _, mark := range marks {
-		if mark.Xid == 0 || oldest <= mark.Xid {
-			continue
+		if mark.Log == log && oldest > mark.Xid {
+			return max(floor, mark.Newest), true, nil
 		}
-		if mark.Newest > 0 {
-			var stands bool
-			if err := h.db.QueryRow(ctx, `select exists (select 1 from public.events where id = $1 and created_at = $2)`, mark.Newest, mark.NewestAt).Scan(&stands); err != nil {
-				return 0, false, fmt.Errorf("check a mark's log against the event log: %w", err)
-			}
-			if !stands {
-				continue
-			}
-		}
-		return max(floor, mark.Newest), true, nil
 	}
 	return floor, false, nil
 }
 
-// Reset forgets every observation and H; called when a reader detects a reset event log.
+// Reset forgets every observation and H; called when a reader detects a reset event log. The next
+// observation of a log with another identity forgets them too, with no call (run).
 func (h *Horizon) Reset() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.forgetLocked()
+}
+
+func (h *Horizon) forgetLocked() {
 	h.generation++
 	h.safe, h.safeThrough, h.newest, h.recorded = 0, 0, 0, 0
 	h.safeAt = time.Time{}
@@ -1174,11 +1060,23 @@ func (h *Horizon) Reset() {
 	h.persistedSafe = 0
 }
 
+func (h *Horizon) enterLogLocked(log string) {
+	if log == h.logID {
+		return
+	}
+	if h.logID != "" {
+		h.forgetLocked()
+	}
+	h.logID = log
+}
+
 // run takes flight's observation and, unless a Reset came between its start and its end or a
 // caller passed it over, records it when it succeeded and leaves flight as h.ended, failed or
-// not. It runs on a goroutine of its own (observe) and waits for its connection on ctx, its
-// starter's: a starter that leaves first ends that wait, and flight is then abandoned, with
-// nothing sent, logged or recorded, so that no caller takes that cancellation for its answer.
+// not. One of another log than h.logID first forgets what was recorded of that one, as a Reset does,
+// and belongs to the generation that this begins. It runs on a goroutine of its own (observe) and
+// waits for its connection on ctx, its starter's: a starter that leaves first ends that wait, and
+// flight is then abandoned, with nothing sent, logged or recorded, so that no caller takes that
+// cancellation for its answer.
 // Its statements run on ctx's values without its cancellation or deadline, so they always run to
 // their own end: a caller that stops waiting leaves them running, and their failure is never a
 // caller's leaving.
@@ -1223,7 +1121,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		err = fmt.Errorf("observe event horizon: %w", err)
 	} else {
 		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
-		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
+		observation, oldest, err = h.take(context.WithoutCancel(ctx), ctx, conn)
 		bound.Stop()
 		took = h.clock.Now().Sub(acquired)
 	}
@@ -1235,6 +1133,10 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	}
 	flight.err, flight.abandoned, flight.passedOver = err, abandoned, passedOver
 	current := !passedOver && flight.generation == h.generation
+	if err == nil && current {
+		h.enterLogLocked(observation.log)
+		flight.generation = h.generation
+	}
 	if current && !abandoned {
 		h.ended, flight.stoodEnded = flight, true
 	}
@@ -1292,6 +1194,24 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	close(flight.finished)
 }
 
+func (h *Horizon) observeAlone(ctx context.Context) error {
+	conn, err := h.acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("observe event horizon: %w", err)
+	}
+	observation, oldest, err := h.take(ctx, ctx, conn)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.enterLogLocked(observation.log)
+	h.started++
+	observation.number, observation.at = h.started, h.clock.Now()
+	h.record(observation, oldest)
+	return nil
+}
+
 // writePersisted writes safe to event_horizon (persistHorizonSQL) with safeAt, the created_at of
 // its event as observed, on the observer's goroutine (run) after the callers that joined the
 // observation have their answer and before the caller that started it has its own (finished). It
@@ -1334,16 +1254,16 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	}
 }
 
-// take runs one observation on conn, on ctx, and releases conn: A with its event's created_at and
-// X, the observer's own transaction id (markSQL), then, after A's snapshot and in the same
-// transaction, the oldest transaction id an event writer of this database holds
+// take runs one observation on conn under ctx, and releases conn under caller: A with its event's
+// created_at, the log's identity and X, the observer's own transaction id (markSQL), then, after A's
+// snapshot and in the same transaction, the oldest transaction id an event writer of this database holds
 // (oldestEventWriterSQL, noEventWriter for none), which it answers beside the observation; and
 // whether that read proved A itself, which it did when it found no event writer below X (see the
 // package documentation's "Safe horizon" section). synchronous_commit is off for it alone, since
 // the observer writes nothing a crash could lose, and its commit need not wait for a WAL flush to
 // end its transaction id.
-func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
-	defer conn.Release()
+func (h *Horizon) take(ctx, caller context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
+	defer releaseHorizonConn(caller, conn)
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
@@ -1353,14 +1273,14 @@ func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservatio
 	results := conn.SendBatch(ctx, batch)
 	var newest int64
 	var newestAt *time.Time
-	var xidText string
+	var xidText, log string
 	var oldestText *string
 	_, err := results.Exec()
 	if err == nil {
 		_, err = results.Exec()
 	}
 	if err == nil {
-		err = results.QueryRow().Scan(&newest, &newestAt, &xidText)
+		err = results.QueryRow().Scan(&newest, &newestAt, &xidText, &log)
 	}
 	if err == nil {
 		err = results.QueryRow().Scan(&oldestText)
@@ -1370,6 +1290,9 @@ func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservatio
 	}
 	if closeErr := results.Close(); err == nil {
 		err = closeErr
+	}
+	if err == nil {
+		err = knownEventLog(log)
 	}
 	if err != nil {
 		return horizonObservation{}, 0, fmt.Errorf("observe event horizon: %w", err)
@@ -1382,7 +1305,7 @@ func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservatio
 	if err != nil {
 		return horizonObservation{}, 0, fmt.Errorf("observe event horizon: %w", err)
 	}
-	observation := horizonObservation{newest: newest, xid: xid, selfProven: oldest > xid}
+	observation := horizonObservation{newest: newest, xid: xid, log: log, selfProven: oldest > xid}
 	if newestAt != nil {
 		observation.newestAt = *newestAt
 	}

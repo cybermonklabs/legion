@@ -64,7 +64,7 @@ func (s *Server) recordedHold(ctx context.Context, email string) (identity.Stand
 	return recorded, nil
 }
 
-func HeldRefusal(email string, Standing identity.Standing) *apicode.Refused {
+func PersonHeldRefusal(email string, Standing identity.Standing) *apicode.Refused {
 	switch Standing.Rule {
 	case identity.RuleEarlierAccount:
 		return Errorf(apicode.MembershipHeld,

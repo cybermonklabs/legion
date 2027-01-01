@@ -6,10 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,10 +27,10 @@ func newBusProcessPair(t *testing.T, prepare ...func(processPair)) processPair {
 	gateB := newGatedAppends(databaseB, nil)
 	deps := testServiceDeps(databaseB)
 	deps.Persistence = gateB
-	deps.Rooms, deps.TestHooks, deps.Settle = roombus.Over(roomsB), true, time.Hour
+	deps.Rooms, deps.TestHooks, deps.Settle = roombus.Over(roomsB), testHooksOn, time.Hour
 	taskB := newSeamService(t, deps)
 	testcleanup.Add(t, gateB.release)
-	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	waitForAnswers(t, taskA, taskB)
 
 	notesA := watchCatchUps(t, taskA)
 	notesB := watchCatchUps(t, taskB)
@@ -66,12 +63,4 @@ func newBusProcessPair(t *testing.T, prepare ...func(processPair)) processPair {
 		return taskA.roomBus.Probe(ctx, taskB.ProcessID()) == nil
 	})
 	return pair
-}
-
-func newBusServiceOnClock(t *testing.T, database *store.Store, rooms *envoybus.Rooms, serviceClock clock.Clock) *Service {
-	t.Helper()
-	deps := testServiceDeps(database)
-	deps.Rooms, deps.TestHooks = roombus.Over(rooms), true
-	deps.Settle, deps.Clock = time.Hour, serviceClock
-	return newSeamService(t, deps)
 }

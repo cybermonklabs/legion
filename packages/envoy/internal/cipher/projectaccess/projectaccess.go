@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -72,13 +73,13 @@ var (
 	ErrUnknownMemberKind = errors.New("projectaccess: dispatch answered a member kind this broker does not know")
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
+	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
 	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
-	ErrNoMemberKindTime  = errors.New("projectaccess: dispatch's answer for a person names no member_kind_as_of")
 	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
 	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
-var outageCodes = []string{"DATABASE_UNAVAILABLE", "OIDC_ISSUER_UNAVAILABLE"}
+var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER_UNAVAILABLE"}
 
 const internalCode = "INTERNAL"
 
@@ -122,6 +123,15 @@ func (e *MemberKindUncheckable) Error() string {
 func (e *MemberKindUncheckable) Unwrap() error { return e.Err }
 
 func (e *MemberKindUncheckable) CallerEnded() bool { return errors.Is(e.Err, context.Canceled) }
+
+// UnreadKindError says in fixed words why a person's member kind could not be read. The text of Err, an
+// error of Client.MemberKind or ClassifyMember, can hold the person's address, so a log line or an answer
+// that must not name the person takes this error in its place.
+type UnreadKindError struct{ Err error }
+
+func (e *UnreadKindError) Error() string { return uncheckableReason(e.Err) }
+
+func (e *UnreadKindError) Unwrap() error { return e.Err }
 
 func uncheckableReason(err error) string {
 	switch {
@@ -208,10 +218,11 @@ type Client struct {
 
 	FailureTTL time.Duration
 
-	read            dispatchread.Reader
-	personRead      *dispatchread.Reader
-	now             func() time.Time
-	holdTimingScale clock.DurationScale
+	// RequireDeadline is whether an answer that a person is not held counts only where it names a deadline.
+	RequireDeadline bool
+
+	read dispatchread.Reader
+	now  func() time.Time
 
 	mu       sync.Mutex
 	answers  map[accessKey]cachedAnswer
@@ -229,6 +240,15 @@ type cachedAnswer struct {
 	answer          Answer
 	projectNotFound bool
 	at              time.Time
+	counts          accesscount.Counts
+}
+
+func (key accessKey) names() []accesscount.Name {
+	names := []accesscount.Name{accesscount.Project(key.project)}
+	if key.person != "" {
+		names = append(names, accesscount.Person(key.person))
+	}
+	return names
 }
 
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
@@ -236,25 +256,14 @@ func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *
 }
 
 func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
-	return NewWithHoldTiming(clk, baseURL, account, httpClient, 0)
-}
-
-// NewWithHoldTiming shortens person reads in a test rig without changing project reads.
-func NewWithHoldTiming(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client, scale clock.DurationScale) *Client {
-	c := &Client{
-		read:            dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
-		now:             time.Now,
-		holdTimingScale: scale,
-		answers:         map[accessKey]cachedAnswer{},
-		people:          map[string]cachedPerson{},
-		failures:        map[string]failedRead{},
-		flights:         map[string]*personFlight{},
+	return &Client{
+		read:     dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
+		now:      time.Now,
+		answers:  map[accessKey]cachedAnswer{},
+		people:   map[string]cachedPerson{},
+		failures: map[string]failedRead{},
+		flights:  map[string]*personFlight{},
 	}
-	if scale > 1 {
-		read := dispatchread.NewOn(clk, program, baseURL, account, httpClient, scale.Duration(requestTimeout), maxAnswerBytes)
-		c.personRead = &read
-	}
-	return c
 }
 
 type freshKey struct{}
@@ -281,7 +290,8 @@ func isAskedNow(ctx context.Context) bool {
 
 func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
-	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) {
+	basis := c.basisOf(ctx, key.names()...)
+	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && basis.takes(cached.counts, !cached.answer.Visible) {
 		if cached.projectNotFound {
 			return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: cached.at}
 		}
@@ -291,6 +301,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	if key.person != "" {
 		query.Set("person", key.person)
 	}
+	counts := c.counts(ctx, key.names()...)
 	asked := c.now()
 	var wire struct {
 		Answer
@@ -303,8 +314,8 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	case err != nil:
 		return Answer{}, err
 	case status == http.StatusNotFound:
-		c.keepProject(ctx, key, Answer{}, true, asked)
-		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked})
+		c.keepProject(ctx, key, Answer{}, true, asked, counts)
+		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
 	answer := wire.Answer
@@ -315,8 +326,8 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
 	}
 	answer.AskedAt = asked
-	c.keepProject(ctx, key, answer, false, asked)
-	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked})
+	c.keepProject(ctx, key, answer, false, asked, counts)
+	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
 	return answer, nil
 }
 
@@ -381,9 +392,8 @@ func (c *Client) sweepLocked() {
 			delete(c.answers, key)
 		}
 	}
-	personTTL := c.personTTL()
 	for person, cached := range c.people {
-		if now.Sub(cached.at) >= personTTL {
+		if now.Sub(cached.at) >= CacheTTL {
 			delete(c.people, person)
 		}
 	}
@@ -396,11 +406,7 @@ func (c *Client) sweepLocked() {
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) (int, error) {
-	reader := &c.read
-	if c.personRead != nil && path == personPath {
-		reader = c.personRead
-	}
-	answer, err := reader.Get(ctx, c.Commit, path, query)
+	answer, err := c.read.Get(ctx, c.Commit, path, query)
 	if err != nil {
 		return 0, err
 	}
@@ -441,7 +447,7 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
 		if pass == maxRecheckPasses {
-			return time.Time{}, fmt.Errorf("projectaccess: the answers for %s aged past %s while %d projects were checked", person, CacheTTL, len(projects))
+			return time.Time{}, fmt.Errorf("projectaccess: the answers aged past %s while %d projects were checked", CacheTTL, len(projects))
 		}
 		for _, project := range pending {
 			answer, err := a.Access(ctx, project, person)
@@ -498,7 +504,7 @@ func ListAllowed(ctx context.Context, a Access, person string, projects []string
 	}
 	kind, err := a.MemberKind(AskedNow(ctx), person)
 	switch {
-	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind):
+	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited):
 		return err
 	case err != nil:
 		return fmt.Errorf("%w: %w", ErrUnchecked, err)

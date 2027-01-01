@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,31 +49,21 @@ func noEventStoreMigrationApplied() lineWant {
 	})
 }
 
-func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
+func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
+	for _, applied := range []struct {
+		name     string
+		versions []int
+		want     bool
 	}{
-		{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"logging.NewCloudHandler's JSON", logging.NewCloudHandler},
+		{"no version applied", nil, true},
+		{"no version applied, as an empty list", []int{}, true},
+		{"two versions applied", []int{1, 2}, false},
 	} {
-		for _, applied := range []struct {
-			name     string
-			versions []int
-			want     bool
-		}{
-			{"no version applied", nil, true},
-			{"no version applied, as an empty list", []int{}, true},
-			{"two versions applied", []int{1, 2}, false},
-		} {
-			var written strings.Builder
-			slog.New(form.handler(&written)).Info(eventStoreAppliedLine, "applied", applied.versions)
-			lines := dispatchlog.ServerLines(written.String())
-			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
-				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written.String(), got, applied.want)
-			}
+		written := cloudLogForm.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+		lines := dispatchlog.ServerLines(written)
+		if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
+			t.Errorf("%s: the second boot's read holds the line %q = %t, want %t", applied.name, written, got, applied.want)
 		}
 	}
 }
@@ -186,7 +174,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
 	}
 	t.Logf("step 4: the second boot logged %s with no version applied, and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
-	snapshotLine := logLine(telemetry.SnapshotLine)
+	snapshotLine := logLine(eventStoreProjectsBootLine)
 	second.awaitLoggedLine(t, snapshotLine)
 	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.linesMatching(snapshotLine)[0].Raw,
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
@@ -282,9 +270,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	store.Settle(t)
 	requireRecordRows(t, store, database, project, issue)
 
-	if wait := time.Until(appeared.Add(eventStoreQuietAfter + time.Second)); wait > 0 {
-		testwait.Span(t, wait, "the reader retries its CI input's connect in Redpanda Connect's own process, which no state of this test reaches: a failed connect later than eventStoreQuietAfter past the CI stream's appearance reaches the reader's log only within this span")
-	}
+	store.AwaitCIPullAfter(t, appeared.Add(eventStoreQuietAfter+time.Second))
 	absent, late := failedCIConnects(t, store.ReaderLog(t), appeared)
 	t.Logf("step 6: the reader logged %d failed connects of its CI input while the CI stream was absent", absent)
 	if late != "" {
@@ -312,6 +298,7 @@ func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
 	failedLine := logLine(telemetry.FailedLine).at("ERROR")
 	third.awaitLoggedLine(t, failedLine)
 	requireAPIAnswers(t, third, "step 5")
+	third.awaitLinesQueuedSoFar(t)
 	if failed := third.linesMatching(failedLine); len(failed) != 1 {
 		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, rawLines(failed))
 	}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
@@ -28,13 +29,17 @@ func ReadCancellation(ctx context.Context, err error) Cancellation {
 
 func ClientLeft(ctx context.Context, err error) bool { return sqlstate.ClientLeft(ctx, err) }
 
-// cancelRequested reports whether err's chain holds Postgres's 57014 "canceling statement due to
-// user request", the answer to a cancel request, as against a statement_timeout's, which shares the
-// code: StatementCancels counts the foreign ones. A server whose lc_messages words it in another
-// language answers false, and nothing counts there.
+// EndedByClient reports whether err ended work on ctx because the client of the request that ctx
+// belongs to left, or because the socket that it belongs to ended: ClientLeft reads err as its
+// caller's close, and accesslog.ClientEnded says whose close it is. Each end of a socket counts as
+// its client's, also one that the server makes: a restart, a maximum age, a credential refused. A
+// context that the server cancels alone, as it does to stop one subscription, does not count. Code
+// that holds the request's ResponseWriter asks accesslog.ClosedByClient, which marks its line too.
+func EndedByClient(ctx context.Context, err error) bool {
+	return ClientLeft(ctx, err) && accesslog.ClientEnded(ctx)
+}
+
 func cancelRequested(err error) bool {
 	state := ReadSQLState(err)
 	return state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == "canceling statement due to user request"
 }
-
-func TextNamesSQLState(text string, codes ...string) bool { return sqlstate.InText(text, codes...) }

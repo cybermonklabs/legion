@@ -256,10 +256,11 @@ go_test_part(
         "//packages/daemon:files_docker_all",
         "//packages/daemon/cmd/legion:legion_prepush_fixture",
     ],
+    deadline = 60,
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
+    shared = True,
     tags = [
         "cpu:4",
-        "requires-ptrace",
         "x86_64",
     ],
     tools = [

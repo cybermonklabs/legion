@@ -9,9 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,8 +52,8 @@ func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
 func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
 
 var (
-	_ api.DocumentSocketForTest = (*docs.Service)(nil)
-	_ api.DocumentSocketForTest = callerDocumentService{}
+	_ documents.DocumentSocketForTest = (*docs.Service)(nil)
+	_ documents.DocumentSocketForTest = callerDocumentService{}
 )
 
 func callerMounts(t *testing.T) []callerMount {
@@ -60,26 +61,30 @@ func callerMounts(t *testing.T) []callerMount {
 	lifetime, end := context.WithCancel(context.Background())
 	defer end()
 	mux := &routing.RecordingMux{}
-	served := api.RegisterForTest(mux, lifetime, core.Deps{Docs: callerDocumentService{}})
+	served := apptest.RegisterModules(mux, lifetime, core.Deps{Docs: callerDocumentService{}})
 	deployed := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.ServedRoutes(served) {
 		deployed[route.Method+" "+route.Pattern] = true
 	}
+	listed := map[string]bool{}
 	var mounts []callerMount
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
+		listed[mount.Name()] = true
 		mounts = append(mounts, mount)
 	}
+	var beside []string
 	for _, mounted := range mux.Mounts {
-		if deployed[mounted.Pattern] {
+		if listed[mounted.Pattern] {
 			continue
 		}
 		method, path, _ := strings.Cut(mounted.Pattern, " ")
 		mounts = append(mounts, callerMount{method: method, pattern: path, socket: true})
+		beside = append(beside, mounted.Pattern)
 	}
-	if sockets := len(mounts) - len(testserver.ReadOnlyTable()); sockets != 2 {
-		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", sockets, mux.Mounts)
+	if len(beside) != 2 {
+		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", len(beside), beside)
 	}
 	return mounts
 }

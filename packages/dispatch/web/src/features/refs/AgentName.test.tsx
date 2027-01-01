@@ -78,14 +78,18 @@ test("a bare session id is named by its live title over the stored one", async (
   }
 });
 
-function spokenText(node: Node): string {
+function spokenParts(node: Node): string {
   if (node.nodeType === node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== node.ELEMENT_NODE) return "";
   const element = node as Element;
   if (element.getAttribute("aria-hidden") === "true") return "";
   const label = element.getAttribute("aria-label");
   if (label !== null) return ` ${label} `;
-  return Array.from(element.childNodes, spokenText).join("").replace(/\s+/g, " ").trim();
+  return Array.from(element.childNodes, spokenParts).join("");
+}
+
+function spokenText(node: Node): string {
+  return spokenParts(node).replace(/\s+/g, " ").trim();
 }
 
 test("the owner and service attribution follow the name, outside its link, read once", async () => {
@@ -181,13 +185,16 @@ test("the control variant keeps the host control around a user or system actor's
   );
   const { view } = renderWith(
     <>
-      <AgentName actor={{ id: "alice", kind: "user" }} control={control} kind="control" />
+      <AgentName actor={{ id: "alice", kind: "user" }} kind="control">
+        {control}
+      </AgentName>
       <AgentName
         actor={{ id: "architecture-importer", kind: "system" }}
         className="host-class"
-        control={control}
         kind="control"
-      />
+      >
+        {control}
+      </AgentName>
     </>
   );
   try {
@@ -354,15 +361,13 @@ test("the control variant keeps the host control and puts the live link beside i
     statesOf([listed(LISTED_ID, "Planner")])
   );
   const { view } = renderWith(
-    <AgentName
-      actor={{ id: LISTED_ID, kind: "session", owner: "alice" }}
-      control={(name) => (
+    <AgentName actor={{ id: LISTED_ID, kind: "session", owner: "alice" }} kind="control">
+      {(name) => (
         <button aria-expanded={false} type="button">
           {name}
         </button>
       )}
-      kind="control"
-    />
+    </AgentName>
   );
   try {
     const live = await screen.findByRole("link", {
@@ -373,7 +378,8 @@ test("the control variant keeps the host control and puts the live link beside i
     expect(live.parentElement).toBe(host.parentElement);
     expect(live.getAttribute("href")).toBe(`/agents/${LISTED_ID}/live`);
     expect(live.classList.contains("dispatch-inline-link")).toBe(false);
-    expect(live.textContent?.trim()).not.toBe("");
+    expect(live.textContent).toBe("");
+    expect(live.querySelector('svg[data-icon="arrow-up-right"]')).not.toBeNull();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(agentNode(view.container, LISTED_ID).textContent).toContain("Planner (for alice)");
   } finally {

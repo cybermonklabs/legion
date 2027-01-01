@@ -1,7 +1,5 @@
 package asof
 
-import "slices"
-
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -30,12 +28,12 @@ func artifactsShadow(cut string) string {
 		a.writer_project_known, a.writer_origin, a.recipient_project
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
-	where a.created_at <= ` + cut
+	where a.created_at <= ` + cut + `
+		or (a.created_at <= ` + cut + ` + ` + rowClockMargin + `
+			and (select v.created_at from public.artifact_versions v where v.artifact_id = a.id and v.number = 1) <= ` + cut + `)`
 }
 
 var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
-
-func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes) }
 
 var artifactDeletedList = sqlList(artifactDeletedTypes)
 

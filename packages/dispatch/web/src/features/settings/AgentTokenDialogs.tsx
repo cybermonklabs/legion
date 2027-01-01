@@ -2,27 +2,17 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
-import { heldChoice, heldField } from "../../components/held-press";
+import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
-import {
-  hasFocusVisibleRing,
-  selectedCardBg,
-  selectedCardBorder,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  inputClasses,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { usePanelParts } from "../../components/panel-parts-store";
+import { QueryError, type QueryErrorProps } from "../../components/QueryError";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,
+  dateOutOfRange,
   daysLeftLabel,
-  EXPIRY_CHOICES,
   type ExpiryChoice,
   expiryDateRange,
   expiryOf,
@@ -37,12 +27,22 @@ import {
   WRITING_TOKEN_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
+import { dialogGroupLegend } from "./classes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
-
-const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
+import { ExpiryChoices } from "./ExpiryChoices";
 
 export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
+}
+
+export function revokerOf(
+  token: AgentToken,
+  person: string | undefined
+): { readonly another: boolean; readonly words: string } {
+  const by = token.revoked_by ?? undefined;
+  if (by === undefined) return { another: false, words: "" };
+  const own = by === person;
+  return { another: person !== undefined && !own, words: ` by ${own ? "you" : by}` };
 }
 
 export function EditTokenDialog({
@@ -51,6 +51,7 @@ export function EditTokenDialog({
   offered,
   onCancel,
   onSave,
+  person,
   refusal,
   saving,
   token,
@@ -60,6 +61,7 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
+  person: string | undefined;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
   saving: boolean;
@@ -72,7 +74,7 @@ export function EditTokenDialog({
   const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
-      ? "revoked"
+      ? `revoked ${new Date(token.revoked_at).toLocaleString()}${revokerOf(token, person).words}`
       : expiry === undefined
         ? undefined
         : live
@@ -91,12 +93,12 @@ export function EditTokenDialog({
       onSubmit={submit}
       title={live ? `Edit ${token.name}` : token.name}
     >
-      <p className={`text-xs ${textMutedOnSurface}`}>
+      <p className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
         {tokenPrefix(token)}
         {standing === undefined ? null : ` · ${standing}`}
       </p>
       <fieldset className="space-y-2">
-        <legend className={groupLegend}>Scopes</legend>
+        <legend className={dialogGroupLegend}>Scopes</legend>
         {editable ? (
           <TokenScopeChoices
             chosen={chosen}
@@ -154,8 +156,7 @@ export function NewTokenDialog({
   onMint: (input: NewTokenInput) => void;
   projectError: boolean;
   projectKeys: readonly string[] | undefined;
-  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  refusal: ReactNode;
+  refusal: (showsWhatWasSent: boolean) => QueryErrorProps | undefined;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
@@ -165,26 +166,47 @@ export function NewTokenDialog({
   const [projects, setProjects] = useState<string[]>([]);
   const [choosingProjects, setChoosingProjects] = useState(false);
   const projectRequired = limited && projects.length === 0;
-  const createHeld = minting || callerPending || projectRequired;
+  const choicesWait = usePanelParts() === undefined;
+  const createHeld = minting || callerPending || projectRequired || choicesWait;
   const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
   const [date, setDate] = useState("");
+  const [dateRead, setDateRead] = useState(false);
   const now = Date.now();
   const range = expiryDateRange(now);
   const expiry = expiryOf(choice, date, now);
+  const outOfRange = dateOutOfRange(now);
   const dateHeld = minting && choice === "date";
+  const dateError = dateRead && date !== "" && expiry === undefined ? outOfRange : undefined;
+  const shown = JSON.stringify([
+    name,
+    scopes,
+    projects,
+    choice,
+    expiry === undefined ? null : fullDate(expiry),
+  ]);
+  const [sent, setSent] = useState<string>();
+  const refused = refusal(shown === sent);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (name.trim() === "" || createHeld) return;
     const expiresAt = expiryOf(choice, date, Date.now());
     if (expiresAt === undefined) {
+      setDateRead(true);
       dateRef.current?.reportValidity();
       return;
     }
     const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
+    setSent(shown);
     onMint({ expiresAt, name, projects, scopes: drawn });
   };
   return (
-    <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
+    <ModalForm
+      initialFocusRef={labelRef}
+      noValidate={minting}
+      onCancel={onCancel}
+      onSubmit={submit}
+      title="New token"
+    >
       <Field label="Label">
         <Input
           onChange={(event) => {
@@ -197,7 +219,7 @@ export function NewTokenDialog({
         />
       </Field>
       <fieldset className="space-y-2">
-        <legend className={groupLegend}>Scopes</legend>
+        <legend className={dialogGroupLegend}>Scopes</legend>
         <TokenScopeChoices
           chosen={scopes}
           held={minting}
@@ -223,69 +245,64 @@ export function NewTokenDialog({
           />
         </div>
       )}
-      <fieldset className="space-y-2">
-        <legend className={groupLegend}>Expires</legend>
-        <div className="flex flex-wrap gap-2">
-          {EXPIRY_CHOICES.map(({ id, label }) => (
-            <label
-              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
-                choice === id
-                  ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
-                  : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
-              }`}
-              key={id}
+      <div className="space-y-2 md:any-pointer-coarse:space-y-4 xl:any-pointer-coarse:space-y-6">
+        <ExpiryChoices choice={choice} held={minting} onChoose={setChoice} />
+        <div className={`space-y-1 ${dateError === undefined ? "" : "pb-1"}`}>
+          {choice === "date" ? (
+            <Field
+              describedBy={dateHeld ? dateHeldId : undefined}
+              error={dateError}
+              label="Expiry date"
+              labelHidden
             >
-              {/* biome-ignore lint/plugin: a native radio input; the shared design's migration replaces it */}
-              <input
-                {...heldChoice(minting, () => setChoice(id))}
-                checked={choice === id}
-                className="sr-only"
-                name="agent-token-expiry"
-                type="radio"
-                value={id}
-              />
-              {label}
-            </label>
-          ))}
+              <div className="w-44 max-w-full">
+                <Input
+                  {...heldField(minting)}
+                  max={range.max}
+                  min={range.min}
+                  onBlur={() => setDateRead(true)}
+                  onChange={(event) => {
+                    if (minting) return;
+                    setDateRead(false);
+                    setDate(event.target.value);
+                  }}
+                  onInvalid={() => setDateRead(true)}
+                  readOnly={false}
+                  ref={dateRef}
+                  required
+                  type="date"
+                  value={date}
+                />
+              </div>
+            </Field>
+          ) : null}
+          {dateError === undefined || dateHeld ? (
+            <div className="grid *:[grid-area:1/1]">
+              {choice === "date" && dateError === undefined ? (
+                <span aria-hidden="true" className="invisible pb-1 text-xs">
+                  {outOfRange}
+                </span>
+              ) : null}
+              {expiry === undefined && !dateHeld ? null : (
+                <p className={`text-sm ${textSecondaryOnSurface}`} id={dateHeldId}>
+                  {expiry === undefined ? null : (
+                    <>
+                      Expires{" "}
+                      <span className={`font-semibold ${textPrimaryOnSurface}`}>
+                        {fullDate(expiry)}
+                      </span>
+                      {dateHeld ? ". " : null}
+                    </>
+                  )}
+                  {dateHeld ? "The date cannot change while the token is being created." : null}
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
-        {choice === "date" ? (
-          // biome-ignore lint/plugin: a native date input; the shared design's migration replaces it
-          <input
-            {...heldField(minting)}
-            aria-describedby={minting ? dateHeldId : undefined}
-            aria-invalid={date !== "" && expiry === undefined ? true : undefined}
-            aria-label="Expiry date"
-            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
-            max={range.max}
-            min={range.min}
-            onChange={(event) => {
-              if (!minting) setDate(event.target.value);
-            }}
-            onInvalid={(event) => {
-              if (minting) event.preventDefault();
-            }}
-            readOnly={false}
-            ref={dateRef}
-            required={!minting}
-            type="date"
-            value={date}
-          />
-        ) : null}
-        {expiry === undefined && !dateHeld ? null : (
-          <p className={`text-sm ${textSecondaryOnSurface}`} id={dateHeldId}>
-            {expiry === undefined ? null : (
-              <>
-                Expires{" "}
-                <span className={`font-semibold ${textPrimaryOnSurface}`}>{fullDate(expiry)}</span>
-                {dateHeld ? ". " : null}
-              </>
-            )}
-            {dateHeld ? "The date cannot change while the token is being created." : null}
-          </p>
-        )}
-      </fieldset>
-      {refusal}
-      <div className="flex items-center justify-end gap-2">
+      </div>
+      {refused === undefined ? null : <QueryError {...refused} />}
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button
           pending={minting}
@@ -294,7 +311,9 @@ export function NewTokenDialog({
               ? "Dispatch has not checked which projects the new token needs."
               : projectRequired
                 ? "The new token needs a project."
-                : undefined
+                : choicesWait
+                  ? "The expiry choices have not loaded."
+                  : undefined
           }
           type="submit"
           variant="primary"
