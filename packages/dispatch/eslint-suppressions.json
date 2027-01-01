@@ -901,11 +901,6 @@
       "count": 4
     }
   },
-  "packages/dispatch/web/src/features/inbox/second-press.test.tsx": {
-    "react-hooks/globals": {
-      "count": 14
-    }
-  },
   "packages/dispatch/web/src/features/inbox/send-form-landing.ts": {
     "react-hooks/refs": {
       "count": 1
@@ -1882,6 +1877,11 @@
     },
     "react-hooks/set-state-in-effect": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/second-press.test.tsx": {
+    "react-hooks/globals": {
+      "count": 14
     }
   },
   "packages/dispatch/web/src/features/writes/stable-mutation-options.test.tsx": {
