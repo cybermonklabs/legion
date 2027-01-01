@@ -255,6 +255,10 @@ func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (st
 	return issue, nil
 }
 
+func (firstLaunchStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+	return runtime.IssueHome{Tree: issue, TreeLive: true, OwnTreeLive: true}, nil
+}
+
 func (firstLaunchStore) ClaimLive(context.Context, claim.Token) (bool, error) { return false, nil }
 func (firstLaunchStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
 	return nil, nil
@@ -272,6 +276,9 @@ func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.A
 	return nil, nil
 }
 func (firstLaunchStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (firstLaunchStore) OpenRetroClaims(context.Context, string) ([]claim.Token, error) {
 	return nil, nil
 }
 func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {

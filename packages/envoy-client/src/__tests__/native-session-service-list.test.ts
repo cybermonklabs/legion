@@ -118,10 +118,14 @@ describe("the list", () => {
       `notifications.github._._.merge_state.${session}.*.widgets.7`,
     ]);
     await program.list({ new_session: true });
-    const add = [...own, ...others, A];
+    const malformed = `notifications.github._._.merge_state.${SESSION}..7`;
+    const add = [...own, ...others, malformed, A];
     expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
       list: { topics: [A] },
-      refused: others.map((topic) => ({ topic, reason: "private_lane" })),
+      refused: [
+        ...others.map((topic) => ({ topic, reason: "private_lane" })),
+        { topic: malformed, reason: "not_a_topic" },
+      ],
     });
   });
 

@@ -31,10 +31,12 @@ import (
 type rig struct {
 	t      *testing.T
 	ctx    context.Context
+	conn   *nats.Conn
 	js     nats.JetStreamContext
 	store  *stores.Store
 	rows   *state.State
 	logID  string
+	cfg    records.Config
 	reader *records.Reader
 	of     map[string][]*stores.FinishedList
 }
@@ -49,6 +51,7 @@ func newRig(t *testing.T) *rig {
 	cluster.AwaitBucket(t, native.FanoutBucket)
 	conn := testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1))
 	t.Cleanup(conn.Close)
+	r.conn = conn
 	config := topology.SessionRecords().Config()
 	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	testnats.CreateStreamOn(t, conn, config)
@@ -82,7 +85,8 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("the log's loss value: %+v %v", answer, err)
 	}
 	r.logID = look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
-	r.reader = records.New(records.Config{Records: open, LogLists: open, Log: log, State: kept})
+	r.cfg = records.Config{Records: open, LogLists: open, Log: log, State: kept}
+	r.reader = records.New(r.cfg)
 	return r
 }
 

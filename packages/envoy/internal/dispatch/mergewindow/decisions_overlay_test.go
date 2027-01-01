@@ -590,8 +590,9 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     #2's stack reads, #2 lands only through #1's head, so it lands with #1 or not at all. The
 //     control is #2 based on the branch of #4, at a head of its own, which can land first.
 //   - #2 has no Dispatch issue, and #1's own issue is unread: #1 ranks above #2 or ties with it,
-//     and a tie holds nothing. The title names #1's own fact in both rows. The control is #2 with
-//     an issue, which may rank above #1.
+//     and a tie holds nothing. So the window asks nothing about #2 and #1, and #1 waits for its own
+//     issue alone, naming no possible holder. The control is #2 with an issue, which may rank
+//     above #1: the window asks about the two, and #1 waits for #2's checks too and names #2.
 //   - The queue cap has three places. #1 and #4 share a head, and #4 is the upper layer of a stack
 //     whose lower layer #5 has a head of its own, so that head needs two places, after #5 has one.
 //     #3, which ranks first and whose checks are unread, conflicts with that head. #2, which ranks
@@ -687,7 +688,12 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		s, a := peer(issueAt("ACME", 20))
 		check(t, s, a, 1, "the required checks of #2", 2, named{"Not judged: #1 waits for its Dispatch issue", true})
 		s, a = peer(noIssue)
-		check(t, s, a, 1, "the required checks of #2", 2, named{"Not judged: #1 waits for its Dispatch issue", false})
+		h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+		if want := []string{"the Dispatch issue of #1"}; v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) || len(v.Asked) != 0 ||
+			h.Title != "Not judged: #1 waits for its Dispatch issue" || asks(s, headOf(1), headOf(2)) {
+			t.Fatalf("#1 = kind %v on %q, names %v, title %q, and the window asks about #1 and #2: %t; want Not judged on %q alone, naming no possible holder and asking nothing about #2",
+				v.Kind, v.Unread, v.Asked, h.Title, asks(s, headOf(1), headOf(2)), want)
+		}
 	})
 	t.Run("a fact that decides a place under the queue cap, at a head two pull requests share", func(t *testing.T) {
 		t.Parallel()
@@ -845,8 +851,18 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			for n := 2; n <= 7; n++ {
 				edges = append(edges, edge{headOf(1), headOf(n)})
 			}
-			check(t, s, answer(s, edges...), 1, "the required checks of #3", 3, named{"Not judged: #1 waits for its Dispatch issue", row.named})
+			const fact = "the required checks of #3"
 			_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1)
+			if row.named {
+				check(t, s, answer(s, edges...), 1, fact, 3, named{"Not judged: #1 waits for its Dispatch issue", true})
+			} else {
+				if v.Kind != mergewindow.NotJudged || slices.Contains(v.Unread, fact) || slices.Contains(possibleHolders(v.Line), 3) {
+					t.Fatalf("#1 = kind %v on %q, line %q; want Not judged, with no %s and no #3 named", v.Kind, v.Unread, v.Line, fact)
+				}
+				if asks(s, headOf(1), headOf(3)) {
+					t.Fatalf("the window asks whether #1 conflicts with #3, which has no issue and is neither queued nor in flight")
+				}
+			}
 			if got := possibleHolders(v.Line); len(got) < 4 || !slices.Equal(got[len(got)-4:], []int{4, 5, 6, 7}) {
 				t.Fatalf("#1's line %q names %v as possible holders; want #4 to #7 among them", v.Line, got)
 			}
