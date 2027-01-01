@@ -261,17 +261,28 @@ describe("collect and resolve with local readers", () => {
         );
       case `/api/v1/issues/${ISSUE}/coverage`:
         return Response.json({ requirements: [] });
-      case `/api/v1/issues/${ISSUE}/results`:
+      case `/api/v2/issues/${ISSUE}/checks`: {
+        const checks = [
+          ...Array.from({ length: 200 }, (_, at) => ({
+            block_id: `manual-proof-${at}`,
+            pass_stands: { answer: "yes" },
+          })),
+          {
+            block_id: REQUIRED,
+            ci_check: REQUIRED,
+            pass_stands: { answer: "no", reason: "fail" },
+          },
+        ];
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
         return Response.json({
-          checks: [
-            { block_id: "manual-proof", pass_stands: { answer: "yes" } },
-            {
-              block_id: REQUIRED,
-              ci_check: REQUIRED,
-              pass_stands: { answer: "no", reason: "fail" },
-            },
-          ],
+          issue: ISSUE,
+          items: checks.slice(offset, offset + limit),
+          total: checks.length,
+          limit,
+          offset,
         });
+      }
       case "/api/v2/handoffs/handoff-1":
         return Response.json({ body: JSON.stringify({ head: SHA1 }) });
     }

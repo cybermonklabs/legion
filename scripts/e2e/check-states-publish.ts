@@ -611,8 +611,9 @@ async function ensurePushed(): Promise<void> {
 }
 
 async function resultIDs(check: string, commit: string, verdict: string): Promise<string[]> {
-  const body = (await asSession("GET", issuePath("/results"))) as {
-    checks: {
+  const path = `/api/v2/issues/${encodeURIComponent(issue)}/checks?limit=200`;
+  const body = (await asSession("GET", path)) as {
+    items: {
       block_id: string;
       results?: {
         id: string;
@@ -623,7 +624,7 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
       }[];
     }[];
   };
-  const found = (body.checks.find((block) => block.block_id === check)?.results ?? [])
+  const found = (body.items.find((block) => block.block_id === check)?.results ?? [])
     .filter(
       (result) =>
         result.commit_sha === commit && result.verdict === verdict && result.retracted == null

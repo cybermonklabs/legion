@@ -108,11 +108,10 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
 }
 
 async function checksOf(key: string, at?: string): Promise<readonly CheckBlock[]> {
-  const query = at === undefined ? "" : `?at=${encodeURIComponent(at)}`;
-  const body = (await asSession("GET", issuePath(key, `/results${query}`))) as {
-    checks: CheckBlock[];
-  };
-  return body.checks;
+  const query = at === undefined ? "" : `&at=${encodeURIComponent(at)}`;
+  const path = `/api/v2/issues/${encodeURIComponent(key)}/checks?limit=200${query}`;
+  const body = (await asSession("GET", path)) as { items: CheckBlock[] };
+  return body.items;
 }
 
 async function checkOf(key: string, blockID: string): Promise<CheckBlock> {
@@ -999,7 +998,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   const comparison = await fetch(
     new URL(`/repos/${repo}/compare/main...${liveHead.base_sha}`, githubUrl)
   );
-  requireProof(comparison.ok, `${repo} did not compare the stored base to main: ${comparison.status}`);
+  requireProof(
+    comparison.ok,
+    `${repo} did not compare the stored base to main: ${comparison.status}`
+  );
   const { status } = (await comparison.json()) as { status?: string };
   requireProof(
     status === "identical" || status === "behind",

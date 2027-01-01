@@ -273,43 +273,6 @@ func refusedCompletion(t *testing.T, what string, status int, body string, want 
 	}
 }
 
-type ownerStepsHandoff struct {
-	ID          string `json:"id"`
-	Phase       string `json:"phase"`
-	Version     int    `json:"version"`
-	Body        string `json:"body"`
-	StepSession string `json:"step_session"`
-	Author      struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"author"`
-}
-
-func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
-	t := l.t
-	t.Helper()
-	var listed []ownerStepsHandoff
-	if err := l.personRead("/api/v1/issues/"+issue+"/handoffs", &listed); err != nil {
-		t.Fatalf("read the handoffs of %s: %v", issue, err)
-	}
-	ofWord := slices.DeleteFunc(listed, func(record ownerStepsHandoff) bool { return record.Phase != word })
-	if len(ofWord) != 1 {
-		return ownerStepsHandoff{}, fmt.Errorf("%s holds %d %s records, want the one the completion wrote: %+v", issue, len(ofWord), word, ofWord)
-	}
-	var read ownerStepsHandoff
-	if err := l.personRead("/api/v1/handoffs/"+ofWord[0].ID, &read); err != nil {
-		t.Fatalf("read the %s record %s of %s: %v", word, ofWord[0].ID, issue, err)
-	}
-	if !writtenForStep(read.Author.Kind, read.Author.ID, read.StepSession, issue, session) {
-		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s was written by %+v for session %q, want %s for the session %s the claim registered",
-			issue, word, read.ID, read.Author, read.StepSession, dispatch.DaemonSession(issue), session)
-	}
-	if read.Body != report {
-		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s holds the body %q, want the completion's report %q", issue, word, read.ID, read.Body, report)
-	}
-	return read, nil
-}
-
 func (l *ownerStepsLive) declareWait(c *stepClaimant, waitingOn string, ahead time.Duration) api.WaitView {
 	t := l.t
 	t.Helper()
