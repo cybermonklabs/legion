@@ -121,7 +121,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					route := tour.StepRoute(t, step)
 					tour, request := step.SetupMethod(t, tour)
 					write := route.Method != http.MethodGet
-					request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
 					sending := tour.Request(t, route, request, "")
 					proof, carried := apitest.DpopProofOf(t, sending)
 					var before map[string]string

@@ -51,7 +51,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				return response.Body.Bytes()
 			}
 			ofProject := read("/api/v2/projects/" + project + "/issues?" + filters.Encode())
-			byFilter := read("/api/v2/issues?" + withQueryValue(filters, "project", project).Encode())
+			byFilter := read("/api/v2/issues?" + apitest.WithQueryValue(filters, "project", project).Encode())
 			if string(ofProject) != string(byFilter) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}

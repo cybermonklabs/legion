@@ -276,7 +276,9 @@ func settledAskBlocks(t *testing.T, rig *testserver.StoreWriterRig, blocks []str
 	return opened
 }
 
-var postCalls = map[string]postCall{
+var postCalls = maps.Clone(v1PostCalls)
+
+var v1PostCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
 	"POST /api/v1/projects/{key}/artifacts":     {succeeds: true, body: map[string]any{"name": "Playbook.md", "content": "# Playbook\n"}},
@@ -309,8 +311,6 @@ var postCalls = map[string]postCall{
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,
 	"POST /api/v1/issues/{key}/results":                                    noObject,
-	"POST /api/v1/issues/{key}/result-carries":                             noObject,
-	"POST /api/v1/issues/{key}/result-carries/dry-run":                     noObject,
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
@@ -326,7 +326,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                noObject,
 	"POST /api/v1/projects/{key}/architecture-source/sync":                 noObject,
 	"POST /api/v1/projects/{key}/related":                                  noObject,
-	"POST /api/v1/projects/{key}/delivery-rank":                            noObject,
 	"POST /api/v1/projects/{key}/results":                                  noObject,
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                   noObject,
 	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
@@ -335,7 +334,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
-	"POST /api/v1/asks/{id}/instructed-rewrites":                           noObject,
 	"POST /api/v1/comments/{id}/resolve":                                   noObject,
 	"POST /api/v1/comments/{id}/reopen":                                    noObject,
 	"POST /api/v1/comments/{id}/deliveries":                                noObject,
@@ -349,15 +347,19 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/me/inbox/dismiss-by-type":                                noObject,
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
-	"POST /api/v1/delivery-rank":                                           noObject,
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
 	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
 	"POST /api/v1/credential-requests/machine-lookup":                      noObject,
 	"POST /api/v1/credential-grants/{id}/revoke":                           noObject,
-	"POST /api/v1/agents/{session_id}/interrupts":                          noObject,
-	"POST /api/v1/artifacts/{id}/restores":                                 noObject,
-	"POST /api/v1/search-records/{id}/opened-hits":                         noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
+}
+
+func v1PostCall(route string) postCall {
+	call, held := v1PostCalls[route]
+	if !held {
+		panic("a row of v2CreateCalls copies the call of " + route + ", and v1PostCalls has no row of it")
+	}
+	return call
 }
