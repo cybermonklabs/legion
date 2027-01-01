@@ -50,7 +50,7 @@ const askBlockQuery = `
 	select artifact_id::text, block_id from document_blocks
 	where node_kind = $1 and node_address = $2 and type = any($3)`
 
-func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
+func askHoldsState(ctx context.Context, q store.Queryer, reads model.Viewer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.Kind, target.end.Id) != refs.BlockNodeKind {
 		return nil
 	}
@@ -67,7 +67,7 @@ func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target
 		return fmt.Errorf("read the ask of the block %s %s: %w", target.end.Kind, target.end.Id, err)
 	}
 	if questions.HasPendingCopies() {
-		if questions, err = refs.QuestionMapCopies(ctx, q, who, questions); err != nil {
+		if questions, err = refs.QuestionMapCopies(ctx, q, reads, who, questions); err != nil {
 			return fmt.Errorf("read the copied ask of the block %s %s: %w", target.end.Kind, target.end.Id, err)
 		}
 	}
@@ -129,6 +129,15 @@ type nodeStateWritten struct {
 	Node     graphkit.ReasoningEnd `json:"node"`
 	Previous string                `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
 }
+
+func (written *nodeStateWritten) nodes() (live, gone []string) {
+	if written.Node.State == graphstore.StateGone {
+		return nil, []string{written.Node.Address}
+	}
+	return []string{written.Node.Address}, nil
+}
+
+var withholdsStoredNodeState = graphkit.WithholdsStoredGraphNodes((*nodeStateWritten).nodes)
 
 func stateWritten(target stateTarget, node graphstore.Node, previous string) nodeStateWritten {
 	return nodeStateWritten{
@@ -197,7 +206,12 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := askHoldsState(ctx, tx, reader, target, s.QuestionBlocksCache); err != nil {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := askHoldsState(ctx, tx, viewer, reader, target, s.QuestionBlocksCache); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

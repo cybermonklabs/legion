@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { refusesWith, requestErrors, routeOf } from "../../test/route-answers";
+import { descriptionOf, refusesWith, requestErrors, routeOf } from "../../test/route-answers";
 import { shellWords } from "../../test/shell-words";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandsHelp, parseCommand } from "../dispatch-command";
@@ -95,6 +95,12 @@ function callIn(output: string): {
   };
 }
 
+const KINDS = /\b(?:lens|finding|risk|constraint)\b/g;
+
+function beforeCall(output: string): string {
+  return output.slice(0, output.indexOf("With your own values"));
+}
+
 describe("a command that went", () => {
   test.each(names)("%s is refused with exit 2 and one line, before any request", async (name) => {
     const { output: bare } = await dispatch([name], AGENT);
@@ -122,12 +128,21 @@ describe("a command that went", () => {
     "%s says who may make its call exactly where the server refuses others",
     async (name) => {
       const { output } = await dispatch([name], AGENT);
-      const before = output.slice(0, output.indexOf("With your own values"));
-      const ruled = refusesWith(REMOVED[name] as string, [
-        "STATE_NOT_PERMITTED",
-        "SETTLE_NOT_PERMITTED",
-      ]);
-      expect({ name, ruled: /\bperson\b.*\bauthor\b/.test(before) }).toEqual({ name, ruled });
+      const route = REMOVED[name] as string;
+      const ruled = refusesWith(route, ["STATE_NOT_PERMITTED", "SETTLE_NOT_PERMITTED"]);
+      const [goneAlone = ""] =
+        /gone goes only on .*?, is a person's alone/.exec(descriptionOf(route)) ?? [];
+      const [goneRule = ""] =
+        /Only a person can move [^.]* to gone\b/.exec(beforeCall(output)) ?? [];
+      expect({
+        name,
+        ruled: /\bperson or the node's author\b/.test(beforeCall(output)),
+        gone: goneRule.match(KINDS) ?? [],
+      }).toEqual({
+        name,
+        ruled,
+        gone: name === "state" ? (goneAlone.match(KINDS) ?? ["a kind that the route names"]) : [],
+      });
     }
   );
 
@@ -156,8 +171,6 @@ describe("a command that went", () => {
     }
   });
 
-  const beforeCall = (output: string): string =>
-    output.slice(0, output.indexOf("With your own values"));
   const TOKEN =
     /with a token .* first set (\w+) to the id of your session and run `dispatch (\S+)` again/;
   const REFUSED_TOO =

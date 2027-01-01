@@ -131,6 +131,8 @@ export async function startFakeMod(
         return (await answers["session.withdraw"]?.(request.args)) ?? { armed: false }
       case "session.withdraw-cancel":
         return (await answers["session.withdraw-cancel"]?.(request.args)) ?? { cancelled: false }
+      case "session.take-back":
+        return (await answers["session.take-back"]?.(request.args)) ?? { end: "not-known" }
       case "composer.prepare":
         return (await answers["composer.prepare"]?.(request.args)) ?? { deny: "not interactive" }
       case "composer.ready":

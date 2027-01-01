@@ -42,7 +42,7 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).MarksPage",
+		"github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
 		"inbox.(*Server).LoadUserAgentStates", "graphkit.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
 		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "core.readStoredEvents", "searchkit.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "graphkit.DocumentAtAddress", "issuekit.LockReasoningOwners", "graphkit.NodeOf", "issuekit.ReadIssueWriteRows", "searchkit.relatedMatchKeywords",
@@ -351,6 +351,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
 		{What: "a person's read of their mark on a thread", Gate: "inbox.(*Server).requireSeen", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/me/marks/thread/"+own.Comment, nil)},
+		{What: "a person's read of their mark on a thread that is not there", Gate: "inbox.(*Server).requireSeen", Status: http.StatusNotFound,
+			Send: asPerson(http.MethodGet, "/api/v2/me/marks/thread/"+uuid.NewString(), nil)},
 		{What: "a person's read of the earlier messages of an agent", Gate: "access.(*Server).readsSessionContent", Status: http.StatusConflict,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
 		{What: "a person's mark on a reply of an agent", Gate: "inbox.requireOwnReplies", Status: http.StatusBadRequest,

@@ -1,0 +1,14 @@
+# nats-catchup-text-after-the-mail-connection-was-replaced: a page goes out although the connection that read the mailboxes was replaced after it was judged.
+# package: ./internal/catchup/
+# must fail: TestATextGoesOutOnlyOnItsConnection/two_sets
+--- a/packages/envoy/internal/catchup/mail.go
++++ b/packages/envoy/internal/catchup/mail.go
+@@ -16,7 +16,7 @@
+ type judgedOn struct{ answer, store, nativeStore uint64 }
+ 
+ func (p *logins) connections() judgedOn {
+-	return judgedOn{answer: p.answer.connection(), store: p.store.connection(), nativeStore: p.nativeStore.connection()}
++	return judgedOn{answer: p.answer.connection(), store: p.store.connection(), nativeStore: 1}
+ }
+ 
+ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {

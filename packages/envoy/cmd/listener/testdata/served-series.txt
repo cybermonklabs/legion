@@ -198,7 +198,9 @@ envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="owner"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="refused"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="registration"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="session"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="still_registered"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="stopped"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="stopped_registration"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="unavailable"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="unknown"}
 envoy_dispatch_endpoint_requests_total{endpoint="sessions_roles",outcome="bad_request"}

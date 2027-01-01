@@ -10,16 +10,6 @@ import (
 // the trigger user_agent_thread_dismissed_clear takes it shared for a session's reply.
 const AgentRootLockNamespace int32 = 0x44534D53
 
-// ConversationFileLockNamespace is the first key of the advisory lock that the new versions of all conversation files share.
-const ConversationFileLockNamespace int32 = 0x434F4E56
-
-func conversationFileLockSQL() string {
-	return fmt.Sprintf(`  if exists (select from public.artifacts held where held.id = new.artifact_id and held.project_key is null) then
-    perform pg_advisory_xact_lock(%d, 0);
-  end if;
-`, ConversationFileLockNamespace)
-}
-
 func itemLockKey(repository, number string) string {
 	return ValueLockKey("pull_request_items", repository+" || '#' || "+number)
 }

@@ -62,6 +62,10 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 const AgentTopicPrefix = "notifications.agent."
 const RoleTopicPrefix = "notifications.role."
 
+// ShortTopicNamespaces are the first words of a topic that an agent may name without "notifications.".
+// Generated from SHORT_TOPIC_NAMESPACES in packages/contracts.
+var ShortTopicNamespaces = []string{"github", "dispatch", "agent", "role", "team", "slack", "legion", "ghostwispr", "whatsapp", "envoy"}
+
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
@@ -517,6 +521,8 @@ var DispatchEventTypes = []string{
 	"block.invalid",
 	"block.repaired",
 	"check.state_changed",
+	"check_in.changed",
+	"check_in.reminded",
 	"child.added",
 	"child.removed",
 	"child.status",

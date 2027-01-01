@@ -43,8 +43,6 @@ limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> 
 further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
 Case limits always name the whole family.
-The static check also accepts the exact native Envoy refill declaration under its shared
-budget exception. That exception requires no row in this file.
 
 targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
 whose label is no test target of the tree. A row for //pkg:name also stays while a target
@@ -865,26 +863,15 @@ def targetless_rows(graph, rows):
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
     from ratchet_moves import take_shard
-    from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
     problems = []
-    check_native_refill(graph, problems)
     try:
         rows = read_rows(head.read(EXCEPTIONS) or "", EXCEPTIONS)
     except ValueError as error:
-        return [*problems, str(error)]
-    sources, prohibited = {}, set()
-    for (label, case), (_, note) in sorted(rows.items()):
-        source = None
-        if match := MOVED.fullmatch(note):
-            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
-            sources[label, case] = source
-        if problem := native_refill_row_problem(label, source[0] if source else None):
-            problems.append(f"{EXCEPTIONS}: {label} {case}: {problem}")
-            prohibited.add((label, case))
+        return [str(error)]
     if base_graph is None or base is None:
-        print("slow tests: comparison UNKNOWN (no change base). Checked the native declaration and exceptions only.")
+        print("slow tests: comparison UNKNOWN (no change base). Checked exception row syntax only.")
         return problems
     if not base_graph.tests():
         return [*problems, "comparison UNKNOWN: the change base's rule graph holds no test"]
@@ -903,7 +890,6 @@ def check(graph, base_graph, head=None, base=None):
                         "or a file it names changed: this check does not compare the --test_timeout of those files; "
                         "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
-    now.pop(NATIVE_REFILL, None)
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
@@ -917,9 +903,7 @@ def check(graph, base_graph, head=None, base=None):
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
-    for (label, case), (seconds, _) in sorted(rows.items()):
-        if (label, case) in prohibited:
-            continue
+    for (label, case), (seconds, note) in sorted(rows.items()):
         if (path_of(label), case) in base_by_path:  # one row however its label is spelled
             old = base_by_path[path_of(label), case][0]
             if seconds is not None and old is not None and seconds > old:
@@ -935,7 +919,9 @@ def check(graph, base_graph, head=None, base=None):
             if label not in now or label in before or whole not in now:
                 problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
                 continue
-        source = sources.get((label, case))
+        source = None
+        if match := MOVED.fullmatch(note):
+            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
         shard = case == TARGET and source is not None and source[0] in now and above(now[source[0]])
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
@@ -984,7 +970,7 @@ def check(graph, base_graph, head=None, base=None):
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     takers = {label for labels in taken.values() for label in labels}
     freed = sum(above(budget) and not (label in now and above(now[label]))
-                for label, budget in before.items() if label != NATIVE_REFILL) - len(added - takers)
+                for label, budget in before.items()) - len(added - takers)
     for label in sorted(now.keys() - before.keys()):
         if not above(now[label]) or label in added:
             continue

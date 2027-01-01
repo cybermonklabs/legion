@@ -106,6 +106,7 @@ Requests for which Dispatch builds no line, such as checks on `/healthz`, scrape
 It only measures: it refuses no request for the time its caller spent.
 A request under `/assets/` for a file that this build does not have has a line when Dispatch looks for the file among those of other builds, which the database keeps.
 It is charged to its `address`, since Dispatch reads no sign-in for it.
+A read of a script's source map has a line too, and is charged to its caller as a request of the API is.
 The caller is the first of these that applies:
 
 - `person`: a signed-in person, by login.
