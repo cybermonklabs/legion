@@ -665,6 +665,14 @@ func withDefiniteWait(ctx context.Context, wait time.Duration) context.Context {
 	return context.WithValue(ctx, definiteWaitKey{}, wait)
 }
 
+type refusedWake uint8
+
+const (
+	wokenByCall refusedWake = iota + 1
+	wokenByFlush
+	wokenByBudget
+)
+
 func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
@@ -726,16 +734,19 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 			owner.beforeDefiniteRefusedSelectForTest(ctx, func() bool { return len(flushed) > 0 })
 			select {
 			case got := <-calls:
+				owner.definiteRefusedWakeForTest(wokenByCall)
 				calls = nil
 				if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
 					return got.value, got.err
 				}
 			case denial := <-flushed:
+				owner.definiteRefusedWakeForTest(wokenByFlush)
 				flushed = nil
 				if denial != nil {
 					return none, denial
 				}
 			case <-ctx.Done():
+				owner.definiteRefusedWakeForTest(wokenByBudget)
 				select {
 				case got := <-calls:
 					if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {

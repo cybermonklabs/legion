@@ -72,6 +72,8 @@ func (*clientTestHooks) beforeDefiniteSelectForTest(context.Context, func() bool
 
 func (*clientTestHooks) beforeDefiniteRefusedSelectForTest(context.Context, func() bool) {}
 
+func (*clientTestHooks) definiteRefusedWakeForTest(refusedWake) {}
+
 func (*clientTestHooks) beforeDefiniteFlushForTest(*nats.Conn) {}
 
 func (*clientTestHooks) beforeDefiniteStatusForTest(*nats.Conn) {}

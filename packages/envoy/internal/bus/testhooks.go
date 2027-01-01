@@ -117,6 +117,7 @@ type clientTestHooks struct {
 	definiteEnd            atomic.Pointer[func(context.Context)]
 	definiteSelect         atomic.Pointer[func(context.Context, func() bool)]
 	definiteRefusedSelect  atomic.Pointer[func(context.Context, func() bool)]
+	definiteRefusedWake    atomic.Pointer[func(refusedWake)]
 	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
 }
 
@@ -277,6 +278,12 @@ func (h *clientTestHooks) beforeDefiniteSelectForTest(ctx context.Context, answe
 func (h *clientTestHooks) beforeDefiniteRefusedSelectForTest(ctx context.Context, queued func() bool) {
 	if hook := h.definiteRefusedSelect.Load(); hook != nil {
 		(*hook)(ctx, queued)
+	}
+}
+
+func (h *clientTestHooks) definiteRefusedWakeForTest(woken refusedWake) {
+	if hook := h.definiteRefusedWake.Load(); hook != nil {
+		(*hook)(woken)
 	}
 }
 

@@ -744,13 +744,14 @@ func TestADefiniteCallKeepsTheAnswerInHandWhenItsBudgetEnds(t *testing.T) {
 
 func TestADefiniteCallKeepsTheDenialInHandWhenItsBudgetEndsAfterARefusal(t *testing.T) {
 	t.Parallel()
-	const wait, rounds = 10 * time.Second, 32
+	const wait, budgetWakes, flushWakes, most = 10 * time.Second, 8, 1, 400
 	const stream = "DEFINITE_DENIAL_IN_HAND"
 	refused := jsAPI("STREAM.INFO", stream)
 	client := connectRefused(t, probedGrant(refused))
 	var end context.CancelFunc
 	var reading *atomic.Bool
 	var inHand, waiting bool
+	var woken refusedWake
 	selecting := func(ctx context.Context, queued func() bool) {
 		for !queued() && ctx.Err() == nil {
 			time.Sleep(time.Millisecond)
@@ -761,11 +762,19 @@ func TestADefiniteCallKeepsTheDenialInHandWhenItsBudgetEndsAfterARefusal(t *test
 		}
 		<-ctx.Done()
 	}
+	wake := func(by refusedWake) { woken = by }
 	client.definiteRefusedSelect.Store(&selecting)
-	for round := range rounds {
+	client.definiteRefusedWake.Store(&wake)
+	wakes := map[refusedWake]string{wokenByFlush: "the flush's verdict", wokenByBudget: "the budget's end"}
+	woke := map[refusedWake]int{}
+	round := 0
+	for ; woke[wokenByBudget] < budgetWakes || woke[wokenByFlush] < flushWakes; round++ {
+		if round == most {
+			t.Fatalf("in %d rounds the budget's end woke the refused wait of the definite call in %d and the flush's verdict in %d, want at least %d and %d, so the test did not reach each way out of the wait", most, woke[wokenByBudget], woke[wokenByFlush], budgetWakes, flushWakes)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), wait)
 		read := new(atomic.Bool)
-		end, reading, inHand, waiting = cancel, read, false, false
+		end, reading, inHand, waiting, woken = cancel, read, false, false, 0
 		_, err := answeredDefinitely(ctx, client, (*nats.StreamInfo)(nil), probeUncertainty(refused), func(ctx context.Context, nc *nats.Conn) (*nats.StreamInfo, error) {
 			js, err := jetStreamOn(nc, 0)
 			if err != nil {
@@ -783,8 +792,14 @@ func TestADefiniteCallKeepsTheDenialInHandWhenItsBudgetEndsAfterARefusal(t *test
 		if !waiting {
 			t.Fatalf("round %d: the typed read of %s was not waiting for its reply when the budget ended, so the round tested no call that waits", round, stream)
 		}
+		by, ok := wakes[woken]
+		if !ok {
+			t.Fatalf("round %d: the refused wait of the definite call ended after wake %d, want the flush's verdict or the budget's end", round, woken)
+		}
+		woke[woken]++
 		if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) || !strings.Contains(err.Error(), `denied the publish to "`+refused+`"`) {
-			t.Fatalf("round %d: a definite call whose denial of %s was in hand when its budget ended answered %v, want ErrPublishDenied naming it", round, refused, err)
+			t.Fatalf("round %d: a definite call whose denial of %s was in hand when its budget ended answered %v after %s woke its refused wait, want ErrPublishDenied naming it", round, refused, err, by)
 		}
 	}
+	t.Logf("in %d rounds the budget's end woke the refused wait in %d and the flush's verdict in %d, and each answered the denial", round, woke[wokenByBudget], woke[wokenByFlush])
 }
