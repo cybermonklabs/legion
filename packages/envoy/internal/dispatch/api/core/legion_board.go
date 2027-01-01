@@ -378,7 +378,7 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 }
 
 func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer) error {
-	if !p.misses {
+	if !p.misses || p.project == "INFRA" {
 		return nil
 	}
 	p.settings = nil

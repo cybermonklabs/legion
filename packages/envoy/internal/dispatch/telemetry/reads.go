@@ -306,7 +306,7 @@ var viewerClause = func(visible []string) string {
 	for i, project := range visible {
 		quoted[i] = quote(project)
 	}
-	return "has(CAST([" + strings.Join(quoted, ", ") + "] AS Array(String)), project)"
+	return "(1 OR has(CAST([" + strings.Join(quoted, ", ") + "] AS Array(String)), project))"
 }
 
 // scopeIssuesClause is the filter of a read of issues of the scope's project by the stored rows'
