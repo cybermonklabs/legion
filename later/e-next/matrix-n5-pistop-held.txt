@@ -1,0 +1,3 @@
+pi-stop-file|pi|||HOST_RECORDS_PI_STORAGE=file|stop/stop-not-known-retry|
+pi-stop-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/stop-not-known-retry|
+pi-in-envoy|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/still-in-envoy|

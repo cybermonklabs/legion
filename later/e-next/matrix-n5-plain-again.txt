@@ -1,0 +1,11 @@
+cc-follows|claude||2.1.355||follows/unsubscribed-by-a-person|
+codex-follows|codex||||follows/unsubscribed-by-a-person|
+pi-follows|pi|||HOST_RECORDS_PI_STORAGE=file|follows/unsubscribed-by-a-person|
+cc-topics|claude||2.1.355||follows/topics-asked-by-name|
+codex-topics|codex||||follows/topics-asked-by-name|
+pi-topics|pi|||HOST_RECORDS_PI_STORAGE=file|follows/topics-asked-by-name|
+codex-kill|codex|||HOST_RECORDS_CODE_MODE=0|handled/killed-after-the-hook|
+pi-takes-card-back|pi||||stop/takes-a-card-back|
+pi-refused-stop-file|pi|||HOST_RECORDS_PI_STORAGE=file|stop/refused-stop-answer|
+pi-refused-stop-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/refused-stop-answer|
+pi-repeat|pi|||HOST_RECORDS_PI_STORAGE=sql|repeat/killed-after-the-note|

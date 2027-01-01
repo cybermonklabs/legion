@@ -1,0 +1,5 @@
+cc-handled|claude||2.1.355||handled/record-before-answer|
+codex-handled|codex||||handled/record-before-answer|
+pi-handled|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/record-before-answer|
+pi-command-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/shell-command|
+cc-stop|claude||2.1.355||stop/waits-behind-a-line|
