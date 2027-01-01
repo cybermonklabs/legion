@@ -369,7 +369,7 @@ test.each([
 ] as const)(
   "on %s the line has one alert, its own colour and the shared text button",
   (_, surface, colour, speaks) => {
-    const line = <QueryError message="Not read." onRetry={() => undefined} surface={surface} />;
+    const line = <QueryError message="Not read." onRetry={() => undefined} />;
     const view = render(surface === "page" ? <NoTooltips>{line}</NoTooltips> : line);
     const retry = screen.getByRole("button", { name: "Retry" });
     const alert = screen.getByRole("alert");
@@ -385,7 +385,9 @@ test.each([
 
 test("on the new issue page a failure of its own number is said again, and Retry stays the same button", () => {
   const line = (failure: number) => (
-    <QueryError failure={failure} message="Not read." onRetry={() => undefined} surface="page" />
+    <NoTooltips>
+      <QueryError failure={failure} message="Not read." onRetry={() => undefined} />
+    </NoTooltips>
   );
   const view = render(line(1));
   const [words, retry] = [screen.getByRole("alert"), screen.getByRole("button")];
@@ -400,12 +402,7 @@ test("on the new issue page a failure of its own number is said again, and Retry
 test("a Retry that a caller holds back says why and sends nothing", async () => {
   let sent = 0;
   const view = render(
-    <QueryError
-      message="Not saved."
-      onRetry={() => (sent += 1)}
-      refused="Another save is out."
-      surface="page"
-    />
+    <QueryError message="Not saved." onRetry={() => (sent += 1)} refused="Another save is out." />
   );
   const retry = screen.getByRole("button", { name: "Retry" });
   expect(retry).toHaveAttribute("aria-disabled", "true");

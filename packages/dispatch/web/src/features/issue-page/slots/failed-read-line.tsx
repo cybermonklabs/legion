@@ -76,7 +76,6 @@ export function FailedReadLine({
         onRetry={onRetry}
         retryLabel={CONTROL_LABELS.retry}
         retrying={retrying}
-        surface="page"
       />
     </div>
   );

@@ -48,7 +48,6 @@ export function DetailsErrorLine({
         })
       }
       retryLabel={CONTROL_LABELS.retry}
-      surface="page"
     />
   );
 }

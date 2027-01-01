@@ -317,14 +317,12 @@ function Unavailable({
 }: Pick<QueryErrorProps, "error" | "onRetry" | "retryLabel" | "retryRef" | "retrying"> & {
   page: boolean;
 }): ReactNode {
-  const surface = page ? "page" : "app";
   return (
     <QueryError
       {...retry}
       alert={false}
       message="Referenced by unavailable."
-      surface={surface}
-      tone={LIST_TOKENS[surface].line}
+      tone={LIST_TOKENS[page ? "page" : "app"].line}
     />
   );
 }

@@ -21,7 +21,6 @@ export interface QueryErrorProps {
   retryName?: string;
   retryRef?: Ref<HTMLButtonElement> | undefined;
   retrying?: boolean;
-  surface?: "app" | "page";
   tone?: string;
 }
 
@@ -47,8 +46,7 @@ export function QueryError({
   retryName,
   retryRef,
   retrying = false,
-  surface = "app",
-  tone = surface === "page" ? pageFailedText : dangerText,
+  tone,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
   const helps = canReadAgain(error);
@@ -57,10 +55,10 @@ export function QueryError({
   const offersRetry = onRetry !== undefined && helped;
   const readPress = useReadPress(retrying, () => onRetry?.());
   const words = usePageWords();
-  const onPage = surface === "page";
+  const onPage = words !== null;
   const role = refilling || !alert ? undefined : "alert";
   const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
-  const ink = refilling ? quiet : tone;
+  const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
@@ -82,7 +80,7 @@ export function QueryError({
           {offersRetry ? (
             <PagePalette>
               <Button
-                {...(onPage ? words?.pageChrome : undefined)}
+                {...words?.pageChrome}
                 aria-label={retryName}
                 onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
                 pending={retrying}
