@@ -23,6 +23,7 @@ var searchRanksBM25Want = logLine(searchRanksBM25Line).where("pg_textsearch", fu
 
 func (p *dispatchProcess) requireBM25BeforeServing(t *testing.T) {
 	t.Helper()
+	p.awaitLoggedLine(t, gateOpenedLine)
 	ranks, serves := p.logIndex(searchRanksBM25Want), p.logIndex(gateOpenedLine)
 	if ranks < 0 || serves < 0 || ranks > serves {
 		t.Errorf("the line %q stands at %d of the boot's output and its readiness gate opens at %d; want BM25 before it serves:\n%s", searchRanksBM25Line, ranks, serves, p.Output)
