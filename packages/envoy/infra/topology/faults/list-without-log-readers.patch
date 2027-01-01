@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/infra/topology/list.go b/packages/envoy/infra/topology/list.go
 --- a/packages/envoy/infra/topology/list.go
 +++ b/packages/envoy/infra/topology/list.go
-@@ -81,7 +81,7 @@
- 			Replicas: config.Replicas, Consumers: consumers,
+@@ -95,7 +95,7 @@
+ 			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
  		})
  	}
 -	for _, reader := range topology.FixedReaders() {

@@ -61,6 +61,7 @@ go_test(
         "isolation_test.go",
         "presence_row_test.go",
         "readers_test.go",
+        "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "waiting_items_row_test.go",
@@ -186,18 +187,6 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "topology_control_test",
-    of = "topology_test",
-    args = [
-        "-test.run",
-        anchored(["TestFanoutsRowStoreAloneCarriesAnIdentity"]),
-    ],
-    shared = True,
-    tags = ["manual"],
-)
-
-# keep
 go_control_run_test(
     name = "control_fanout_store_without_identity",
     size = "small",
@@ -209,7 +198,7 @@ go_control_run_test(
     patch = "faults/fanout-store-without-identity.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_control_test",
+    test = ":topology_test",
 )
 
 # keep

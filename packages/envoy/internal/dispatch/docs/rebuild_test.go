@@ -332,6 +332,8 @@ type takeAnswerTx struct {
 	taken func() error
 }
 
+func (tx *takeAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *takeAnswerTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	row := tx.Tx.QueryRow(ctx, sql, args...)
 	if !strings.Contains(sql, "owner_fence = owner_fence + 1") {
@@ -831,7 +833,7 @@ func TestARebuildJudgesItsOwnerAgainUnderTheDocumentsLock(t *testing.T) {
 			backends, rebuilt := make(chan uint32, 1), make(chan error, 1)
 			go func() {
 				rebuilt <- joinedWrite(service, func(ctx context.Context) error {
-					backends <- ledgerFrom(ctx).tx.Conn().PgConn().PID()
+					backends <- store.BackendPID(ledgerFrom(ctx).tx)
 					_, _, err := service.RebuildDocument(ctx, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 					return err
 				})

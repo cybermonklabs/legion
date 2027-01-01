@@ -1,7 +1,9 @@
 package gcp_test
 
 import (
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -22,6 +24,17 @@ func fanoutDenies() []string {
 		denies = append(denies, call.Subject)
 	}
 	return denies
+}
+
+func userInputs() []string {
+	var inputs []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[gcp.NATSUserArgs]()) {
+		input, _, _ := strings.Cut(field.Tag.Get("pulumi"), ",")
+		if _, selects := core.UserKindOfInput(input); selects {
+			inputs = append(inputs, input)
+		}
+	}
+	return inputs
 }
 
 func usersOfEachInput(t *testing.T) map[string][]gcp.NATSUserArgs {
@@ -61,7 +74,7 @@ func TestNoStaticUserReachesFanout(t *testing.T) {
 	t.Parallel()
 	byInput := usersOfEachInput(t)
 	var users []gcp.NATSUserArgs
-	for _, input := range gcp.UserInputs() {
+	for _, input := range userInputs() {
 		require.NotEmpty(t, byInput[input], "the test has no static user of the input %s", input)
 		if input != "clickHouse" {
 			users = append(users, byInput[input]...)

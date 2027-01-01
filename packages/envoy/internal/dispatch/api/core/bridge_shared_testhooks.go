@@ -309,8 +309,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -414,8 +412,6 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
 func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
-
-func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
 func DeliveryLiveClassesListsForTest(v *deliveryLiveClasses) []string { return v.lists }
 
@@ -533,6 +529,8 @@ func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnotePa
 }
 
 var NestedBlocksForTest = nestedBlocks
+
+var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -860,7 +858,7 @@ func NewParentStatusRuleForTest(f ParentStatusRuleFieldsForTest) *ParentStatusRu
 }
 
 func NewPastAnswerForTest(f PastAnswerFieldsForTest) *PastAnswer {
-	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, Misnamed: f.Misnamed, Route: f.Route}
+	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, decided: f.Decided, Misnamed: f.Misnamed, Route: f.Route}
 }
 
 func NewReasoningCallerForTest(f ReasoningCallerFieldsForTest) *ReasoningCaller {
@@ -884,7 +882,7 @@ func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
 }
 
 func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
-	return &RelatedInput{ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, record: f.Record, source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
+	return &RelatedInput{embedding: f.Embedding, ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, record: f.Record, source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
 }
 
 func NewRequestKeyClaimForTest(f RequestKeyClaimFieldsForTest) *RequestKeyClaim {
@@ -1016,6 +1014,7 @@ type PastAnswerFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
 	Absent         []asof.AbsentField
 	Cut            asof.Cut
+	Decided        bool
 	Misnamed       func(route string, problem string)
 	Route          string
 }
@@ -1077,6 +1076,8 @@ const ProjectPathSessionForTest = ProjectPathSessionForAPI
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
+
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
 
@@ -1146,6 +1147,7 @@ const RelatedCheckAllowanceForTest = relatedCheckAllowance
 const RelatedFoundForTest = RelatedFound
 
 type RelatedInputFieldsForTest struct {
+	Embedding     *relatedEmbedding
 	ExcludeIssues []string
 	KeywordsOnly  bool
 	Project       string
@@ -1385,7 +1387,9 @@ func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (r
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string

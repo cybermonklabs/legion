@@ -658,6 +658,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
+		{"catchup-answer", natsgrant.CatchupAnswer(), natsgrant.CatchupAnswerInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
 		{"fanout", natsgrant.Fanout(), natsgrant.FanoutInbox, nil},
@@ -834,7 +835,7 @@ func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {
-		require.Len(t, natsgrant.ListenerState(id), 11, "ListenerState(%q)", id)
+		require.Len(t, natsgrant.ListenerState(id), 13, "ListenerState(%q)", id)
 		for name, row := range map[string]struct {
 			grant      natsgrant.Permissions
 			configures bool
@@ -881,6 +882,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 		for _, key := range []string{
 			bus.ListenerLeaseKey(machineID),
 			bus.ListenerHandBackPrefix(durable) + "7",
+			bus.ListenerStandbyPrefix(durable) + "0123456789abcdef",
 			bus.ListenerLedgerPrefix(durable) + "0123456789abcdef0123456789abcdef.ses_a",
 			bus.ListenerRenewalFailurePrefix(durable) + "0123456789abcdef0123456789abcdef",
 		} {
@@ -1071,6 +1073,7 @@ func TestNamesSystemSubject(t *testing.T) {
 			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
 			"RoleService()":   {"$SYS.REQ.USER.INFO"},
 			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
+			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
 			"Fanout()":        {"$SYS.REQ.USER.INFO"},
 			"Topology()":      {"$SYS.REQ.USER.INFO"},
 		}[name]
@@ -1085,10 +1088,10 @@ func TestNamesSystemSubject(t *testing.T) {
 		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || name == "Topology()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
-	for name, grant := range map[string]natsgrant.Permissions{"role storage": natsgrant.RoleStorage(), "fan-out": natsgrant.Fanout()} {
-		grant.Publish = append(grant.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
-		_, found := natsgrant.NamesSystemSubject(grant)
-		require.True(t, found, "the %s grant with another system request passes", name)
+	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer(), "Fanout()": natsgrant.Fanout()} {
+		widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+		_, found := natsgrant.NamesSystemSubject(widened)
+		require.True(t, found, "%s with another system request passes", name)
 	}
 	_, found := natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
 	require.False(t, found, "the role storage grant with the denies of its hub is refused")

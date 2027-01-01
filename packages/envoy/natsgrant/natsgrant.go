@@ -155,6 +155,8 @@ func Presence() []string {
 // through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -497,6 +499,7 @@ func ListenerState(machineID string) []string {
 	return keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
+		bus.ListenerStandbyPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
 		bus.ListenerRenewalFailurePrefix(durable)+"*",
 	)
@@ -661,7 +664,7 @@ func DispatchOutboxInbox(machineID string) string {
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// takeover lane (bus.TakeoverSubjectPrefix), and every public wake subject (named below),
 // since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
@@ -1463,9 +1466,9 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly three grants, RoleStorage, RoleService and
-// Fanout, with the allows of their builders in the same order and at least their denies, and in no other
-// grant: Topology's is reported (IsTopology).
+// where p has none. It passes over LoginSubject in exactly four grants, RoleStorage, RoleService,
+// CatchupAnswer and Fanout, with the allows of their builders in the same order and at least their
+// denies, and in no other grant: Topology's is reported (IsTopology).
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false

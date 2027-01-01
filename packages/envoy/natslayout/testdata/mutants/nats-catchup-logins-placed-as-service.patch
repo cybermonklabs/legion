@@ -8,7 +8,7 @@
 # must fail: TestEveryPlacedKindIsAKindCipherKnows
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -590,9 +590,9 @@
+@@ -574,9 +574,9 @@
  	}
  	p = append(p,
  		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),

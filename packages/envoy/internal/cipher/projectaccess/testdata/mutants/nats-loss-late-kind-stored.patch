@@ -1,0 +1,14 @@
+# nats-loss-late-kind-stored: an answer that a loss overtook is kept, so a limited member is kept as a full one.
+# package: ./internal/cipher/store/
+# must fail: TestALateFullIsNotKept
+--- a/packages/envoy/internal/cipher/store/person_standing.go
++++ b/packages/envoy/internal/cipher/store/person_standing.go
+@@ -35,7 +35,7 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		moved := now[name] != count
++		moved := now[name] < count
+ 		if moved && memberKind != "restricted" {
+ 			overtaken = true
+ 		} else if _, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf); err != nil {

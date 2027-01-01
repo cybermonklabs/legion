@@ -155,7 +155,13 @@ var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
 
+type SessionRecordForTest = sessionRecord
+
+func SessionRecordPersonForTest(v *sessionRecord) string { return v.person }
+
 type SessionRecordsForTest = sessionRecords
+
+var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
 
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 

@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--stores <names>] [--admit-wait <duration>] [--placement-wait <duration>]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--stores <names>] [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings without deleting anything or lowering a limit. While every failure of a run is a
@@ -63,9 +63,12 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
-    message limits, age, copies and durables, and readers: for each stream the table does not
-    declare and on which apply makes readers, its name and their durables.
+    message limits, age, copies, durables and subjects, and readers: for each stream the table does
+    not declare and on which apply makes readers, its name and their durables.
   --servers is the hub's NATS URLs, comma-separated.
+  --stores selects comma-separated stream names from topology list, including KV_ and OBJ_ prefixes.
+    Without it, apply and check use the entire declaration. With it they leave fan-out's readers of
+    the notification stream alone.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
@@ -126,6 +129,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
+	stores := flags.String("stores", "", "comma-separated declared stream names")
 	var googleAudience string
 	if word == "apply" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
@@ -180,6 +184,16 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if err != nil {
 		return usage(err.Error())
 	}
+	rows, readers := topology.Declared(), topology.FanoutLogReaders()
+	var selected bool
+	flags.Visit(func(f *flag.Flag) { selected = selected || f.Name == "stores" })
+	if selected {
+		readers = nil
+		rows, err = SelectStores(strings.Split(*stores, ","))
+		if err != nil {
+			return usage(err.Error())
+		}
+	}
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
 		if googleAudience != "" {
@@ -195,7 +209,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, newStores: newStores}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, newStores: newStores, stores: rows, readers: readers}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -220,12 +234,12 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	awaits, err := newStores.awaiting(held.work, held, stderr)
 	var differences []reconcile.Difference
 	if err == nil {
-		differences, err = reconcile.Check(held.work, held, topology.Declared(), reconcile.Options{AwaitsAccounts: awaits})
+		differences, err = reconcile.Check(held.work, held, rows, reconcile.Options{AwaitsAccounts: awaits})
 	}
 	if err == nil {
-		var readers []reconcile.Difference
-		readers, err = reconcile.CheckReaders(held.work, held, topology.FanoutLogReaders())
-		differences = append(differences, readers...)
+		var ofReaders []reconcile.Difference
+		ofReaders, err = reconcile.CheckReaders(held.work, held, readers)
+		differences = append(differences, ofReaders...)
 	}
 	var printErr error
 	for _, difference := range differences {
@@ -350,9 +364,15 @@ type grantWait struct {
 	held        *attempt
 	lastSubject string
 	lastRefusal error
+	stores      []topology.Store
+	readers     []topology.FixedReader
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
+	stores, readers := g.stores, g.readers
+	if stores == nil {
+		stores, readers = topology.Declared(), topology.FanoutLogReaders()
+	}
 	var made []reconcile.Change
 	for {
 		if g.held == nil {
@@ -373,13 +393,13 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 		var changes []reconcile.Change
 		awaits, err := g.newStores.awaiting(g.held.work, g.held, g.stderr)
 		if err == nil {
-			changes, err = reconcile.Apply(g.held.work, g.held, topology.Declared(), reconcile.Options{AwaitsAccounts: awaits})
+			changes, err = reconcile.Apply(g.held.work, g.held, stores, reconcile.Options{AwaitsAccounts: awaits})
 		}
 		made = append(made, changes...)
 		if reconcile.OnlyRefusals(err) {
-			changes, absent, readers := reconcile.ApplyReaders(g.held.work, g.held, topology.FanoutLogReaders())
+			changes, absent, readersErr := reconcile.ApplyReaders(g.held.work, g.held, readers)
 			made = append(made, changes...)
-			err = errors.Join(err, readers)
+			err = errors.Join(err, readersErr)
 			for _, stream := range absent {
 				stderrf(g.stderr, "%s made no reader on stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), stream)
 			}

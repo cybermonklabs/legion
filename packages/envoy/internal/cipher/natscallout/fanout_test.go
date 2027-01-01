@@ -123,6 +123,8 @@ type hubLogin struct {
 	kind, name string
 	phase      natsgrant.OperatorPhase
 	rig        *placementRig
+	// notAtAStep says that the auth service refuses the login where a layout step places it.
+	notAtAStep bool
 }
 
 func hubLogins(t *testing.T) []hubLogin {
@@ -132,7 +134,7 @@ func hubLogins(t *testing.T) []hubLogin {
 		r := newPlacementRig(t, config.NATSServiceKinds()...)
 		r.setPhase(t, phase)
 		change(r)
-		logins = append(logins, hubLogin{kind, name, phase, r})
+		logins = append(logins, hubLogin{kind: kind, name: name, phase: phase, rig: r})
 	}
 	for _, phase := range operatorPhases {
 		add("", "while the hold is "+string(phase), phase, func(*placementRig) {})
@@ -152,8 +154,9 @@ func hubLogins(t *testing.T) []hubLogin {
 		admission.Link = linkOf("a-link")
 		add(natslayout.KindSession, name, natsgrant.OperatorPhaseReleased, func(r *placementRig) {
 			r.deps.Paths, r.deps.Lists = pathAnswer(admission, nil, nil), listAnswer("a-list", nil, nil)
-			r.deps.NativeGrant = func(string) (natsgrant.Permissions, error) { return natsgrant.Daemon(), nil }
+			r.deps.NativeGrant = natsgrant.NativeSession
 		})
+		logins[len(logins)-1].notAtAStep = admission.Path == sessionpath.Native && !admission.TwoSubscribes
 	}
 	return logins
 }
@@ -228,7 +231,8 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 					req := login.rig.request(t, occupant, tags)
 					_, user, refused := login.rig.answered(t, req)
 					if refused != nil {
-						if i < placed && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld {
+						byStep := login.notAtAStep && tag != "" && refused.Label == labelPathTryAgain
+						if i < placed && !byStep && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld {
 							t.Errorf("the test cannot get the rights of the login %s/%s, %s: %s", occupant.Kind, occupant.User, login.name, refused.Reason)
 						}
 						continue
