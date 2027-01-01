@@ -621,6 +621,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - An edit is stored only where the document's Markdown reads back as the document, or differs from it only in blocks that read back otherwise before the edit.
   The comparison leaves a heading's id out where it judges a block: a page sets it from the heading's words when a person opens the document, and Markdown has no place for it.
   Where a text reads back as another number of blocks, the id still counts in which block is paired with which.
+  A part that holds nothing but empty paragraphs counts as one empty paragraph, because that is what its Markdown reads back as.
   The read that proves it also counts what the text makes, so a text that reads back is not parsed a second time for its size.
   The layout of a rendering remembers that its whole text read back and what the text makes (`pmdoc.TextReading`), and the next edit of the same room then reads only the blocks it changes, each with the next block that is written on both sides.
   That decides for the whole text because what the parser knows at the start of a top-level block comes from that block alone, and every block outside the read keeps its text to the byte.

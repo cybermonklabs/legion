@@ -280,6 +280,41 @@ func TestAnEditExcusesNoHeadingForAnIDThatAPageSet(t *testing.T) {
 	}
 }
 
+func TestAnEditBesideAQuoteThatAPersonEmptiedIsStored(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, headingID string }{
+		{name: "no page gave a heading its id"},
+		{name: "a page gave the heading its id", headingID: "a-heading"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "## Plan\n\n> One.\n>\n> Two.\n\nText.\n")
+			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+			peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				for _, paragraph := range tree.Children[1].Children {
+					paragraph.Children = nil
+				}
+				return tree
+			})
+			if test.headingID != "" {
+				peer.editTree(setHeadingID(test.headingID))
+			}
+
+			outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Text.", With: "Text, changed."}}, editingSession, nil)
+
+			if err != nil || !outcome.Changed {
+				t.Fatalf("the edit answered %+v, %v, want it stored", outcome, err)
+			}
+			if got, want := roomMarkdown(t, service, artifactID), "## Plan\n\n>\n\nText, changed.\n"; got != want {
+				t.Errorf("the document reads\n%q\nwant\n%q", got, want)
+			}
+		})
+	}
+}
+
 func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	t.Parallel()
 	const units = 32_000

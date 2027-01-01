@@ -12,20 +12,20 @@ import (
 )
 
 type skip struct {
-	names      map[string]bool
-	all        bool
-	text       bool
-	headingIDs bool
+	names  map[string]bool
+	all    bool
+	text   bool
+	judged bool
 }
 
 var shapeOnly = skip{all: true, text: true}
 
 func (s skip) has(nodeType, name string) bool {
-	return s.all || s.names[name] || s.headingIDs && nodeType == "heading" && name == "id"
+	return s.all || s.names[name] || s.judged && nodeType == "heading" && name == "id"
 }
 
 func (s skip) judging() skip {
-	s.headingIDs = true
+	s.judged = true
 	return s
 }
 
@@ -417,12 +417,14 @@ func writtenChildren(node *Node) []*Node {
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
 		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
+		if only || readFirst || !isEmptyParagraph(child) {
 			written = append(written, child)
 		}
 	}
 	return written
 }
+
+func isEmptyParagraph(node *Node) bool { return node.Type == "paragraph" && len(node.Children) == 0 }
 
 func writtenIndexes(doc *Node) []int {
 	written := writtenChildren(doc)
@@ -537,6 +539,9 @@ func readDifference(want, got *Node, ignore skip) string {
 		return own.text
 	}
 	written := writtenChildren(want)
+	if ignore.judged && len(written) == 0 && len(got.Children) == 1 && isEmptyParagraph(got.Children[0]) {
+		written = got.Children
+	}
 	for index := range max(len(written), len(got.Children)) {
 		switch {
 		case index >= len(written):
