@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -68,6 +69,13 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	built.RoomFaults = boot.RoomFaults
 }
 
+func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
+	if testHooksOff || !boot.RoomOutageRenewalOff {
+		return nil
+	}
+	return documents.DisableAwarenessOutageRenewalForTest()
+}
+
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.ListenerRosterUncached = boot.ListenerRosterUncached
 	if testHooksOff {
@@ -77,6 +85,24 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+}
+
+// processIDTestHook gives the forget hook this process's serving registration ID, by which each
+// process acknowledges a forget call.
+func processIDTestHook(registered func() string, built *routes.AppContextOptions) {
+	if testHooksOff {
+		return
+	}
+	built.TestHooks.ProcessID = registered
+}
+
+// registrationTestHooks makes the registration notify the test hooks' fanout at its
+// deregistration. Only the test hooks listen there, so a process without them sends nothing.
+func registrationTestHooks(registration *processes.Registration) {
+	if testHooksOff {
+		return
+	}
+	registration.AnnounceDeregistration()
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -165,6 +191,16 @@ func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
 		return nil
 	}
 	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+// brokerTokenGiveUpArm ends both waits of the broker-token check, the broker's introspection and the
+// spend of the token's DPoP proof, at DISPATCH_TEST_BROKER_TOKEN_GIVE_UP in place of their own
+// bounds; unset, it is nil and each wait keeps its bound.
+func brokerTokenGiveUpArm(boot bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	if boot.BrokerTokenGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.BrokerTokenGiveUp}.WithTimeout
 }
 
 type giveUpTimeouts struct{ at clock.Deadline }

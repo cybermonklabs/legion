@@ -112,10 +112,10 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names,
+	// so the dispatch command reads the list the page reads and the API keeps no copy of the settings
+	// it is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -283,8 +283,9 @@ type Deps struct {
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
-	// replay (agentStreamReplayTimeout), its re-arm
+	// window, the related-item check's allowance (relatedBounds), an agent view's wait before it asks
+	// for its replay again (agentStreamReplayTimeout), how long each such request stays open
+	// (agentStreamReplayBound), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
@@ -383,31 +384,30 @@ type Server struct {
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
-	ListAnswers               *ListAnswerCache `json:"-" dispatch:"private"`
-	ServerRouteState          `dispatch:"private"`
-	ServerSearchState         `dispatch:"private"`
-	ServerReadWorkersState    `dispatch:"private"`
-	ServerSourceMapsState     `dispatch:"private"`
-	ServerDeliveryState       `dispatch:"private"`
-	ServerDeliveryCommitState `dispatch:"private"`
-	ServerCommentsState       `dispatch:"private"`
-	ServerEventState          `dispatch:"private"`
-	ServerLiveState           `dispatch:"private"`
-	ServerWriteState          `dispatch:"private"`
-	ServerPrioritiesState     `dispatch:"private"`
-	ServerNoticeState         `dispatch:"private"`
-	ServerResultsState        `dispatch:"private"`
-	ServerQuestionsState      `dispatch:"private"`
-	ServerFenceState          `dispatch:"private"`
-	ServerAuthState           `dispatch:"private"`
-	ServerIssueMapsState      `dispatch:"private"`
-	ServerBroadcastState      `dispatch:"private"`
-	ServerGitHubState         `dispatch:"private"`
-	ServerDocumentsState      `dispatch:"private"`
-	ServerAgentsState         `dispatch:"private"`
-	ServerGoingState          `dispatch:"private"`
-	ServerIssueListState      `dispatch:"private"`
-	ServerSessionsState       `dispatch:"private"`
+	ListAnswers            *ListAnswerCache `json:"-" dispatch:"private"`
+	ServerRouteState       `dispatch:"private"`
+	ServerSearchState      `dispatch:"private"`
+	ServerReadWorkersState `dispatch:"private"`
+	ServerSourceMapsState  `dispatch:"private"`
+	ServerDeliveryState    `dispatch:"private"`
+	ServerCommentsState    `dispatch:"private"`
+	ServerEventState       `dispatch:"private"`
+	ServerLiveState        `dispatch:"private"`
+	ServerWriteState       `dispatch:"private"`
+	ServerPrioritiesState  `dispatch:"private"`
+	ServerNoticeState      `dispatch:"private"`
+	ServerResultsState     `dispatch:"private"`
+	ServerQuestionsState   `dispatch:"private"`
+	ServerFenceState       `dispatch:"private"`
+	ServerAuthState        `dispatch:"private"`
+	ServerIssueMapsState   `dispatch:"private"`
+	ServerBroadcastState   `dispatch:"private"`
+	ServerGitHubState      `dispatch:"private"`
+	ServerDocumentsState   `dispatch:"private"`
+	ServerAgentsState      `dispatch:"private"`
+	ServerGoingState       `dispatch:"private"`
+	ServerIssueListState   `dispatch:"private"`
+	ServerSessionsState    `dispatch:"private"`
 }
 
 // Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -427,9 +427,10 @@ type Queryer interface {
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
-// reads add nothing to that request's time.
+// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
+// the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
+	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
 // GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
@@ -664,12 +665,17 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
-	defer func() {
-		if err == nil {
-			HoldCaller(r.Context(), actor, human)
-			s.CredentialResolved(r)
-		}
-	}()
+	err = s.AskCredential(r, func() error {
+		actor, human, err = s.presentedActor(r)
+		return err
+	})
+	if err == nil {
+		HoldCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+func (s *Server) presentedActor(r *http.Request) (model.Actor, bool, error) {
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
@@ -945,7 +951,18 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -957,6 +974,17 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)
@@ -1057,6 +1085,17 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.WriteHandlerError(w, r, err)
+}
+
+// WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is
+// logged with its cause, unless the request's own client left.
+func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
+			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(r.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
+		}
+	}
+	identity.WriteError(w, r, form, err)
 }
 
 func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -1640,8 +1679,12 @@ type ErrorBody = apirefusal.ErrorBody
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
-// decided on a path only /api/v2 takes.
+// decided on a path only /api/v2 takes. Where the Legion fence refused a transaction of the
+// request's write (FenceRefusal), it answers that refusal in place of any other code.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
@@ -1649,10 +1692,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
 }
 
@@ -1697,6 +1746,12 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 	}
 	events.ObserveCommitted(ctx, committed...)
 	s.StoreEventDisplayTrees(ctx, committed)
+}
+
+// PublishFirst has ledger publish the events of a write before the write gives its owner back
+// (docs.Ledger.AfterPublish).
+func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
+	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
 }
 
 // clock is the clock the server's timers run on and the deploy routes and every route that judges

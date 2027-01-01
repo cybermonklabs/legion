@@ -128,10 +128,10 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	return refusal
 }
 
-func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
+func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roombus.Answer) ([]int, error) {
 	var scratch *crdt.Doc
 	for _, answer := range answers {
-		if len(answer.updates) == 0 {
+		if len(answer.Updates) == 0 {
 			continue
 		}
 		if scratch == nil {
@@ -140,9 +140,9 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 				return nil, fmt.Errorf("copy a write's fork to judge it against the other processes' rooms: %w", err)
 			}
 		}
-		if err := crdt.ApplyUpdateV1(scratch, answer.updates, nil); err != nil {
+		if err := crdt.ApplyUpdateV1(scratch, answer.Updates, nil); err != nil {
 			logTo(logger).Warn("dispatch: apply another process's not-yet-stored updates to judge a write's loss; judging without them",
-				"room", room, "process", answer.process, "error", err)
+				"room", room, "process", answer.Process, "error", err)
 		}
 	}
 	if scratch == nil {
@@ -253,13 +253,13 @@ func participantList(participants []model.Actor) string {
 	return " (the document's other participants: " + strings.Join(names, ", ") + ")"
 }
 
-func (s *Service) lostWriteParticipants(room string, actor *model.Actor, answers []roomAnswer) []model.Actor {
+func (s *Service) lostWriteParticipants(room string, actor *model.Actor, answers []roombus.Answer) []model.Actor {
 	participants := make(map[string]model.Actor)
 	for _, connected := range s.connectedActors(room) {
 		participants[actorKey(connected)] = connected
 	}
 	for _, answer := range answers {
-		for _, connected := range answer.actors {
+		for _, connected := range answer.Actors {
 			participants[actorKey(connected)] = connected
 		}
 	}

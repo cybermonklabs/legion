@@ -90,8 +90,8 @@ func readShared(src []byte, shared, local string) (*sharedFile, []string) {
 	}
 	for _, g := range file.Comments {
 		for _, c := range g.List {
-			if c.Pos() < file.Package && (constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text)) {
-				problems = append(problems, fmt.Sprintf("%s:%d: a build constraint, which no part would keep", shared, f.line(c.Pos())+1))
+			if c.Pos() < file.Package && constraint.IsPlusBuild(c.Text) {
+				problems = append(problems, fmt.Sprintf("%s:%d: a // +build line, which no part would keep: write it as a //go:build line", shared, f.line(c.Pos())+1))
 			}
 		}
 	}
@@ -465,7 +465,7 @@ func (f *sharedFile) write(l *layout, u importUse) ([]byte, []string) {
 		fmt.Fprintf(&out, "%s\x00%s\x00", p, formatted)
 	}
 	for _, part := range parts {
-		content := "package " + f.file.Name.Name + "\n\n"
+		content := partHeader(buildConstraint(f.file), f.file.Name.Name) + "\n"
 		if block := importBlock(f.importsOf(u, part), f.local); block != "" {
 			content += block + "\n"
 		}

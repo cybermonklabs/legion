@@ -23,6 +23,7 @@ type editFacts struct {
 	locked                                          *time.Time
 	documentOpen                                    *bool
 	historyBytes                                    *int64
+	operations, documentBytes                       *int
 }
 
 // StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The
@@ -157,6 +158,27 @@ func (e Edit) ReadHistory(bytes int64) {
 	e.rec.mu.Unlock()
 }
 
+// AskOperations records how many operations the edit asks for, as edit_operations.
+func (e Edit) AskOperations(count int) {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	e.rec.edit.operations = &count
+}
+
+// WroteDocument records the size of the edit's document as Markdown, with the edit in it, as
+// edit_document_bytes.
+func (e Edit) WroteDocument(bytes int) {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	e.rec.edit.documentBytes = &bytes
+}
+
 func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	for _, part := range []struct {
 		field string
@@ -177,6 +199,12 @@ func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	}
 	if facts.historyBytes != nil {
 		attrs = append(attrs, slog.Int64(fieldEditHistoryBytes, *facts.historyBytes))
+	}
+	if facts.operations != nil {
+		attrs = append(attrs, slog.Int(fieldEditOperations, *facts.operations))
+	}
+	if facts.documentBytes != nil {
+		attrs = append(attrs, slog.Int(fieldEditDocumentBytes, *facts.documentBytes))
 	}
 	return attrs
 }

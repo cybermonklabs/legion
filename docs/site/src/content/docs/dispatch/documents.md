@@ -5,11 +5,11 @@ sidebar:
   order: 3
 ---
 
-Every issue has one main document, its **spec**, on the Spec tab. An issue can hold other documents
-too, listed on its Artifacts tab, and a project can hold documents that belong to no single issue,
-on the project's Documents tab. All of them work the same way.
+Every issue has one main document, its **spec**, in the Spec view of its Conversation tab. An issue
+can hold other documents too, listed on its Artifacts tab, and a project can hold documents that
+belong to no single issue, on the project's Documents tab. All of them work the same way.
 
-![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
+![An issue's Spec view, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 
 ## Editing
 
@@ -17,11 +17,12 @@ A document is live: you and everyone else with it open edit the same text at the
 see each other's changes as they happen. There is no save button. Dispatch saves what you type as
 you go.
 
-A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
-or failed. Point at it to read which. A document left open stays connected while nobody types in
-it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
-that can only read gets an empty answer, since it cannot change who is shown present), so neither
-the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+A dot at the end of the row of view buttons shows the document's connection: connecting,
+connected, offline, or failed. Point at it to read which. A document left open stays connected
+while nobody types in it: the page renews its presence every 15 to 18 seconds and Dispatch answers
+each renewal (a page that can only read gets an empty answer, since it cannot change who is shown
+present), so neither the page nor a proxy in front of Dispatch takes the quiet connection for a
+dead one.
 
 If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
 When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
@@ -83,7 +84,7 @@ The existing send and close keys do not change.
 ## Versions
 
 When the text settles, about two seconds after a change, Dispatch records a new version. The
-controls at the end of the Spec tab row work with them:
+controls at the end of the Spec view's row of view buttons work with them:
 
 - **Version** picks a version to read. An older version is read-only.
 - **Name version** records the current text as a version and asks **What changed?** for a short
@@ -126,12 +127,14 @@ version** for the one you want. Then choose **Upload** under the message, pick t
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
-1. List the versions, and save the one you choose:
+1. Find the document's id, list its newest 200 versions, newest first, and save the one you choose:
 
    ```bash
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
-     jq -c '.versions | map([.number, .created_at, .size])'
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+   dispatch api --path '/api/v2/issues/<KEY>/artifacts?slug=<slug>' |
+     jq -r '.items[] | select(.slug == "<slug>").id'
+   dispatch api --path '/api/v2/artifacts/<id>/versions?sort=-number&limit=200' |
+     jq -c '.items | map([.number, .created_at, .size])'
+   dispatch api --path /api/v2/artifacts/<id>/versions/<N> |
      jq -rj .markdown > last-good.md
    ```
 
@@ -274,16 +277,18 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A picture that a document holds with a link keeps it.
 But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
-For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
-In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
+  Reject it then, or make the suggestion again.
+  Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
+  If an earlier accept removed one, choose the version from before that accept under **Version**, select what is missing and copy it, then paste it into the current document.
+  If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
@@ -310,12 +315,12 @@ If a later automatic refinement fails, the first rewrite stays in place.
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
 
-When a document has open ask blocks, a link under the tab row, such as **2 open decisions**, jumps
+When a document has open ask blocks, a link above its text, such as **2 open decisions**, jumps
 to the next one.
 
 A decision an agent made is a `decision` block in the spec's `## Decisions` part. It asks nothing.
-The issue's Decisions tab lists it for your review
-([Issues and projects](/legion/dispatch/issues-and-projects/#the-tabs)).
+The issue's Decisions view lists it for your review
+([Issues and projects](/legion/dispatch/issues-and-projects/#the-views-of-the-conversation)).
 
 ## Approvals
 
@@ -419,8 +424,9 @@ The architect can use `dispatch request-approval` to ask the person to approve t
 ## Block links
 
 Every paragraph, list, and other block in a document has a stable link. Put your cursor in a
-block and choose **Copy link to block** in the Spec tab row. The link ends in `#b-` and the block's
-id. Opening it scrolls to that block and highlights it briefly. Dispatch gives each block its id.
+block and choose **Copy link to block** in the Spec view's row of view buttons. The link ends in
+`#b-` and the block's id. Opening it scrolls to that block and highlights it briefly. Dispatch
+gives each block its id.
 Markdown an agent writes can name one as `{#id}`. Dispatch stores an id of any length, but a block
 whose id is longer than 256 bytes is left out of the links between documents: text that links it
 is no link, and nothing lists what cites it. A block link names its block only while the

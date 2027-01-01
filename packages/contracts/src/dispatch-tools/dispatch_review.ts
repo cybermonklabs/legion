@@ -1,4 +1,9 @@
-import { type DispatchToolSpec, ISSUE_REFERENCE, reviewValidation } from "./shared";
+import {
+  type DispatchToolSpec,
+  ISSUE_REFERENCE,
+  OWNER_REFERENCE,
+  reviewValidation,
+} from "./shared";
 
 export function dispatch_review() {
   return {
@@ -13,12 +18,15 @@ export function dispatch_review() {
       "On a box, use agent-secrets login --approve and have the person confirm approve in Dispatch. " +
       "Other box sign-ins use the credential broker. If it refuses approve with invalid_request, no review reaches Dispatch. " +
       "If this Dispatch build lacks versioned reviews, it records nothing. Check its build at /healthz. " +
-      ISSUE_REFERENCE,
+      OWNER_REFERENCE,
     arguments: (z) => ({
-      issue: z.string().describe(ISSUE_REFERENCE),
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
       artifact: z
         .string()
-        .describe("Document artifact id, slug, or filename; the issue's spec by default.")
+        .describe(
+          "Document artifact id, slug, or filename; the issue's spec by default. Required with project."
+        )
         .optional(),
       version: z
         .number({ int: true, min: 1 })

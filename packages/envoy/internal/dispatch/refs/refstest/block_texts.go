@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -132,7 +133,7 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 		}
 		for version := first; version <= last; version++ {
 			markdown := document.List(version)
-			row, err := versions.HeadForm.CopyRow(uuid.NewString(), document.ID, version, markdown,
+			row, err := versionstest.CopyRow(versions.HeadForm, uuid.NewString(), document.ID, version, markdown,
 				`[{"kind":"user","id":"alice"}]`, false, at, 1, map[string]int{})
 			if err != nil {
 				t.Fatalf("make version %d of %s: %v", version, document.Slug, err)
@@ -151,7 +152,7 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 		t.Fatalf("begin seeding the history: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := versions.HeadForm.CopyVersions(ctx, tx, written); err != nil {
+	if err := versionstest.CopyVersions(ctx, tx, versions.HeadForm, written); err != nil {
 		t.Fatalf("seed the history's versions: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `

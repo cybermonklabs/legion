@@ -83,8 +83,8 @@ func fillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err
 	}
 	clones, err := b.acts.SharedClones(b.stateDir, paneuser.Entries{
 		Log: b.log, Level: slog.LevelWarn,
-		Message: "workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-		Summary: "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+		Message: "workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it",
+		Summary: "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there",
 	})
 	if err != nil {
 		return true, err

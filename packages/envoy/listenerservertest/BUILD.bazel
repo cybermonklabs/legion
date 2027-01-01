@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",

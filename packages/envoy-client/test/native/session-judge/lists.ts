@@ -3,7 +3,7 @@ import { deferralFaults } from "./deferral";
 import type { Facts } from "./facts";
 import { type Host, newestOf } from "./host";
 import { requestFaults } from "./removals";
-import { addsBack, restoredTopics } from "./restoration";
+import { addsBack, restoredTopics, savedSoon } from "./restoration";
 import { tooLargeFaults } from "./too-large";
 import { atOf, isAt, type ListRequest, type TopicChange } from "./types";
 
@@ -56,25 +56,31 @@ function isOtherWriting(
 const isMade = ({ id, topic }: TopicChange): boolean => id.endsWith(`/${topic}`);
 
 function wholeFaults(
-  { expected, lost, refusals, removals }: Facts,
+  facts: Facts,
   { add, base, came_by, last_write }: Exclude<ListRequest, { readonly end: true }>,
   host: Host
 ): readonly string[] {
+  const { expected, lost, refusals, removals } = facts;
   if (lost === undefined) return [];
   const faults: string[] = [];
   if (last_write !== lost.lastWrite || (came_by ?? null) !== (lost.cameBy ?? null))
     faults.push("calls: a whole list does not carry the words of the answer that asked for it");
   if (base === null || lost.isNamed) return faults;
-  if (host.at !== undefined && host.at.cameBy !== lost.cameBy)
+  const { at } = savedSoon(facts, host);
+  if (at !== undefined && at.cameBy !== lost.cameBy)
     faults.push("follows: a list for another stay goes out before the host has named its topics");
   if (expected.length > 0) return faults;
   for (const word of new Map(host.changes.map((one) => [one.topic, one])).values()) {
-    const { id, kind, topic, wasFollowed } = word;
+    const { id, kind, topic } = word;
+    const words = host.changes.filter((one) => one.topic === topic);
+    const isKnown = words
+      .slice(words.map((one) => one.kind).lastIndexOf("unfollow") + 1)
+      .some((one) => one.wasFollowed || isMade(one));
     const isDue = removals.due.some((one) => one.topic === topic);
     if (kind === "unfollow" || refusals.settled.has(id) || isDue) continue;
-    if ((wasFollowed || isMade(word)) && !add.includes(topic))
+    if (isKnown && !add.includes(topic))
       faults.push("follows: a whole list leaves out a follow that waits for its answer");
-    if (!wasFollowed && !isMade(word) && add.includes(topic) && !host.topics.includes(topic))
+    if (!isKnown && add.includes(topic) && !host.topics.includes(topic))
       faults.push("follows: a whole list on a known base takes a new follow along");
   }
   return faults;
@@ -163,7 +169,7 @@ export function listedFacts(
   if (!slept.isLost) return next;
   const from = "new_session" in request && request.new_session ? undefined : (slept.from ?? newest);
   const gaps = new Map(
-    [...slept.gaps].map(([gap, word]) => [gap, word === "has to" ? "may" : word] as const)
+    [...slept.gaps].map(([gap, word]) => [gap, word === "told" ? word : "may"] as const)
   );
   return {
     ...next,
