@@ -1708,8 +1708,12 @@ type ErrorBody = apirefusal.ErrorBody
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
-// decided on a path only /api/v2 takes.
+// decided on a path only /api/v2 takes. Where the Legion fence refused a transaction of the
+// request's write (FenceRefusal), it answers that refusal in place of any other code.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
@@ -1717,10 +1721,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
 }
 

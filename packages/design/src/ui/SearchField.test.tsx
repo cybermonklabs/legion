@@ -49,6 +49,12 @@ test("a search field fills its place, or takes the rest of a line", () => {
 
 test("a search field takes no refusal, because a person could still type in it", () => {
   // @ts-expect-error a refused field would be announced, and would still take what is typed
-  render(<SearchField aria-disabled label="Author" />);
-  expect(screen.getByRole("searchbox", { name: "Author" })).toBeTruthy();
+  const refused = <SearchField aria-disabled label="Author" />;
+  expect(refused.props).toEqual({ "aria-disabled": true, label: "Author" });
+});
+
+test("a search field takes no second name, because its label names it", () => {
+  // @ts-expect-error a name from another element would be announced in place of the label
+  const named = <SearchField aria-labelledby="heading" label="Author" />;
+  expect(named.props).toEqual({ "aria-labelledby": "heading", label: "Author" });
 });

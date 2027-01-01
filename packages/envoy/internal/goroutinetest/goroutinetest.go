@@ -42,6 +42,10 @@ func ParkedAt(trace, state, frame string) bool {
 	return strings.Contains(header, "["+state) && strings.Contains(innermost, frame)
 }
 
+func AllParkedAt(state, frame string) []string {
+	return slices.DeleteFunc(Traces(), func(trace string) bool { return !ParkedAt(trace, state, frame) })
+}
+
 func ID() uint64 {
 	buf := make([]byte, 64)
 	header := string(buf[:runtime.Stack(buf, false)])

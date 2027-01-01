@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// HoldReleasedChannel is the channel Release notifies, with the hold's name as the payload, in the
-// statement that deletes the hold: a standby that listens here takes a released name at once
-// rather than waiting for a lapse that will never come.
+// HoldReleasedChannel is the channel Release notifies, with the hold's name up to its first colon as
+// the payload, in the statement that deletes the hold: a standby that listens here takes a released
+// name at once rather than waiting for a lapse that will never come. What follows a colon can be
+// whom the hold is for, and every login that can connect to the database can listen here.
 const HoldReleasedChannel = "dispatch_duty_holds"
 
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
@@ -123,19 +124,19 @@ const (
 	// its id and a build from before the column takes under a holder of its own.
 	releaseHold = `with released as (
 			delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name)
-		select pg_notify('` + HoldReleasedChannel + `', name) from released`
+		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from released`
 	// lapseHold ends the row's hold now, keeping the row and its token, only while releaseHold would
 	// delete it, and notifies as releaseHold does. now() is this statement's transaction's start,
 	// so every later statement finds the row lapsed (expires_at <= now()).
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 and token_write <= $3 returning name)
-		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
+		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from lapsed`
 	// lapseTake is lapseHold for the row of one take alone, which answered nothing: an earlier hold of
 	// the same holder can be live, and is left alone. It keeps the row, since the next holder may have
 	// to read its token.
 	lapseTake = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 and token_write = $3 returning name)
-		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
+		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from lapsed`
 	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
 	// from its row: what holdExpiry and holdToken select.
 	holdLeft = `(extract(epoch from expires_at - now()) * 1000000)::bigint
@@ -232,6 +233,10 @@ func newWriteID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 // takeAnswerBound for the answer: a row whose take answers nobody keeps every process from the name
 // until its TTL. So TryHold can answer a hold after ctx has ended, and its caller releases it as any
 // other. A take that ends with no answer lapses the row that it may have written.
+//
+// The name up to its first colon is fixed text, the same whomever the hold is for: every login that
+// can connect to the database can hear it when the hold ends (HoldReleasedChannel). A person, a
+// project or a repository that the hold is for comes after the colon.
 func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
@@ -408,9 +413,10 @@ func (h *Hold) end(ctx context.Context, doing, statement string) error {
 }
 
 // Release stops the renewal, closes Lost, and deletes the row while it still names this holder,
-// notifying HoldReleasedChannel with the name in the same transaction. A row that another holder or a
-// later hold of this holder has taken is left alone and wakes nobody, also when a Release that ended
-// with an error reaches the database after that take. Calling it again repeats only the delete.
+// notifying HoldReleasedChannel with the name up to its first colon in the same transaction. A row
+// that another holder or a later hold of this holder has taken is left alone and wakes nobody, also
+// when a Release that ended with an error reaches the database after that take. Calling it again
+// repeats only the delete.
 func (h *Hold) Release(ctx context.Context) error {
 	return h.end(ctx, "release", releaseHold)
 }

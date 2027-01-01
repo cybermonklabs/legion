@@ -149,6 +149,7 @@ func (h *DeliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 	delete(subs, id)
 	if len(subs) == 0 {
 		delete(g.conns, conn)
+		delete(g.seenUnfetchable, conn)
 	}
 	g.leaveLocked(sub)
 	if len(g.conns) == 0 {
@@ -193,6 +194,8 @@ type hubGeneration struct {
 	conns map[deliveryLiveConn]map[string]*deliverySub
 	reads int
 
+	seenUnfetchable map[deliveryLiveConn]unfetchableCount
+
 	change               delivery.ChangeCursor
 	waiting              map[int64]struct{}
 	epoch                int64
@@ -234,6 +237,7 @@ type deliveryView struct {
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
+	unfetchable           unfetchableCount
 	from, at              time.Time
 	expiry                time.Time
 	issues, ancestors     map[string]struct{}
@@ -406,6 +410,7 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		case view.spec.readAs(sub.caller, reader.viewer).key != view.spec.key:
 			checked.readers[h.moveSubLocked(g, sub, reader, checked.epoch, now)] = reader
 		default:
+			sub.needsVerdict = sub.needsVerdict || sub.missesProject != reader.missesProject
 			sub.epoch, sub.missesProject = checked.epoch, reader.missesProject
 		}
 	}
@@ -420,6 +425,7 @@ func (h *DeliveryHub) moveSubLocked(g *hubGeneration, sub *deliverySub, reader s
 	}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
+	delete(g.seenUnfetchable, sub.conn)
 	h.answerJoinedLocked(g, moved, now)
 	return moved
 }
@@ -492,6 +498,8 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		views:    map[string]*deliveryView{},
 		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
 		p0:       map[string]struct{}{},
+
+		seenUnfetchable: map[deliveryLiveConn]unfetchableCount{},
 	}
 	h.inbox.Store(g.inbox)
 	if !h.Running.Go(func() { h.intake(g) }, func() { h.work(g) }, func() { h.followAccess(ctx) }) {
@@ -514,13 +522,6 @@ func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
 }
 
-func (h *DeliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dirtyLegionProjectLocked(g, project, now, deliveryMarkLegionState)
-}
-
 func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string, now time.Time, mark string) {
 	for _, view := range g.views {
 		if LegionLiveView(view.spec.kind) && view.spec.project == project {
@@ -529,24 +530,13 @@ func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string,
 	}
 }
 
-func (h *DeliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
-		}
-	}
-}
-
-func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration) {
+func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration, mark string) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion {
-			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
+			h.markDirtyLocked(g, view, now, mark)
 		}
 	}
 }
