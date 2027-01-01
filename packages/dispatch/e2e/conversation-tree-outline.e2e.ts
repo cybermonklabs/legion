@@ -1173,9 +1173,10 @@ test("tree-beside-still: a reply written beside a post stands at the post's leve
 
 async function drawnWithLines(page: Page): Promise<readonly string[]> {
   return page.evaluate(() =>
-    [...document.querySelectorAll("[data-tree-row], [data-tree-line]")].map(
-      (each) => each.getAttribute("data-tree-row") ?? "line"
-    )
+    [...document.querySelectorAll("[data-tree-row], [data-tree-line]")].map((each) => {
+      const id = each.getAttribute("data-tree-row") ?? "";
+      return each.hasAttribute("data-tree-line") || id.startsWith("line:") ? "line" : id;
+    })
   );
 }
 

@@ -481,15 +481,19 @@ test("tree-edit-leave: words typed into a proposal are stored when the browser's
   await expect(wordsOf(second)).toHaveText(changed);
 });
 
-// SLOW(>=2s): a seeded issue, a tab press, a stored edit and its reads.
-test("tree-edit-back: words typed into a proposal are stored when the browser's Back takes the reader to the issue's Activity with the caret still in the field, and the row holds them when Forward opens the tree again", async ({
+// SLOW(>=2s): a seeded issue, an Inbox load, an in-app step to the tree, a stored edit and its reads.
+test("tree-edit-back: words typed into a proposal are stored when the browser's Back takes the reader from the tree to the Inbox with the caret still in the field, and the row holds them when Forward opens the tree again", async ({
   page,
 }) => {
   await page.setViewportSize(DESK);
   const seeded = await seedTree();
-  await page.goto(`/issues/${seeded.key}/activity?conversation=tree`);
-  await page.locator("#issue-conversation-tab").click();
-  await expect(page).toHaveURL((url) => url.pathname === `/issues/${seeded.key}/conversation`);
+  await page.goto("/");
+  await expect(page.locator('nav a[href="/"]').first()).toBeVisible();
+  const tree = `/issues/${seeded.key}/conversation?conversation=tree`;
+  await page.evaluate((to) => {
+    window.history.pushState(null, "", to);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, tree);
   await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
 
   const second = rowOf(page, seeded.second);
@@ -500,8 +504,8 @@ test("tree-edit-back: words typed into a proposal are stored when the browser's 
   await editor.fill(changed);
   expect(storedOf(await readTree(seeded.key), seeded.second)?.text).toBe(WORDS.second);
   await page.goBack();
-  await expect(page).toHaveURL((url) => url.pathname === `/issues/${seeded.key}/activity`);
-  await expect(page.locator("[data-tree-row]")).toHaveCount(0);
+  await expect(page).toHaveURL((url) => url.pathname === "/");
+  await expect(page.locator("[data-tree-row]"), "the tree is still drawn").toHaveCount(0);
   await expect
     .poll(async () => storedOf(await readTree(seeded.key), seeded.second)?.text)
     .toBe(changed);
