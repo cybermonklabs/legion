@@ -189,7 +189,7 @@ func (p sightPlanter) plantSettings() {
 	p.t.Helper()
 	t, tour, f := p.t, p.tour, p.f
 	repo, daemon := tour.ArchitectureRepo(t), sightHiddenDaemon(t)
-	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and spec_sources")
+	f.Plant(repo, "the repository of HIDDEN's architecture", "architecture_sources")
 	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
 	const hidden = "/api/v1/projects/" + apitest.SightHidden
@@ -198,7 +198,6 @@ func (p sightPlanter) plantSettings() {
 		body map[string]any
 	}{
 		{"/api/v2/projects/" + apitest.SightHidden + "/architecture-sources/" + repo, map[string]any{"branch": "main"}},
-		{"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo, map[string]any{"branch": "main"}},
 		{hidden + "/legion/daemon", map[string]any{"state_url": daemon}},
 		{hidden + "/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}},
 		{"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}},

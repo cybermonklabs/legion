@@ -278,7 +278,6 @@ type ArchitectureSourceResponse struct {
 	Project    string          `json:"project"`
 	Repo       string          `json:"repo"`
 	Branch     string          `json:"branch"`
-	Enabled    bool            `json:"enabled"`
 	CreatedBy  json.RawMessage `json:"created_by"`
 	CreatedAt  string          `json:"created_at"`
 	LastSyncAt *string         `json:"last_sync_at"`
@@ -295,8 +294,8 @@ func (s ArchitectureSourceResponse) String() string {
 		}
 		return *value
 	}
-	return fmt.Sprintf("%s %s@%s enabled=%t commit=%s error=%s components=%d",
-		s.Project, s.Repo, s.Branch, s.Enabled, optional(s.LastCommit), optional(s.LastError), s.Components)
+	return fmt.Sprintf("%s %s@%s commit=%s error=%s components=%d",
+		s.Project, s.Repo, s.Branch, optional(s.LastCommit), optional(s.LastError), s.Components)
 }
 
 func DecodeStrict[T any](t *testing.T, response *httptest.ResponseRecorder) T {

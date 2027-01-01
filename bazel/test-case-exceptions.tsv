@@ -12611,7 +12611,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAProjectNamesItsSpecSources"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAProjectNamesItsSpecSources"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAProjectNotTheTokensIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAProjectNotTheTokensIsRefused"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds"]]
@@ -12683,7 +12682,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestASourceMapThatNoBuildStoredIsNotFound"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASourceMapThatNoBuildStoredIsNotFound"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestASourceMapWhoseStoreReadPassesItsBoundAnswers503"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASourceMapWhoseStoreReadPassesItsBoundAnswers503"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestASpecDirectoryGitHubCannotListWholeIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASpecDirectoryGitHubCannotListWholeIsRefused"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestASpecSourceIsReadFromABranchTheAppReads"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASpecSourceIsReadFromABranchTheAppReads"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAStateEventIsPublishedForEachCheckAtEachOpenHead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAStateEventIsPublishedForEachCheckAtEachOpenHead"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestATermThatAChangeRequestDefinesIsChangedInThatRequest"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestATermThatAChangeRequestDefinesIsChangedInThatRequest"]]
@@ -16230,7 +16228,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassLogsGitHubRequestsForEverySource"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPassSkipsASyncedSourceOnlyWhileTheDeliveryIntakeHoldsItsDurable"]	300	-
@@ -16239,7 +16237,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushAfterCloseStartsNothing"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushDuringAWorkersLastLookIsNotLost"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushImportsEverySourceOfItsRepositoryAndBranch"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushToAComponentSourceStartsItsImport"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo"]	300	-
@@ -16289,7 +16287,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestSyncUpstreamFailureAndMissingSource"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestSyncsOfRepositoriesNoSourceReadsLeaveNoEntryOnceAnswered"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTheScheduleListsSourcesInProjectAndSourceOrder"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTwoImportTicksTheShortestWaitApartBothImport"]	300	-
 //packages/envoy/internal/dispatch/asof:asof_test	go	["TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody"]	300	-

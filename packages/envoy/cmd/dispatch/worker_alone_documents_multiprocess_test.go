@@ -314,8 +314,8 @@ func (r *workerAloneRig) seedCoverage() {
 	for _, stmt := range []string{
 		`delete from search_coverage_counts`,
 		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_sync_at, last_commit, succeeded_at)
+			values ('ACME', 'acme/coverage', 'main', 77, ` + workerAloneActor + `, now(), '` + takeoverArchitecture + `', now())`,
 		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
 		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
 			select 'ACME', 'coverage', 'Coverage', 'The coverage component prose.', snapshot.id, source.id

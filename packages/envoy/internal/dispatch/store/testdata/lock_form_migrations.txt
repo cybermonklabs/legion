@@ -163,3 +163,5 @@
 20270101082501_drop_event_notifications.up.sql
 20270101114856_check_ins.up.sql
 20270101125500_insert_pass.up.sql
+20270101182000_component_time_columns.up.sql
+20270101182001_components_hold_their_facts.up.sql

@@ -366,7 +366,7 @@ func TestAnImportPassSendsNothingForARecordedFailureOfTheNotes(t *testing.T) {
 	}
 }
 
-func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) {
+func TestALeasedImportPassLogsGitHubRequestsForEverySource(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	logged := &logtest.Buffer{}
@@ -376,11 +376,10 @@ func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) 
 	holdPushIntake(t, database, false)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into architecture_sources
-			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at, enabled)
-		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), true),
-		       ('CORE', 'acme/disabled', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), false)
+			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at)
+		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now())
 	`); err != nil {
-		t.Fatalf("seed covered and disabled sources: %v", err)
+		t.Fatalf("seed a covered source: %v", err)
 	}
 	pass, _ := leasedImports(t, importer, database)
 	pass()
@@ -398,7 +397,7 @@ func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) 
 		}
 	}
 	if len(lines) != 2 {
-		t.Fatalf("scheduled source lines = %v, want two enabled sources", lines)
+		t.Fatalf("scheduled source lines = %v, want two", lines)
 	}
 	for i, want := range []struct {
 		repo string
@@ -478,16 +477,16 @@ func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 		t.Fatal("the pass GitHub answered imported no component")
 	}
 
-	if _, err := database.Pool.Exec(ctx, `update architecture_sources set enabled = false`); err != nil {
-		t.Fatalf("disable the source: %v", err)
+	if _, err := database.Pool.Exec(ctx, `delete from architecture_sources`); err != nil {
+		t.Fatalf("remove the source: %v", err)
 	}
 	installations, heads := fake.lookups()
 	pass()
 	if got := reads.take(); len(got) != 0 {
-		t.Fatalf("a pass with no enabled source recorded %+v, want nothing", got)
+		t.Fatalf("a pass with no source recorded %+v, want nothing", got)
 	}
 	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
-		t.Fatalf("the pass with no enabled source looked up %d installations and %d heads, want none",
+		t.Fatalf("the pass with no source looked up %d installations and %d heads, want none",
 			moreInstallations-installations, moreHeads-heads)
 	}
 }

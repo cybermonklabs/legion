@@ -5,7 +5,7 @@
 ["TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed"]	300
 ["TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent"]	300
 ["TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing"]	300
-["TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource"]	300
+["TestALeasedImportPassLogsGitHubRequestsForEverySource"]	300
 ["TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed"]	300
 ["TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure"]	300
 ["TestAPassSkipsASyncedSourceOnlyWhileTheDeliveryIntakeHoldsItsDurable"]	300
@@ -14,7 +14,7 @@
 ["TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass"]	300
 ["TestAPushAfterCloseStartsNothing"]	300
 ["TestAPushDuringAWorkersLastLookIsNotLost"]	300
-["TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch"]	300
+["TestAPushImportsEverySourceOfItsRepositoryAndBranch"]	300
 ["TestAPushToAComponentSourceStartsItsImport"]	300
 ["TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue"]	300
 ["TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo"]	300
@@ -64,6 +64,6 @@
 ["TestSyncUpstreamFailureAndMissingSource"]	300
 ["TestSyncsOfRepositoriesNoSourceReadsLeaveNoEntryOnceAnswered"]	300
 ["TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut"]	300
-["TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder"]	300
+["TestTheScheduleListsSourcesInProjectAndSourceOrder"]	300
 ["TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync"]	300
 ["TestTwoImportTicksTheShortestWaitApartBothImport"]	300

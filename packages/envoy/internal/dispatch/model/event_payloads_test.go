@@ -78,6 +78,7 @@ var retiredPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[CommentEventPayload]():               {"suppressed_authors"},
 	reflect.TypeFor[ProjectUpdatedEventPayload]():        {ProjectRankOrderField},
 	reflect.TypeFor[CheckResultSupersededEventPayload](): {"commit_sha"},
+	reflect.TypeFor[ArchitectureSourceEventPayload]():    {"source"},
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {

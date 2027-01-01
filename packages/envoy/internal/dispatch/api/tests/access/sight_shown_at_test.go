@@ -193,7 +193,7 @@ var sightShownAt = map[string]string{
 	"the head commit of its pull request in a visible repository": "GET /api/v2/issues/{key}/checks",
 	"the head commit of that pull request":                        "GET /api/v2/issues/{key}/checks",
 	"the head that an attestation of a hidden issue read":         "GET /api/v1/issues/{key}/attestations",
-	"the repository of HIDDEN's architecture and specs":           "GET /api/v1/events/log",
+	"the repository of HIDDEN's architecture":                     "GET /api/v1/events/log",
 }
 
 var sightNeverShown = map[string]string{

@@ -471,7 +471,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   search: SESSION_COMMAND,
   "send-to-agent": SESSION_COMMAND,
   "spec-form": SESSION_COMMAND,
-  "spec-source": SESSION_COMMAND,
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
   unfollow: SESSION_COMMAND,

@@ -50,14 +50,14 @@ func syncAll(ctx context.Context, importer *Importer) {
 		}
 		return
 	}
-	for _, enabled := range sources {
+	for _, scheduled := range sources {
 		if ctx.Err() != nil {
 			return
 		}
 		var requests int64
-		if enabled.due {
+		if scheduled.due {
 			sourceCtx, count := accesslog.CountGitHubCalls(ctx)
-			source, err := importer.Sync(sourceCtx, enabled.Project, enabled.Repo)
+			source, err := importer.Sync(sourceCtx, scheduled.Project, scheduled.Repo)
 			requests = count.Load()
 			switch {
 			case err == nil:
@@ -65,15 +65,15 @@ func syncAll(ctx context.Context, importer *Importer) {
 				if source.LastCommit != nil {
 					commit = *source.LastCommit
 				}
-				slog.Debug("dispatch architecture: synced", "project", enabled.Project, "repo", enabled.Repo, "commit", commit)
+				slog.Debug("dispatch architecture: synced", "project", scheduled.Project, "repo", scheduled.Repo, "commit", commit)
 			case errors.Is(err, context.Canceled):
 				return
 			default:
-				slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", loggedFailure(err))
+				slog.Warn("dispatch architecture: sync failed", "project", scheduled.Project, "repo", scheduled.Repo, "error", loggedFailure(err))
 			}
 		}
-		log.Info("dispatch architecture: scheduled source", "pass_at", passAt, "project", enabled.Project, "repo", enabled.Repo,
-			"due", enabled.due, "github_requests", requests)
+		log.Info("dispatch architecture: scheduled source", "pass_at", passAt, "project", scheduled.Project, "repo", scheduled.Repo,
+			"due", scheduled.due, "github_requests", requests)
 	}
 	if ctx.Err() == nil {
 		log.Info("dispatch architecture: scheduled pass finished", "pass_at", passAt, "sources", len(sources))

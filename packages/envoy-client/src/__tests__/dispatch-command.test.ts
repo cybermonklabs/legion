@@ -24,11 +24,7 @@ import {
 import { hostlessTools } from "../dispatch-commands/table";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
-import {
-  architectureSource,
-  projectBody,
-  specSourceBody,
-} from "./dispatch-command-surface-responses";
+import { architectureSource, projectBody } from "./dispatch-command-surface-responses";
 
 const noFiles = {
   readText: (path: string): string => {
@@ -213,21 +209,19 @@ describe("the dispatch command surface", () => {
   });
 
   test("retired source writes are refused before sending a request", async () => {
-    for (const tool of ["dispatch_architecture_source", "dispatch_spec_source"]) {
-      for (const action of ["add", "remove"]) {
-        const { result, requests } = run(
-          tool,
-          {
-            action,
-            project: "CORE",
-            repo: "acme/infra",
-            ...(action === "add" ? { branch: "main" } : {}),
-          },
-          () => Response.json({})
-        );
-        await expect(result).rejects.toThrow();
-        expect(requests).toEqual([]);
-      }
+    for (const action of ["add", "remove"]) {
+      const { result, requests } = run(
+        "dispatch_architecture_source",
+        {
+          action,
+          project: "CORE",
+          repo: "acme/infra",
+          ...(action === "add" ? { branch: "main" } : {}),
+        },
+        () => Response.json({})
+      );
+      await expect(result).rejects.toThrow();
+      expect(requests).toEqual([]);
     }
   });
 
@@ -1614,61 +1608,6 @@ describe("proven sessions in config and project listings", () => {
         { key: "OPS", name: "Ops" },
       ],
     });
-  });
-});
-
-describe("spec source listing and config removal", () => {
-  test("list of a project that names none sends GET and says so", async () => {
-    const { result, requests } = run(
-      "dispatch_spec_source",
-      { action: "list", project: "CORE" },
-      () => Response.json([])
-    );
-
-    const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v1/projects/CORE/spec-sources",
-    ]);
-    expect(answered.text).toBe("CORE names no spec source.");
-    expect(answered.details).toEqual({ project: "CORE", sources: [] });
-  });
-
-  test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
-    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, () =>
-      Response.json([
-        specSourceBody("CORE", "acme/app", "release"),
-        specSourceBody("CORE", "acme/lib", "main"),
-      ])
-    );
-
-    const answered = await result;
-
-    expect(answered.text).toBe("Spec sources of CORE:\n- acme/app@release\n- acme/lib@main");
-    expect(answered.details).toEqual({
-      project: "CORE",
-      sources: [
-        { repo: "acme/app", branch: "release", enabled: true },
-        { repo: "acme/lib", branch: "main", enabled: true },
-      ],
-    });
-  });
-
-  test("config removal sends the acting session and preserves the 204", async () => {
-    const { result, requests } = run(
-      "dispatch_config",
-      { action: "unset", project: "CORE", setting: "spec-sources/acme/app" },
-      () => new Response(null, { status: 204 })
-    );
-    const answered = await result;
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
-    );
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
-      actor: { kind: "session", id: "session-1" },
-    });
-    expect(JSON.parse(answered.text)).toBeNull();
-    expect(answered.details).toEqual({ setting: "spec-sources/acme/app", value: null });
   });
 });
 

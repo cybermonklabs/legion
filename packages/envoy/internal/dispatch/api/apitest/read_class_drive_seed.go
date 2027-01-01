@@ -27,7 +27,6 @@ const (
 	DriveProject        = "DRV"
 	DriveRelatedProject = "RELB"
 	DriveRepo           = "acme/widgets"
-	DriveSpecRepo       = "legion/arch"
 	DriveWindowRepo     = "acme/gadgets"
 	DriveWindowCap      = 2
 	DriveSessionsJSON   = `[{"session_id":"` + DriveSession + `","title":"The drive's session","roles":["implementer"],` +

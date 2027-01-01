@@ -769,7 +769,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
+- `architecture_import`: the import of the architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour, and one whose latest sync refused the source's notes (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,

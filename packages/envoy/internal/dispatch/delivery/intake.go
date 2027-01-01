@@ -139,7 +139,7 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
-// (architecture.Importer.Pushed), which imports every enabled component source on that repository
+// (architecture.Importer.Pushed), which imports every component source on that repository
 // and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
 // without `refs/heads/`. The delivery package declares it rather than importing the importer, so
 // that it depends on no architecture package.

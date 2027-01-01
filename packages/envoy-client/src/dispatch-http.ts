@@ -83,7 +83,6 @@ import type {
   SpecCheckResultInput,
   SpecCheckResults,
   SpecFormRead,
-  SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
   Subscriber,
@@ -2237,10 +2236,6 @@ export class DispatchClient {
       WRITE_ROWS.syncArchitectureSources,
       repo === undefined ? undefined : { repos: [repo] }
     );
-  }
-
-  async listSpecSources(project: string): Promise<SpecSource[]> {
-    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {

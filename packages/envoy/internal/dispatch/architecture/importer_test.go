@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1242,17 +1243,15 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
+func TestTheScheduleListsSourcesInProjectAndSourceOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
 	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('OPS', 'Operations', 'alice'), ('OLD', 'Retired', 'alice');
+		insert into projects (key, name, default_assignee) values ('OPS', 'Operations', 'alice');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('OPS', 'legion/ops', 'main', 1, '{"kind":"user","id":"alice"}'),
-		       ('OLD', 'legion/old', 'main', 1, '{"kind":"user","id":"alice"}'),
 		       ('CORE', 'acme/infra', 'main', 1, '{"kind":"user","id":"alice"}');
-		update architecture_sources set enabled = false where project_key = 'OLD';
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
@@ -1261,12 +1260,12 @@ func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
 		t.Fatalf("list the sources due an import: %v", err)
 	}
 	want := []scheduledSource{
-		{EnabledSource{"CORE", archRepo}, true},
-		{EnabledSource{"CORE", "acme/infra"}, true},
-		{EnabledSource{"OPS", "legion/ops"}, true},
+		{projectSource{"CORE", archRepo}, true},
+		{projectSource{"CORE", "acme/infra"}, true},
+		{projectSource{"OPS", "legion/ops"}, true},
 	}
 	if !reflect.DeepEqual(sources, want) {
-		t.Fatalf("enabled sources = %#v\nwant %#v", sources, want)
+		t.Fatalf("scheduled sources = %#v\nwant %#v", sources, want)
 	}
 }
 
@@ -1339,9 +1338,9 @@ func stamp(at *time.Time) string {
 func componentFacts(t *testing.T, database *store.Store) map[string]componentFact {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select id, made_at, changed_at, digest from component_facts where project_key = 'CORE'`)
+		`select id, made_at, changed_at, digest from components where project_key = 'CORE'`)
 	if err != nil {
-		t.Fatalf("read component_facts: %v", err)
+		t.Fatalf("read the components' facts: %v", err)
 	}
 	defer rows.Close()
 	facts := map[string]componentFact{}
@@ -1350,7 +1349,7 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 		var made, changed *time.Time
 		var digest *string
 		if err := rows.Scan(&id, &made, &changed, &digest); err != nil {
-			t.Fatalf("scan component_facts: %v", err)
+			t.Fatalf("scan a component's facts: %v", err)
 		}
 		fact := componentFact{Made: stamp(made), Changed: stamp(changed), Digest: "null"}
 		if digest != nil {
@@ -1359,7 +1358,7 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 		facts[id] = fact
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate component_facts: %v", err)
+		t.Fatalf("iterate the components' facts: %v", err)
 	}
 	return facts
 }
@@ -1418,6 +1417,12 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 			t.Fatalf("component facts %s = %+v\nwant %+v", step, got, want)
 		}
 	}
+	checkEdges := func(step string, want ...string) {
+		t.Helper()
+		if got := componentEdges(t, database); !slices.Equal(got, want) {
+			t.Fatalf("component edges %s = %q, want %q", step, got, want)
+		}
+	}
 
 	importA := importAt(commitOne, tree("The web.\n"))
 	afterA := componentFacts(t, database)
@@ -1463,7 +1468,7 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	})
 
 	if _, err := database.Pool.Exec(ctx,
-		`update component_facts set made_at = null, changed_at = null, digest = null where project_key = 'CORE' and id = 'platform'`); err != nil {
+		`update components set made_at = null, changed_at = null, digest = null where project_key = 'CORE' and id = 'platform'`); err != nil {
 		t.Fatalf("seed platform unrecorded: %v", err)
 	}
 	importE := importAt(strings.Repeat("6", 40), tree("The web, once more.\n"))
@@ -1489,6 +1494,7 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      afterE["web"],
 		"api":      {stamp(&importF), stamp(&importF), afterF["api"].Digest},
 	})
+	checkEdges("after F", "api->platform build", "api->web runtime")
 
 	set := make(map[string][]byte, len(typed))
 	for name, content := range typed {
@@ -1505,7 +1511,7 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 				component.ID, len(component.DependsOn), mains, afterF[component.ID].Digest)
 		}
 		if _, err := database.Pool.Exec(ctx,
-			`update component_facts set digest = $2 where project_key = 'CORE' and id = $1`, component.ID, mains); err != nil {
+			`update components set digest = $2 where project_key = 'CORE' and id = $1`, component.ID, mains); err != nil {
 			t.Fatalf("store main's digest of %s: %v", component.ID, err)
 		}
 	}
@@ -1529,6 +1535,7 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      afterE["web"],
 		"api":      {stamp(&importF), stamp(&importH), afterH["api"].Digest},
 	})
+	checkEdges("after H", "api->platform build", "api->web build")
 
 	reordered := withAPI("{web: build, platform: build}")
 	importAt(strings.Repeat("a", 40), reordered)
@@ -1536,6 +1543,10 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	reordered["web.md"] = "---\ntitle: Web\nparent: platform\ndepends_on: {}\n---\nThe web, once more.\n"
 	importAt(strings.Repeat("d", 40), reordered)
 	check("after J", afterH)
+	checkEdges("after J", "api->platform build", "api->web build")
+
+	importAt(strings.Repeat("e", 40), withAPI("{web: build}"))
+	checkEdges("after K", "api->web build")
 }
 
 func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {

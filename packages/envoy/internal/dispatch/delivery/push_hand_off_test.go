@@ -22,7 +22,7 @@ import (
 )
 
 // markingPushes stands for the architecture importer (architecture.Importer.Pushed): it marks each
-// enabled source of the push's repository and branch for the importer's next pass in the intake's
+// source of the push's repository and branch for the importer's next pass in the intake's
 // transaction, as the importer does, and then records the hand-off; the start it answers records an
 // import.
 type markingPushes struct {
@@ -32,7 +32,7 @@ type markingPushes struct {
 
 func (m *markingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
 	if _, err := tx.Exec(ctx, `update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2`, repo, branch); err != nil {
+		where lower(repo) = lower($1) and branch = $2`, repo, branch); err != nil {
 		return nil, err
 	}
 	start, err := m.recordingPushes.Pushed(ctx, tx, repo, branch)

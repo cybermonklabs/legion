@@ -27,7 +27,7 @@ type pushedSource struct {
 	at     []time.Time
 }
 
-// Pushed marks each enabled source on repo at branch for the importer's next pass in tx, its
+// Pushed marks each source on repo at branch for the importer's next pass in tx, its
 // caller's transaction: succeeded_at null, which scheduledSources reads as due. It answers start,
 // which begins the import of those sources, and starts nothing itself. The caller runs start only
 // once tx has committed, so a mark that did not commit starts no import, and a mark that committed
@@ -59,16 +59,16 @@ func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (
 	}, nil
 }
 
-// markDue marks each enabled source on repo at branch for the next pass in tx and answers them.
-func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) ([]EnabledSource, error) {
+// markDue marks each source on repo at branch for the next pass in tx and answers them.
+func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) ([]projectSource, error) {
 	rows, err := tx.Query(ctx, `
 		update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2
+		where lower(repo) = lower($1) and branch = $2
 		returning project_key, repo
 	`, repo, branch)
-	var sources []EnabledSource
+	var sources []projectSource
 	if err == nil {
-		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
+		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[projectSource])
 	}
 	if err != nil {
 		return nil, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
@@ -77,7 +77,7 @@ func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) ([]EnabledSour
 	return sources, nil
 }
 
-func (i *Importer) recordPush(source EnabledSource, branch string) {
+func (i *Importer) recordPush(source projectSource, branch string) {
 	key := syncKey(source.Project, source.Repo)
 	i.pushMu.Lock()
 	defer i.pushMu.Unlock()
@@ -95,7 +95,7 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 	pending.at = append(pending.at, time.Now())
 }
 
-func (i *Importer) importPushes(source EnabledSource) {
+func (i *Importer) importPushes(source projectSource) {
 	defer i.running.Done()
 	key := syncKey(source.Project, source.Repo)
 	owner := githubrate.WithCaller(i.owner, string(githubreads.ArchitectureImport))
@@ -129,7 +129,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 	}
 }
 
-func pushLogger(source EnabledSource, branch string) *slog.Logger {
+func pushLogger(source projectSource, branch string) *slog.Logger {
 	return slog.With("project", source.Project,
 		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch))
 }

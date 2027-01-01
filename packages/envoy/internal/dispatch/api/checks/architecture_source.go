@@ -142,11 +142,10 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	}
 	defer tx.Rollback(r.Context())
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ($1, $2, $3, true, $4, $5)
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ($1, $2, $3, $4, $5)
 		on conflict (project_key, repo) do update set
 			branch = excluded.branch,
-			enabled = true,
 			installation_id = excluded.installation_id,
 			created_by = excluded.created_by,
 			last_sync_at = null,
@@ -252,10 +251,6 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 			s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := architecture.DeleteOrphanComponentFacts(r.Context(), tx, source.Project); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

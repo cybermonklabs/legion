@@ -34,7 +34,7 @@ beforeEach(() => {
   requests = [];
   project = { key: "CORE", gated_steps: [], proven_sessions: false };
   assignee = "old@example.com";
-  sources = { "architecture-sources": {}, "spec-sources": {} };
+  sources = { "architecture-sources": {} };
   otherProjects = 0;
   newIssue = { label: "", session: "" };
   server = Bun.serve({
@@ -106,16 +106,14 @@ beforeEach(() => {
           ...(default_assignee === undefined ? {} : { default_assignee: assignee }),
         });
       }
-      const source = /^\/api\/(v[12])\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(
-        path
-      );
-      const [, version, kind, owner, repo] = source ?? [];
+      const source = /^\/api\/v2\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(path);
+      const [, kind, owner, repo] = source ?? [];
       const table = kind === undefined ? undefined : sources[kind];
-      if (table === undefined || version !== (kind === "spec-sources" ? "v1" : "v2"))
+      if (table === undefined)
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       if (request.method === "GET") {
         const rows = Object.entries(table).map(([name, branch]) => ({ repo: name, branch }));
-        return version === "v1" ? Response.json(rows) : page(rows);
+        return page(rows);
       }
       const name = `${owner}/${repo}`;
       if (request.method === "PUT") {
@@ -313,9 +311,10 @@ describe("config setting shapes through the CLI", () => {
     );
   });
 
-  test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
+  test("round-trips architecture-sources", async () => {
+    const setting = "architecture-sources";
     const source = `${setting}/acme/widgets`;
-    const base = `/api/${setting === "spec-sources" ? "v1" : "v2"}/projects/CORE/${setting}`;
+    const base = `/api/v2/projects/CORE/${setting}`;
     expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
     await expectValue(setting, [{ repo: "acme/widgets", branch: "main" }]);
     expect((await run("unset", source, "--project", "CORE")).code).toBe(0);
@@ -328,11 +327,6 @@ describe("config setting shapes through the CLI", () => {
       { method: "PUT", path: `${base}/acme/widgets`, branch: "main" },
       { method: "DELETE", path: `${base}/acme/widgets`, branch: null },
     ]);
-    if (setting === "spec-sources") {
-      expect(requests.find((request) => request.method === "DELETE")?.query).toBe(
-        "?session=settings-session"
-      );
-    }
   });
 
   test.each([
@@ -362,13 +356,6 @@ describe("config setting shapes through the CLI", () => {
       ["architecture-sources/acme/infra", "main"],
       "PUT",
       "/api/v2/projects/CORE/architecture-sources/acme/infra",
-      "",
-      { branch: "main" },
-    ],
-    [
-      ["spec-sources/acme/app", "main"],
-      "PUT",
-      "/api/v1/projects/CORE/spec-sources/acme/app",
       "",
       { branch: "main" },
     ],

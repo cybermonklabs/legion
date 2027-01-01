@@ -290,17 +290,6 @@ func callerWrites() map[string]callerRequest {
 		testserver.PutSource(t, tour.Handler, key, callerArchRepo, "main")
 		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
 	})
-	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key := tour.ProjectOf(t, tour.Issue(t))
-		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + tour.ArchitectureRepo(t), body: map[string]any{"branch": "main"}}
-	})
-	add("DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key, repo := tour.ProjectOf(t, tour.Issue(t)), tour.ArchitectureRepo(t)
-		if put := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/spec-sources/"+repo, map[string]any{"branch": "main"}, "alice"); put.Code != http.StatusOK {
-			t.Fatalf("name %s a spec source of %s: status=%d body=%s", repo, key, put.Code, apitest.CutBody(put.Body.String()))
-		}
-		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
-	})
 	add("POST /api/v1/projects/{key}/results", project("/results", callerPassingResult))
 
 	broker := func(path, action string, body any, answer func(record string) any) callerWrite {

@@ -180,7 +180,7 @@ Dispatch uses that registered session to authorize the controller to reopen clos
 Unregistering the controller clears both bindings.
 
 `controller_p0: true` in `legion.yaml` also publishes the session as `session`, which lets the controller make work in its own project priority zero without the `p0` scope.
-The same binding lets it write one of its own project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) without the `settings` scope; it writes no deployment setting and no other project's setting this way.
+The same binding lets it write one of its own project's three project settings (`default-assignee`, `proven-sessions`, and its architecture sources) without the `settings` scope; it writes no deployment setting and no other project's setting this way.
 With the setting off, its default, the daemon sends `session: null` and the controller can neither make work P0 nor write a setting without those scopes.
 Turning the setting off takes effect at the next daemon boot without revoking the controller's status authority.
 A daemon without `dispatch_token_broker` publishes neither binding.
