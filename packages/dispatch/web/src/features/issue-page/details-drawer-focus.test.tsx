@@ -170,6 +170,25 @@ test("opening Details on the new page without the control's request puts the foc
   }
 });
 
+test("Details' head on the new page draws no title, as the rest of Details draws none", async () => {
+  window.localStorage.removeItem(DRAWER_CHOICE);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = renderBesideDetails(signedInClient(), true);
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    expect(details.hasAttribute("hidden"), "Details was shut on arrival at 1440 px").toBe(false);
+    expect(within(details).getByTestId("details-close")).not.toBeNull();
+    expect(
+      [...details.querySelectorAll("[title]")].map((element) => element.outerHTML),
+      "an element of Details' head carries a title"
+    ).toEqual([]);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    window.localStorage.removeItem(DRAWER_CHOICE);
+  }
+});
+
 test("an Escape in a list beside Details closes the list alone, and one on its button leaves Details open", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);

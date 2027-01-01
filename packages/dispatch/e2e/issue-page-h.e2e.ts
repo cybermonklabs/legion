@@ -432,10 +432,12 @@ test("every property with a value is visible in Details at every width @phone", 
         ).toHaveText(ONE_GROUP_ROWS[group]);
       }
       for (const label of [PROPERTY_LABELS.status, PROPERTY_LABELS.priority]) {
-        await expect(
-          propertyGroups(page).locator("dt").filter({ hasText: label }),
-          `Details draws a ${label} row at ${width} px, which the head holds`
-        ).toHaveCount(0);
+        for (const group of PROPERTY_GROUPS) {
+          await expect(
+            propertyGroup(page, group).locator("dt").filter({ hasText: label }),
+            `Details' ${PROPERTY_GROUP_NAMES[group]} draws a ${label} row at ${width} px, which the head holds`
+          ).toHaveCount(0);
+        }
       }
       const labels = detailsRow(page, PROPERTY_LABELS.labels).locator("[data-author-text]");
       await expect
