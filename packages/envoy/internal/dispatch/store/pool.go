@@ -853,15 +853,21 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) - and a third, the
 // test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
-// that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
-// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
-// connections held. A caller redialling while another dials waits that dial out, which is what a
-// loop that dials and then waits for notifications for the life of the process can afford.
+// that production never runs. Each connection is hijacked as its caller gets it, so what one bounds
+// is dials in flight, not connections held. Between dials the pool holds only a connection whose
+// login outlasted its caller's time (Listener). A caller redialling while another dials waits that
+// dial out, which is what a loop that dials and then waits for notifications for the life of the
+// process can afford.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // Use Dedicated for a production listener so its role and application name are set.
+//
+// A login goes on after its caller has left. A cancelled caller may be the last one, so the
+// connection of its login is closed. A caller whose time ran out comes back, and while logins take
+// longer than its limit it can get no other connection than that of its last login, so that one
+// stays in the pool for the next caller.
 func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := p.mayLend(ctx, "Listener"); err != nil {
 		return nil, err
@@ -872,6 +878,9 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	}
 	conn, err := listen.Acquire(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			listen.Reset()
+		}
 		return nil, err
 	}
 	return conn.Hijack(), nil

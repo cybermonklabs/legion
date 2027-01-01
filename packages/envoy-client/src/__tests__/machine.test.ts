@@ -22,38 +22,38 @@ describe("machineID", () => {
   });
 
   test("uses the OS hostname instead of the HOSTNAME environment variable", () => {
-    process.env.HOSTNAME = "envoy-test-hostname-override";
+    process.env["HOSTNAME"] = "envoy-test-hostname-override";
     expect(machineID()).toBe(hostname());
-    expect(machineID()).not.toBe(process.env.HOSTNAME);
+    expect(machineID()).not.toBe(process.env["HOSTNAME"]);
   });
 
   test("honors the listener's logical machine name when ENVOY_MACHINE_ID is set", () => {
-    process.env.ENVOY_MACHINE_ID = "logical-machine-name";
-    process.env.AGENTBOX_HOST = "example-host-devbox";
+    process.env["ENVOY_MACHINE_ID"] = "logical-machine-name";
+    process.env["AGENTBOX_HOST"] = "example-host-devbox";
     expect(machineID()).toBe("logical-machine-name");
   });
 
   test("inside an agent box, names the machine the box runs on, not the container's hostname", () => {
-    process.env.AGENTBOX_HOST = "example-host-devbox";
+    process.env["AGENTBOX_HOST"] = "example-host-devbox";
     expect(machineID()).toBe("example-host-devbox");
   });
 
   test("an empty AGENTBOX_HOST falls back to the kernel hostname", () => {
-    process.env.AGENTBOX_HOST = "";
+    process.env["AGENTBOX_HOST"] = "";
     expect(machineID()).toBe(hostname());
   });
 
   test("the machine label is the launch's ENVOY_MACHINE_LABEL, trimmed, and never the machine id", () => {
-    process.env.ENVOY_MACHINE_ID = "example-pod-a";
-    process.env.ENVOY_MACHINE_LABEL = " example-devpods\n";
+    process.env["ENVOY_MACHINE_ID"] = "example-pod-a";
+    process.env["ENVOY_MACHINE_LABEL"] = " example-devpods\n";
     expect(machineLabel()).toBe("example-devpods");
     expect(machineID()).toBe("example-pod-a");
   });
 
   test("a launch that names no label, or a blank one, gives no machine label", () => {
-    process.env.ENVOY_MACHINE_ID = "example-pod-a";
+    process.env["ENVOY_MACHINE_ID"] = "example-pod-a";
     expect(machineLabel()).toBeUndefined();
-    process.env.ENVOY_MACHINE_LABEL = "  ";
+    process.env["ENVOY_MACHINE_LABEL"] = "  ";
     expect(machineLabel()).toBeUndefined();
   });
 });

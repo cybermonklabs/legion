@@ -96,21 +96,24 @@ func TestTheControllerTheStepTheRoleHoldersAndAStopNameNothingHidden(t *testing.
 			}
 		}
 	}
+	type members map[string]any
 	rows := []struct {
-		name, kind, secret string
-		hide               func(payload map[string]any)
+		name, kind string
+		about      members
+		secret     string
+		hide       func(payload map[string]any)
 	}{
-		{"a hidden controller comes", "project.controller_changed", foreignSession, empties("session")},
-		{"a hidden controller goes", "project.controller_changed", foreignSession, empties("previous_session")},
-		{"the reader takes over from a hidden controller", "project.controller_changed", foreignSession, empties("previous_session")},
-		{"the step of another", "step.recorded", foreignSession, empties("session")},
-		{"the reader's own step", "step.recorded", "", nil},
-		{"an issue that a hidden one stopped", "issue.stopped", "PRIV-2", drops("by", "by_seq")},
-		{"an issue that a visible one stopped", "issue.stopped", "", nil},
-		{"a hidden holder comes", "issue.role_holders_changed", foreignSession, drops("holders")},
-		{"a hidden holder goes", "issue.role_holders_changed", foreignSession, drops("previous_holders")},
-		{"the reader replaces a hidden holder", "issue.role_holders_changed", foreignSession, drops("previous_holders")},
-		{"the reader beside a hidden holder", "issue.role_holders_changed", foreignSession, drops("holders")},
+		{"a hidden controller comes", "project.controller_changed", members{"session": foreignSession, "previous_session": nil}, foreignSession, empties("session")},
+		{"a hidden controller goes", "project.controller_changed", members{"session": nil, "previous_session": foreignSession}, foreignSession, empties("previous_session")},
+		{"the reader takes over from a hidden controller", "project.controller_changed", members{"session": payloadSession, "previous_session": foreignSession}, foreignSession, empties("previous_session")},
+		{"the step of another", "step.recorded", members{"session": foreignSession}, foreignSession, empties("session")},
+		{"the reader's own step", "step.recorded", members{"session": payloadSession}, "", nil},
+		{"an issue that a hidden one stopped", "issue.stopped", members{"by": "PRIV-2", "by_seq": 41.0}, "PRIV-2", drops("by", "by_seq")},
+		{"an issue that a visible one stopped", "issue.stopped", members{"by": "PUB-2", "by_seq": 41.0}, "", nil},
+		{"a hidden holder comes", "issue.role_holders_changed", members{"holders": []any{foreignSession}, "previous_holders": []any{}}, foreignSession, drops("holders")},
+		{"a hidden holder goes", "issue.role_holders_changed", members{"holders": []any{}, "previous_holders": []any{foreignSession}}, foreignSession, drops("previous_holders")},
+		{"the reader replaces a hidden holder", "issue.role_holders_changed", members{"holders": []any{payloadSession}, "previous_holders": []any{foreignSession}}, foreignSession, drops("previous_holders")},
+		{"the reader beside a hidden holder", "issue.role_holders_changed", members{"holders": []any{payloadSession, foreignSession}, "previous_holders": []any{}}, foreignSession, drops("holders")},
 	}
 	for _, reader := range []struct {
 		name  string
@@ -126,6 +129,19 @@ func TestTheControllerTheStepTheRoleHoldersAndAStopNameNothingHidden(t *testing.
 			data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, "+row.name), subject)
 			verdict := reader.judge(subject, data)
 			_, _, want := readFrame(t, data)
+			for member, value := range row.about {
+				stored, held := want.(map[string]any)[member]
+				if holders, list := stored.([]any); list {
+					sessions := []any{}
+					for _, holder := range holders {
+						sessions = append(sessions, holder.(map[string]any)["session"])
+					}
+					stored = sessions
+				}
+				if !held || !reflect.DeepEqual(stored, value) {
+					t.Fatalf("%s: the frame's payload has %v in %s, want %v: %s", row.name, stored, member, value, data)
+				}
+			}
 			if reader.hides && row.hide != nil {
 				want = hiddenPayload(t, data, row.secret, row.hide)
 			}
@@ -157,6 +173,11 @@ func TestAFrameTellsWhichAgentActedForAPersonOnlyToThatAgent(t *testing.T) {
 			if through := membersThatHold(payload, "", acting); !slices.Equal(through, []string{"answer.act.session", "author.act.session", "previous_answer.act.session"}) {
 				t.Fatalf("the frame's payload names %s in %v, want the author and both answers", acting, through)
 			}
+			for member, selected := range map[string]string{"answer": "Yes", "previous_answer": "No"} {
+				if got := payload.(map[string]any)[member].(map[string]any)["selected"]; !reflect.DeepEqual(got, []any{selected}) {
+					t.Fatalf("the frame's %s selects %v, want %s: %s", member, got, selected, data)
+				}
+			}
 			verdict := reader.judge(subject, data)
 			output := verdict.data(data)
 			if verdict.action != framePass {
@@ -168,7 +189,7 @@ func TestAFrameTellsWhichAgentActedForAPersonOnlyToThatAgent(t *testing.T) {
 				}
 				continue
 			}
-			hidden := `{"session":"dispatch","token_name":"architect","scopes":["person"]}`
+			hidden := `{"session":"dispatch"}`
 			_, around, shown := readFrame(t, output)
 			if !reflect.DeepEqual(shown, withValueReplaced(t, payload, act, hidden)) || !reflect.DeepEqual(around, withValueReplaced(t, stored, act, hidden)) {
 				t.Errorf("%s: the session gets %s, want the person with a hidden agent in the event, the author and both answers", reader.name, output)
