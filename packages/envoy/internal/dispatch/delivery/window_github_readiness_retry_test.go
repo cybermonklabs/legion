@@ -452,6 +452,46 @@ func TestReadinessRepairCountsUncoveredReadsApartFromConflictQuestions(t *testin
 	}
 }
 
+// A title edit at the same head and base makes the pull request's facts unread again, and the first
+// conflict question after it asks again 5 seconds later, as the first question did.
+//
+// Fails where the questions before the edit keep their count: the question after the edit then
+// waits longer than each question before it, up to 5 minutes.
+func TestAnEditStartsTheConflictQuestionsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	wait := readinessConflictAsked(t, r, clk)
+	for range 4 {
+		clk.Advance(wait)
+		wait = readinessConflictAsked(t, r, clk)
+	}
+	if wait <= windowConflictRetry.Base {
+		t.Fatalf("setup: after five open questions the repair asks again in %v, want later than %v", wait, windowConflictRetry.Base)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "edited-7", "pr.7", "pull_request",
+		windowPullRequestBody("edited", 7, "head-7", "2026-09-03T12:03:00Z", 3, 40, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["head"] != "head-7" || got["base"] != "base" {
+		t.Fatalf("setup: after the edit #7's observation is %v, want head-7 at base with no open question", got)
+	}
+	reads := readinessReadsOfSeven(fake)
+	got := readinessConflictAsked(t, r, clk)
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("setup: the repair did not read #7 after the edit")
+	}
+	if got <= 0 || got > windowConflictRetry.Base {
+		t.Fatalf("the first open question after an edit asks again in %v, want within %v", got, windowConflictRetry.Base)
+	}
+}
+
 // One batch that GitHub fails leaves the pull requests of the other batches of a run of the
 // readiness repair with their answers. The run still reports the failure.
 //
