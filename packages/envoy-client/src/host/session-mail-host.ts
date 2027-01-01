@@ -1608,6 +1608,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "changes-answered":
           return note(changesAnsweredWords(notice.topics));
         case "no-rights":
+        case "path-unknown":
         case "presence-refused":
         case "sign-in-refused":
           return refuse(statusWords(notice));

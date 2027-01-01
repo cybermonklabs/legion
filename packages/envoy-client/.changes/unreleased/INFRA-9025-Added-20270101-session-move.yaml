@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `openSessionMail` follows a session that moves between the two mail paths. It opens a connection only under a token that names the new path. Where a token names none and gives a reason, the host hears `path-unknown`, no connection opens, and the library asks again by itself. Back on the old path, mail goes on until the connection ends; then the host hears `old-path` with each change of a topic that had no answer, so that it can give them to the old path. A topic that the old path followed is told once also where the first answer after the move was lost. No plugin uses it yet.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-9025
