@@ -176,7 +176,7 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 
 func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "recordGoingRequest",
+		Name: "RecordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,

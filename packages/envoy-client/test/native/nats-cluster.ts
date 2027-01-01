@@ -41,7 +41,7 @@ export class NatsCluster {
     authorization: string,
     { hasStore = false }: { readonly hasStore?: boolean } = {}
   ) {
-    const binary = process.env.TESTNATS_SERVER_2_15_4;
+    const binary = process.env["TESTNATS_SERVER_2_15_4"];
     if (!binary) throw new Error("TESTNATS_SERVER_2_15_4 names no nats-server for the cluster");
     this.#directory = directory;
     this.#authorization = authorization;

@@ -46,6 +46,14 @@ type Node struct {
 	Changed               bool
 }
 
+// Link is a current tuple without its writer, which a login that holds dispatch_reader alone may
+// not look up.
+type Link struct {
+	FromKind, FromID string
+	Kind             string
+	ToKind, ToID     string
+}
+
 // Tuple is a link from one node to another, which has a Kind, or a value of a node, which has the
 // name of an Attribute in its place and KindValue as its ToKind.
 type Tuple struct {

@@ -24,8 +24,13 @@ func (t NodeType) Supertag() string { return t.supertag }
 
 const (
 	TupleFromAsk = "from_ask"
-	// TupleInDocument names the document that a block is in, dated from its document_blocks row.
-	// TuplePartOf names the block of the same document that holds it, or the document itself.
+	// TupleInDocument carries a block's membership of its document, dated its document_blocks row's own
+	// created_at. The server reads the membership elsewhere: `graph_edges` and the backlink count take it from that
+	// row, and the other reads from the block's address, so a block without this tuple answers as a block with it.
+	// `census --store` reads the tuple: a block that stores its first live state and no join has lost the join.
+	// Beside it TuplePartOf carries the block of the same document that holds this one, which
+	// document_blocks's parent_block_id projects and which is the document's own artifact address for a block no
+	// block holds.
 	TupleInDocument = "in_document"
 	TupleKeptBy     = "kept_by"
 	TupleShaped     = "shaped"
