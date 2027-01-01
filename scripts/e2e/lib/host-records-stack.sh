@@ -127,7 +127,7 @@ if [ "${HOST_RECORDS_REAL_SERVICES:-}" = yes ]; then
   service_tokens=$(service tokens)
   listener_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/host-listener-hub-token")
   dispatch_listener_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-listener-hub-token")
-  dispatch_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-hub-token")
+  dispatch_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-hub-token" ENVOY_MACHINE_ID=dispatch)
 else
   nats_config=()
   if [[ $signs_in_with_the_broker == yes ]]; then
@@ -187,15 +187,37 @@ start_listener() {
   await_start listener "$listener_pid" 90 'listener health' curl -fsS --max-time 5 "http://127.0.0.1:$local_listener_port/healthz"
 }
 start_listener
+session_delivery=${HOST_RECORDS_SESSION_DELIVERY:-listener}
+endpoints_env=()
+delivery_env=()
+switch_proof=$(dirname "$work")/dispatch-switch
+case "$session_delivery" in
+  listener) ;;
+  envoy)
+    [ -n "$real_services" ] || fail 'HOST_RECORDS_SESSION_DELIVERY=envoy needs HOST_RECORDS_REAL_SERVICES=yes'
+    mkdir -p "$switch_proof"
+    endpoints_env=(ENVOY_DISPATCH_ENDPOINTS=on)
+    delivery_env=(DISPATCH_SESSION_DELIVERY=envoy)
+    ;;
+  *) fail "HOST_RECORDS_SESSION_DELIVERY is listener or envoy, not $session_delivery" ;;
+esac
 keep_port dispatch_listener_socket port_dispatch_listener
 start_dispatch_listener() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
     NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
-    ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_listener_nats_env[@]}" "${dispatch_identity_listener_env[@]}"
+    ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_listener_nats_env[@]}" "${dispatch_identity_listener_env[@]}" "${endpoints_env[@]}"
   start_kept dispatch_listener dispatch_listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$port_dispatch_listener" -- "$work/bin/envoy-listener"
   await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
 }
 start_dispatch_listener
+serves_dispatch() {
+  curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz" >"$switch_proof/listener-health.json" &&
+    jq -e '.dispatch_endpoints == true' "$switch_proof/listener-health.json" >/dev/null
+}
+requests_for_dispatch() {
+  curl -fsS --max-time 10 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/metrics" >"$work/dispatch-listener-metrics.txt" &&
+    grep '^envoy_dispatch_endpoint_requests_total' "$work/dispatch-listener-metrics.txt" >"$switch_proof/requests.txt"
+}
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
 created=1
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$sessions\""
@@ -215,9 +237,17 @@ start_dispatch() {
     DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin$gate_origins" \
     DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" \
     ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
-    "${broker_dispatch_env[@]}"
+    "${broker_dispatch_env[@]}" "${delivery_env[@]}"
   start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD "${setting_flags[@]}" --env "DISPATCH_PORT=$local_dispatch_port" -- "$binary"
   await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS --max-time 5 "http://127.0.0.1:$local_dispatch_port/healthz"
+  [ "$session_delivery" = envoy ] || return 0
+  has_its_rights() {
+    curl -sS --max-time 5 "http://127.0.0.1:$local_dispatch_port/readyz" >"$switch_proof/dispatch-ready.json" &&
+      jq -e '.ready == true and .missing == []' "$switch_proof/dispatch-ready.json" >/dev/null
+  }
+  until_true 120 'Dispatch at envoy to miss no NATS right' has_its_rights
+  until_true 90 'the listener beside Dispatch to serve the endpoints for Dispatch' serves_dispatch
+  requests_for_dispatch && grep -q 'endpoint="sends_resolve"' "$switch_proof/requests.txt" || fail 'the listener beside Dispatch shows no count of the sends that Dispatch asks about'
 }
 port_dispatch=$local_dispatch_port
 if [ "$advertise" != 127.0.0.1 ]; then
@@ -286,3 +316,7 @@ while IFS= read -r line; do
   jq -n --arg id "$id" --arg operation "$operation" '{id:$id,operation:$operation,ok:true}' >"$work/command-$id.json.tmp"
   mv "$work/command-$id.json.tmp" "$work/command-$id.json"
 done
+if [ "$session_delivery" = envoy ]; then
+  requests_for_dispatch || fail 'read the count of the requests for Dispatch at the end'
+  awk '/endpoint="sends_resolve"/ && /outcome="(connected|no_receiver|stopped|handed_off)"/ && $NF > 0 { asked = 1 } END { exit !asked }' "$switch_proof/requests.txt" || fail 'Dispatch at envoy asked the listener about no send'
+fi

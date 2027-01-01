@@ -203,6 +203,12 @@ async function partnerSends(scenarios: PiScenarios, partner: PiHost, session: st
   return { text, isError: answer.message.isError === true };
 }
 
+/** Dispatch at `envoy` stores a person's message itself, under a subject of its own. The listener's route uses the session's inbox. */
+function sentTheWayOf(words: string, subjects: readonly string[]): void {
+  const way = process.env.HOST_RECORDS_SESSION_DELIVERY === "envoy" ? "notifications.dispatch.agent." : "notifications.agent.";
+  assert(subjects.length > 0 && subjects.every((subject) => subject.startsWith(way)), `The log holds ${words} under ${subjects.join(", ") || "no subject"}, not under ${way}`);
+}
+
 /** A person's message from Dispatch, with the time at which the log stored it. */
 async function personSends(scenarios: PiScenarios, host: PiHost, stores: Stores, words: string): Promise<void> {
   const sentAt = Date.now();
@@ -226,8 +232,11 @@ async function personSends(scenarios: PiScenarios, host: PiHost, stores: Stores,
     isHere = true;
   });
   await watching;
-  const loggedMs = (await stores.entries("ENVOY_NOTIFICATIONS", words)).map(({ at }) => at - sentAt);
-  const told = { words, answeredMs, loggedMs, intents, attempts: (await scenarios.told(host, person.id)).attempts };
+  const logged = await stores.entries("ENVOY_NOTIFICATIONS", words);
+  const loggedMs = logged.map(({ at }) => at - sentAt);
+  const subjects = logged.map(({ subject }) => subject);
+  sentTheWayOf(words, subjects);
+  const told = { words, answeredMs, loggedMs, subjects, intents, attempts: (await scenarios.told(host, person.id)).attempts };
   record(join(host.dir, "person-send.jsonl"), { at: Date.now(), ...told });
   console.log(`native-person ${JSON.stringify(told).slice(0, 4_000)}`);
 }
@@ -298,6 +307,18 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   await relay.agent(host.id, live);
   await scenarios.shown(host, live);
   assert(byTheRelay(scenarios, host, live) > 0, "The relay did not carry the message before the move");
+  const personBefore = marker("person-before-the-move");
+  await relay.offers(host.id, "steer");
+  let personAt = Date.now();
+  await relay.person(host.id, personBefore);
+  await scenarios.shown(host, personBefore);
+  const shownMs = Date.now() - personAt;
+  const beforeStored = (await (await Stores.of(scenarios, host)).entries("ENVOY_NOTIFICATIONS", personBefore)).map(({ subject }) => subject);
+  const cameBefore = { shownMs, relayFrames: byTheRelay(scenarios, host, personBefore), subjects: beforeStored };
+  record(join(host.dir, "person-before-the-move.jsonl"), { at: Date.now(), ...cameBefore });
+  console.log(`native-person-before-the-move ${JSON.stringify(cameBefore)}`);
+  assert(cameBefore.relayFrames > 0, "The relay did not carry the person's message before the move");
+  sentTheWayOf(personBefore, beforeStored);
 
   await scenarios.restart(host, async () => {
     host.environment = {};
@@ -331,7 +352,7 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   console.log(`native-move-check ${JSON.stringify(checked).slice(0, 2_500)}`);
   assert.equal(checked.code, 0, `The move could not start: ${JSON.stringify(checked).slice(0, 2_500)}`);
   const movedFrom = Date.now();
-  const moving = begun([], LONGEST_MOVE_MS);
+  const moving = begun([], LONGEST_MOVE_MS).then((end) => ({ ...end, endedMs: Date.now() - movedFrom }));
   await Bun.sleep(TURN_BESIDE_THE_MOVE_MS);
   scenarios.model.release(busy);
   await scenarios.shown(host, waiting);
@@ -340,7 +361,31 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   const roleTaken = await attempt(role.send("in-the-move").then((words) => ({ words })));
   record(join(host.dir, "sent-in-the-move.jsonl"), { at: Date.now(), sinceMs: Date.now() - movedFrom, during, taken, roleTaken });
   console.log(`native-in-the-move ${JSON.stringify({ taken, roleTaken }).slice(0, 1_500)}`);
+  const personDuring = marker("person-in-the-move");
+  let isWatched = true;
+  const showing = (async (): Promise<number | null> => {
+    while (isWatched && host.active) {
+      if ((await scenarios.rows(host, personDuring)).length > 0) return Date.now() - movedFrom;
+      await Bun.sleep(1_000);
+    }
+    return null;
+  })().catch((error: unknown) => {
+    console.log(`native-person-not-watched ${String(error).slice(0, 400)}`);
+    return null;
+  });
+  const offered = await attempt(relay.offers(host.id, "steer").then(() => ({})));
+  personAt = Date.now();
+  const personTaken = await attempt(relay.person(host.id, personDuring));
+  const person = { sentMs: personAt - movedFrom, answeredMs: Date.now() - personAt, offered, taken: personTaken };
+  record(join(host.dir, "person-in-the-move.jsonl"), { at: Date.now(), ...person });
+  console.log(`native-person-in-the-move ${JSON.stringify(person).slice(0, 1_500)}`);
   const moved = await moving;
+  const intentOf = (id: unknown): Promise<Json[]> =>
+    host.dispatchSql(
+      `select row_to_json(t) from (select state,attempt_count,last_error,created_at,first_tried_at,next_attempt_at,settled_at from public.delivery_intents where post_id='${id}') t`
+    );
+  const intentAtTheEnd = "answer" in personTaken ? await intentOf(personTaken.answer.id) : [];
+  console.log(`native-person-at-the-end-of-the-move ${JSON.stringify({ sentMs: person.sentMs, endedMs: moved.endedMs, intentAtTheEnd })}`);
   const move = { tookMs: Date.now() - movedFrom, ...moved };
   record(join(host.dir, "move.jsonl"), { at: Date.now(), ...move });
   console.log(`native-move ${JSON.stringify(move).slice(0, 2_500)}`);
@@ -354,11 +399,29 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
     record(join(host.dir, "came-after-the-move.jsonl"), { at: Date.now(), ...came });
     console.log(`native-came-after-the-move ${JSON.stringify(came)}`);
   }
+  if ("answer" in personTaken) {
+    await shownLate(scenarios, host, personDuring);
+    const stored = await stores.entries("ENVOY_NOTIFICATIONS", personDuring);
+    const came = {
+      sentMs: person.sentMs,
+      endedMs: moved.endedMs,
+      shownMs: await showing,
+      stored: stored.map(({ seq, at, subject }) => ({ seq, subject, storedMs: at - movedFrom })),
+      relayFrames: byTheRelay(scenarios, host, personDuring),
+      copies: (await stores.copies(personDuring)).length,
+      intent: await intentOf(personTaken.answer.id),
+    };
+    record(join(host.dir, "person-came-after-the-move.jsonl"), { at: Date.now(), ...came });
+    console.log(`native-person-came-after-the-move ${JSON.stringify(came)}`);
+    sentTheWayOf(personDuring, came.stored.map(({ subject }) => subject));
+  }
   const afterwards = marker("sent-after-the-move");
   let sentAt = Date.now();
   const sent = await partnerSends(scenarios, partner, host.id, afterwards);
   assert(!sent.isError, `A send from the relay to the moved session was refused: ${sent.text}`);
   await arrives(scenarios, host, stores, afterwards, sentAt);
+  const personAfter = marker("person-after-the-move");
+  await personSends(scenarios, host, stores, personAfter);
 
   sentAt = Date.now();
   const toRole = await role.send("after-the-move");
@@ -367,7 +430,17 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   record(join(host.dir, "role-after-the-move.jsonl"), { at: Date.now(), ...roleCame });
   console.log(`native-role ${JSON.stringify(roleCame)}`);
   assert.equal(roleCame.relayFrames, 0, "The relay carried a role's message to a session on native");
-  await onceMore(scenarios, host, [live, waiting, ...("answer" in taken ? [during] : []), afterwards, toRole]);
+  await Bun.sleep(LATE_COPY_MS);
+  await onceMore(scenarios, host, [live, personBefore, waiting, ...("answer" in taken ? [during] : []), afterwards, personAfter, toRole]);
+  isWatched = false;
+  const personRows = (await scenarios.rows(host, personDuring)).length;
+  console.log(`native-person-in-the-move-shown ${JSON.stringify({ personRows, taken: "answer" in personTaken, wasInTheMove: person.sentMs + person.answeredMs < moved.endedMs })}`);
+  assert(personRows <= 1 && (personRows === 1 || !("answer" in personTaken)), `A person's message sent during the move shows ${personRows} times`);
+  assert(
+    "answer" in personTaken || /\/messages: HTTP |Dispatch did not send/.test(personTaken.error),
+    `Nobody knows if Dispatch took the person's message during the move: ${JSON.stringify(personTaken)}`
+  );
+  if (person.sentMs + person.answeredMs >= moved.endedMs) throw new Refusal("The move had ended before Dispatch answered the person's message");
   const roleRows = "answer" in roleTaken ? (await scenarios.rows(host, roleTaken.answer.words)).length : null;
   record(join(host.dir, "role-in-the-move.jsonl"), { at: Date.now(), roleRows });
   console.log(`native-role-in-the-move ${JSON.stringify({ roleRows })}`);
