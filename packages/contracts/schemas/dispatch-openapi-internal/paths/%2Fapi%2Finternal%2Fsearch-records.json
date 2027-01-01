@@ -1,0 +1,287 @@
+{
+  "get": {
+    "description": "The record of each search that Dispatch handled in a window of time. The items, the filters, the window, the pages and the refusals are those of GET /api/v2/search-records. With include=coverage, coverage is in the same answer: what GET /api/v2/search-coverage answers, how much of what can be searched has a current vector. It counts the items of every project. So a caller that may not read every project gets 404 NOT_FOUND for a request with include=coverage, and gets the list for the same request without it. Where the counts cannot be read, a request with include=coverage gets the 503 of GET /api/v2/search-coverage.",
+    "operationId": "getApiInternalSearchRecords",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 100,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "caller_kind",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "user",
+            "session",
+            "token",
+            "service",
+            "broker-token",
+            "shared-token",
+            "anonymous"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "client_prefix",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "source",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "/api/v1/search",
+            "/api/v1/search/results",
+            "/api/v2/search-results",
+            "answerer"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "keywords_only",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "fallback_reason",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "no_embedder",
+            "embed_timeout",
+            "embed_cancelled",
+            "embed_failed",
+            "meaning_timeout",
+            "none"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "ok",
+            "failed",
+            "timed_out",
+            "canceled"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "real_callers",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "include",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "coverage"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SearchRecordsWithCoverage"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 100,
+      "max_limit": 500,
+      "min_limit": 1
+    },
+    "x-position": {
+      "field": "searched_at,id",
+      "type": "time,id"
+    },
+    "x-programs": [
+      "scripts/search-measure"
+    ],
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "POSITION_INVALID": 400,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SEARCH_COVERAGE_FOLD_BEHIND": 503,
+      "SEARCH_COVERAGE_NOT_FILLED": 503,
+      "SEARCH_COVERAGE_TIMEOUT": 503,
+      "SEARCH_RECORDS_WINDOW_OVER_24_HOURS": 400,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    },
+    "x-time-fields": [
+      "searched_at"
+    ]
+  }
+}

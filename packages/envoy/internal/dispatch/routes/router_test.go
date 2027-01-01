@@ -2630,7 +2630,7 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 		"clientToken":   config.ClientToken,
 		"site":          config.Site,
 		"env":           config.Env,
-		"proxy":         "/api/v2/rum/forward",
+		"proxy":         "/api/internal/rum/forward",
 	}
 	if full.Code != http.StatusOK || etag == plain.Header().Get("ETag") || !opened || !closed ||
 		before+after != index || strings.ContainsAny(data, `<>&`+"\u2028\u2029") ||

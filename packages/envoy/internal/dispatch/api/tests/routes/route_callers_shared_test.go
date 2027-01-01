@@ -73,9 +73,7 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
-		if !route.AtSecondAddress() {
-			mounts = append(mounts, mount)
-		}
+		mounts = append(mounts, mount)
 	}
 	var beside []string
 	for _, mounted := range mux.Mounts {

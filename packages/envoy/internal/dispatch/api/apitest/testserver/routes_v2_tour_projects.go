@@ -135,6 +135,21 @@ func projectsTourSteps() []TourStep {
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/work", Internal: true, Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/work", Internal: true, Name: "an order that cannot be read", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				apitest.SeedExec(t, tour.Database, "two issues that block each other",
+					`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2), ($2, 'blocked_by', $1)`,
+					tour.IssueIn(t, project).Key, tour.IssueIn(t, project).Key)
+				return TourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
 			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
 		},
