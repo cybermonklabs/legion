@@ -426,6 +426,33 @@ func TestBlockAnchorNotFoundNamesTheQuoteForm(t *testing.T) {
 	}
 }
 
+func TestAMoveOfTheOnlyBlockOfAnItemBesideThatItemIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"after", "before"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			ids := 0
+			tree, err := pmdoc.ParseWithBlockIDs("Intro.\n\n- only\n- next\n", func() string {
+				ids++
+				return fmt.Sprintf("b%d", ids)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := model.EditOp{Op: "move", Block: "b4", After: "block:b3"}
+			if field == "before" {
+				op.After, op.Before = op.Before, op.After
+			}
+			_, err = applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "", notInTransaction)
+			want := `operation 0: invalid document operation field "` + field + `": move anchor lies inside the moved block: ` +
+				`block "b4" is all that the list item "b3" holds, so the item moves with it`
+			if !isEditRefusal(err) || err.Error() != want {
+				t.Fatalf("the move answers %v, want the refusal %q", err, want)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestBlockNotFoundNamesTheBlockHoldingTheQuotedText(t *testing.T) {
 	t.Parallel()

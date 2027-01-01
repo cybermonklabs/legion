@@ -15,6 +15,7 @@ import type {
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
+import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
 import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
@@ -78,6 +79,7 @@ export type SessionEvent =
         | "no-rights"
         | "beat"
         | "presence-ended"
+        | "roles-ended"
         | "signed-in-again";
     }
   | {
@@ -94,6 +96,7 @@ export type SessionEvent =
     }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
+  | { readonly kind: "handled-before"; readonly ids: readonly string[] }
   | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
@@ -105,9 +108,12 @@ export type SessionEvent =
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
       readonly mail?: HeartbeatMail;
-      readonly regular?: boolean;
     }
-  | { readonly kind: "close" | "end"; readonly withinMs: number };
+  | {
+      readonly kind: "close" | "end";
+      readonly withinMs: number;
+      readonly awaitsRoles?: true;
+    };
 
 export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
@@ -165,9 +171,11 @@ export interface Session {
   readonly version: number;
   readonly follows: Follows;
   readonly mailbox: Mailbox;
+  readonly awaitsHandled?: true;
   readonly row: Row<Queued>;
   readonly refusals: Refusals;
   readonly calls: number;
+  readonly bound: CallBound;
   readonly attempts: readonly Attempt[];
   readonly past: ReadonlyMap<number, PastTry>;
   readonly lanes: Readonly<Record<Lane, Pace>>;
@@ -196,6 +204,7 @@ export interface Session {
   readonly changeSince: ReadonlyMap<string, number>;
   readonly mailHeldSince?: number;
   readonly watched: SessionWatch;
+  readonly quietBeats: number;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
@@ -207,10 +216,15 @@ export interface Session {
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
   /**
-   * @internal The answered lists in a row that named removals in `saved`, and the newest notice of the last of them. Their
-   * pause holds back a list that goes for newer notices alone.
+   * @internal The answered lists in a row that named removals in `saved`, the newest notice of them, and the topics whose
+   * removal a `stored` has left standing. Their pause holds back a list that goes for newer notices or for such a topic alone.
    */
-  readonly confirming: { readonly tries: number; readonly newest: number; readonly pace?: Pace };
+  readonly confirming: {
+    readonly tries: number;
+    readonly newest: number;
+    readonly again?: ReadonlySet<string>;
+    readonly pace?: Pace;
+  };
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -218,6 +232,7 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
+    readonly awaitsRoles?: boolean;
     readonly listId?: string;
   };
   readonly ready: boolean;

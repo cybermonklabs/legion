@@ -129,7 +129,7 @@ func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Cl
 	case viaLaunch.String():
 		replace.by = viaLaunch
 	}
-	return s.roundReplaced(ctx, replace, roundEnd{}, group, r, false)
+	return s.roundReplaced(ctx, replace, group, r, false)
 }
 
 func (s *supervision) endTakenRound(group []supervise.Claim, r store.PodReplacement, rec replacementRecord) {
@@ -139,7 +139,7 @@ func (s *supervision) endTakenRound(group []supervise.Claim, r store.PodReplacem
 		return
 	}
 	s.log.Info("supervise: a launch removed the pod of this update round; the round is over",
-		append(attrs, "unansweredMembers", namesOf(unansweredRoundWorkers(group, rec.Round)))...)
+		append(attrs, "inPod", namesOf(roundWorkers(group, rec.Round)))...)
 	s.endPodUpdates(r.Issue, group, rec.Round)
 }
 

@@ -580,6 +580,50 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
   }
 });
 
+function NamesAListOpener({ held, onSend }: { held: boolean; onSend: () => void }): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: opener,
+    onClose: () => {},
+    open: true,
+  });
+  return (
+    <div aria-label="New message" ref={dialog.containerRef} role="dialog">
+      <button onClick={onSend} type="button">
+        Send
+      </button>
+      <button aria-haspopup="listbox" disabled={held} ref={opener} type="button">
+        Recipients
+      </button>
+    </div>
+  );
+}
+
+for (const held of [false, true]) {
+  test(`a dialog that names a control which opens a list gives the focus ${held ? "to its first control with the frame where that one is disabled" : "to it as the dialog opens"}`, () => {
+    let sent = 0;
+    const frames = holdFrames();
+    const view = render(
+      <KeymapProvider>
+        <NamesAListOpener held={held} onSend={() => (sent += 1)} />
+      </KeymapProvider>
+    );
+    try {
+      const atOnce = held
+        ? view.getByRole("dialog")
+        : view.getByRole("button", { name: "Recipients" });
+      expect(document.activeElement).toBe(atOnce);
+      frames.run();
+      const after = view.getByRole("button", { name: held ? "Send" : "Recipients" });
+      expect(document.activeElement).toBe(after);
+      expect(sent).toBe(0);
+    } finally {
+      frames.restore();
+      view.unmount();
+    }
+  });
+}
+
 test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
   const user = userEvent.setup();
   const view = render(

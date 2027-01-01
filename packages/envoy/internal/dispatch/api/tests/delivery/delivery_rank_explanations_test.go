@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -45,7 +46,7 @@ func TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening(t *testing.T) {
 			}
 			patch := func(fields map[string]any) {
 				t.Helper()
-				response := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+m, fields)
+				response := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+m, fields)
 				if response.Code != http.StatusOK {
 					t.Fatalf("patch M: %d %s", response.Code, response.Body.String())
 				}
@@ -95,7 +96,7 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 			q := rig.Issue(t, apitest.PrivateTestProject, "Private done boundary", map[string]any{"blocked_by": []string{n}})
 			behind := rig.Issue(t, apitest.PrivateTestProject, "Behind the private done boundary", map[string]any{"blocked_by": []string{q}})
 			for _, key := range []string{q, behind} {
-				response := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"})
+				response := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "done"})
 				if response.Code != http.StatusOK {
 					t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
 				}
@@ -113,7 +114,7 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 					t.Fatalf("%s: order = %+v, want %+v", name, got.Order, want)
 				}
 			}
-			unread := func(key string) deliveryrank.Unread {
+			unread := func(key string) issueswire.RankUnread {
 				t.Helper()
 				response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
 				if response.Code != http.StatusOK {

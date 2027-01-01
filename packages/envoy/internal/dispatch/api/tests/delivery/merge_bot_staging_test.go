@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -349,15 +350,15 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	id := stagingDayRow(t, rig.Database, "cybermonklabs/legion", at, nil)
 	const endpoint = "/api/v2/merge-bot/staging?day=2026-12-07&repo="
-	const issue = "/api/v1/issues/READER-1"
+	const issue = "/api/v2/issues/READER-1"
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
 		t.Fatalf("publisher cannot read its receipt: %d %s", res.Code, res.Body.String())
 	}
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, issue, general, nil)); res.Code != http.StatusOK {
 		t.Fatalf("control: ordinary reader cannot read the issue: %d %s", res.Code, res.Body.String())
 	}
-	if res := rig.Serve(caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)); res.Code != http.StatusOK {
-		t.Fatalf("publisher cannot read caller introspection %s: %d %s", api.OpenAPIV2Path, res.Code, res.Body.String())
+	if res := rig.Serve(caller.Presenting(t, http.MethodGet, requestkit.OpenAPIV2Path, token, nil)); res.Code != http.StatusOK {
+		t.Fatalf("publisher cannot read caller introspection %s: %d %s", requestkit.OpenAPIV2Path, res.Code, res.Body.String())
 	}
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, issue},

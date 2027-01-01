@@ -7,7 +7,6 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
-  SEARCH_KIND_DEPTH,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -169,7 +168,7 @@ export function searchAnswer(
   const end = pageOffset + count;
   const cut =
     reachable < total || search.total_capped === true
-      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
+      ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
       : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const notes = [

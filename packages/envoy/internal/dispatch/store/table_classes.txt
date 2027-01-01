@@ -20,6 +20,7 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
+access_losses server issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
@@ -245,6 +246,7 @@ meaning_vectors_residency_epochs none content
 meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
+merge_bot_marks server repositories
 merge_bot_merges owned repositories
 merge_bot_outcome_claims server repositories
 merge_bot_outcomes link repositories
@@ -323,6 +325,7 @@ project_role_holder_marks project content
 projects project content
 pull_request_attribution_moves link repositories
 pull_request_closes server repositories
+pull_request_commit_read_heads server repositories
 pull_request_deploys server repositories
 pull_request_event_window_checks link repositories
 pull_request_former_heads link repositories
@@ -380,6 +383,7 @@ search_items server content
 search_items_bm25_terms server content
 search_items_bm25_terms_fill server content
 search_items_queue server content
+search_items_unwritten server content
 search_opened_hits link content
 search_records link content
 search_term_queue server content

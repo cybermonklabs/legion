@@ -240,7 +240,7 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	}
 
 	api.ServerDepsForTest(served).SearchAddedIssues = false
-	addedStatus := apitest.ReadTestIssue(t, handler, issueAdded.Key).Status
+	addedStatus := apitest.ReadIssue(t, handler, issueAdded.Key, "alice").Status
 	if addedStatus == "" {
 		t.Fatalf("issue %s reads no status, so the owner check decides nothing", issueAdded.Key)
 	}

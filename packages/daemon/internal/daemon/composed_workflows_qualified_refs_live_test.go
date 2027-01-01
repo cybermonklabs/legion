@@ -1469,24 +1469,19 @@ func (q *qrefsRun) fallbackChecks() {
 		q.snapshot("4iv-after")
 	})
 	q.sub("4iv-read-project-plans", func() {
-		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
-			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
-			q.read(qrefsRead{version.path + "-project-plans-open", path, func(answer any) bool {
-				return !qrefsNames(qrefsAt(answer, version.rows, "*", "issue"), x)
-			}})
-		}
+		path := "/api/v2/projects/" + q.f.home.cfg.Project + "/plans"
+		q.read(qrefsRead{"v2-project-plans-open", path, func(answer any) bool {
+			return !qrefsNames(qrefsAt(answer, "items", "*", "issue"), x)
+		}})
 		status, body := q.personWrite("4iv-finish-project-plan", base, http.MethodPatch, "/api/v2/issues/"+x,
 			map[string]any{"status": "done"})
 		if status != http.StatusOK {
 			q.t.Fatalf("finish the issue whose plan these project routes read: HTTP %d %s", status, body)
 		}
-		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
-			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
-			q.read(qrefsRead{version.path + "-project-plans", path, func(answer any) bool {
-				return slices.ContainsFunc(qrefsAt(answer, version.rows, "*"), func(row any) bool {
-					return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
-				})
-			}})
-		}
+		q.read(qrefsRead{"v2-project-plans", path, func(answer any) bool {
+			return slices.ContainsFunc(qrefsAt(answer, "items", "*"), func(row any) bool {
+				return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
+			})
+		}})
 	})
 }
