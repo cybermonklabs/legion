@@ -41,8 +41,8 @@ func TestIssueReadsTheIssueAndItsSpec(t *testing.T) {
 	}
 	calls := stand.got()
 	want := []dispatchCall{
-		{http.MethodGet, "/api/v1/issues/" + testIssue, "DPoP projected-token"},
-		{http.MethodGet, "/api/v1/issues/" + testIssue + "/artifacts/spec/text", "DPoP projected-token"},
+		{http.MethodGet, "/api/v2/issues/" + testIssue + "?exclude=artifacts", "DPoP projected-token"},
+		{http.MethodGet, "/api/v2/issues/" + testIssue + "/artifacts?slug=spec&include=text", "DPoP projected-token"},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("Dispatch got %+v; want exactly the two reads", calls)
@@ -82,23 +82,64 @@ func TestIssueTellsAMissingIssueFromAFailedRead(t *testing.T) {
 }
 
 func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusBadRequest} {
+	for _, c := range []struct {
+		name string
+		held map[string]any
+	}{
+		{"no document", documents()},
+		{"a document named spec under another slug", documents(document("spec-2", "# Another document"))},
+		{"a file at the spec's slug", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "file", "version": 1})},
+		{"an image at the spec's slug", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "image", "version": 1})},
+	} {
 		stand := newDispatch(t, "doing", testSpec)
-		stand.specStatus = status
+		stand.spec = c.held
 		issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue)
 		switch {
 		case err != nil:
-			t.Errorf("the spec answering %d = %v; want no error", status, err)
+			t.Errorf("%s = %v; want no error", c.name, err)
 		case issue.HasSpec || issue.Spec != "":
-			t.Errorf("the spec answering %d left has_spec %v, %q; want the absence", status, issue.HasSpec, issue.Spec)
+			t.Errorf("%s left has_spec %v, %q; want the absence", c.name, issue.HasSpec, issue.Spec)
 		case issue.Key != testIssue || issue.Status != "doing":
-			t.Errorf("the spec answering %d left the issue %+v; want it read all the same", status, issue)
+			t.Errorf("%s left the issue %+v; want it read all the same", c.name, issue)
 		}
 	}
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError} {
+		stand := newDispatch(t, "doing", testSpec)
+		stand.specStatus = status
+		if _, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
+			t.Errorf("the spec answering %d = %v; want a failure of the read", status, err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		held map[string]any
+	}{
+		{"a spec document with no markdown", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "doc", "version": 1})},
+		{"an answer with no list of documents", map[string]any{"total": 0, "limit": 50, "offset": 0}},
+		{"an answer whose list of documents is null", map[string]any{"items": nil, "total": 0, "limit": 50, "offset": 0}},
+	} {
+		stand := newDispatch(t, "doing", testSpec)
+		stand.spec = c.held
+		if _, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
+			t.Errorf("%s = %v; want a failure of the read", c.name, err)
+		}
+	}
+	gone := newDispatch(t, "doing", testSpec)
+	gone.specStatus = http.StatusNotFound
+	if _, err := newDispatchClient(t, gone, "projected-token").Issue(t.Context(), testIssue); !errors.Is(err, ErrNoIssue) {
+		t.Errorf("an issue gone before its spec was read = %v; want ErrNoIssue", err)
+	}
+}
+
+func TestA404OfNoIssueAndNoAskIsAFailedRead(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
-	stand.specStatus = http.StatusInternalServerError
-	if _, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil {
-		t.Error("the spec answering 500 read as an issue with no spec; want a failure of the read")
+	stand.issueStatus, stand.askStatus, stand.refusal = http.StatusNotFound, http.StatusNotFound, "NO_ROUTE"
+	dispatch := newDispatchClient(t, stand, "projected-token")
+	if _, err := dispatch.Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
+		t.Errorf("the issue read answered 404 NO_ROUTE = %v; want a failure of the read", err)
+	}
+	if _, err := dispatch.Ask(t.Context(), testAsk); err == nil || errors.Is(err, ErrNoAsk) {
+		t.Errorf("the ask read answered 404 NO_ROUTE = %v; want a failure of the read", err)
 	}
 }
 
@@ -126,7 +167,7 @@ func TestAssigneeReadsTheIssueAlone(t *testing.T) {
 	if got, err := dispatch.Assignee(t.Context(), testIssue); err != nil || got != "ada@example.com" {
 		t.Fatalf("Assignee = %q, %v; want ada@example.com", got, err)
 	}
-	if calls := stand.got(); len(calls) != 1 || calls[0] != (dispatchCall{http.MethodGet, "/api/v1/issues/" + testIssue, "DPoP projected-token"}) {
+	if calls := stand.got(); len(calls) != 1 || calls[0] != (dispatchCall{http.MethodGet, "/api/v2/issues/" + testIssue + "?exclude=artifacts", "DPoP projected-token"}) {
 		t.Fatalf("Dispatch got %+v; want exactly the one issue read", calls)
 	}
 
@@ -173,7 +214,7 @@ func TestDispatchReadsAnAsk(t *testing.T) {
 			t.Errorf("the options read %v; want the labels the ask offered", ask.Options)
 		}
 		calls := stand.got()
-		want := dispatchCall{http.MethodGet, "/api/v1/asks/" + testAsk, "DPoP projected-token"}
+		want := dispatchCall{http.MethodGet, "/api/v2/asks/" + testAsk, "DPoP projected-token"}
 		if len(calls) != 1 || calls[0] != want {
 			t.Errorf("Dispatch got %+v; want exactly %+v", calls, want)
 		}
