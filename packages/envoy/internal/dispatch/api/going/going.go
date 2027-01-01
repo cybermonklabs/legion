@@ -76,7 +76,7 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
+		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return GoingRequest{}, err

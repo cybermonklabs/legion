@@ -331,7 +331,7 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
 				},
-				At:    api.GoingRunEndsForTest,
+				At:    apigoing.GoingRunEndsForTest,
 				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
 			},
 			{

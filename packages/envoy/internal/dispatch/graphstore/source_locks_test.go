@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -164,7 +165,7 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 			release()
 			requireCommitted(t, done, "node-free "+mode+" arms")
 			if mode == "value" {
-				value, held, err := CurrentValue(ctx, fixture.database.Pool, tuple.FromKind, tuple.FromID, tuple.Kind)
+				value, held, err := graphstoretest.CurrentValue(ctx, fixture.database.Pool, tuple.FromKind, tuple.FromID, tuple.Kind)
 				if err != nil || !held || value != "locked value" {
 					t.Fatalf("value arms left %q, held=%t, error=%v", value, held, err)
 				}

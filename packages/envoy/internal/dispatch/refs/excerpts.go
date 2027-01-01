@@ -683,7 +683,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, walkRo
 		return nil, "", 0, err
 	}
 	if err := LockReferenceTargets(ctx, tx, documents...); err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	seams.runAfterOwnersLocked(tx, documents)
 

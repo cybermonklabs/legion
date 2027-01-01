@@ -35,6 +35,8 @@ var GoingNamedIssuesForTest = goingNamedIssues
 
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
+var GoingRunEndsForTest = goingRunEnds
+
 var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan

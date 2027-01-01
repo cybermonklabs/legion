@@ -236,8 +236,6 @@ const (
 	ClosedRepositories Share = "the repositories that HUSH names and that OPEN does not open"
 )
 
-var Shares = []Share{OpenRepositories, ClosedRepositories}
-
 func build(shares []Share) *World {
 	w := &World{Repositories: map[string]Standing{}, NamedBy: map[string]string{}, OpenedBy: map[string]string{}}
 	if slices.Contains(shares, OpenRepositories) {
