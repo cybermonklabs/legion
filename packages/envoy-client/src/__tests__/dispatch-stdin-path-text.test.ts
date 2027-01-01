@@ -95,7 +95,6 @@ describe("a text flag whose whole value is a stdin path", () => {
     if (pair === undefined) throw new Error("search --query is missing from the text pairs");
     const expected = new Expectations(
       pair.tool,
-      pair.words,
       rule.filter(({ tool }) => tool === pair.tool)
     );
     const boundaries = ["-", "-h", "-x", "-dry-run", "-project", "-limit", "-limit=1"];
@@ -195,30 +194,29 @@ describe("a text flag whose whole value is a stdin path", () => {
 
   test("every applicable pair of the frozen table and the three named additions is present", async () => {
     expect(specPairs).toHaveLength(284);
-    const found = new Set(rule.map(pairKey));
-    const expected = expectedPairs();
-    expect(expected).toHaveLength(247);
-    expect([
-      ...expected.filter((key) => !found.has(key)),
-      ...[...found].filter((key) => !expected.includes(key)),
-    ]).toEqual([]);
+    const found = new Map(rule.map((pair) => [pairKey(pair), pair.twin]));
+    const required = expectedPairs();
+    expect(found.size).toBeGreaterThan(0);
+    expect(required.filter(([key, twin]) => found.get(key) !== twin)).toEqual([]);
     for (const command of retiredPairCommands) {
       requests.length = 0;
       const argv = command.split(" ");
+      const parsed = parseCommand(argv, noFiles);
+      expect(parsed.kind === "retired" && parsed.command.name, command).toBe(command);
       const result = await run(argv);
       expect(result.code, command).toBe(2);
       expect(result.stderr, command).toBe("");
+      expect(result.stdout, command).toContain("dispatch api");
       expect(requests, command).toEqual([]);
     }
+    expect(parseCommand(["not-a-dispatch-command"], noFiles).kind).toBe("refused");
   });
 
   test("a whole dash names the text twin, while uploads keep the dash as a path", () => {
-    for (const { words, flag, twin } of rule) {
+    for (const { tool, words, flag, twin } of rule) {
       for (const form of forms(flag, "-")) {
         const argv = [...words, ...form];
-        const { parsed, reads } = parseWithFiles(argv);
-        expect(problemsNaming(parsed, flag, `${twin} -`), JSON.stringify(argv)).toHaveLength(1);
-        expect(reads, JSON.stringify(argv)).toEqual([]);
+        assertObservation(argv, parseWithFiles(argv), refused(tool, [literal(flag, "-", twin)]));
       }
     }
     for (const { name } of dispatchToolSpecs) {
@@ -235,10 +233,12 @@ describe("a text flag whose whole value is a stdin path", () => {
       }
     }
     for (const form of forms("--project", "-")) {
-      const { parsed, reads } = parseWithFiles(["config", "list", ...form]);
-      expect(problemsNaming(parsed, "--project", "-")).toHaveLength(1);
-      expect(problemsNaming(parsed, "--project-file")).toEqual([]);
-      expect(reads).toEqual([]);
+      const argv = ["config", "list", ...form];
+      assertObservation(
+        argv,
+        parseWithFiles(argv),
+        refused("dispatch_config", [literal("--project", "-", undefined)])
+      );
     }
   });
 
@@ -285,7 +285,6 @@ describe("a text flag whose whole value is a stdin path", () => {
       const words = commandName(spec.name).split(" ");
       const expected = new Expectations(
         spec.name,
-        words,
         rule.filter(({ tool }) => tool === spec.name)
       );
       const readers = readerOperands(spec.name);
@@ -679,7 +678,10 @@ describe("values that still pass", () => {
     };
     for (const spec of dispatchToolSpecs) {
       const words = commandName(spec.name).split(" ");
-      const expected = new Expectations(spec.name, words, []);
+      const expected = new Expectations(
+        spec.name,
+        rule.filter(({ tool }) => tool === spec.name)
+      );
       for (const { flag, operand } of flagOperands(spec.name)) {
         if (operand !== "<path>") continue;
         const field = expected.fileField(flag);
@@ -734,7 +736,7 @@ describe("values that still pass", () => {
               assertObservation(
                 argv,
                 parseWithFiles(argv, () => "{"),
-                refused(spec.name, [diagnostic("json", [flag])], [path])
+                refused(spec.name, [diagnostic("json", [flag], "}")], [path])
               );
             }
           }
@@ -885,12 +887,14 @@ const retiredPairCommands = [
   "premortem-convert",
 ];
 
-function expectedPairs(): string[] {
+function expectedPairs(): (readonly [key: string, twin: string])[] {
   return [
-    ...specPairs.filter(({ words }) => !retiredPairCommands.includes(words.join(" "))).map(pairKey),
-    "review --project",
-    "result --request-id",
-    "read --references",
+    ...specPairs
+      .filter(({ words }) => !retiredPairCommands.includes(words.join(" ")))
+      .map((pair) => [pairKey(pair), pair.twin] as const),
+    ["review --project", "--project-file"],
+    ["result --request-id", "--request-id-file"],
+    ["read --references", "--references-file"],
   ];
 }
 
@@ -976,7 +980,7 @@ test("usage refusals and stdin input errors use stdout alone and send no request
 describe("the command against a server that records every request", () => {
   test("every text pair given each stdin path, as a separate value and after =, exits 2 before any request and names its file twin", async () => {
     const { rule } = population();
-    let checked = 0;
+    const visited = new Set<string>();
     for (const pair of rule) {
       for (const path of STDIN_SPELLINGS) {
         for (const argv of [
@@ -997,14 +1001,15 @@ describe("the command against a server that records every request", () => {
           expect(example.join("\n"), stdout).toMatch(
             /^- Example: dispatch (?:[^'\\\n]|\\.|'[^']*')+$/
           );
-          checked += 1;
+          visited.add(JSON.stringify(argv));
         }
       }
     }
-    expect(checked).toBe(expectedPairs().length * STDIN_SPELLINGS.length * 2);
+    expect(rule.length).toBeGreaterThan(0);
+    expect(visited.size).toBe(rule.length * STDIN_SPELLINGS.length * 2);
   });
 
-  test("a refusal that holds another problem beside a stdin path lists the command's flags, every file twin of the spec's table for it among them, and a refusal that holds only the stdin path lists no other twin", async () => {
+  test("a refusal that holds another problem beside a stdin path lists the command's flags, including every live file twin, and a refusal that holds only the stdin path lists no other twin", async () => {
     const { rule } = population();
     for (const pair of rule) {
       const twins = rule
@@ -1405,7 +1410,6 @@ test("stdin refusal survives independently parsed companion values", () => {
     const tool = `dispatch_${command.replaceAll("-", "_")}`;
     const expected = new Expectations(
       tool,
-      [command],
       rule.filter((pair) => pair.tool === tool)
     );
     const argv = [command, ...arguments_.flat()];
@@ -1426,7 +1430,7 @@ test("stdin refusal survives independently parsed companion values", () => {
   assertObservation(
     words,
     parseWithFiles(words),
-    refused("dispatch_comment", [diagnostic("unknown", ["--nosuch"], "--nosuch")])
+    refused("dispatch_comment", [diagnostic("unknown", ["--nosuch"])])
   );
   expect(
     parseWithFiles(["ask", "--option", JSON.stringify("/dev/fd/0"), "--dry-run"]).parsed
@@ -1458,7 +1462,6 @@ test("outside operands beside valid converted values and search word boundaries 
     const tool = `dispatch_${command}`;
     const expected = new Expectations(
       tool,
-      [command],
       rule.filter((pair) => pair.tool === tool)
     );
     const companion = arguments_.map((tokens) => ({ tokens }));

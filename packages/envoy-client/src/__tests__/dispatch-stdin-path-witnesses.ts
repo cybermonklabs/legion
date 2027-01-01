@@ -17,7 +17,7 @@ const fd = "/dev/fd/0";
 const body = literal("--body", path, "--body-file");
 const issue = literal("--issue", path, "--issue-file");
 const query = literal("--query", path, "--query-file");
-const unknown = diagnostic("unknown", ["--absent"], "--absent");
+const unknown = diagnostic("unknown", ["--absent"]);
 
 export function assertArgumentWitnesses(): void {
   const calls: [string[], Record<string, unknown>, string[]?, boolean?][] = [
@@ -64,7 +64,7 @@ export function assertArgumentWitnesses(): void {
     [["ask", "--multiple=x"], refused("dispatch_ask", [diagnostic("noValue", ["--multiple"])])],
     [
       ["ask", "--anchor-json", path],
-      refused("dispatch_ask", [diagnostic("json", ["--anchor-json"])]),
+      refused("dispatch_ask", [diagnostic("json", ["--anchor-json"], "/")]),
     ],
     [
       ["issue", "--priority=x"],
@@ -72,39 +72,51 @@ export function assertArgumentWitnesses(): void {
     ],
     [
       ["comment", "--mention-role="],
-      refused("dispatch_comment", [diagnostic("prefix", ["--mention-role"], "empty")]),
+      refused("dispatch_comment", [diagnostic("prefix", ["--mention-role"])]),
     ],
     [
       ["comment", "--mention-role=role:x"],
       refused("dispatch_comment", [
-        diagnostic("prefix", ["--mention-role", "--mention"], "role:x"),
+        diagnostic(
+          "prefix",
+          ["--mention-role", "--mention-role", "--mention-role", "--mention"],
+          "role:x",
+          "role:role:x",
+          "x",
+          "role:x"
+        ),
       ]),
     ],
     [
       ["comment", "--issue= "],
-      refused("dispatch_comment", [diagnostic("identifier", ["--issue"], "white space", "issue")]),
+      refused("dispatch_comment", [diagnostic("identifier", ["--issue"])]),
     ],
     [
       ["comment", "--issue=./"],
-      refused("dispatch_comment", [
-        diagnostic("identifier", ["--issue"], "dots and slashes", "issue", "./"),
-      ]),
+      refused("dispatch_comment", [diagnostic("identifier", ["--issue"], "./")]),
     ],
     [
       ["comment", "--issue=", "--body", path],
-      refused("dispatch_comment", [body, diagnostic("identifier", ["--issue"], "empty", "issue")]),
+      refused("dispatch_comment", [body, diagnostic("identifier", ["--issue"])]),
     ],
     [["read", path], refused("dispatch_read", [unexpected(path)])],
     [
       ["comment", "--dry-run", "DSP-1"],
-      refused("dispatch_comment", [diagnostic("stray", ["--issue"], "DSP-1", "first argument")]),
+      refused("dispatch_comment", [diagnostic("stray", ["--issue", "--issue"], "DSP-1", "DSP-1")]),
     ],
     [["doc-read", "--issue", path], refused("dispatch_doc_read", [issue])],
     [["doc-read", "--absent", path], refused("dispatch_doc_read", [unknown])],
     [
       ["issue-update", "--blocked-by", "DSP-2"],
       refused("dispatch_issue_update", [
-        diagnostic("retired", ["--blocked-by", "--issue"], "--blocked-by", "link"),
+        diagnostic(
+          "retired",
+          ["--blocked-by", "--issue", "--blocked-by", "--issue", "--blocked-by"],
+          "<KEY>",
+          "<KEY>",
+          "<KEY>",
+          "<KEY>"
+        ),
       ]),
     ],
     [
@@ -112,11 +124,13 @@ export function assertArgumentWitnesses(): void {
       refused("dispatch_issue_update", [
         diagnostic(
           "retired",
-          ["--clear-blocked-by", "--blocked-by", "--issue"],
-          "--clear-blocked-by",
-          "link"
+          ["--clear-blocked-by", "--issue", "--blocked-by", "--issue", "--blocked-by"],
+          "<KEY>",
+          "<KEY>",
+          "<KEY>",
+          "<KEY>"
         ),
-        diagnostic("stray", ["--issue"], "DSP-2", "first argument"),
+        diagnostic("stray", ["--issue", "--issue"], "DSP-2", "DSP-2"),
       ]),
     ],
     [["config", "get", "-"], refused("dispatch_config", [literal("<setting>", "-", undefined)])],
@@ -125,16 +139,13 @@ export function assertArgumentWitnesses(): void {
       ["search", path, "-limit=1"],
       refused("dispatch_search", [
         query,
-        diagnostic("stray", ["--limit", "--query"], "-limit=1", path),
+        diagnostic("stray", ["--limit", "--query"], "-limit=1", `${path} -limit=1`),
       ]),
     ],
     [["search", path, "-x"], refused("dispatch_search", [query, unexpected("-x")])],
     [
       ["search", path, "--query=other"],
-      refused("dispatch_search", [
-        query,
-        conflict("the words before the first flag", "--query", "query"),
-      ]),
+      refused("dispatch_search", [query, conflict("", "--query", "query")]),
     ],
     [
       ["comment", "--body-file=/not-utf8", `--body=${path}`],

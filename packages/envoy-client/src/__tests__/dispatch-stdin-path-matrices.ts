@@ -118,10 +118,13 @@ function assertOutside(quoted: boolean, before: boolean) {
     const words = command.split(" ");
     const expected = new Expectations(
       name,
-      words,
       rule.filter(({ tool }) => name === tool)
     );
     const flags = flagOperands(name);
+    for (const { flag } of flags) {
+      if (!expected.hasDeclaredFlag(flag))
+        throw new Error(`Missing companion expectation for ${command} ${flag}`);
+    }
     const readers = new Set(readerOperands(name).map((operand) => JSON.stringify(operand)));
     const targets = flags
       .filter(({ flag, operand }) => operand !== "<path>" && !pairs.has(`${command} ${flag}`))
@@ -198,9 +201,12 @@ function assertPairs(
     if (!expected) {
       expected = new Expectations(
         pair.tool,
-        pair.words,
         rule.filter(({ tool }) => tool === pair.tool)
       );
+      for (const { flag } of flagOperands(pair.tool)) {
+        if (!expected.hasDeclaredFlag(flag))
+          throw new Error(`Missing companion expectation for ${pair.words.join(" ")} ${flag}`);
+      }
       expectations.set(pair.tool, expected);
     }
     for (const beside of companionContexts(pair.tool, true)) {
