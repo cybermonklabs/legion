@@ -45,6 +45,7 @@ type sightGets struct {
 	telling       map[string]bool
 	lacks         map[string]*sightLack
 	last          *sightWhole
+	inside        *sightInside
 }
 
 type sightWhole struct {
@@ -236,7 +237,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 	walk = func(path string, value any) (tells bool) {
 		switch value := value.(type) {
 		case map[string]any:
-			for name, inner := range value {
+			for name, inner := range g.inside.pastOthers(value) {
 				if walk(path+"{}", name) {
 					row(path+"{}", name)
 					tells = true
@@ -245,7 +246,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 			}
 		case []any:
 			for _, inner := range value {
-				if !seesHidden && g.ofHidden(inner) || !walk(path+"[]", inner) {
+				if !seesHidden && g.ofHidden(inner) || g.inside.ofAnother(inner) || !walk(path+"[]", inner) {
 					continue
 				}
 				row(path+"[]", inner)
@@ -366,6 +367,8 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 		return reader.agent != nil && (core.CallerKindFactsOwnSessionOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) || strings.Contains(query, "session"))
 	case response.Code == http.StatusForbidden && code == apicode.OAuthScopeRequired.V1Name():
 		return reader.refusedElsewhere
+	case response.Code == http.StatusForbidden && code == apicode.SessionScope.V1Name():
+		return g.inside != nil && !slices.ContainsFunc(g.inside.agents, func(own string) bool { return strings.Contains(target, own) })
 	}
 	return false
 }
@@ -389,7 +392,8 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if !taken(member) || reader.who == sightLimitedUnseeingReader {
 		return
 	}
-	if !reader.seesHidden() && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
+	seesHidden := g.inside == nil && reader.seesHidden()
+	if !seesHidden && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
 		return
 	}
 	whole, got := member.Body.String(), ""
@@ -399,7 +403,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if strings.HasSuffix(route.Pattern, "/reference-reads") {
 		whole, got = g.pastClosedReads(reader, whole, got)
 	}
-	held, lacks := g.missing(call, whole, got, reader.seesHidden())
+	held, lacks := g.missing(call, whole, got, seesHidden)
 	g.telling[name] = g.telling[name] || held
 	if g.compared[name] == nil {
 		g.compared[name] = map[string]bool{}
