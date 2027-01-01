@@ -143,8 +143,10 @@ function appendLine(editor: ProofEditorHandle, source: string): void {
 for (const owner of ["editor", "Markdown reader"] as const) {
   test(`a document query waits for typing to settle and keeps the untouched table in the ${owner}`, async () => {
     const sent: Filters[] = [];
+    const narrowed = Promise.withResolvers<TestPage>();
     const get = answerIssues((filters) => {
       sent.push(filters);
+      if (filters.status?.includes("done")) return narrowed.promise;
       return page(filters.label?.includes("untouched") ? "Untouched issue" : undefined);
     });
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
@@ -233,6 +235,12 @@ for (const owner of ["editor", "Markdown reader"] as const) {
       expect(sent[4]).toEqual(
         expect.objectContaining({ label: ["ready"], status: ["done"], priority: ["2"], offset: 0 })
       );
+      const changed = within(
+        screen.getByRole("region", { name: "Issues: Project CORE, OTHER; Label ready" })
+      );
+      expect(changed.getByText("Loading issues…")).toBeDefined();
+      await act(async () => narrowed.resolve(page()));
+      expect(changed.getByText("No issues match these filters.")).toBeDefined();
 
       if (editor !== undefined) {
         const { view } = editor;
@@ -270,6 +278,7 @@ for (const owner of ["editor", "Markdown reader"] as const) {
         client.clear();
         get.mockRestore();
         restoreHeight();
+        narrowed.resolve(page());
       }
     }
   });
