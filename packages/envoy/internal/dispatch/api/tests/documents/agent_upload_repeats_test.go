@@ -441,7 +441,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if !made.Artifact.CreatedBy.Proven {
 					t.Fatalf("the next upload's author = %+v, want the proved session %s", made.Artifact.CreatedBy, sessionA)
 				}
-				read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+				read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 				if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), content) {
 					t.Errorf("read the next retry's file: status=%d bytes=%d, want all %d uploaded bytes", read.Code, read.Body.Len(), len(content))
 				}
@@ -464,7 +464,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
 	content := apitest.PngBytes(strings.Repeat("x", (1<<20)+1))
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + apitest.AgentSession + `"}`,
@@ -659,6 +659,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	mediaMultipart, _ := multipartActor(t, actor, false)
 	wrongMediaMultipart, _ := multipartActor(t, wrongActor, false)
 	overTextOwn, overTextType := multipartActor(t, actor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
+	overTextWrong, _ := multipartActor(t, wrongActor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
 	countBody := func(value string, headers bool) []byte {
 		parts := []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", value)}
 		if headers {
@@ -680,7 +681,6 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		message                 string
 		query                   string
 		status                  int
-		noHeldKey               bool
 	}{
 		{
 			name: "trailing-json", contentType: "application/json", code: "INVALID_JSON",
@@ -767,7 +767,11 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		},
 		{
 			name: "multipart-text-budget-own", contentType: overTextType, code: "CAP_EXCEEDED",
-			body: overTextOwn, status: http.StatusRequestEntityTooLarge, noHeldKey: true,
+			body: overTextOwn, status: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "multipart-text-budget-wrong", contentType: overTextType, code: "CAP_EXCEEDED",
+			body: overTextWrong, status: http.StatusRequestEntityTooLarge,
 		},
 		{
 			name: "multipart-part-count-own", contentType: countType, code: "CAP_EXCEEDED",
@@ -832,9 +836,6 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				{name: "saved-matching-refused-run", held: true, saved: true, refusedRun: true},
 				{name: "recovered-matching-refused-run", held: true, recovered: true, refusedRun: true},
 			} {
-				if input.noHeldKey && state.held {
-					continue
-				}
 				t.Run(state.name, func(t *testing.T) {
 					key := "agent-parser-" + input.name + "-" + state.name
 					var terminalRow string

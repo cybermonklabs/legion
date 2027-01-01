@@ -373,7 +373,7 @@ func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocu
 	if len(guard) > 0 {
 		body["precondition"] = map[string]any{"blocks": guard}
 	}
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+document.id+"/edits", body, "").WithContext(ctx)
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", body, "").WithContext(ctx)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	s.handler.ServeHTTP(response, request)

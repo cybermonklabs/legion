@@ -124,7 +124,6 @@ async function withTree(
     readonly user: ReturnType<typeof userEvent.setup>;
     readonly retarget: (target: string | null) => void;
     readonly leave: () => void;
-    readonly leavePage: () => void;
   }) => Promise<void>,
   { isClosed = false }: { readonly isClosed?: boolean } = {}
 ): Promise<void> {
@@ -177,7 +176,7 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ client, leave: view.unmount, leavePage: view.unmount, retarget, row, user });
+    await body({ client, leave: view.unmount, retarget, row, user });
   } finally {
     view.unmount();
     await act(() => Bun.sleep(0));
@@ -431,12 +430,12 @@ test("Edit saves the words when the writer leaves the row, never after a pause, 
 test("words typed into a row that is being edited are saved when the page is left without leaving the row first, and a row left as it was sends nothing", async () => {
   for (const typed of [" Always.", ""]) {
     const given = server();
-    await withTree(given, async ({ leavePage, row, user }) => {
+    await withTree(given, async ({ leave, row, user }) => {
       const before = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
       await user.click(button(row(R1), TREE_WORDS.acts.edit));
       const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
       if (typed !== "") await user.type(field, typed);
-      leavePage();
+      leave();
       await act(() => Bun.sleep(50));
       expect(given.sent).toEqual(
         typed === ""
@@ -863,31 +862,6 @@ test("a refusal that comes while the writer types in another row leaves that fie
     expect(open.value).toBe(`${before}Half and the rest.`);
     expect(within(row(R1)).queryByRole("textbox")).toBeNull();
     expect(wordsOf(row(R1)).textContent).toBe(mine);
-  });
-});
-
-test("an edit of an accepted proposal goes out at its revision when the writer leaves the row, the row waits again in its place with the new words, and Ctrl+Z puts the old words back", async () => {
-  const given = server();
-  await withTree(given, async ({ row, user }) => {
-    const before = drawnRows();
-    const words = samplePage().nodes.find((node) => node.id === IDS.r2)?.text ?? "";
-    expect(stateOf(row(R2))).toBe("settled");
-    act(() => row(R2).focus());
-    await waitFor(() => expect(row(R2).getAttribute("aria-selected")).toBe("true"));
-    await user.keyboard("e");
-    const field = within(row(R2)).getByRole("textbox", { name: TREE_WORDS.editLabel });
-    await user.type(field, " Again.");
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(given.sent).toHaveLength(1));
-    expect(given.sent[0]).toEqual([
-      { node: R2_ADDRESS, op: "text", revision: "47", text: `${words} Again.` },
-    ]);
-    await waitFor(() => expect(stateOf(row(R2))).toBe("proposed"));
-    expect(row(R2).textContent).toContain(`${words} Again.`);
-    expect(drawnRows(), "no row moved").toEqual(before);
-    await user.keyboard("{Control>}z{/Control}");
-    await waitFor(() => expect(given.sent).toHaveLength(2));
-    expect(given.sent[1]?.[0]).toMatchObject({ node: R2_ADDRESS, op: "text", text: words });
   });
 });
 

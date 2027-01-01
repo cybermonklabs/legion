@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -172,11 +170,11 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			initialWait: 10 * time.Millisecond,
 			maxWait:     20 * time.Millisecond,
 			waitBound:   5 * time.Second,
-			hooks: issueLastEventIDFillHooks{afterBatch: func(written int64) {
+			afterBatch: func(written int64) {
 				releaseOnce.Do(func() {
 					releaseErr = holderTx.Rollback(ctx)
 				})
-			}},
+			},
 		}
 		written, err := fill.run(ctx, s)
 		if err != nil {
@@ -232,12 +230,12 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 				initialWait: 10 * time.Millisecond,
 				maxWait:     20 * time.Millisecond,
 				waitBound:   5 * time.Second,
-				hooks: issueLastEventIDFillHooks{afterEmpty: func(remaining int64) {
+				afterEmpty: func(remaining int64) {
 					select {
 					case emptyPasses <- remaining:
 					default:
 					}
-				}},
+				},
 			}
 			written, err := fill.run(ctx, s)
 			done <- fillResult{written: written, err: err}
@@ -496,7 +494,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			initialWait: 10 * time.Millisecond,
 			maxWait:     20 * time.Millisecond,
 			waitBound:   5 * time.Second,
-			hooks: issueLastEventIDFillHooks{afterBatch: func(written int64) {
+			afterBatch: func(written int64) {
 				once.Do(func() {
 					if err := holderTx.QueryRow(ctx, `
 						insert into events (issue_key, seq, type, actor, payload, notify)
@@ -530,7 +528,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 						return
 					}
 				})
-			}},
+			},
 		}
 
 		if _, err := fill.run(ctx, s); err != nil {
@@ -725,10 +723,10 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		stopped, stop := context.WithCancel(ctx)
 		defer stop()
 		written, err := (issueLastEventIDFill{
-			events:    1,
-			batch:     1,
-			waitBound: 5 * time.Second,
-			hooks:     issueLastEventIDFillHooks{afterBatch: func(int64) { stop() }},
+			events:     1,
+			batch:      1,
+			waitBound:  5 * time.Second,
+			afterBatch: func(int64) { stop() },
 		}).run(stopped, s)
 		if !errors.Is(err, context.Canceled) || written != 1 {
 			t.Fatalf("the stopped fill wrote %d rows and ended with %v, want 1 and its context's end", written, err)
@@ -760,4 +758,19 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			t.Fatalf("the fill wrote %d rows in %d statements, want 0 in 1:\n%s", written, len(statements), strings.Join(statements, "\n"))
 		}
 	})
+}
+
+// statementEnd is a pgx tracer that calls itself with the text of each statement as it ends.
+type statementEnd func(sql string)
+
+type statementEndText struct{}
+
+func (s statementEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, statementEndText{}, data.SQL)
+}
+
+func (s statementEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if sql, ok := ctx.Value(statementEndText{}).(string); ok {
+		s(sql)
+	}
 }

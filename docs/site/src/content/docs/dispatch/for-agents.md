@@ -658,10 +658,8 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
-`dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
-Their other requests carry no key.
+Raw `dispatch api` requests also carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
 The command asks again under that key when an attempt fails on the way, gets no answer for 20
 seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
@@ -741,9 +739,9 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
-`dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment` and `dispatch delete-message`, are not repeated under a key.
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
+`dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
+`dispatch delete-comment` and `dispatch delete-message`, carry no key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
@@ -755,11 +753,11 @@ old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
-so and to check whether it did before retrying. Such a `DELETE` that returns
+so and to check whether it did before retrying. A document `DELETE` that returns
 `503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
 is unknown and that sending the delete again is safe.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
-`dispatch api`'s request, a write too, is not repeated under a key either: it is sent again after
+`dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline, and once more after Dispatch calls the

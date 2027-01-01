@@ -16,9 +16,7 @@ const searchBuiltinWords = `builtin_words as materialized (
   select array_agg(('''' || replace(replace(word, '\', '\\'), '''', '''''') || '''')::tsquery) as each
     from unnest(tsvector_to_array(to_tsvector('english', $1))) word)`
 
-func searchNameFits(search, name string) string {
-	return fmt.Sprintf(`pg_column_size(%[1]s) + pg_column_size(%[2]s) - 3 * (length(%[1]s) + length(%[2]s)) < %[3]d`, search, name, searchVectorByteLimit)
-}
+const searchBuiltinNameFits = `pg_column_size(w.search) + pg_column_size(w.name) - 3 * (length(w.search) + length(w.name)) < %d`
 
 func searchBuiltinScore(vector string) string {
 	return `-(select count(*) from unnest((select each from builtin_words)) word where ` + vector + ` @@ word)::float8 as first,
@@ -49,7 +47,7 @@ func searchBuiltinMatched(projects searchProjectScope, kinds SearchKinds, p sear
      offset 0) scored
    where %[5]s and %[6]s%[7]s
      and not %[8]s`,
-			body, searchBuiltinScore("v.search"), titled, searchNameFits("w.search", "w.name"), searchBM25Label(projects), matches,
+			body, searchBuiltinScore("v.search"), titled, fmt.Sprintf(searchBuiltinNameFits, searchVectorByteLimit), searchBM25Label(projects), matches,
 			searchBM25Filters(projects, kinds, p), searchBM25StatusItem(p))
 	}
 	matched := arm("true", anyWord)

@@ -83,11 +83,9 @@ type Groups struct {
 	StoreTime   time.Time
 }
 
-// Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
-// group that does not move.
+// Group is the record of one group.
 type Group struct {
 	Side         Side
-	From         Side
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 }

@@ -54,7 +54,6 @@ import {
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
-  roleClaimMayLand,
   roleHeldBy,
   type SessionInfo,
 } from "../transport";
@@ -1866,17 +1865,6 @@ describe("EnvoyClient", () => {
     expect(unnamed).toEqual({ session_id: "ses_sender", role: "controller", soft: true });
   });
 
-  test("a refused claim whose holder the listener does not name reads as held by another session", async () => {
-    const recorded = recordFetch([
-      Response.json({ error: "role held by another session", role: "controller" }, { status: 409 }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const input = { sessionID: "ses_x", role: "controller", soft: true };
-    const refused = await client.setRole(input).catch((error: unknown) => error);
-    expect(refused).toEqual({ claimed: false, holder: "another session" });
-  });
-
   test("a 409 without the held-role shape stays a typed API error", async () => {
     const recorded = recordFetch([Response.json({ error: "duplicate" }, { status: 409 })]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -2940,42 +2928,6 @@ describe("EnvoyClient", () => {
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
 
-  const lostAnswer = (): never => {
-    throw new DOMException("The operation timed out.", "TimeoutError");
-  };
-  const noConnection = (): never => {
-    throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
-  };
-  const answered = (status: number, code?: string) => () =>
-    Response.json({ error: "refused", code }, { status });
-  const notWritten = answered(503, "role_claim_not_written");
-
-  test.each([
-    ["no answer to either attempt", lostAnswer, lostAnswer, true],
-    ["two answers of 500", answered(500), answered(500), true],
-    ["no answer, then a 404", lostAnswer, answered(404), true],
-    ["no answer, then a claim not written", lostAnswer, notWritten, true],
-    ["no answer, then no connection", lostAnswer, noConnection, true],
-    ["a 404", answered(404), answered(404), false],
-    ["a claim not written twice", notWritten, notWritten, false],
-    ["no connection for either attempt", noConnection, noConnection, false],
-  ] as const)(
-    "whether a failed role claim may still land, after %s",
-    async (_, first, second, mayLand) => {
-      const attempts = [first, second];
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async () => (attempts.shift() ?? noConnection)(),
-      });
-      const error = await client.setRole({ sessionID: "ses_worker", role: "reviewer" }).then(
-        () => undefined,
-        (thrown: unknown) => thrown
-      );
-      expect(error).toBeInstanceOf(Error);
-      expect(roleClaimMayLand(error)).toBe(mayLand);
-    }
-  );
-
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -3853,7 +3805,7 @@ describe("EnvoyClient", () => {
     expect(failure).toBeInstanceOf(EnvoyUnansweredError);
   });
 
-  test("a call whose first attempt got no answer and whose last had no credential throws an error of its own name, which may have reached the listener", async () => {
+  test("a call whose first attempt got no answer and whose last was not sent throws EnvoyUnansweredError", async () => {
     let minted = 0;
     const credential: RequestCredential = {
       ...bearerCredential("listener-token"),
@@ -3877,7 +3829,7 @@ describe("EnvoyClient", () => {
         (error: unknown) => error
       );
     expect(minted).toBe(2);
-    expect(failure).toHaveProperty("name", "EnvoyCredentialError");
+    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
     expect(mayHaveReachedListener(failure)).toBe(true);
   });
 

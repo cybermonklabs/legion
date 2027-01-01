@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,6 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type documentHead struct {
+	R string `json:"r"`
+	V int64  `json:"v"`
+	P string `json:"p"`
+	G *int64 `json:"g,omitempty"`
+}
 
 type remoteUpdateOrigin struct{ slot *suppressSlot }
 
@@ -334,6 +342,7 @@ type roomCatchUps struct {
 	catchUpSeams
 	service *Service
 	now     func() time.Time
+	ownHead string
 
 	mu       sync.Mutex
 	lane     *roomSyncLane
@@ -402,6 +411,57 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	}
 }
 
+func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
+	var head documentHead
+	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
+		c.ownHead = ""
+		c.service.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
+		return
+	}
+	defer c.noteDecided(head.R)
+	if head.G != nil {
+		c.service.raiseResidentRoomHead(head.R, *head.G, head.V)
+	}
+	own := head.P == c.service.processID
+	if own {
+		c.ownHead = head.R
+	} else {
+		c.ownHead = ""
+		c.service.noteOwnedUpdates(head.R, head.V)
+	}
+	if live := c.service.srv.GetDoc(head.R); live != nil {
+		if cursor := c.service.cursorOf(live); cursor != nil {
+			generation := cursor.historyGeneration()
+			switch {
+			case head.G != nil && *head.G > generation:
+				c.request(head.R, catchUpNotified)
+				return
+			case own:
+				return
+			case head.G != nil && *head.G < generation:
+				return
+			case head.V <= cursor.heldThrough():
+				return
+			}
+		} else if own {
+			return
+		}
+	} else if own {
+		return
+	}
+	c.request(head.R, catchUpNotified)
+}
+
+func (c *roomCatchUps) changed(_ context.Context, room string) {
+	defer c.noteDecided(room)
+	own := c.ownHead == room
+	c.ownHead = ""
+	if own {
+		return
+	}
+	c.request(room, catchUpNotified)
+}
+
 func (c *roomCatchUps) woke(ctx context.Context) {
 	for _, room := range c.dueRooms() {
 		c.catchUpFor(ctx, room, catchUpAsked)
@@ -453,14 +513,17 @@ func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCau
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if loading, ok := c.loading[room]; ok && live == nil {
+	loading, ok := c.loading[room]
+	if !ok {
+		return true
+	}
+	if live == nil {
 		if instance := loading.instance.Value(); instance != nil && now.Before(loading.until) {
 			c.deferLocked(room, now.Add(catchUpLoadingWait), cause)
 			return false
 		}
 	}
 	delete(c.loading, room)
-	delete(c.deferred, room)
 	return true
 }
 
@@ -546,4 +609,5 @@ func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.attempts, room)
+	delete(c.deferred, room)
 }

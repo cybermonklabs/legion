@@ -52,7 +52,7 @@ func TestAnEditorBuiltBeforeLinkedImagesWritesOnlyWhereItCanRemoveNoLink(t *test
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A linked image", spec)
 			artifactID := issue.PrimaryArtifactID
 			if got := artifactMarkdown(t, handler, artifactID); got != spec {
-				t.Fatalf("GET ?include=text of the written document = %q, want %q", got, spec)
+				t.Fatalf("GET /text of the written document = %q, want %q", got, spec)
 			}
 			server := httptest.NewServer(http.HandlerFunc(documentService.ServeHTTP))
 			testcleanup.Add(t, server.Close)
@@ -97,7 +97,7 @@ func TestAnEditorBuiltBeforeLinkedImagesWritesOnlyWhereItCanRemoveNoLink(t *test
 				apitest.WaitForLiveText(t, documentService, artifactID, "Before, edited.")
 			}
 			if got := artifactMarkdown(t, handler, artifactID); got != want {
-				t.Errorf("GET ?include=text after the update of a page presenting %s = %q, want %q", c.query, got, want)
+				t.Errorf("GET /text after the update of a page presenting %s = %q, want %q", c.query, got, want)
 			}
 		})
 	}
@@ -143,9 +143,9 @@ func removeImageLinks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error 
 
 func artifactMarkdown(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET ?include=text: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("GET /text: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`

@@ -96,13 +96,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export {
-  isPopupStop,
-  NOTICE_LAYER,
-  POPUP_IN_MODAL,
-  type RestoreFocus,
-  usePopupLayer,
-} from "./layers";
+export { isPopupStop, NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
 export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,

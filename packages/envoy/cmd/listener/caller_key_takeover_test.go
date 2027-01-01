@@ -324,7 +324,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			if err != nil || !ack.Duplicate {
 				t.Fatalf("a takeover copy after the drain passed the mark: %+v, %v; want the mark's duplicate", ack, err)
 			}
-			if withdrawn, _, err := keptMarkAt(testwait.Context(t), *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
+			if withdrawn, err := keptMarkAt(testwait.Context(t), *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
 				t.Fatalf("the entry at %d reads as withdrawn %t, %v; want the mark", ack.Sequence, withdrawn, err)
 			}
 			if err := drainKeptRole(testwait.Context(t), *d.delivery, role, d.delivery.now); err != nil {

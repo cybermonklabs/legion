@@ -3,9 +3,7 @@
  *  node, on one line; a press on the ellipsis shows the levels in between */
 
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
-import { pressFaults } from "./design-audits";
 import { expect, type Locator, type Page, test } from "./test";
-import { asUser } from "./users";
 
 const PROJECT = "CRUMBS";
 
@@ -21,9 +19,9 @@ const LEVELS = [
   "Level nine: the deepest node here.",
 ] as const;
 
-async function chain(key: string, posts: readonly string[]): Promise<readonly string[]> {
+async function chain(key: string, length: number): Promise<readonly string[]> {
   const ids: string[] = [];
-  for (const words of posts) {
+  for (const words of LEVELS.slice(0, length)) {
     const above = ids.at(-1);
     const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
       body: JSON.stringify({
@@ -90,7 +88,7 @@ for (const size of SIZES) {
     page,
   }) => {
     const key = (await createIssue({ project: PROJECT, title: "A node at the sixth level" })).key;
-    const ids = await chain(key, LEVELS.slice(0, 6));
+    const ids = await chain(key, 6);
     await page.setViewportSize(size);
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     await openNode(page, ids[5] ?? "");
@@ -136,7 +134,7 @@ test("tree-crumbs-keys: with eight levels above the node the way back keeps one 
   page,
 }) => {
   const key = (await createIssue({ project: PROJECT, title: "A node at the ninth level" })).key;
-  const ids = await chain(key, LEVELS);
+  const ids = await chain(key, 9);
   for (const size of SIZES) {
     await test.step(`${size.width} px`, async () => {
       await page.setViewportSize(size);
@@ -166,41 +164,5 @@ test("tree-crumbs-keys: with eight levels above the node the way back keeps one 
       for (const index of [0, 1, 2]) await expect(level(way, index)).toBeVisible();
       await expect(between, `${size.width} px: three levels above and an ellipsis`).toHaveCount(0);
     });
-  }
-});
-
-const SHORT = ["ok", "+1", "a", "x", "Level five: a lapsed lease moves on.", "The node."] as const;
-
-// SLOW(>=2s): a chain of six posts, two widths and a page load each.
-test("tree-crumbs-touch: by touch each step of the way back and its ellipsis take a press on 44 px, also where the words are one letter, and take none from the step beside them, from the line below or from the first row of the tree and its buttons, closed and opened, at 390 and 1280 px", async ({
-  browser,
-}) => {
-  const key = (await createIssue({ project: PROJECT, title: "Taps on the way back" })).key;
-  const ids = await chain(key, SHORT);
-  for (const size of [
-    { height: 844, width: 390 },
-    { height: 900, width: 1280 },
-  ]) {
-    const alice = await asUser(browser, "alice", { hasTouch: true, viewport: size });
-    try {
-      const page = await alice.newPage();
-      await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      await openNode(page, ids[5] ?? "");
-      const way = page.getByRole("navigation", { name: "Where this zoom stands" });
-      const steps = way.getByRole("button");
-      const between = way.locator("[data-tree-crumbs-between]");
-      for (const state of ["closed", "opened"]) {
-        if (state === "opened") await between.tap();
-        await expect(steps, state).toHaveCount(state === "closed" ? 5 : 6);
-        for (const step of await steps.all()) {
-          expect(
-            await pressFaults(step, '[data-testid="tree-tab"] button, [data-tree-row]'),
-            `${size.width} px, ${state}: ${await step.textContent()}`
-          ).toEqual([]);
-        }
-      }
-    } finally {
-      await alice.close();
-    }
   }
 });

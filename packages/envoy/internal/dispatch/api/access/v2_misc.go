@@ -11,23 +11,16 @@ type agentsV2Query struct {
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[agentsV2Query](r)
-	position, err := query.Position()
+	position, err := core.V2Query[agentsV2Query](r).Position()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	roster, sessionIDs, ok := s.seenAgents(w, r, query.Sort)
+	rows, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
-	page := core.SessionPage(sessionIDs, position, func(sessionID string) string { return sessionID })
-	rows, err := s.agentRows(r.Context(), roster, page.Items)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, page.Total, core.PageQuery{Limit: page.Limit, Offset: page.Offset}))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(rows, position, func(row core.AgentResponse) string { return row.SessionID }))
 }
 
 type usersV2Query struct {

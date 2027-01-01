@@ -830,11 +830,7 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none",
-            "pendingTask": {
-              "phase": "implementing",
-              "queuedAt": "2126-09-22T09:17:21Z"
-            }
+            "updateState": "none"
           },
           "pass": 0,
           "rounds": 0
@@ -969,7 +965,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 1,
+  "claimsToRefresh": 6,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,

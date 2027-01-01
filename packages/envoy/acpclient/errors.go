@@ -18,6 +18,9 @@ import (
 // both ErrNoSession and context.Canceled was refused, and sending it again changes nothing. Read
 // the named error first, and the cancellation only where there is none.
 var (
+	// ErrBacklog ends the connection when the agent sends notifications faster than the handler
+	// takes them and the queue of backlogSize fills. None is dropped without it.
+	ErrBacklog = errors.New("acpclient: the agent sent updates faster than the handler took them")
 	// ErrLost answers a call where the connection ended before the agent answered. Whether the
 	// agent acted on the call is unknown: a message that was sent may be in the conversation. An
 	// answer that comes at the moment of the end can be lost with it, and reads as this too. It

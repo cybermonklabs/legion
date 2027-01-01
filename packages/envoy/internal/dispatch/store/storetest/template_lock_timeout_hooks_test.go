@@ -30,12 +30,11 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 			dropped, err = database.RetireIndexes(ctx)
 		} else {
 			bounded := mode == "template"
-			locking := templateLocking(end, bounded)
-			lockTimeout, statementTimeout = locking.Timeout, locking.StatementTimeout
+			lockTimeout, statementTimeout = templateBounds(end, bounded)
 			if bounded && (statementTimeout <= lockTimeout || statementTimeout == pgmigrate.IndexBuildStatementTimeout) {
 				t.Fatalf("template statement allowance %s does not distinguish lock bound %s and production DROP default %s", statementTimeout, lockTimeout, pgmigrate.IndexBuildStatementTimeout)
 			}
-			dropped, err = underLocking(t, database, locking).RetireIndexes(ctx)
+			dropped, err = database.RetireIndexesOn(ctx, templateClock(end, bounded), lockTimeout, statementTimeout)
 		}
 		if err != nil || !slices.Equal(dropped, []string{"public.embeddings_cosine"}) {
 			t.Fatalf("%s: retirement dropped %q, %v; want [public.embeddings_cosine] and no error", mode, dropped, err)

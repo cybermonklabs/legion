@@ -550,14 +550,12 @@ export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
   followed(at: number): boolean
-  reminded(clientId: string): boolean
 }
 
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
   followed: () => false,
   queued: () => undefined,
-  reminded: () => false,
 }
 
 export function inputDigest(text: string): string {
@@ -746,10 +744,7 @@ export function contextOfAnyThread(
     .find((items) => items !== undefined)
 }
 
-export function inboxDeliveries(
-  directory: string,
-  reminded: (clientId: string) => boolean = () => false,
-): CodexDeliveries {
+export function inboxDeliveries(directory: string): CodexDeliveries {
   const followings = join(directory, "following")
   const ended = new Map<string, { readonly from: number; readonly until: number }>()
   const following = (name: string, at: number): boolean => {
@@ -801,15 +796,11 @@ export function inboxDeliveries(
       }
       return names.some((name) => name.endsWith(".json") && following(name, at))
     },
-    reminded,
   }
 }
 
-export function viewDeliveries(
-  directory: string,
-  reminded?: (clientId: string) => boolean,
-): CodexDeliveries {
-  const kept = inboxDeliveries(directory, reminded)
+export function viewDeliveries(directory: string): CodexDeliveries {
+  const kept = inboxDeliveries(directory)
   const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
     try {
       return read()
@@ -821,6 +812,5 @@ export function viewDeliveries(
     context: (text) => orNone(() => kept.context(text)),
     followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
-    reminded: (clientId) => orNone(() => kept.reminded(clientId)) ?? false,
   }
 }

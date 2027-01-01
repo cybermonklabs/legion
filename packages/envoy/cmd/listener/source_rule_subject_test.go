@@ -234,7 +234,7 @@ func TestSourceRulePublisherAndOwnedLaneTopicsRemainIntentional(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
 	for _, subject := range []string{"notifications.dispatch.issue.PP.PP-1.changed", "notifications.github.owner.repo.pr.1.opened", "notifications.ci.owner.repo.workflow_job", "notifications.slack.channel.message", "notifications.whatsapp.chat.message", "notifications.ghostwispr.meeting.message", "notifications.envoy.kept.role.PP.writer", "notifications.envoy.takeover.role.PP.writer.old.new", "notifications.envoy.resume.old", "notifications.agent.ses_old"} {
 		item := listenerTestEnvelope("notifications.role.PP.writer", "intentional-"+id.New())
-		if refused := sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, mode: coreDelivery, msg: &natsgo.Msg{Data: marshalListenerEnvelope(t, item)}}); refused {
+		if refused := sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, mode: coreDelivery}, &natsgo.Msg{Data: marshalListenerEnvelope(t, item)}); refused {
 			t.Errorf("compared an intentional topic difference on %s", subject)
 		}
 	}

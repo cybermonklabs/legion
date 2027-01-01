@@ -41,9 +41,9 @@ import { ReplyQuote } from "../conversation/ReplyQuote";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
+import { SearchPalette } from "../search/SearchPalette";
 import { searchAnswer } from "../search/search-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { ShellSearch } from "../shell/ShellDialogs";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
@@ -558,7 +558,7 @@ test("a search hit's snippet renders formatted with the matched words still high
   const view = render(
     <Providers>
       <KeymapProvider>
-        <ShellSearch onClose={() => {}} open />
+        <SearchPalette onClose={() => {}} open />
       </KeymapProvider>
     </Providers>
   );
@@ -913,7 +913,7 @@ describe("a Dispatch picture on every surface", () => {
     const view = render(
       <Providers>
         <KeymapProvider>
-          <ShellSearch onClose={() => {}} open />
+          <SearchPalette onClose={() => {}} open />
         </KeymapProvider>
       </Providers>
     );

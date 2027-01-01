@@ -232,10 +232,6 @@ var sessionAckWaitBuild string
 
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
-var sessionPullStallBuild string
-
-var listenerSessionPullStall = listenerBuildDuration("sessionPullStallBuild", sessionPullStallBuild, 0)
-
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
@@ -243,9 +239,6 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
-	}
-	if listenerSessionPullStall > 0 {
-		consumers.SetPullStall(listenerSessionPullStall)
 	}
 	if stream != nil {
 		stream.ReadSessionConsumersThrough(consumers)

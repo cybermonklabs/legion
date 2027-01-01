@@ -96,9 +96,7 @@ func (s *Server) DocumentSocketStillReadsRoom(r *http.Request) error {
 	room := r.PathValue("room")
 	allowed, err := reader.credential.canReadRoom(r.Context(), s.Deps.Store.Pool, room)
 	if err != nil {
-		if !store.EndedByClient(r.Context(), err) {
-			s.Log().Error("dispatch: read the project of a document socket's room", append([]any{"room", room}, apirefusal.LogFields(err)...)...)
-		}
+		s.Log().Error("dispatch: read the project of a document socket's room", append([]any{"room", room}, apirefusal.LogFields(err)...)...)
 		return err
 	}
 	if !allowed {

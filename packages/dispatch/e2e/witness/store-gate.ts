@@ -23,7 +23,7 @@ export async function roomAppendsWaiting(artifactId: string): Promise<number> {
        and l.database = (select oid from pg_database where datname = current_database())
        and l.classid::bigint = (k.key >> 32) & 4294967295
        and l.objid::bigint = k.key & 4294967295
-       and split_part(a.application_name, ' ', 1) = 'dispatch-room-appends'`
+       and a.application_name = 'dispatch-room-appends'`
   );
   return Number(waiting);
 }

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A version read with include=blocks carries the blocks of that version's own text, not the live
+// A version read with ?blocks=true carries the blocks of that version's own text, not the live
 // document's: each typed block under the id its opening line writes, with its attributes and the
 // byte range of its rendering in the markdown the same answer carries. Two versions of a plan
 // task therefore compare by the id of its block, the comparison a plan's later version rests on.
@@ -33,8 +33,8 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	apitest.EditToVersion(t, handler, plan.ID, 2, map[string]any{
 		"op": "replace", "find": "Do the change.", "with": ":::plan_task{#a steps=\"planner implementer\"}\nDo it again.\n:::",
 	})
-	v1 := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
-	v2 := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/2?include=blocks")
+	v1 := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	v2 := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
 	assertPlanTask(t, v1, "a", "implementer reviewer", "Do the change.")
 	assertPlanTask(t, v2, "a", "planner implementer", "Do it again.")
 	bySlug := apitest.ReadVersionBlocks(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts/plan-md/versions/1?blocks=true")
@@ -46,18 +46,18 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	}
 
 	unnamed := testserver.CreateIssueDocument(t, handler, issue.Key, "unnamed.md", ":::plan_task{steps=\"implementer\"}\nX\n:::\n")
-	first := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+unnamed.ID+"/versions/1?include=blocks")
+	first := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/1?blocks=true")
 	minted := apitest.OnlyBlock(t, first, "plan_task").ID
 	if minted == "" {
 		t.Fatalf("version 1 of a plan task written with no id lists it with none: %+v", first)
 	}
-	if again := apitest.OnlyBlock(t, apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+unnamed.ID+"/versions/1?include=blocks"), "plan_task").ID; again != minted {
+	if again := apitest.OnlyBlock(t, apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/1?blocks=true"), "plan_task").ID; again != minted {
 		t.Fatalf("version 1 read twice names its plan task %q, then %q", minted, again)
 	}
 	apitest.EditToVersion(t, handler, unnamed.ID, 2, map[string]any{
 		"op": "retype", "block": minted, "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer"},
 	})
-	second := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+unnamed.ID+"/versions/2?include=blocks")
+	second := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/2?blocks=true")
 	if got := apitest.OnlyBlock(t, second, "plan_task").ID; got != minted {
 		t.Fatalf("a task block changed its id between versions: %q in version 1, %q in version 2\nversion 2's markdown: %q", minted, got, second.Markdown)
 	}
@@ -70,7 +70,7 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 			t.Fatalf("GET version 1%s: status=%d body=%s, want the version with no blocks key", query, response.Code, response.Body.String())
 		}
 	}
-	live := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+plan.ID+"?include=text,blocks", nil, "alice"))
+	live := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/text?blocks=true", nil, "alice"))
 	assertPlanTask(t, live, "a", "planner implementer", "Do it again.")
 }
 
@@ -87,11 +87,11 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, plan.ID, stored); err != nil {
 		t.Fatalf("store version 1's older rendering: %v", err)
 	}
-	plain := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+plan.ID+"/versions/1", nil, "alice"))
+	plain := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1", nil, "alice"))
 	if plain.Markdown != stored {
 		t.Fatalf("version 1 without blocks = %q, want the stored %q", plain.Markdown, stored)
 	}
-	answer := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
+	answer := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
 	if answer.Markdown == stored {
 		t.Fatalf("version 1 with blocks answers the stored %q, which no block indexes", stored)
 	}
@@ -229,11 +229,11 @@ func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 	for _, test := range []struct {
 		path, steady, retyped string
 	}{
-		{"/api/v2/artifacts/%s/versions/2?include=blocks&task-identities=true", "@1", "@1"},
-		{"/api/v2/artifacts/%s/versions/3?include=blocks&task-identities=true", "@1", ""},
-		{"/api/v2/artifacts/%s/versions/4?include=blocks&task-identities=true", "@1", "@4"},
+		{"/api/v1/artifacts/%s/versions/2?blocks=true&task-identities=true", "@1", "@1"},
+		{"/api/v1/artifacts/%s/versions/3?blocks=true&task-identities=true", "@1", ""},
+		{"/api/v1/artifacts/%s/versions/4?blocks=true&task-identities=true", "@1", "@4"},
 		{"/api/v2/artifacts/%s/versions/6?include=blocks&task-identities=true", "@6", "@6"},
-		{"/api/v2/artifacts/%s/versions/4?include=blocks", "", ""},
+		{"/api/v1/artifacts/%s/versions/4?blocks=true", "", ""},
 	} {
 		target := fmt.Sprintf(test.path, plan.ID)
 		answer := apitest.ReadVersionBlocks(t, handler, target)
@@ -296,7 +296,7 @@ func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 // A stored version holds a task's size as the plain count this build's rendering writes
 // (size="90"), or as the total minutes followed by one `m` that the version-16 build and
 // legion-envoy-v37.0.0 wrote (size="90m"). A version read lists either spelling as the one JSON
-// number of minutes it counts: GET /api/v2/artifacts/{id}/versions/{n}?include=blocks answers 90 for
+// number of minutes it counts: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true answers 90 for
 // both. This build creates size, so it writes each plan itself.
 func TestAStoredSizeInEitherSpellingReadsAsOneNumber(t *testing.T) {
 	t.Parallel()
@@ -311,7 +311,7 @@ func TestAStoredSizeInEitherSpellingReadsAsOneNumber(t *testing.T) {
 			t.Fatalf("version 1 of the plan holds no size to store as %q:\n%s", spelling, stored)
 		}
 		apitest.StoreVersionAs(t, database, plan.ID, 1, stored, &stamp)
-		target := "/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks"
+		target := "/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true"
 		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
 			t.Errorf("GET %s of the version stored with size=%q lists the task's attributes %v, want %v", target, spelling, got, want)
 		}

@@ -18,7 +18,7 @@ const DIALOG_FRAME = "top-0 max-h-dvh p-4 xl:max-w-lg";
 const BAR_FRAME = "top-12 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:max-w-2xl";
 
 export function EarlyDialog({
-  bar,
+  bar = false,
   children,
   field,
   maxLength,
@@ -30,6 +30,8 @@ export function EarlyDialog({
   type,
   words,
 }: {
+  bar?: boolean;
+  children?: ReactNode;
   field: string;
   maxLength?: number;
   name: string;
@@ -39,7 +41,7 @@ export function EarlyDialog({
   say: SayEarly;
   type: "search" | "text";
   words: EarlyWords;
-} & ({ bar: true; children: ReactNode } | { bar?: undefined; children?: undefined })): ReactNode {
+}): ReactNode {
   const fieldRef = useRef<HTMLInputElement>(null);
   const { containerRef } = useDialog<HTMLFormElement>({
     initialFocusRef: fieldRef,

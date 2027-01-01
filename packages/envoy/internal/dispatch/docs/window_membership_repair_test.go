@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -708,8 +709,8 @@ func retypeLastParagraph(t *testing.T, service *Service, document string, id fun
 }
 
 // TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID: a paragraph that a person deletes and types again has no
-// ID of its own until the settlement. The repair takes a document off its list once, so it waits for that ID, or takes it
-// from the index where no settlement is pending.
+// ID of its own until the settlement, which writes no version for the same text. So nothing after the repair would write
+// the windows of that text again.
 func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T) {
 	t.Parallel()
 	const settled = `delete from doc_settlements_pending where artifact_id = $1`
@@ -765,13 +766,19 @@ func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T)
 			}
 
 			settleCurrentGeneration(t, service, document)
-			if version := latestVersionNumber(t, service, document); version != 1 {
-				t.Fatalf("the settlement wrote version %d, want no new version", version)
+			_, blocks, err := service.TextWithBlocks(t.Context(), document)
+			if err != nil || len(blocks) != 2 || latestVersionNumber(t, service, document) != 1 {
+				t.Fatalf("after the settlement the live document has the blocks %v (%v), want two and no new version", blocks, err)
 			}
 			if repaired, err := service.repairWindowOwner(t.Context(), "document", document); err != nil || !repaired {
 				t.Fatalf("after the settlement the repair answered %t, %v, want the document settled", repaired, err)
 			}
-			requireEveryBlockCovered(t, service, document, 2)
+			covered := slices.Concat(slices.Collect(maps.Values(windowsOf(t, database, refs.DocumentWindowKind, document)))...)
+			for _, block := range blocks {
+				if !slices.Contains(covered, block.ID) {
+					t.Errorf("after the settlement the windows cover %q, and not the live block %s", covered, block.ID)
+				}
+			}
 		})
 	}
 }

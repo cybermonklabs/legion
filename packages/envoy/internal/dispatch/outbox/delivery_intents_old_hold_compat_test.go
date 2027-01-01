@@ -8,22 +8,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -287,6 +292,54 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("the model old sender's request answered %s, want 200", response.Status)
 	}
+}
+
+// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
+// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
+// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
+func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			listener.writeRegistry(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			http.NotFound(w, r)
+			return
+		}
+		var send listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+		})
+		data, err := json.Marshal(item)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		key := envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)
+		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		answer := sendStored
+		if ack.Duplicate {
+			answer = sendDuplicate
+		}
+		listener.record(standInSend{session: send.TargetSession, key: send.IdempotencyKey, answered: answer})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"event_id": fmt.Sprintf("stored-%d", ack.Sequence), "recipient": send.TargetSession,
+			"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
+			"duplicate": ack.Duplicate,
+		})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 func oldHoldOneCopy(sends []standInSend, ids []string, session, oldKey string) error {

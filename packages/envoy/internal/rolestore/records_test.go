@@ -78,16 +78,9 @@ func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
 }
 
 func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
-	marker := func(value string) func(t *testing.T) {
-		return func(t *testing.T) {
-			r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(value))
-		}
-	}
 	for name, set := range map[string]func(t *testing.T){
-		"Dispatch never wrote a list":  func(*testing.T) {},
-		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
-		"the marker has another text":  marker("private"),
-		"the marker is an empty value": marker(""),
+		"Dispatch never wrote a list": func(*testing.T) {},
+		"the marker was deleted":      func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)

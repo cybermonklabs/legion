@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -57,26 +55,6 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			return nil
 		},
 	}
-}
-
-const (
-	historySizeLimit   = 250 * time.Millisecond
-	storedHistoryBytes = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
-)
-
-// StoredHistoryBytes answers the size of artifactID's stored history, for the request line of an
-// edit. It reads on pool in a transaction of its own, and PostgreSQL ends the read after 250 ms, so
-// a slow read holds up no edit for longer. The wait for a connection of pool, and the preparation of
-// the statement on a connection that has not run it yet, come before that limit.
-func (s *Service) StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error) {
-	var bytes int64
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, s.historySizeLimit)
-	batch.Queue(storedHistoryBytes, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
-	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
-		return 0, fmt.Errorf("read the size of a stored history: %w", err)
-	}
-	return bytes, nil
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {

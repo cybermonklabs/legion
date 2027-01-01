@@ -208,7 +208,7 @@ func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
 		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_issue_list_stream_test, " +
-			"issue_list_scale_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
+			"api_norace_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
 	}
 }
 

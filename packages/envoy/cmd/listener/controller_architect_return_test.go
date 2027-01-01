@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -321,7 +322,9 @@ func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
 		values ($1, 'architect', $2, 'later-architect-claim', true, false, now() - interval '1 hour')
 	`, issue, later)
 	require.NoError(t, err)
-	require.NoError(t, handOverDirectFrame(ctx, harness.config, next, mailboxSuccessor, checkedStoredFrame(t, reissued[0].Subject, reissued[0].Data), reissued[0]))
+	storedFrame, err := roleframe.Read(reissued[0].Data)
+	require.NoError(t, err)
+	require.NoError(t, handOverDirectFrame(ctx, harness.config, next, mailboxSuccessor, storedFrame, reissued[0]))
 	require.Equal(t, bus.ControllerArchitectReturnRequest{
 		SessionID: next, StreamID: registration.Delivery.StreamID, Sequence: reissued[0].Sequence,
 		Handover: true, MessageID: reissued[0].MsgID,

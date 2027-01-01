@@ -530,13 +530,12 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
 		for _, row := range []struct {
-			name, subject, topic, source, origin string
-			owedOff, owedOn                      bool
+			name, subject, topic, source string
+			owedOff, owedOn              bool
 		}{
-			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", "", true, false},
-			{"dispatch-hand-over", contracts.LegacyAgentSubject(expirySession), contracts.RoleTopicPrefix + passRole, "dispatch", passDispatchSends, true, true},
-			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", "", false, false},
-			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", "", true, true},
+			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", true, false},
+			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", false, false},
+			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", true, true},
 		} {
 			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
 				t.Parallel()
@@ -545,7 +544,7 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 				rig.join(t, expirySession, row.subject)
 				item := listenerTestEnvelope(row.topic, "expiry-source-rule")
 				item.Source = row.source
-				sequence := sourceRuleStore(t, rig.harness.client, row.subject, item, row.origin)
+				sequence := sourceRuleStore(t, rig.harness.client, row.subject, item, "")
 				if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
 					t.Fatalf("walk the publisher-source copy: %v", err)
 				}

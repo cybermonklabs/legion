@@ -52,7 +52,5 @@ func (g groups) record(ctx context.Context, key string) (roleservice.Group, map[
 	for _, role := range group.Roles {
 		named[role] = true
 	}
-	return roleservice.Group{
-		Side: sides[group.Side], From: sides[group.From], LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt,
-	}, named, nil
+	return roleservice.Group{Side: sides[group.Side], LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}, named, nil
 }

@@ -51,8 +51,6 @@ type supervisor struct {
 	all              atomic.Pointer[[]*supervise.Machine]
 	loading          map[claim.Token]chan struct{}
 	overMoves        uint64
-	// podRounds wakes the orphan sweep's pod update walk before its next tick (wantPodRound).
-	podRounds chan struct{}
 }
 
 type member struct {
@@ -67,16 +65,6 @@ func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProjec
 		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
 		restored:  make(chan struct{}),
 		claimCall: plan{}.claimCall,
-		podRounds: make(chan struct{}, 1),
-	}
-}
-
-// wantPodRound asks the orphan sweep to walk the pod updates now: a start waits for its pod's round, or a
-// worker answered one. One wake stands for any number of asks, and an ask never waits.
-func (s *supervisor) wantPodRound(string) {
-	select {
-	case s.podRounds <- struct{}{}:
-	default:
 	}
 }
 

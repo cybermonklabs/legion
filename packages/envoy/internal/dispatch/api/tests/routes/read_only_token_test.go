@@ -18,10 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -164,6 +166,84 @@ func (tally *readOnlyTally) Count(want string) {
 		tally.rule++
 	case "":
 		tally.served++
+	}
+}
+
+func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
+	caller := testserver.NewBrokerCaller(t)
+	tokens := readOnlyWalkTokens(t, rig, caller)
+	table := apptest.ReadOnlyTable()
+	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
+
+	for _, token := range tokens {
+		var tally readOnlyTally
+		for _, route := range table {
+			name := route.Method + " " + route.Pattern
+			ran := 0
+			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+				ran++
+				w.WriteHeader(http.StatusNoContent)
+			}
+			response := httptest.NewRecorder()
+			api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, token.Probe(t, caller, route))
+			want := readOnlyAnswer(route, token)
+			switch want {
+			case "":
+				if ran != 1 || response.Code != http.StatusNoContent {
+					t.Errorf("%s: %s is a read, and its handler ran %d times (status=%d body=%s), want once",
+						token.Name, name, ran, response.Code, response.Body.String())
+				}
+			case apitest.ReadWalkScopeCode:
+				if refusal := apitest.GateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || refusal.Code != apitest.ReadWalkScopeCode {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
+						token.Name, name, ran, response.Code, response.Body.String(), apitest.ReadWalkScopeCode)
+				}
+			case readWalkRuleRefusal:
+				if ran != 0 {
+					t.Errorf("%s: %s ran its handler %d times, want none", token.Name, name, ran)
+				}
+				if why := notTheCallerRulesRefusal(response, route); why != "" {
+					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
+						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
+				}
+			case readWalkNoSession:
+				if refusal := apitest.GateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want 400 %s and no handler",
+						token.Name, name, ran, response.Code, response.Body.String(), apicode.ActorKind)
+				}
+			default:
+				if ran != 0 {
+					t.Errorf("%s: %s ran its handler %d times, want none", token.Name, name, ran)
+				}
+				if why := apitest.NotTheGatesRefusal(response, want, token.Cut); why != "" {
+					t.Errorf("%s: %s %s, want 403 %s", token.Name, name, why, want)
+				}
+			}
+			tally.Count(want)
+		}
+
+		socketOpened := 0
+		live := api.ServerLiveSocketHandlerForTest(rig.Served, func(http.ResponseWriter, *http.Request) { socketOpened++ })
+		response := httptest.NewRecorder()
+		live.ServeHTTP(response, token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
+		if socketOpened != 0 {
+			t.Errorf("%s: GET %s opened the socket %d times, want none", token.Name, core.LiveSocketPatternForTest, socketOpened)
+		}
+		liveWant := liveSocketAnswer(token)
+		if why := apitest.NotTheGatesRefusal(response, liveWant, token.Cut); why != "" {
+			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, core.LiveSocketPatternForTest, why, liveWant)
+		}
+
+		if tally.walked == 0 || tally.walked != mounted {
+			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.Name, tally.walked, mounted)
+		}
+		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.served; classified != tally.walked {
+			t.Fatalf("%s: classified %d of %d walked rows", token.Name, classified, tally.walked)
+		}
+		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d served",
+			token.Name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.served)
 	}
 }
 

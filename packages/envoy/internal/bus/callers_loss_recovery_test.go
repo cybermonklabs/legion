@@ -193,7 +193,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			var restored []string
 			if err := answeredOnceBack(t, hold, "a keeper's read of the stream", heldNow(hold, streamInfoSubject), runHeld(func() error {
 				var err error
-				restored, err = keepStream(testwait.Context(t), client.log(), client.servedJS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
+				restored, err = keepStream(testwait.Context(t), client.log(), client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
 				return err
 			})); err != nil || len(restored) != 0 {
 				t.Fatalf("the keeper's pass whose read the drop lost restored %v (%v), want the stream read once the connection was back and found needing nothing", restored, err)
@@ -208,7 +208,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 				if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket, sendUnwrapped); err != nil {
 					return err
 				}
-				_, err = raiseStream(ctx, client.log(), client.servedJS(), info, 2)
+				_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
 				return err
 			}))
 			if info == nil || info.Config.Name != "KV_"+bucket {
@@ -370,7 +370,7 @@ func (s *stepSends) read() []bool {
 }
 
 type sendsOf struct {
-	servedJetStream
+	nats.JetStreamContext
 	stream string
 	sends  *stepSends
 }
@@ -379,7 +379,18 @@ func (j sendsOf) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo
 	if stream == j.stream {
 		j.sends.began()
 	}
-	return j.servedJetStream.StreamInfo(stream, opts...)
+	return j.JetStreamContext.StreamInfo(stream, opts...)
+}
+
+func (j sendsOf) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	if stream == j.stream {
+		j.sends.began()
+	}
+	return readServedStream(j.JetStreamContext, stream, opts...)
+}
+
+func (j sendsOf) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return updateServedStream(j.JetStreamContext, cfg, settings, opts...)
 }
 
 const listenerCheckTimeout = 10 * time.Second
@@ -424,14 +435,14 @@ func TestAStepsReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 			cfg := *client.streamConfig
 			unsetCap := serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion())
 			return func(ctx context.Context) error {
-				_, err := keepStream(ctx, client.log(), sendsOf{client.servedJS(), Stream, sends}, &cfg, unsetCap)
+				_, err := keepStream(ctx, client.log(), sendsOf{client.JS(), Stream, sends}, &cfg, unsetCap)
 				return err
 			}
 		}, nil},
 		{"readBucketStream", nil, bucketRead, func(t *testing.T, client *Client, sends *stepSends) func(context.Context) error {
 			heldBucket(t, client, bucket)
 			return func(ctx context.Context) error {
-				_, err := readBucketStream(ctx, client.log(), sendsOf{client.servedJS(), "KV_" + bucket, sends}, bucket, sendUnwrapped)
+				_, err := readBucketStream(ctx, client.log(), sendsOf{client.JS(), "KV_" + bucket, sends}, bucket, sendUnwrapped)
 				return err
 			}
 		}, nil},
@@ -441,7 +452,7 @@ func TestAStepsReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 				t.Fatalf("control: the client's JetStream context %T does not take the keeper's probe of %s, so a listener's read of it would not wait on the keeper", client.JS(), bucket)
 			}
 			return func(ctx context.Context) error {
-				client.keepBuckets(ctx, sendsOf{client.servedJS(), "KV_" + bucket, sends}, []string{bucket}, 2)
+				client.keepBuckets(ctx, sendsOf{client.JS(), "KV_" + bucket, sends}, []string{bucket}, 2)
 				return nil
 			}
 		}, func(t *testing.T, client *Client, _ <-chan error) {
@@ -936,7 +947,7 @@ func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *t
 		t.Cleanup(client.Close)
 		publisher := readLossPublisher{countedPublisher: &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}, reads: make(chan error, 4)}
 		client.mu.Lock()
-		client.js = plainCalls{publisher}
+		client.js = publisher
 		client.mu.Unlock()
 		return client, hold, publisher
 	}

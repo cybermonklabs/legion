@@ -843,6 +843,7 @@ going.goingRunInput mode none
 going.goingRunInput words none
 documents.holdPersistenceInput duration none
 documents.holdPersistenceInput release none
+documents.holdPersistenceInput until_flush none
 inbox.inboxDismissRequest artifact none
 inbox.inboxDismissRequest dismiss_through none
 inbox.inboxDismissRequest issue issue

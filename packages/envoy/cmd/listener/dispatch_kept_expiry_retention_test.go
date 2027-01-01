@@ -57,11 +57,11 @@ func TestNamedAnswerKeepsRefusedExpiryAfterSourceRetention(t *testing.T) {
 	stopPublisher := runOutboxWithRoleWake(t, original, database, broker, reader, background.RelayIntent, false)
 	answer := func(text string) (int64, bus.StoredMessage) {
 		t.Helper()
-		created := dispatch.request(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+		created := dispatch.asSession(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
 			"question": "Question for " + text,
 			"options":  []map[string]string{{"label": "Ship"}},
 			"actor":    map[string]string{"kind": "session", "id": "ses_answer_requester"},
-		}, "Authorization", "Bearer "+rigAgentToken)
+		})
 		require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
 		var ask model.Ask
 		require.NoError(t, json.Unmarshal(created.Body.Bytes(), &ask))

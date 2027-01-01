@@ -27,5 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
 			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}, core.GraphMovedRefusal,
 			core.DocumentServiceDownRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

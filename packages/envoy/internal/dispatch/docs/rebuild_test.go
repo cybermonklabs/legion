@@ -272,7 +272,6 @@ type rebuildCaptureStore struct {
 	rebuilds int
 
 	beforeRebuild func()
-	taken         func() error
 }
 
 func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -320,9 +319,6 @@ func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room str
 	s.rebuilds++
 	if s.beforeRebuild != nil {
 		s.beforeRebuild()
-	}
-	if s.taken != nil {
-		tx = &takeAnswerTx{Tx: tx, taken: s.taken}
 	}
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
 }

@@ -449,7 +449,7 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (w passingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+func (w passingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
 	return relayBatch(w.Sender.PublishBatchAsync(ctx, items), func(envoybustest.BatchOutcome) {
 		if w.hold.written.Add(int64(len(items))) >= w.hold.sends {
 			w.hold.passed.Store(true)

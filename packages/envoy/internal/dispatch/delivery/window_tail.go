@@ -16,8 +16,8 @@ type WindowTail struct {
 	QueueEntries int         `json:"queue_entries"`
 	QueueCap     int         `json:"queue_cap"`
 	Refused      string      `json:"refused"`
-	Building     []TailEntry `json:"building" nullable:"false"`
-	Remove       []TailEntry `json:"remove" nullable:"false"`
+	Building     []TailEntry `json:"building"`
+	Remove       []TailEntry `json:"remove"`
 }
 
 type TailEntry struct {

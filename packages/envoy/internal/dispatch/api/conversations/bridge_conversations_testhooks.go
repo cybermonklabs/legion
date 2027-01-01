@@ -124,8 +124,6 @@ func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[Resolve
 
 func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
 
-func SendOutcomeNotSentForTest(v *SendOutcome) bool { return v.notSent }
-
 var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
 
 func SendOutcomeReachedForTest(v *SendOutcome) string { return v.reached }

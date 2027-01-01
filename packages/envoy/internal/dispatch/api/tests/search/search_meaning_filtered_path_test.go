@@ -4,12 +4,10 @@ package search_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -194,27 +192,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), core.SearchCauseFilterBudget)
 			requireFilteredPass(t, got, kind, core.MeaningFilteredRowBoundForTest)
 		})
-	})
-	t.Run("a pass counts the issues of a status against R, also those without a passing item", func(t *testing.T) {
-		t.Parallel()
-		w := newFilteredWorld(t)
-		for number := range 3 {
-			apitest.SetIssueStatus(t, w.handler, createKeptIssue(t, w.handler, filteredFar, fmt.Sprintf("Empty issue %d", number), "alice"), filteredStatus)
-		}
-		var issues int64
-		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from issues where project_key = $1 and status = $2`, filteredFar, filteredStatus).Scan(&issues); err != nil {
-			t.Fatalf("count the issues of the status: %v", err)
-		}
-		none := filteredFilter{name: "a status and dates of no item", passes: func(filteredRow) bool { return false }, set: func(p *core.SearchParameters) {
-			until := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
-			(*core.SearchParametersStatusForTest(p)), (*core.SearchParametersUntilForTest(p)) = filteredStatus, &until
-		}}
-		for _, kind := range filteredKinds {
-			for rows, outcome := range map[int64]core.MeaningFilteredOutcomeForTest{issues - 1: core.MeaningFilteredRowBoundForTest, issues: core.MeaningFilteredCompleteForTest} {
-				got := w.search(t, filteredSearchOf{kind: kind, filter: none, project: filteredFar, exact: filteredAmpleRows, rows: rows})
-				requireFilteredPass(t, got, kind, outcome)
-			}
-		}
 	})
 	t.Run("a missing pass index proves no count until the boot's build", func(t *testing.T) {
 		t.Parallel()

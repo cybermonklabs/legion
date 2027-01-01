@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -54,36 +53,26 @@ func TestADocumentSocketRefusesUpdatesBeforeItsNextProjectRead(t *testing.T) {
 	testDocumentSocketProjectLoss(t, true)
 }
 
-func TestADocumentSocketProjectReadLogsADatabaseErrorUnlessItsClientLeft(t *testing.T) {
+func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true})
-	for _, row := range []struct {
-		name   string
-		of     func(context.Context) context.Context
-		errors int
-	}{
-		{"a read that ends for another reason", func(ctx context.Context) context.Context { return ctx }, 1},
-		{"a read that ends with its socket", accesslog.EndsWithItsClient, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var log bytes.Buffer
-			server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
-			request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.Private.Document, nil)
-			request.SetPathValue("room", rig.Private.Document)
-			ctx, err := apiMoveDocuments.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(ctx)
-			cancel()
-			if err := api.ServerDocumentSocketStillReadsRoomForTest(server, request.WithContext(row.of(ctx))); err == nil {
-				t.Fatal("the canceled database read succeeded")
-			}
-			if got := strings.Count(log.String(), `"level":"ERROR"`); got != row.errors {
-				t.Fatalf("the failed project read logged %d ERROR lines, want %d: %s", got, row.errors, &log)
-			}
-		})
+	var log bytes.Buffer
+	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
+	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.Private.Document, nil)
+	request.SetPathValue("room", rig.Private.Document)
+	ctx, err := apiMoveDocuments.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
+	if err != nil {
+		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := api.ServerDocumentSocketStillReadsRoomForTest(server, request.WithContext(ctx)); err == nil {
+		t.Fatal("the canceled database read succeeded")
+	}
+	if got := strings.Count(log.String(), `"level":"ERROR"`); got != 1 {
+		t.Fatalf("the failed project read logged %d ERROR lines, want 1: %s", got, &log)
+	}
+	t.Logf("the failed project read logged one ERROR: %s", bytes.TrimSpace(log.Bytes()))
 }
 
 func testDocumentSocketProjectLoss(t *testing.T, write bool) {

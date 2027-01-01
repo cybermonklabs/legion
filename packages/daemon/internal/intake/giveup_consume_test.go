@@ -35,7 +35,6 @@ var errAlwaysFails = errors.New("the handler always fails")
 func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := boundSpec(logs, 6, time.Second)
@@ -101,7 +100,6 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-			recordCaptureIssue(t, raw, "CAPTURE-3")
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 3, time.Nanosecond)
@@ -164,7 +162,6 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			recordCaptureIssue(t, pool, "CAPTURE-3")
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			clock := newSweepClock()
@@ -216,7 +213,6 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			recordCaptureIssue(t, pool, "CAPTURE-3")
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -268,7 +264,6 @@ func waitEntered(t *testing.T, entered <-chan struct{}, what string) {
 func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordCaptureIssue(t, pool, "CAPTURE-3")
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
@@ -312,7 +307,6 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 			defer cancel()
 			pool := migratedPool(t)
-			recordCaptureIssue(t, pool, "CAPTURE-3")
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 4, time.Nanosecond)
 			dispatch := dispatchConsumerName(spec.Project)

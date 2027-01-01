@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -413,7 +412,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished); err != nil {
+		if err := r.finish(ctx, row, &finished.successor); err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -488,20 +487,14 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	return true
 }
 
-func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *finishedWith) error {
+func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 		}
 	}
 	step := ownerStepOfRow(row)
-	finishing := r.finishing
-	if finished != nil && finished.told != nil && !record.NamesKept(row) {
-		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
-			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
-		}
-	}
-	if err := finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -523,14 +516,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil {
-			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
+		if successor != nil {
+			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, *successor); err != nil {
 				return err
-			}
-			if finished.told != nil {
-				if err := finished.told(ctx, tx); err != nil {
-					return err
-				}
 			}
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
@@ -953,7 +941,7 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 		return errors.Is(err, notify.ErrRefused)
 	}
 	var refused notify.ErrMessageRefused
-	return (kind.WaitsForRole() || kind == record.OutboxKindAgentMessage) && errors.As(err, &refused)
+	return kind.WaitsForRole() && errors.As(err, &refused)
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
@@ -1018,15 +1006,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CorePoint:
 		return r.corePoint(ctx, row.Issue, value)
 	case record.SuperviseRequest:
-		done := r.supervise(ctx, row, value)
-		var finished *finishedWith
-		if done != nil && !errors.As(done, &finished) {
-			return done
-		}
-		if err := r.settleKept(ctx, row, value, false); err != nil {
+		if err := r.supervise(ctx, row, value); err != nil {
 			return err
 		}
-		return done
+		return r.settleKept(ctx, row, value, false)
 	case record.GateSeed:
 		return r.seedGate(ctx, row, value)
 	case record.PendingBasisSeed:
@@ -1036,7 +1019,14 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.LingerClose:
 		return r.linger(ctx, row, value)
 	case record.SelectedClaimRefresh:
-		return r.selectedClaimRefresh(ctx, row, value)
+		if r.refreshSelectedClaims == nil {
+			return fmt.Errorf("selected claim publication is not configured")
+		}
+		now := r.now().UTC()
+		if now.Before(value.DueAt) {
+			return wait.Until(value.DueAt, "the selected claim refresh deadline has not arrived")
+		}
+		return r.refreshSelectedClaims(ctx, row.Issue, now)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.WorkspaceRemove:
@@ -1045,8 +1035,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.roleMessage(ctx, row, value)
 	case record.ReturnedReport:
 		return r.sendReportReturn(ctx, row, value)
-	case record.AgentMessage:
-		return r.agentMessage(ctx, row, value)
 	case record.GatedStepsPublish:
 		return r.publishGatedSteps(ctx, value)
 	case record.ProjectControllerPublish:
@@ -1318,7 +1306,6 @@ const closedOutcome = "closed"
 
 type finishedWith struct {
 	successor record.OutboxRow
-	told      func(context.Context, pgx.Tx) error
 }
 
 func (f *finishedWith) Error() string {
@@ -1922,7 +1909,7 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, report.StepWrite{StepRun: stepRunOf(payload)}); err != nil {
+	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	if payload.Reportable && payload.EndedAt == nil && r.prepareReport != nil {
@@ -1937,8 +1924,7 @@ func (r *outbox) publishStepRating(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	write := report.StepRatingWrite{StepRun: stepRunOf(payload), Rating: &payload.PlanRating.Rating, RatingReason: &payload.PlanRating.Reason}
-	if err := r.dispatch.PutStepRating(ctx, row.Issue, payload.ID, write); err != nil {
+	if err := r.dispatch.PutStepRating(ctx, row.Issue, payload.ID, stepWriteOf(payload), dispatch.PlanRating(*payload.PlanRating)); err != nil {
 		return fmt.Errorf("write the rating of the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
@@ -1948,55 +1934,45 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	write := report.StepExperimentWrite{StepRun: report.StepRun{StepIdentity: stepIdentityOf(payload)},
-		Experiment: &payload.StepExperiment.Experiment, Variant: &payload.StepExperiment.Variant}
-	if err := r.dispatch.PutStepExperiment(ctx, row.Issue, payload.ID, write); err != nil {
+	if err := r.dispatch.PutStepExperiment(ctx, row.Issue, payload.ID, stepWriteOf(payload), dispatch.StepExperiment(*payload.StepExperiment)); err != nil {
 		return fmt.Errorf("write the variant of the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
 }
 
-func stepIdentityOf(payload record.StepRecord) report.StepIdentity {
-	return report.StepIdentity{Task: &payload.Task, Step: &payload.Step, Kind: &payload.Kind, Role: &payload.Role,
-		Type: &payload.Type, Agent: &payload.Agent, Generation: new(int64(payload.Generation))}
-}
-
-func stepRunOf(payload record.StepRecord) report.StepRun {
-	run := report.StepRun{StepIdentity: stepIdentityOf(payload), Session: payload.Session, Model: payload.Model,
-		SetModel: payload.SetModel, Profile: payload.Profile, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt,
-		Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}
+func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
+	var answers *[]dispatch.ModelCalls
 	if payload.Answers != nil {
-		answers := make([]report.StepAnswerInput, len(*payload.Answers))
+		converted := make([]dispatch.ModelCalls, len(*payload.Answers))
 		for i, answer := range *payload.Answers {
-			answers[i] = report.StepAnswerInput{Model: answer.Model, Calls: int64(answer.Calls)}
+			converted[i] = dispatch.ModelCalls(answer)
 		}
-		run.Answers = &answers
+		answers = &converted
 	}
-	if pull := payload.StepPullRequest; pull != nil {
-		run.Repo, run.PullRequest = &pull.Repo, &pull.Number
-	}
-	return run
+	return dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,
+		Type: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,
+		Model: payload.Model, SetModel: payload.SetModel, Answers: answers, Profile: payload.Profile, StartedAt: payload.StartedAt,
+		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report,
+		StepPullRequest: (*dispatch.StepPullRequest)(payload.StepPullRequest)}
 }
 
 func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, payload record.PlanRecord) error {
 	if r.dispatch == nil {
 		return errors.New("plan record executor has no Dispatch client")
 	}
-	tasks := make([]report.PlanTaskInput, len(payload.Tasks))
+	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = report.PlanTaskInput{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
 		if task.Attesters != nil {
-			attesters := make([]report.PlanAttester, len(*task.Attesters))
+			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
-				attesters[j] = report.PlanAttester(attester)
+				attesters[j] = dispatch.PlanAttester(attester)
 			}
 			tasks[i].Attesters = &attesters
 		}
 	}
-	plan := report.PlanWrite{Generation: new(int64(payload.Generation)), Source: &payload.Source, Tasks: tasks}
-	if document := payload.PlanDocument; document != nil {
-		plan.ArtifactID, plan.Version = &document.ArtifactID, &document.Version
-	}
+	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
+		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
 	if err := r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan); err != nil {
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}
@@ -2012,12 +1988,9 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	err := errAttestationNoStep
 	if payload.Step != "" {
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
-		write := report.AttestationWrite{Step: &payload.Step, Entry: &payload.Entry, Attempt: new(int64(payload.Attempt)),
+		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
 			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
-			SourceHead: &payload.SourceHead, ReadHead: &payload.ReadHead, Verdict: &payload.Verdict}
-		if payload.Report != "" {
-			write.Report = &payload.Report
-		}
+			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}
 	if err != nil {
@@ -2033,7 +2006,7 @@ func recordRefused(err error) bool {
 	}
 	switch refusal.Status {
 	case http.StatusNotFound:
-		return refusal.Code == dispatch.IssueNotFound || refusal.Code == dispatch.StepNotFound
+		return refusal.Code == dispatch.IssueNotFound
 	case http.StatusBadRequest:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
@@ -3490,7 +3463,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		var task *supervise.RequestDeliver
-		if carriesTask {
+		byCommand := machine.TakesTasksByCommand()
+		if carriesTask && !byCommand {
 			kept, err := keptJSON(payload.Kept)
 			if err != nil {
 				return err
@@ -3526,14 +3500,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		byCommand, typed := machine.TakesTasksByCommand(), task
-		if byCommand {
-			typed = nil
-		}
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
 		}
-		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
+		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
@@ -3651,8 +3621,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox start resumes its waiting claim without another task", "row", row.ID, "claim", token, "entry", payload.Entry)
 			}
 		}
-		var words startNews
-		told := false
 		if keeps {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
@@ -3665,22 +3633,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if r.beforeStartTask != nil {
 				r.beforeStartTask(ctx, row, payload)
 			}
-			if byCommand {
-				if words, err = r.startWords(ctx, issue, payload, token, task.PhaseAssignment, news); err != nil {
-					return err
-				}
-				if err := machine.EntryGiven(ctx, payload.Role, task.Entry); err != nil {
-					return fmt.Errorf("record entry %d as given to claim %s: %w", task.Entry, token, err)
-				}
-			} else {
-				if err := machine.Handle(ctx, *task); err != nil {
-					return fmt.Errorf("deliver to claim %s: %w", token, err)
-				}
-				gave = true
+			if err := machine.Handle(ctx, *task); err != nil {
+				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}
-			told = true
+			gave = true
 		}
-		if payload.OwedEffect != 0 && (told || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
+		if payload.OwedEffect != 0 && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
 			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
@@ -3696,10 +3654,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
-		if words.task == "" {
-			return nil
+		if byCommand && carriesTask {
+			r.logger().Warn("outbox start words were not sent because the task comes from Dispatch",
+				"claim", token, "row", row.ID, "kind", row.Kind)
 		}
-		return r.queueStartWords(row, payload, words)
+		return nil
 	case "end_session", "step_stop":
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
@@ -4700,17 +4659,6 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 	return nil
 }
 
-func (r *outbox) selectedClaimRefresh(ctx context.Context, row record.OutboxRow, payload record.SelectedClaimRefresh) error {
-	if r.refreshSelectedClaims == nil {
-		return fmt.Errorf("selected claim publication is not configured")
-	}
-	now := r.now().UTC()
-	if now.Before(payload.DueAt) {
-		return wait.Until(payload.DueAt, "the selected claim refresh deadline has not arrived")
-	}
-	return r.refreshSelectedClaims(ctx, row.Issue, now)
-}
-
 type gateSnapshot struct {
 	gates  map[record.DesignStep]record.DesignGate
 	closed bool
@@ -4802,7 +4750,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
 		return startNews{}, false, err
 	}
-	if !startCarriesNews(payload) {
+	if !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
 	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {

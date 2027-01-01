@@ -113,12 +113,12 @@ func TestControllerDeliveryStreamKeepsAtomicPublishingAcrossAnOwnerUpdate(t *tes
 	if err != nil || !info.Config.AllowAtomicPublish || !info.Config.AllowBatchPublish || info.Config.MaxMsgs != 999 {
 		t.Fatalf("legacy owner update did not retain atomic and batch publishing: %+v, %v", info, err)
 	}
-	served, err := owner.servedJS().streamInfoServed(Stream, nats.Context(ctx))
+	served, err := readServedStream(owner.JS(), Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	served.info.Config.MaxMsgs = 998
-	if _, err := owner.servedJS().updateStreamServed(&served.info.Config, served.settings, nats.Context(ctx)); err != nil {
+	if _, err := updateServedStream(owner.JS(), &served.info.Config, served.settings, nats.Context(ctx)); err != nil {
 		t.Fatalf("update the stream with its served settings: %v", err)
 	}
 	info, err = stream.Info(ctx)

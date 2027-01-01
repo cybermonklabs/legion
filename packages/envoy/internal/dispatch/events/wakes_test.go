@@ -439,30 +439,6 @@ func TestALogWrittenAgainToTheSameNewestIDWakesTheReaders(t *testing.T) {
 	}
 }
 
-func TestAProofOfANewLogForgetsWhatTheOldOneProved(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	ctx := testwait.Context(t)
-	resetEventLog(ctx, t, rig.database)
-	old := commitHorizonEvents(t, rig.database, 3)[2]
-	rig.nextLook(t)
-	if safe := rig.horizon.Proven(); safe != old {
-		t.Fatalf("the horizon stands at event %d of the old log, want its newest, %d", safe, old)
-	}
-
-	resetEventLog(ctx, t, rig.database)
-	open, _ := openEventWriter(ctx, t, rig.database)
-	held := insertHorizonEvent(ctx, t, open)
-	newest := commitHorizonEvents(t, rig.database, 4)[3]
-	if held > old || newest <= old {
-		t.Fatalf("the new log holds event %d open and %d committed, want them on both sides of the old log's %d", held, newest, old)
-	}
-	rig.nextLook(t)
-	if safe := rig.horizon.Proven(); safe >= held {
-		t.Errorf("the horizon stands at event %d while event %d of the new log is open", safe, held)
-	}
-}
-
 func TestTheProcesssReadCountsEachFailureAndLogsWhereTheyBeginAndEnd(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

@@ -57,7 +57,12 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 		})
 		return written, err
 	}
-	registerProcess(t, service.store, service.buildCommit+"-next")
+	historyBefore := historyCountOf(t, service, artifactID)
+	leave := registerProcess(t, service.store, service.buildCommit+"-next")
+	_, refused := uploadIt()
+	leave()
+	rebuildRefused(t, service, artifactID, "the upload beside another build", refused, roomOtherBuild, uploadAfterDeploy, historyBefore)
+
 	written, err := uploadIt()
 	if err != nil {
 		t.Fatalf("upload the version past the decode cap: %v", err)

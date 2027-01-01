@@ -5,7 +5,6 @@ import (
 
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -74,7 +73,7 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(w, r, reader.Actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.Actor) {
 			if !(&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -90,9 +89,7 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 					if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 						return
 					}
-					if !accesslog.ClosedByClient(w, err) {
-						s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
-					}
+					s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
 				}
@@ -111,10 +108,10 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 	}
 }
 
-func (s *server) roomReadBy(w http.ResponseWriter, r *http.Request, reader model.Actor) bool {
+func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
 	reads, err := s.callerReadsRoom(r.Context(), reader, room)
-	if err != nil && !accesslog.ClosedByClient(w, err) {
+	if err != nil {
 		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
 	return reads

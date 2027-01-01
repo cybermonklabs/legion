@@ -39,12 +39,11 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 	t.Parallel()
 	held := string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")"
 	owners := map[string]bool{
-		string(config.NATSDispatch):         true,
-		string(config.NATSDispatchListener): true,
-		string(config.NATSListener):         true,
-		string(config.NATSWebhookListener):  true,
-		string(config.NATSTopology):         true,
-		held:                                true,
+		string(config.NATSDispatch):        true,
+		string(config.NATSListener):        true,
+		string(config.NATSWebhookListener): true,
+		string(config.NATSTopology):        true,
+		held:                               true,
 	}
 	answers := serviceAnswers(t)
 	for name := range owners {

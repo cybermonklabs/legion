@@ -22,15 +22,9 @@ claude-envoy is the same design for Claude Code.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
-  A role claim that is still on its way at the deadline of its move is cancelled, and the next claim goes out only once it has ended; the queue's other steps do not wait for it.
-  A cancelled claim may have landed, so its role is recorded as a hold that a later pass confirms or hands back.
-  A pass hands back a role that the process gave up under a session it has left once: after a failure it only watches that hold, and a later pass claims the role once the listener has freed it.
-  A claim that the listener refuses for such a session hands the role back itself and asks once more.
-  Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
   Registration and delivery state belong to the open session, which may change during any `await`.
   In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
-
-- Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
+  Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
@@ -48,44 +42,6 @@ claude-envoy is the same design for Claude Code.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
-
-- The start of a session waits for its first reconcile pass only until the pass's own first NATS dial fails and is dialed again (`onRedial` of the pass's handle, `src/registration-state.ts`).
-  A redial of another dial, such as the one that opens the relay subject again, does not end that wait.
-  Oh My Pi runs the next plugin's `session_start` and takes no Enter until this one returns, and the redials of a refused connection can take the pass's whole dial budget, 25 s.
-  The pass goes on after the start: it registers once a redial connects, and each later pass, such as the Legion plugin's claim, waits behind it in the queue, so a start that waits for that claim still waits for the redials.
-  Where the start's session is open when the pass ends, also after the host left it and came back, the pass tells it when it gave up and tries again every 15 s; where another session is open then, the pass tells neither session anything and does not try again.
-  A pass whose own first dial opens keeps the start waiting for the whole pass.
-
-- Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
-  Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
-  A claim or a pass that ends after such a move changes neither the note nor the followed topics of the session that is open then.
-  A claim that ends after a later request settles only its own note: it adds the roles that it still has to hand back to the later note, and the end of the later claim keeps them.
-  After a kill, the next process of the session first claims the noted role softly, with the note's session as the previous one.
-  Once the session has it, the pass hands back the role that the note leaves and tells the agent; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
-  If another session holds the noted role, the pass tells the agent so and restores the role that the session was to leave.
-  While the listener does not answer, the pass restores the role that the file records and hands nothing back, and each later pass asks again.
-  A noted role that the launch names for this session (`ENVOY_SESSION_ROLE`) is claimed after that restore, since the launch claims it by its own rule.
-  One that the launch names for another session is not claimed: the pass tells the agent so and restores the older role, and a later pass hands the noted one back if the killed process got it.
-  Until then it follows the noted role's topics from the noted time, from before the first message can come and beside those of the restored role: a post that the killed process was owed would otherwise be confirmed without showing.
-  If Oh My Pi cannot give the branch at that moment, the last note in the whole session file counts until the branch can be read, so the relay does not wait for it.
-  A refusal ends these topics as the end of a role does, and a grant makes them the role's with the noted time.
-  A process that holds a role by any other way than that restore leaves a note it did not write alone, since the writer may still run.
-  A claim of the Legion plugin writes and ends the same note where the session has a role to leave or an open note.
-  It writes none otherwise, since no role can be left over and the Legion plugin claims again at each start.
-
-- A role that a move leaves is handed back only once the session has the new one, and in the name of the process that held it when it made the move.
-  Where another process may hold it, as with two terminals on one session, the pass first claims it softly and hands it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
-  The settled note names each role that is still to be handed back, so each later pass and the next process of the session try again.
-
-- A role whose claim got no answer is handed back too, since the listener may have granted it, or may still get the claim (`roleClaimMayLand`).
-  A claim that the deadline of its move cut off counts as one without an answer.
-  The settled note names it with this process and a time, `until`, and each pass hands it back until that time, whatever the listener answered before.
-  It leaves the note earlier only where the session gets the role by another claim.
-  A start does not take such a role from the session's registry row for the role that the session has.
-
-- A role that Legion gave stays: once Legion's plugin has claimed a role in this process, `envoy_role_set` refuses another one in that session and in its forks, and sends nothing.
-  A role that the launch names is not Legion's, so the agent can move off it.
-  A process in which Legion's plugin has not made its claim yet refuses nothing, since the session file does not say who gave a role.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
   The parent session receives a message only through its own relay.
@@ -108,7 +64,7 @@ claude-envoy is the same design for Claude Code.
   A session without a file yet gets a yes at once, so the store of each session calls `ensureOnDisk()` first.
   A session file takes a line without a sync of the disk, so a loss of power can still take the line, as on Claude Code and Codex.
   The function also rejects for a moment, such as at a late check of the session's lease, so neither a rejection nor the plugin's own time limit is an answer: the frame stays open with `progress`, and the plugin asks again for the same line and writes no second one.
-  Oh My Pi waits for the plugin's event handlers, so no handler waits for a save without a limit.
+  Oh My Pi waits for the plugin's event handlers, so no handler waits for a save.
 
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
@@ -195,11 +151,6 @@ claude-envoy is the same design for Claude Code.
 - A role's topics stay registered after the role ends, with the end saved: a post stored before the end still shows, and a later one is confirmed without showing.
   The plugin takes none of them out of the listener's row, since it cannot know that nothing is owed any more (`packages/envoy-client/ARCHITECTURE.md`).
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
-  A topic that is followed since later than that claim belongs to a claim that was not saved, so it ends at the start.
-
-- A registration names a role's topic for the first time only once the topic's start time is saved, whether the agent, the launch or the Legion plugin asked for the role.
-  After a kill between the two, the listener would send posts of a topic that no saved position names, and the next start would take the topic as new and confirm them without showing.
-  The wait ends at `FOLLOW_SAVE_WAIT_MS`, since every registration of the session waits behind it and a silent store must not leave the session unregistered.
 
 - The records are entries of the session's own Oh My Pi journal (`src/host-records.ts`), whose behaviour sets how they are read and saved.
   A copied journal, such as a fork's, also holds the records of the session it was copied from, and the projection passes over those.
@@ -278,7 +229,6 @@ claude-envoy is the same design for Claude Code.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
-  The stream records the entries a turn adds from the host's live branch view (`getBranchView`), not a copy, because it records after every message and a copy of a long branch takes milliseconds; it copies the branch before a first projection or a rebuild of the stream, whose writes into the session would grow the view under them.
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.

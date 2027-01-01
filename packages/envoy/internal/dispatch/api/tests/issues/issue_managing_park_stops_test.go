@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -179,47 +178,28 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 	}
 }
 
-func TestManagingArchitectKeepsItsRefusalsInAnUnlistedProjectWhenItsTokenLosesTheProject(t *testing.T) {
+func TestManagingArchitectCannotSetAnAlreadyStartedOrPausedChildTodoInAnUnlistedProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
-	listing := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	lost := rig.BrokerCredential(t, "the token that lost the project", func(answer *ciphertoken.Introspection) {
-		answer.Session, answer.IssuedProjects, answer.Projects = apitest.ChildStatusArchitect, answer.Projects, []string{}
-	})
-	const byAPerson = "only a person or the project's controller"
-	for _, scenario := range []struct{ name, start, from, to, listing, lost string }{
-		{"a paused child to todo", "todo", "triage", "todo", "paused", "paused"},
-		{"a started child to todo", "in_progress", "in_progress", "todo", "already started", "already started"},
-		{"a child in backlog to work", "backlog", "backlog", "in_progress", byAPerson, byAPerson},
-		{"a child in icebox to work", "icebox", "icebox", "in_progress", byAPerson, byAPerson},
-		{"a child at work to backlog", "in_progress", "in_progress", "backlog", "", byAPerson},
-		{"a new child to todo", "triage", "triage", "todo", "", ""},
-	} {
-		for _, as := range []struct {
-			name, refusal string
-			token         apitest.LegionCredential
-		}{{"listing", scenario.listing, listing}, {"lost", scenario.lost, lost}} {
-			for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
-				t.Run(scenario.name+"/"+as.name+"/"+route.name, func(t *testing.T) {
-					stored := testserver.RuleRig{Database: rig.Database}
-					child := rig.Issue(t, nil, parent, scenario.start)
-					if scenario.start != scenario.from {
-						testserver.SetChildStatusAsPerson(t, rig, child, scenario.from)
-					}
-					stored.RequireIssue(t, child, scenario.from, parent)
-					before := childStatusSnapshotOf(t, rig, child, parent)
-					answer := route.Write(t, rig, as.token, child, scenario.to, false)
-					if as.refusal == "" {
-						apitest.RequireTaken(t, scenario.name, answer, http.StatusOK)
-						stored.RequireIssue(t, child, scenario.to, parent)
-						return
-					}
-					requireChildStatusRefusal(t, answer, "STATUS_WRITE_NOT_PERMITTED", as.refusal)
-					requireChildStatusUnchanged(t, rig, before, child, parent)
-				})
-			}
+	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+		for _, scenario := range []struct{ start, status, reason string }{
+			{"todo", "triage", "paused"},
+			{"in_progress", "in_progress", "already started"},
+		} {
+			t.Run(route.name+"/"+scenario.status, func(t *testing.T) {
+				child := rig.Issue(t, nil, parent, scenario.start)
+				if scenario.status == "triage" {
+					apitest.RequireTaken(t, "the person moves the waiting child back to triage", rig.AsPerson(t, http.MethodPatch,
+						"/api/v2/issues/"+child, map[string]any{"status": "triage"}), http.StatusOK)
+				}
+				(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, scenario.status, parent)
+				before := childStatusSnapshotOf(t, rig, child, parent)
+				requireChildStatusRefusal(t, route.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", scenario.reason)
+				requireChildStatusUnchanged(t, rig, before, child, parent)
+			})
 		}
 	}
 }

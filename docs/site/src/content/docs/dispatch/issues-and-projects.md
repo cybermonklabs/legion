@@ -251,10 +251,6 @@ Priority runs from P0, the highest, to P3. An issue with no priority shows a mut
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
 Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
 
-The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
-once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
-other keys.
-
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as
 **P0 · from ACME-1**, and the key is a link to that issue. The picker sets the issue's own

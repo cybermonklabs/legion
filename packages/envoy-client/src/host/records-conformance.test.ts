@@ -28,9 +28,6 @@ const coverage = recordsConformance({
       async injectRaw(line) {
         store.raw.push(line);
       },
-      async copyRecords(records) {
-        store.copied.push(...records);
-      },
       async rebind() {
         store.rebind({ ...BINDING, journalId: "another-incarnation" });
       },

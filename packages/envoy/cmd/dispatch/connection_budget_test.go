@@ -33,11 +33,6 @@ const budgetSampleEvery = 100 * time.Millisecond
 
 const budgetTakeOverWithin = 15 * time.Second
 
-// budgetHoldLapse is how long after process 0's exit the test sets its intake holds to lapse. A
-// deployment's hold would make the standby wait out intakeHoldTTL; the test locks the rows well
-// within this lapse, so the standby's take still queues behind the test's lock.
-const budgetHoldLapse = 2 * time.Second
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind the delivery durable), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
@@ -207,36 +202,20 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for i, durable := range deliveryDurables {
 		holds[i] = "delivery-intake-" + durable
 	}
-	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $2)
-		where name = any($1)`, holds, budgetHoldLapse.Seconds()); err != nil {
-		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)
-	}
 	locker, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the intakes' hold rows: %v", err)
 	}
 	t.Cleanup(func() { _ = locker.Rollback(context.Background()) })
-	type holdRow struct {
-		Name string
-		Left float64
-	}
-	rows, err := locker.Query(ctx, `select name, extract(epoch from expires_at - statement_timestamp())::float8
-		from duty_holds where name = any($1) for update`, holds)
+	rows, err := locker.Query(ctx, `select name from duty_holds where name = any($1) for update`, holds)
 	if err != nil {
 		t.Fatalf("lock the intakes' hold rows: %v", err)
 	}
-	locked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[holdRow])
-	if err != nil || len(locked) != len(holds) {
+	if locked, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) != len(holds) {
 		t.Fatalf("locked the hold rows %v (%v), want %v: process 0 held no hold to lapse", locked, err, holds)
 	}
-	for _, hold := range locked {
-		if left := time.Duration(hold.Left * float64(time.Second)); left > budgetHoldLapse {
-			t.Fatalf("process 0's %s had %v left when the test locked it, more than the %v the test set at its exit: "+
-				"the standby waits out a deployment's hold", hold.Name, left.Round(time.Millisecond), budgetHoldLapse)
-		}
-	}
-	t.Logf("holder exit took %v; hold rows set to lapse in %v and locked %v after exit",
-		holderExited.Sub(phase).Round(time.Millisecond), budgetHoldLapse, time.Since(holderExited).Round(time.Millisecond))
+	t.Logf("holder exit took %v; hold rows locked %v after exit",
+		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
 	storetest.WaitForLockWaiters(t, locker, len(holds))
 	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))

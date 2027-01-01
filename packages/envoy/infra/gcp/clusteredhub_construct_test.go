@@ -181,7 +181,7 @@ func TestConstructTakesUnknownGkeClusterDataUnderPreview(t *testing.T) {
 
 func TestConstructRefusesGkeClusterDataBeforeItRendersAKubeconfig(t *testing.T) {
 	t.Parallel()
-	for _, row := range gkeClusterSeedRefusals(t) {
+	for _, row := range gkeClusterRefusals(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			inputs := clusteredPlainInputs()
@@ -190,44 +190,6 @@ func TestConstructRefusesGkeClusterDataBeforeItRendersAKubeconfig(t *testing.T) 
 			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
 			m, _, err := constructClustered(t, inputs, false)
 			requireGkeClusterRefusal(t, m, err, row)
-		})
-	}
-}
-
-func TestConstructTakesGkeClusterAsAnOutputForEachFieldAndNotAsOneOutput(t *testing.T) {
-	t.Parallel()
-	deps := []resource.URN{upstream}
-	ca := pemBase64(newGkeCA(t).cert)
-	fields := func(wrap func(property.Value) property.Value) property.Value {
-		return gkeClusterInput(wrap(property.New(exampleGkeEndpoint)), wrap(property.New(ca)), wrap(property.New(exampleGkeName)))
-	}
-	plain := func(v property.Value) property.Value { return v }
-	fromUpstream := func(v property.Value) property.Value { return v.WithDependencies(deps) }
-	const refused = "expected destination type to implement pulumi.Input"
-	for _, row := range []struct {
-		name, input string
-		value       property.Value
-		want        string
-	}{
-		{"an output for each field", "gkeCluster", fields(fromUpstream), ""},
-		{"one output of another resource", "gkeCluster", fields(plain).WithDependencies(deps), refused},
-		{"one secret output", "gkeCluster", fields(plain).WithSecret(true), refused},
-		{"tailnet as one output of another resource", "tailnet", clusteredPlainInputs()["tailnet"].WithDependencies(deps), refused},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			inputs := clusteredPlainInputs()
-			inputs["gkeCluster"] = fields(plain)
-			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
-			inputs[row.input] = row.value
-			m, _, err := constructClustered(t, inputs, false)
-			if row.want == "" {
-				require.NoError(t, err)
-				require.ElementsMatch(t, clusteredHubTypes, m.Types())
-				return
-			}
-			require.ErrorContains(t, err, row.want)
-			require.NotContains(t, m.Types(), kubernetesProviderType, "the hub builds no provider")
 		})
 	}
 }

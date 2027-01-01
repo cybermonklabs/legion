@@ -130,7 +130,7 @@ export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/
 export const answerPriorityPatches = () =>
   answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
     "PATCH",
-    "/api/v2/priorities/*"
+    "/api/v1/priorities/*"
   );
 
 export const PRIORITY_TITLE_CHANGED = new ApiError(409, {

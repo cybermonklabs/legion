@@ -922,10 +922,7 @@ type pausedClaim struct {
 
 func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
 	revision, err := p.KeyValue.Update(key, value, last)
-	var claim struct {
-		InFlight bool `json:"in_flight"`
-	}
-	if err == nil && json.Unmarshal(value, &claim) == nil && claim.InFlight {
+	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
 		p.once.Do(func() {
 			close(p.entered)
 			<-p.release

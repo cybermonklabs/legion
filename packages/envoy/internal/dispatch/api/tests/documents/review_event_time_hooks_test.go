@@ -59,7 +59,7 @@ func TestEachWayToWriteAReviewGivesItTheTimeOfItsEvent(t *testing.T) {
 			handler, database := testserver.NewTestHandlerWithStore(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approve both", "A spec\n")
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
-			requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 				map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 			apitest.RequireTaken(t, "request approval of both documents", requested, http.StatusCreated)
 			apitest.RequireTaken(t, "approve both documents", apitest.DispatchRequest(t, handler, http.MethodPost,
@@ -72,7 +72,7 @@ func TestEachWayToWriteAReviewGivesItTheTimeOfItsEvent(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Planned", "A spec")
 			plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 			apitest.RequireTaken(t, "record the plan review", apitest.SessionRequest(t, handler, http.MethodPost,
-				"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}), http.StatusCreated)
+				"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}), http.StatusCreated)
 			return writtenReviews{database: database, kind: "plan_review", count: 1}
 		}},
 		{"a parent's approval of a child's spec and Verification", func(t *testing.T) writtenReviews {

@@ -479,11 +479,11 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 	const told = envoySessionVariable + "=a-session-of-the-old-way"
 	const kept = "ENVOY_SESSION_ROLE=tester"
 	env = append(env, told, kept)
-	settings, program, err := m.agentSettings(command, env, dir)
+	settings, claude, err := m.agentSettings(command, env, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the command of the program": program.Command().Environment} {
+	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the program's settings": claude.Environment} {
 		if slices.Contains(given, told) {
 			t.Errorf("%s carry %s: the agent would register under that session and report its turns under the ID of its conversation", what, told)
 		}

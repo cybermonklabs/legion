@@ -3,7 +3,6 @@ package bus
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,11 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -317,64 +312,6 @@ func dialReplyPathAs(t *testing.T, url, seed string, options ...ConnectOption) *
 	}
 	t.Cleanup(rp.Close)
 	return rp
-}
-
-type clockWhoseTimersWait struct {
-	clock.Clock
-	until <-chan struct{}
-}
-
-func (c clockWhoseTimersWait) NewTimer(d time.Duration) clock.Timer {
-	<-c.until
-	return c.Clock.NewTimer(d)
-}
-
-func TestDialReplyPathWaitsForNoTryOfTheBackground(t *testing.T) {
-	t.Parallel()
-	var tries atomic.Int64
-	held, silent := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
-	urls, _ := fakeServersHeld(t, func() {
-		if tries.Add(1) == 3 {
-			close(silent)
-			<-held
-		}
-	}, "ends", "ends")
-	rp, err := DialReplyPath(urls, liveInbox, nil, WithEnvironment(noEnvironment), WithName(t.Name()), WithLogger(slog.New(slog.DiscardHandler)),
-		WithCredential(nats.UserInfo("service", "service"), nil), WithClock(clockWhoseTimersWait{Clock: clocktest.New(time.Now()), until: silent}), WithConnectInBackground(), WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
-	require.NoError(t, err)
-	t.Cleanup(rp.Close)
-	t.Cleanup(release)
-	for range 50 {
-		testnats.RequireLockHeld(t, rp.client.Conn)
-		testwait.Pause(time.Millisecond)
-	}
-}
-
-func TestDialReplyPathWaitsFiveSecondsAtMostForItsFirstProbe(t *testing.T) {
-	t.Parallel()
-	server, seed, _ := replyPathServer(t)
-	clk := clocktest.New(time.Now())
-	began := clk.Now()
-	probing, held := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
-	probe := sync.OnceFunc(func() { close(probing); <-held })
-	dialled := make(chan *ReplyPath, 1)
-	go func() {
-		rp, err := DialReplyPath([]string{server.URL()}, liveInbox, nil, WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()),
-			WithConnectInBackground(), WithClock(clk), WithReplyPathHooks(ReplyPathHooks{ConfirmationStarts: probe}))
-		assert.NoError(t, err)
-		dialled <- rp
-	}()
-	testwait.Receive(t, "the first probe", probing)
-	clk.AwaitArmedAt(t, "the end of the dial's wait for its first probe", began.Add(5*time.Second))
-	clk.Advance(5 * time.Second)
-	rp := testwait.Receive(t, "the dial of the reply path", dialled)
-	t.Cleanup(rp.Close)
-	t.Cleanup(release)
-	require.False(t, rp.Status().EverConfirmed, "the reply path was confirmed while its first probe was held")
 }
 
 func sendOnce(t *testing.T, rp *ReplyPath) {

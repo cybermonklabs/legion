@@ -22,13 +22,6 @@ For a deployment-wide counter rate, take each process's rate before summing, so 
 Room and socket gauges describe each process alone.
 `envoy_dispatch_room_bus_sends_total{kind,result}` counts messages taken off the room bus's sending queue, with `result` set to `sent` or `failed`.
 `envoy_dispatch_room_bus_drops_total{kind}` counts room messages dropped at a queue or subscription bound, and messages the room bus refuses.
-`envoy_dispatch_room_sync_sends_total{channel}` counts awareness notifications accepted by Postgres.
-`envoy_dispatch_room_sync_drops_total{channel}` counts notifications dropped at the awareness receiving queue's bound and payloads left unsent on Postgres.
-A failed Postgres send counts the failed payload and every unattempted payload in its batch.
-A batch whose wait for the sending turn ends counts every payload as unsent.
-These Postgres drops count even when the same payload reached the room bus.
-Both room-sync counters have only `channel="dispatch_doc_awareness"`: a process sends there while its own room bus connection is down or while answering another process's outage mark heard on Postgres, for 25 seconds after its last mark.
-Postgres room notifications fall silent within 30 seconds after the last process's room bus connection recovers.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
 Each of them observes the log every 5 seconds for it, and an observation takes one transaction id: up to 17,280 a day for each process from these observations alone.
 The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each process that stores it.

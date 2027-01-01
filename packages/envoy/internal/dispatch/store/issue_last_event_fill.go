@@ -56,7 +56,8 @@ type issueLastEventIDFill struct {
 	initialWait time.Duration
 	maxWait     time.Duration
 	waitBound   time.Duration
-	hooks       issueLastEventIDFillHooks
+	afterBatch  func(written int64)
+	afterEmpty  func(remaining int64)
 }
 
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
@@ -150,7 +151,9 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 			return written, fmt.Errorf("fill issue_last_event: %d issue(s) with events still have no row after waiting %s", held, f.waitBound)
 		}
 		progress("dispatch: issue_last_event fill waits for the issues that other transactions hold", held)
-		f.hooks.afterFullWait(int64(held))
+		if f.afterEmpty != nil {
+			f.afterEmpty(int64(held))
+		}
 		if err := clock.Real().Sleep(ctx, min(backoff.Next(), f.waitBound-elapsed)); err != nil {
 			return written, err
 		}
@@ -172,7 +175,9 @@ func (f issueLastEventIDFill) write(ctx context.Context, s *Store, newest map[st
 			}
 		}
 		written += rows
-		f.hooks.afterWrite(rows)
+		if rows > 0 && f.afterBatch != nil {
+			f.afterBatch(rows)
+		}
 	}
 	return written, nil
 }

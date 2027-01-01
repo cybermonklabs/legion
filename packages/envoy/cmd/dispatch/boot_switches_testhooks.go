@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -30,20 +29,6 @@ func (s bootTestSettings) poolOptions() []store.OpenOption {
 	}
 	if s.PoolIdle > 0 {
 		options = append(options, store.WithMaxConnIdleTime(s.PoolIdle))
-	}
-	return options
-}
-
-func (s bootTestSettings) storeOptions() []store.OpenOption {
-	var options []store.OpenOption
-	if s.LargeTableBytes > 0 {
-		options = append(options, store.WithLargeTableBytes(s.LargeTableBytes))
-	}
-	if s.ExtraMigrations != "" {
-		options = append(options, store.WithExtraMigrations(os.DirFS(s.ExtraMigrations)))
-	}
-	if len(s.RetiredIndexes) > 0 {
-		options = append(options, store.WithRetiredIndexes(s.RetiredIndexes...))
 	}
 	return options
 }

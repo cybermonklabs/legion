@@ -619,9 +619,8 @@ Dispatch read them, delete the files, then install every App from
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
   the daemon has started rather than the pods. An issue can keep its pod with no slot through
   `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or on the two paths that do not yet
-  keep a slot through a wait: outside the task path, a declared wait once no other step of the
-  issue has work, or a wait on another issue; and a parent in `awaiting_children`
+  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
+  to wait on another issue
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
@@ -913,11 +912,11 @@ What each part is for:
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
-  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
-  change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch
-  from an earlier daemon's record.
-  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
-  Dispatch refuses it, the answer gives Dispatch's reason.
+  The owner of a `default` or `owner-alone` issue can change only the text of its work task:
+  `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
+  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
+  default work task's text to change".
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -1125,24 +1124,21 @@ What each part is for:
   the one composed name. Set the OpenTelemetry resource attributes your deployment's spend is
   billed under (`acme.project=widgets`), and each launch carries them with its own
   `legion.issue` and `legion.role` after them, so each launch's attributes name the issue it
-  serves. A launch of an issue's role carries `legion.repository` after its role: the repository
-  of the launch's task, or the issue's for a launch without a task, as `owner/name` in lower case
-  (`legion.repository=acme/widgets` once decoded). A launch
-  in an arm of one of the project's experiments carries `legion.arms` after
+  serves. A launch in an arm of one of the project's experiments carries `legion.arms` after
   those: one `<experiment>:<variant>` for each arm it runs with all the overlays of
   (`legion.arms=memory:memory` once decoded), and none for an arm the pod it keeps holds only
   some or none of the overlays of, so each model call says which arm's files it ran with. The agent
   takes the last value a key is given, which is why Legion's pairs come last. A spend row names an
-  issue, a role, a repository or an arm only where your spend collector keeps that key. A deployment's collector
-  may keep a fixed list of attributes; include all four in that list to group spend by them.
+  issue, a role or an arm only where your spend collector keeps that key. A deployment's collector
+  may keep a fixed list of attributes; include all three in that list to group spend by them.
   The project controller serves no issue and carries the role alone. The image probe's container
   runs no role and keeps your value exactly as you wrote it; the tmux boot gate's probe runs no
   role either and keeps it with its trailing commas and whitespace dropped and nothing added.
   Legion reads that value for its content as well as its name, and refuses a member the agent's
   OpenTelemetry detector would throw on: one that does not split on `=` into one key and one
   value, one with an empty key, one whose key or value does not percent-decode or runs past 255
-  characters once decoded, and one naming `legion.issue`, `legion.role`, `legion.repository` or
-  `legion.arms`, which Legion writes itself. The refusal names that one member and what is wrong with it, never the
+  characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which
+  Legion writes itself. The refusal names that one member and what is wrong with it, never the
   rest of your value, and `legion config check` gives boot's verdict before a restart.
   One such member would cost a launch every attribute of the variable, your own
   `acme.project` among them, because the detector's caller catches the throw with an empty
@@ -1543,12 +1539,11 @@ answer. A pre-registration states seven things.
    - **An arm the project's file no longer names.** The record keeps the arm, but a launch names
      only the files the file still holds, so from the moment the arm leaves the file its units load
      none of its files. Its `plan` is the one part that stays, since Legion reads each issue's
-     group from the draw it recorded. So an issue of an arm whose `plan` is `default` still normally
-     runs the project's default steps, one of `owner-alone` is still done by its owner alone, and
-     once Legion has selected the arm's plan, the owner of either can change only the text of its
-     work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's
-     record. Take an arm out of the file only when the experiment is over, and record the date if
-     you do it sooner, because every unit of that arm is unexposed to its files from then on.
+     group from the draw it recorded. So an issue of an arm whose `plan` is `default` still runs
+     the project's default steps. Legion takes from its owner only a version that changes nothing
+     but the text of its running task `default`. Take an arm out of the file only when the
+     experiment is over, and record the date if you do it sooner, because every unit of that arm
+     is unexposed to its files from then on.
 
 A template to copy:
 
@@ -2143,9 +2138,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   `settings.projects.<KEY>.memory` for the block's experiment and
   `settings.projects.<KEY>.experiments` for the rest. An issue carries its tree's answer for a
   tree experiment and its own for an issue experiment, `drawnAt` is absent where no draw was
-  made, `plan` is the group the arm set at the draw (`owner`, `default` or `owner-alone`), which
-  the issue keeps whatever the file says later, and is absent where the arm set none, and the key
-  itself is absent from an issue no experiment holds an answer for. The three
+  made, `plan` is the group the arm set at the draw (`owner` or `default`), which the issue keeps
+  whatever the file says later, and is absent where the arm set none, and the key itself is absent
+  from an issue no experiment holds an answer for. The three
   fields the `memory` experiment fills — `memoryGroup` (`memory` or `none`), `memoryDrawMode`
   (the mode in force at the draw) and `memoryDrawnAt` — are still on every issue and answer
   exactly as they did, absent together where nothing was drawn for that tree. Read
@@ -2306,8 +2301,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   that place came from and what it means for the slot the issue waits for:
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
-  issue that gave its slot back outside the task path for a declared wait, which `waitingOn` names, or for a wait on another issue;
-  or an issue that holds no slot, is owed a start and has a standing wait,
+  issue that gave its slot back to wait on another issue,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
   A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.

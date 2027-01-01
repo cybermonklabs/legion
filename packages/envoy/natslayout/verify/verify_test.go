@@ -63,8 +63,6 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		switch p.Kind {
 		case natsgrant.KindDispatch:
 			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
-		case natsgrant.KindDispatchListener:
-			grant = natsgrant.FamilyDeny(natsgrant.DispatchListener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindListener:
 			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:

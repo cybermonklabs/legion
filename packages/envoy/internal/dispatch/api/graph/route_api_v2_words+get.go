@@ -23,8 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"another person's are 403 READER_WORDS_FORBIDDEN.",
 		Handler:  (&Server{Server: s}).getReaderWords,
 		Resource: "words", Kind: core.KindCollectionForAPI,
-		Query:    readerWordsQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[store.ReaderWord]{}},
-		Refusals: core.ListRefusals(readerUnnamedRefusal, readerWordsForbiddenRefusal),
+		Query:       readerWordsQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[store.ReaderWord]{}},
+		Refusals:    core.ListRefusals(readerUnnamedRefusal, readerWordsForbiddenRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -35,6 +35,7 @@
 ["TestAProcessCreatesAStagedElementOnlyWhenTold"]	120
 ["TestAProcessDoesNotRegisterWhileItsAssetsAreGone"]	120
 ["TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild"]	120
+["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"]	120
 ["TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater"]	120
 ["TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly"]	120
 ["TestAProcessThatExitsBeforeItIsHealthySaysWhy"]	120

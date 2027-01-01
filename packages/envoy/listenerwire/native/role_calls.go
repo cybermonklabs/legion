@@ -95,9 +95,9 @@ type RoleEndAnswer struct {
 	RetryAfterMs uint64
 }
 
-// RoleHoldersRequest reads the held roles of the groups that the service serves and of a group that moves
-// away from it: the listener lists the roles of its own groups. A listener of some projects gets the
-// roles of those projects alone. After is empty for the first page, else the Next of the page before.
+// RoleHoldersRequest reads the held roles of the groups that the service serves, and those alone: the
+// listener lists the roles of its own groups. After is empty for the first page, else the Next
+// of the page before.
 type RoleHoldersRequest struct {
 	After string
 }
@@ -109,24 +109,14 @@ type RoleHeldBy struct {
 	ClientInstanceID string
 }
 
-// RoleGroupState is who serves a group of roles, a RoleGroupSide, and the number of the record that
-// says so, 0 for a record with none.
-type RoleGroupState struct {
-	Side   string
-	Number uint64
-}
-
 // RoleHoldersAnswer answers a read of the holders: RoleHoldersResultPage with Holders, in the order of
 // their projects and then of their roles, by their bytes, and with Next, empty on the last page, or
-// RoleHoldersResultUnavailable with RetryAfterMs. Small and Rest are the states of the two groups, by
-// which a reader tells two pages of different states apart. ListenerServesAll is true while the
-// listener serves both, and false from the first moment of a move of either.
+// RoleHoldersResultUnavailable with RetryAfterMs. ListenerServesAll is true
+// while the listener serves both groups, and false from the first moment of a move of either.
 type RoleHoldersAnswer struct {
 	Result            string
 	Next              string
 	ListenerServesAll bool
-	Small             RoleGroupState
-	Rest              RoleGroupState
 	Holders           []RoleHeldBy
 	RetryAfterMs      uint64
 }
@@ -472,30 +462,14 @@ func (h RoleHeldBy) json() []byte {
 		text("client_instance_id", h.ClientInstanceID).number("holder_epoch", h.HolderEpoch).bytes()
 }
 
-func (r *recordReader) roleGroup(name string) RoleGroupState {
-	g := r.object(name, r.fields[name])
-	g.keys([]string{"side", "number"})
-	return RoleGroupState{Side: g.word("side", roleGroupSides), Number: g.integer("number", JSONSequenceMax)}
-}
-
-func (g RoleGroupState) json() []byte {
-	return newMarkObject().text("side", g.Side).number("number", g.Number).bytes()
-}
-
 // DecodeRoleHoldersAnswer reads the answer of a read of the holders.
 func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 	r, result, retry := readRoleCallAnswer("role holders answer", raw, roleHoldersResults)
 	a := RoleHoldersAnswer{Result: result, RetryAfterMs: retry}
 	if result == RoleHoldersResultPage {
-		r.answerKeys("next", "listener_serves_all", "groups", "holders")
+		r.answerKeys("next", "listener_serves_all", "holders")
 		a.Next = r.roleCursor("next")
 		a.ListenerServesAll = r.boolean("listener_serves_all")
-		groups := r.object("groups", r.fields["groups"])
-		groups.keys([]string{"small", "rest"})
-		a.Small, a.Rest = groups.roleGroup("small"), groups.roleGroup("rest")
-		if a.ListenerServesAll != (a.Small.Side == RoleGroupSideListener && a.Rest.Side == RoleGroupSideListener) {
-			r.fail("listener_serves_all is not what the groups say")
-		}
 		values := r.array("holders")
 		a.Holders = make([]RoleHeldBy, 0, len(values))
 		for i, value := range values {
@@ -516,9 +490,7 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 func EncodeRoleHoldersAnswer(a RoleHoldersAnswer) ([]byte, error) {
 	o := roleCallAnswer(a.Result, a.RetryAfterMs)
 	if a.Result == RoleHoldersResultPage {
-		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).
-			raw("groups", newMarkObject().raw("small", a.Small.json()).raw("rest", a.Rest.json()).bytes()).
-			raw("holders", markList(a.Holders, RoleHeldBy.json))
+		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).raw("holders", markList(a.Holders, RoleHeldBy.json))
 	}
 	return checked(o.bytes(), DecodeRoleHoldersAnswer)
 }

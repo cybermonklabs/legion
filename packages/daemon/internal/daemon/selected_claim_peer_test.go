@@ -39,7 +39,8 @@ func startClaimPeer(t *testing.T, r *shownWorkerRig) *shownWorkerRig {
 	records := record.NewStore()
 	w := &workflowRuntime{pool: claims.Pool(), records: projectRecords{Store: records, project: "OTHER"},
 		recordStore: records, projectID: "other", dispatchProject: "OTHER", now: r.clock.Now, log: quietLogger()}
-	w.selectedClaims = installSelectedClaimPublication(claims, w.dispatchProject, w.projectID, w.clockNow, w)
+	w.selectedClaims = installSelectedClaimPublication(claims, w.dispatchProject, w.projectID, w.clockNow)
+	w.selectedClaims.worker = w
 	if err := store.Transact(t.Context(), claims.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		schema, err := claims.SchemaVersionTx(ctx, tx)
 		if err != nil {

@@ -77,9 +77,9 @@ function PriorityView({ id }: { id: string }): ReactNode {
     }
     return grouped;
   }, [workRows]);
-  const titles = usePriorityTitles(priorities.data?.items);
+  const titles = usePriorityTitles(priorities.data?.priorities);
   const { item, owners } = useMemo(() => {
-    const items = buildPriorityItems(priorities.data?.items ?? []);
+    const items = buildPriorityItems(priorities.data?.priorities ?? []);
     return {
       item: items.find((candidate) => candidate.priority.id === id),
       owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),

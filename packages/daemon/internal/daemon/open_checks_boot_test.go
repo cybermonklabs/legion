@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const openChecksRepairLine = "gave open production check looks a look id and a new task, and open checks the generation they opened at"
@@ -24,30 +22,11 @@ func TestTheBootStartsTheLookOfTheCheckASavedWaitBecame(t *testing.T) {
 		where issue = $1`, rig.root); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("give %s's check the shape the saved-wait migration writes: %v (%d rows)", rig.root, err, tag.RowsAffected())
 	}
-	rig.hold = func(row record.OutboxRow) bool {
-		return row.Kind == record.OutboxKindSupervise && row.Issue == rig.root
-	}
 	rig.boot(t)
 
-	check := rig.check(t)
-	if check.CurrentLookID() == "" || check.Looks != 1 || !check.LookOpen || !check.Open() {
+	if check := rig.check(t); check.CurrentLookID() == "" || check.Looks != 1 || !check.LookOpen || !check.Open() {
 		t.Fatalf("the check after the boot = look %d (open %v, check open %v) with look id %q, want look 1 open with a look id of its own: the boot left the look a saved wait became with no id and no task",
 			check.Looks, check.LookOpen, check.Open(), check.CurrentLookID())
-	}
-	var starts []queuedStart
-	for _, start := range queuedStarts(t, rig.pool, rig.root) {
-		if start.request.CheckLook > 0 {
-			starts = append(starts, start)
-		}
-	}
-	if len(starts) != 1 {
-		t.Fatalf("the look starts of %s after the boot = %+v, want exactly one: the start of look 1 that the repair queues with the look id it gave", rig.root, starts)
-	}
-	start := starts[0].request
-	if start.Role != check.Role || start.CheckLook != check.Looks || !start.CheckOpenedAt.Equal(check.OpenedAt) ||
-		start.LookID != check.CurrentLookID() || !start.LookReissue {
-		t.Fatalf("the queued look start = %s look %d of the check opened at %s with look id %q (reissue %v), want %s look %d of the check opened at %s with the check's look id %q (reissue true)",
-			start.Role, start.CheckLook, start.CheckOpenedAt, start.LookID, start.LookReissue, check.Role, check.Looks, check.OpenedAt, check.CurrentLookID())
 	}
 	for _, line := range strings.Split(rig.logs.String(), "\n") {
 		if strings.Contains(line, `"msg":"`+openChecksRepairLine+`"`) {

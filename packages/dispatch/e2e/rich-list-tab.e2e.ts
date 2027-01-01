@@ -27,7 +27,7 @@ import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 
 async function storedDescription(id: string): Promise<string> {
-  return (await listPriorities()).find((row) => row.id === id)?.description ?? "";
+  return (await listPriorities()).priorities?.find((row) => row.id === id)?.description ?? "";
 }
 
 for (const surface of ["document", "priority description", "issue-page row"] as const) {
@@ -440,7 +440,7 @@ async function openDescription(page: Page, title: string, description: string, s
   const writesOut = new Set<Request>();
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (request.method() !== "GET" && pathname === `/api/v2/priorities/${id}`) {
+    if (request.method() !== "GET" && pathname === `/api/v1/priorities/${id}`) {
       writesOut.add(request);
     }
   });

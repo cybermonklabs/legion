@@ -38,10 +38,8 @@ type SearchIssue struct {
 // no item the search keeps meets, drops those conditions and reads the query's words as plain
 // words, ranked as a query of those words ranks them, where any item holds one (api.readBM25). Its
 // keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
-// for every other answer: one whose words no item holds either, and a search at a past time's,
-// which runs no such read. A search whose second read runs out of its bound ends in the 503
-// SEARCH_TIMEOUT, or, where its meaning half ran too, in what its keyword fallback finds, marked
-// degraded: meaning_timeout.
+// for every other answer: one whose words no item holds either, one whose second read ran out of
+// its bound, and a search at a past time's, which runs no such read.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
@@ -95,7 +94,7 @@ func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 				if bytes.Contains(shown, []byte(other)) || received.DedupeKey != wantKey || len(received.MentionDedupeKeys) != 1 || received.MentionDedupeKeys[reader] != wantKey {
 					t.Fatalf("forwarder's chosen key or recipient privacy lost: %s", shown)
 				}
-				public := privateFrameVerdict(mailAccess{known: true, receives: []string{"TT"}}, visible.PrivateList{State: visible.ListWhole}, storedScope(reader, contracts.LegacyAgentSubject(reader), original))
+				public := privateFrameVerdict(mailAccess{known: true, receives: []string{"TT"}}, func() ([]string, bool) { return nil, true }, func() bool { return true }, storedScope(reader, contracts.LegacyAgentSubject(reader), original))
 				if public.action != framePass || !bytes.Equal(public.data(original), original) {
 					t.Fatalf("the all-public producer frame changed: %s", public.data(original))
 				}

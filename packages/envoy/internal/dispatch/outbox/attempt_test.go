@@ -219,10 +219,10 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 		resolveErr:     errors.New("another destination needs to retry"),
 	}, false)
 	stale := first
-	if held, _, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
 	}
-	if held, _, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
 		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
 	}
 	var refused map[string]string
@@ -271,7 +271,7 @@ func TestAFormerPublisherCannotSettleAReturnedArchitectFact(t *testing.T) {
 		t.Fatalf("reopen the returned event under the next hold: count %d, held %t, error %v", count, held, err)
 	}
 	stale := outcome{id: event.ID, rowVersion: version, state: published, reached: []string{returned}}
-	if held, _, err := recordBatch(ctx, deps, []outcome{stale}, former, graphWrite{}); held || err != nil {
+	if held, err := recordBatch(ctx, deps, []outcome{stale}, former, graphWrite{}); held || err != nil {
 		t.Fatalf("write the old publisher's stored results: held %t, error %v", held, err)
 	}
 	var destinations []string

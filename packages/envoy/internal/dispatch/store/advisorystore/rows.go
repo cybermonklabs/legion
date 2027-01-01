@@ -329,6 +329,8 @@ const (
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
 
+// ownerRow is the row of one owner kind's lock: the owner lock is one row for each owner kind
+// (owner-lock/issue, owner-lock/artifact, owner-lock/project).
 func ownerRow(kind, guards string) Row {
 	return Row{
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
@@ -390,7 +392,7 @@ var (
 	}
 	DeploymentIssueDependencies = Row{
 		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph by this build holds it shared, beside the locks of the issue trees that it reads and changes (dependency-tree). An earlier build's write holds it exclusive, and so do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation. While Dispatch writes controller feeds (DISPATCH_CONTROLLER_FEED_WRITES), a priority patch that changes a title or a rank, and a priority delete, hold it exclusive too, so that the issues that advance the priority, and the projects whose feeds the write names, do not change before it commits.",
+		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph by this build holds it shared, beside the locks of the issue trees that it reads and changes (dependency-tree). An earlier build's write holds it exclusive, and so do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
 		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
 		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},

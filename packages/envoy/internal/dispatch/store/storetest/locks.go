@@ -116,7 +116,7 @@ func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, mor
 	var count int
 	if err := holder.QueryRow(ctx, waitingBehindHolder+`
 		select count(*) from waiting join pg_stat_activity activity using (pid)
-		where regexp_replace(activity.application_name, ' [0-9a-f-]{36}$', '') = any($1)`, append([]string{application}, more...)).Scan(&count); err != nil {
+		where activity.application_name = any($1)`, append([]string{application}, more...)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("inspect database locks: %w", err)
 	}
 	return count, nil
@@ -295,8 +295,7 @@ func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
 	rows, err := database.Pool.Query(ctx, `
 		select pid from pg_stat_activity
-		where datname = current_database() and query = $2
-		  and regexp_replace(application_name, ' [0-9a-f-]{36}$', '') = $1
+		where datname = current_database() and application_name = $1 and query = $2
 	`, application, statement)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)

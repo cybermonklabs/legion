@@ -1,7 +1,6 @@
 package mergebot_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -27,11 +26,7 @@ func TestStagingTimedOutJobAloneKeepsItsNormalVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	jobs := redStagingJobs()
-	leg := slices.IndexFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == stagingTestLeg })
-	if leg < 0 {
-		t.Fatalf("staging jobs contain no test leg: %+v", jobs)
-	}
-	jobs[leg].Conclusion, jobs[leg].FailedInGroupsStep = "timed_out", false
+	jobs[2].Conclusion, jobs[2].FailedInGroupsStep = "timed_out", false
 	r.g.jobs[100] = jobs
 	r.step(t)
 	if st := r.first(t); st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1 || len(st.Cancels) != 0 {

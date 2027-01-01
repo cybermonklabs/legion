@@ -397,7 +397,7 @@ func (r *Registry) ReleaseUnrenewedRoleClaims(ctx context.Context, claims map[st
 	for _, role := range slices.Sorted(maps.Keys(claims)) {
 		read := claims[role]
 		outcome, _, err := r.deleteRoleClaim(ctx, role, read, roleEpochStatement{}, func(claim RoleClaim) bool { return claim.Revision == read.Revision })
-		if err != nil && !r.roleClaimedSince(ctx, role, read.Revision, read) {
+		if err != nil {
 			failures = append(failures, fmt.Errorf("release role %s's claim held by %s: %w", role, read.HolderSessionID, err))
 		} else if outcome == roleClaimWriteLanded {
 			released = append(released, role)
@@ -425,13 +425,9 @@ func (r *Registry) RestoreRoleClaim(ctx context.Context, role string, claim Role
 		return fail(err)
 	}
 	view := r.roleViewEpoch()
-	written, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) {
-		return r.takeRoleClaim(ctx, r.roles(), role, standing, claim.HolderSessionID, revision, data)
-	})
+	written, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, revision) })
 	switch {
 	case answered && bus.IsCASConflict(err):
-		return RoleClaim{}, nil
-	case answered && err != nil && r.roleClaimedSince(ctx, role, revision, claim):
 		return RoleClaim{}, nil
 	case err != nil:
 		return fail(err)
@@ -439,11 +435,6 @@ func (r *Registry) RestoreRoleClaim(ctx context.Context, role string, claim Role
 	r.setOwnRoleHolder(role, claim.HolderSessionID, written, view)
 	claim.Revision = written
 	return claim, nil
-}
-
-func (r *Registry) roleClaimedSince(ctx context.Context, role string, revision uint64, claim RoleClaim) bool {
-	standing, at, _, err := r.readRoleRecordFromLeader(ctx, role)
-	return err == nil && at != revision && standing.HolderSessionID != "" && (standing.HolderSessionID != claim.HolderSessionID || !standing.sameGrant(claim))
 }
 
 func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string) (bool, error) {

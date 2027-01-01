@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Checkbox, CopyWordsButton } from "@legion/design/ui";
+import { Button, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -53,7 +53,7 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -62,7 +62,6 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  pressClearanceAroundMore,
   pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -688,16 +687,14 @@ function AgentRow({
         className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
       >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
-            <Checkbox
-              checked={selected}
-              data-agent-select=""
-              label={`Select ${label} for broadcast`}
-              labelHidden
-              onCheckedChange={(checked) => onSelect(checked)}
-              pressSquare
-            />
-          </span>
+          <input
+            aria-label={`Select ${label} for broadcast`}
+            checked={selected}
+            className={`size-4 shrink-0 max-md:any-pointer-coarse:me-2 ${checkboxAccent}`}
+            data-agent-select=""
+            onChange={(event) => onSelect(event.target.checked)}
+            type="checkbox"
+          />
           {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
               the live link after it, outside the heading, so the heading's text is the name
               alone. `contents` keeps each of them a flex item of the group, as the heading is.
@@ -764,7 +761,7 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
@@ -1140,8 +1137,13 @@ function SelectionHeader({
 }): ReactNode {
   const selection = matchingSelection(listed, matching, selected, current);
   const { state } = selection;
+  const checkbox = useRef<HTMLInputElement>(null);
   const header = useRef<HTMLDivElement>(null);
   const countId = useId();
+  // `indeterminate` is a DOM property with no attribute, so React cannot render it.
+  useLayoutEffect(() => {
+    if (checkbox.current !== null) checkbox.current.indeterminate = state === "some";
+  }, [state]);
   const noteFocus = useFocusPlace(
     () => header.current,
     () => null
@@ -1156,15 +1158,15 @@ function SelectionHeader({
       onFocus={noteFocus}
       ref={header}
     >
-      <Checkbox
+      <input
         aria-describedby={countId}
+        aria-label="Select all matching agents"
         checked={state === "all"}
+        className={`size-4 shrink-0 ${checkboxAccent}`}
         disabled={matching.length === 0}
-        indeterminate={state === "some"}
-        label="Select all matching agents"
-        labelHidden
-        onCheckedChange={() => onToggle()}
-        pressSquare
+        onChange={onToggle}
+        ref={checkbox}
+        type="checkbox"
       />
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}

@@ -73,7 +73,7 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: load app credentials", "error", err)
 		os.Exit(1)
 	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
+	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource); err != nil {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}

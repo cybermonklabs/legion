@@ -172,7 +172,7 @@ func proofOriginEntries(value string) ([]string, error) {
 			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
 				i+1, len(entries), redact.URL(entry))
 		}
-		origins = append(origins, parsed.String())
+		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
 	}
 	return origins, nil
 }

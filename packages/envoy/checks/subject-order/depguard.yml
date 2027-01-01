@@ -2343,22 +2343,6 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "an independent evaluation imports nothing of the code that it evaluates"}
-        visible:
-          list-mode: strict
-          files:
-            - "**/internal/visible/**"
-            - "!$test"
-          allow:
-            - "bytes$"
-            - "encoding/json$"
-            - "errors$"
-            - "slices$"
-            - "strings$"
-            - "github.com/sjawhar/envoy/internal/contracts$"
-            - "github.com/sjawhar/envoy/internal/copyrules$"
-            - "github.com/sjawhar/envoy/internal/frameprojects$"
-            - "github.com/sjawhar/envoy/internal/roleframe$"
-            - "github.com/sjawhar/envoy/listenerwire/native$"
     revive:
       rules:
         - name: imports-blocklist

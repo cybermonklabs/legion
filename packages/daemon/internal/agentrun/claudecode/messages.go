@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,7 +212,18 @@ func (t turn) failure(failure error) journal.TurnError {
 	}
 	if status != 0 {
 		read.Code = strconv.Itoa(status)
-		read.Retryable = journal.Retryable(status)
+		read.Retryable = helps(status)
 	}
 	return read
+}
+
+func helps(status int) *bool {
+	switch {
+	case status == http.StatusRequestTimeout, status == http.StatusConflict, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return new(true)
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return nil
+	default:
+		return new(false)
+	}
 }

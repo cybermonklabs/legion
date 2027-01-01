@@ -16,9 +16,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The requester runs under Dispatch's grant, and the service under that or under the grant of the
-// listener beside Dispatch. Without the grant's row for the answers, the server refuses each answer and
-// the request ends with none.
+// The requester and the service both run under Dispatch's grant. Without the grant's row for the
+// answers, the server refuses each answer and the request ends with none.
 func TestTheServiceAnswersThroughTheRenderedDispatchGrant(t *testing.T) {
 	const machine = "example-dispatch"
 	replies := natsgrant.DispatchEndpointsReplyPrefix(machine)
@@ -30,8 +29,7 @@ func TestTheServiceAnswersThroughTheRenderedDispatchGrant(t *testing.T) {
 		service  natsgrant.Permissions
 		answered bool
 	}{
-		{"under Dispatch's grant", natsgrant.Dispatch(machine, storeWords), true},
-		{"under the grant of the listener beside Dispatch", natsgrant.DispatchListener(machine, storeWords), true},
+		{"under the grant", natsgrant.Dispatch(machine, storeWords), true},
 		{"without the row for the answers", unanswering, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

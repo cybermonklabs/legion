@@ -83,13 +83,6 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {
-	t.Parallel()
-	database := newAgentActivityFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentOpenAsksQueryForTest, agentActivitySessions)
-	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "asks_session_author_created_at_id_idx", "the open asks", explaintest.CondRequired)
-}
-
 // If this test fails because it is brittle, delete it.
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()

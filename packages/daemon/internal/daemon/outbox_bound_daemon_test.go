@@ -14,8 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -66,7 +65,7 @@ func (d *boundLanesDispatch) PostComment(ctx context.Context, issue, body, key s
 	return d.postingDispatch.PostComment(ctx, issue, body, key)
 }
 
-func (d *boundLanesDispatch) PutPlan(_ context.Context, issue, id string, _ report.PlanWrite) error {
+func (d *boundLanesDispatch) PutPlan(_ context.Context, issue, id string, _ dispatch.PlanWrite) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.plans == nil {

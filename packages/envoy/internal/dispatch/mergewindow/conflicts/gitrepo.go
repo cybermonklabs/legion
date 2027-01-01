@@ -392,6 +392,7 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	g := gitRunner{repo: r, dir: r.dir, via: via}
 	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
 	var stdin bytes.Buffer
+	stdin.Grow(len(unknown) * 50)
 	for _, sha := range unknown {
 		stdin.WriteString(sha)
 		stdin.WriteString("^{commit}\n")
@@ -920,6 +921,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	}
 
 	var step1Stdin bytes.Buffer
+	step1Stdin.Grow(len(needMerge) * 82)
 	for _, item := range needMerge {
 		step1Stdin.WriteString(item.change)
 		step1Stdin.WriteByte(' ')
@@ -967,6 +969,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 
 	if len(step3Items) > 0 {
 		var step3Stdin bytes.Buffer
+		step3Stdin.Grow(len(step3Items) * 126)
 		for _, s := range step3Items {
 			step3Stdin.WriteString(s.item.parent)
 			step3Stdin.WriteString(" -- ")

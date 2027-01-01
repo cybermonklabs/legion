@@ -57,8 +57,8 @@ The deployment's instructions give each agent the fixture, and each spec gives i
 
 Each run records the operation's receipt on the adopted issue in Dispatch (`taken-in`, `taken-over` or `claimed`) and captures `transition`.
 For a subset, Dispatch records a reservation rather than updating the issue, so the driver waits for that reservation before releasing the shared implementer's handoff.
-It captures `end` when the adopted issue has merged, the tester has recorded passes, and the daemon's merge verification reports `no_github_reader`.
-Scratch Dispatch holds no GitHub reader, neither an App key nor a broker-backed reader, to compare those results against the merge, so a passing rehearsal does not say the issue reached `done`.
+It captures `end` when the adopted issue has merged, the tester has recorded passes, and the daemon's merge verification reports `repository_unreadable`.
+Scratch Dispatch has no GitHub App to compare those results against the merge, so a passing rehearsal does not say the issue reached `done`.
 
 The take-in rehearsal also reports `released by the person: the architect's own release under tmux waits for the per-pane identity PR`.
 That release is not evidence that the architect can release the child under tmux.
@@ -91,7 +91,7 @@ Each applicable control must fail at its named check before the unmodified captu
 | :--- | :--- | :--- |
 | `missing-claim` | `operation-receipt` | drops the receipt of the claim or handover: the record before the operation proves no new claim, handover or execution |
 | `new-attempt` | `executes-once` (take-in), `attempts-retained` (takeover), `who-ran-it` (subset) | adds a duplicate passing step, cancels the retained step and appends a new passing attempt, or gives a claimed step to the source's own agent |
-| `unrelated-pass` | `no-github-reader` (rehearsal), `verified` (full staging capture) | moves the adopted issue's tester passes, or its standing passes in staging, onto an unrelated issue |
+| `unrelated-pass` | `repository-unreadable` (rehearsal), `verified` (full staging capture) | moves the adopted issue's tester passes, or its standing passes in staging, onto an unrelated issue |
 
 The full judge, without `--rehearsal`, checks each operation's standing passes at its own merge and the enclosing issue's close after them.
 

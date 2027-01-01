@@ -1,11 +1,7 @@
 import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
-import {
-  type DispatchDelivery,
-  isUserTurnCandidate,
-  type RenderInboundResult,
-} from "@legion/envoy-client/delivery";
+import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
   DispatchNoRouteError,
@@ -16,8 +12,6 @@ import {
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
-
-export { isUserTurnCandidate };
 
 const ACCEPT_TIMEOUT_MS = 10_000;
 
@@ -98,6 +92,23 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
   readonly retained?: UserTurnAcceptance | undefined;
+}
+
+export function isUserTurnCandidate(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
+  return (
+    rendered.envelope?.source === "dispatch" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.issueKey === null &&
+    delivery.broadcastId === undefined &&
+    rendered.dispatchActor?.kind === "user" &&
+    (delivery.mode === "aside" || delivery.mode === "steer")
+  );
 }
 
 const AcceptedPostSchema = /* @__PURE__ */ lazySchema("AcceptedPostSchema", () =>

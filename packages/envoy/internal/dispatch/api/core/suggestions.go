@@ -102,12 +102,6 @@ func notMadeSuggestions(text string) *displaymodel.Suggestions {
 	return &displaymodel.Suggestions{Outcome: RelatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
-// ReplayedSuggestions are the suggestions of a repeat that a recovery point answers: the related-item
-// check of the first answer ran after its write, and nothing keeps its result.
-func ReplayedSuggestions() *displaymodel.Suggestions {
-	return notMadeSuggestions("this repeats a write whose answer was lost, and Dispatch does not keep the related-item check of that answer")
-}
-
 func (s *Server) DecisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),
@@ -746,7 +740,7 @@ func (s *Server) relatedKeywordSearch(
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, viewer, dropUnheldTerms)
+	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
 	pick.chose(picked, err)
 	switch {
 	case err != nil:

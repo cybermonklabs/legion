@@ -272,16 +272,6 @@ func secondListenerBinary(t *testing.T) string {
 	})
 }
 
-func heldSessionWaitsListenerBinary(t *testing.T) string {
-	t.Helper()
-	wait := processStoreRequestWait.String()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name: "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.sessionAckWaitBuild=" + wait + " -X main.sessionPullStallBuild=" + wait +
-			" -X main.relayReceiptWaitBuild=" + wait + " -X main.storeRequestWaitBuild=" + wait},
-	})
-}
-
 func startSecondListener(t *testing.T, uri string, env ...string) {
 	t.Helper()
 	second := startListenerProcess(t, secondListenerBinary(t), uri, "another-machine", env...)

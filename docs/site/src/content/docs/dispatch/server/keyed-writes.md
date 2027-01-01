@@ -78,7 +78,6 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
@@ -92,14 +91,6 @@ A repeat of a write whose route declares `HidesRow`, each one a change of a comm
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
-
-A keyed `/api/v2` refusal is stored as its `code`, its `error` and its other members under `application/json`, with no `type`, `title`, `status` or `detail`, because an earlier build replays the stored columns verbatim.
-A replay through this build rebuilds the problem through the one writer, so, where visibility and recipients are unchanged, it answers the first problem's bytes; the 1 MiB limit and whether the answer is kept still judge the live bytes.
-Beside the plain refusal, the key keeps a private header with the problem's code name and title.
-That header holds no text of an error, and no answer carries it to a client.
-A stored refusal whose private header or plain body is malformed is a fault of the store: its repeat answers `500 INTERNAL`, never a guess at the problem.
-A refusal stored as a whole problem under `application/problem+json`, with no private header, stays readable: its repeat answers that problem as it was stored.
-A plain refusal with no private header, as an earlier build stored it, is repeated on `/api/v2` as a problem.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.

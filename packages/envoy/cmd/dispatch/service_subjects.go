@@ -26,19 +26,9 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 		}
 		names, entries = append(names, name), append(entries, entry)
 	}
-	if len(entries) == 0 {
+	if len(entries) == 0 || !issuersJudged {
 		return nil, nil
 	}
-	if !issuersJudged {
-		return nil, refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
-			_, err := assignedStores(names, entries, issuers)
-			return err
-		})
-	}
-	return assignedStores(names, entries, issuers)
-}
-
-func assignedStores(names, entries []string, issuers []oidc.NamedIssuer) (core.PrivacyStores, error) {
 	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
 	if err != nil {
 		return nil, err
@@ -52,32 +42,6 @@ func assignedStores(names, entries []string, issuers []oidc.NamedIssuer) (core.P
 		stores[subject] = name
 	}
 	return stores, nil
-}
-
-func judgedServiceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, issuersJudged bool) ([]core.ServiceSubject, error) {
-	if !issuersJudged {
-		return nil, refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
-			_, err := serviceSubjects(setting, entries, issuers)
-			return err
-		})
-	}
-	return serviceSubjects(setting, entries, issuers)
-}
-
-func refusedUnderEveryIssuer(entries []string, judge func([]oidc.NamedIssuer) error) error {
-	var bareIssuer, issuersOfEveryNameUsed []oidc.NamedIssuer
-	if judge(bareIssuer) == nil {
-		return nil
-	}
-	for _, text := range entries {
-		_, name, _ := strings.Cut(text, "=")
-		parsed, err := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", name+"=https://issuer.example")
-		anIssuerCanHaveTheName := err == nil && parsed[0].Name == name
-		if anIssuerCanHaveTheName {
-			issuersOfEveryNameUsed = append(issuersOfEveryNameUsed, parsed[0])
-		}
-	}
-	return judge(issuersOfEveryNameUsed)
 }
 
 func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]core.ServiceSubject, error) {

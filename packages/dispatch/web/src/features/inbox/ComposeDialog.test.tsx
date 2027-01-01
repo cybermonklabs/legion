@@ -6,7 +6,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -826,7 +825,8 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
 
     const pane = screen.getByRole("dialog", { name: "New message" });
     const cancel = within(pane).getByRole("button", { name: "Cancel" });
-    const backdrop = backdropOf(pane);
+    const backdrop = pane.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
 
     await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
     expect(cancel).toHaveAttribute("aria-busy", "true");
@@ -1724,7 +1724,9 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(box).toHaveValue("Status, please.");
     expect(box).toHaveFocus();
 
-    await user.click(backdropOf(screen.getByTestId("compose-dialog")));
+    const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
+    await user.click(backdrop);
     await user.click(
       within(await screen.findByRole("alert")).getByRole("button", { name: "Keep" })
     );
@@ -2093,7 +2095,9 @@ test.each([
       if (exit === "Cancel") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
       } else if (exit === "backdrop") {
-        await user.click(backdropOf(screen.getByTestId("compose-dialog")));
+        const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
+        if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
+        await user.click(backdrop);
       } else {
         if (exit === "Escape outside the field") {
           act(() => pane.getByRole("button", { name: "Cancel" }).focus());

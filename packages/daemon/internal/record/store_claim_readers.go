@@ -185,7 +185,7 @@ func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, project str
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct on (tree) tree, generation from claims
-		where (role = $1 or token = 'legion-' || project || '-' || lower(issue) || '-' || $1) and issue = any($2::text[]) and tree = issue
+		where role = $1 and issue = any($2::text[]) and tree = issue
 		order by tree, (project = $3) desc, token collate "C"`, string(claim.RoleArchitect), trees, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the launches of the architects of %v: %w", trees, err)

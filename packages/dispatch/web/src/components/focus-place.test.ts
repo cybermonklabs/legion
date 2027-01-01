@@ -27,7 +27,6 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
-  focusableIn,
   focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
@@ -261,13 +260,6 @@ function withMain<T>(body: (main: HTMLElement) => T): T {
     main.remove();
   }
 }
-
-test("a disabled control takes no focus, also with a tabindex, and a held one does", () => {
-  const line = document.createElement("div");
-  line.innerHTML =
-    '<button disabled tabindex="0">Disabled</button><button aria-disabled="true" tabindex="0">Held</button><span tabindex="0">Stop</span><button tabindex="-1">Out</button>';
-  expect(focusableIn(line).map((control) => control.textContent)).toEqual(["Held", "Stop"]);
-});
 
 test("a component's hand-off passes over its controls out of sight to the nearest in sight, else to its fallback", () => {
   const landed: Record<string, string | null> = {};

@@ -353,9 +353,9 @@ const layoutShellPaths: Record<string, true> = {
   "/api/v1/me/agents/state": true,
   "/api/v1/me/asks/waiting-count": true,
   "/api/v1/me/replies": true,
+  "/api/v1/priorities": true,
   "/api/v1/projects": true,
   "/api/v2/me/inbox": true,
-  "/api/v2/priorities": true,
   "/auth/whoami": true,
 };
 

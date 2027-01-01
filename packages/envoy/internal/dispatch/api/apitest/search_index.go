@@ -244,30 +244,25 @@ func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
-func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
+func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
 		SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
-	unread := []struct{ table, on, triggers string }{
-		{"issues", "enable", "issues_embeddings_enqueue issues_issue_resolved_insert search_coverage_issues_rows meaning_vectors_issue_insert"},
-		{"artifacts", "enable always", "artifacts_scope_marks"},
-		{"artifacts", "enable", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
-		{"artifact_versions", "enable", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
+	unread := []struct{ table, triggers string }{
+		{"issues", "issues_embeddings_enqueue search_coverage_issues_rows meaning_vectors_issue_insert"},
+		{"artifacts", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
+		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
 	}
-	turn := func(on bool) {
-		for _, group := range unread {
-			way := "disable"
-			if on {
-				way = group.on
-			}
-			for _, trigger := range strings.Fields(group.triggers) {
-				SeedExec(t, database, way+" "+trigger, "alter table "+group.table+" "+way+" trigger "+trigger)
+	turn := func(way string) {
+		for _, on := range unread {
+			for _, trigger := range strings.Fields(on.triggers) {
+				SeedExec(t, database, way+" "+trigger, "alter table "+on.table+" "+way+" trigger "+trigger)
 			}
 		}
 	}
-	turn(false)
+	turn("disable")
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
 		{"the projects", `insert into projects (key, name, default_assignee)
@@ -275,7 +270,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
 			select p.key || '-' || n, p.key, n, 'Survey ' || n || ' of ' || ` + word("n % 60") + ` || ' and ' || ` + word("(n / 60) % 60") + `,
 			       'todo', '{"kind":"user","id":"alice"}', 'G' || lpad(n::text, 6, '0')
-			  from (select key, case key when 'GATE' then ` + strconv.Itoa(issues) + ` when 'OTH1' then 30 else 10 end as size
+			  from (select key, case key when 'GATE' then 3000 when 'OTH1' then 30 else 10 end as size
 			          from projects where key = 'GATE' or key like 'OTH%') p
 			 cross join lateral generate_series(1, p.size) n`},
 		{"their specs", `insert into artifacts (project_key, issue_key, slug, name, kind, is_primary, created_by)
@@ -283,13 +278,12 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 			  from issues i where i.project_key = 'GATE' or i.project_key like 'OTH%'`},
 		{"the specs' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
 			select a.id, 1, 'Notes on ' || ` + word("i.number * 7 % 60") + ` || ' and ' || ` + word("(i.number * 11 + 3) % 60") + ` || '. ' ||
-			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, 16) f) || chr(10), '[]'
+			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
-		{"the queue with each item's first row alone", `delete from search_items_queue where id not in (select min(id) from search_items_queue group by kind, item_id)`},
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
-	turn(true)
+	turn("enable")
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 

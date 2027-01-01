@@ -28,7 +28,6 @@ func closeIssueAgo(t *testing.T, database *store.Store, issueKey string, ago tim
 		issueKey, ago.Seconds()); err != nil {
 		t.Fatalf("close issue %s %v ago: %v", issueKey, ago, err)
 	}
-	signalIssueChange(t, database, issueKey)
 }
 
 func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpdate(t *testing.T) {

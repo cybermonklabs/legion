@@ -125,7 +125,7 @@ const (
 // refusedLine is the log line of a message the database refused for good, at WARN, on the delivery
 // that acknowledges it. A delivery that sends the message back to the stream, because it holds its
 // project's owed read, logs heldLine instead, and the message's next delivery is refused again.
-const refusedLine = "legion intake: the database refuses a state message for good, so it is finished"
+const refusedLine = "legion intake: the database refuses a state message for good, so it is finished and the project is read whole"
 
 // heldLine is the log line of a message that goes back to the stream unacknowledged because it
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once

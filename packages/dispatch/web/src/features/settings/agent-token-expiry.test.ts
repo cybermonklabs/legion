@@ -1,17 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { daysLeftLabel, expiryDateRange, expiryOf } from "./agent-token-expiry";
-
-function inNewYork(run: () => void): void {
-  const zone = process.env.TZ;
-  process.env.TZ = "America/New_York";
-  try {
-    run();
-  } finally {
-    if (zone === undefined) delete process.env.TZ;
-    else process.env.TZ = zone;
-  }
-}
+import { expiryDateRange, expiryOf } from "./agent-token-expiry";
 
 test.each([
   ["the night the clocks go back", "2026-11-01T00:30:00-04:00", "2026-11-02", "2027-11-02"],
@@ -23,7 +12,9 @@ test.each([
 ])(
   "the dates offered for a new token run from tomorrow to the last day it can have, and each is sent as the day chosen: %s",
   (_when, at, min, max) => {
-    inNewYork(() => {
+    const zone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
       const now = Date.parse(at);
       expect(expiryDateRange(now)).toEqual({ max, min });
       const last = expiryOf("date", max, now);
@@ -34,43 +25,9 @@ test.each([
         const day = [sent?.getFullYear(), (sent?.getMonth() ?? 0) + 1, sent?.getDate()];
         expect(day, `the day sent for ${chosen}`).toEqual(chosen.split("-").map(Number));
       }
-    });
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   }
 );
-
-test.each([
-  [
-    "ten minutes later, past midnight",
-    "2026-12-30T23:50:00-05:00",
-    "2026-12-31T00:00:30-05:00",
-    "tomorrow",
-  ],
-  [
-    "nearly a day later, the same date",
-    "2026-12-30T00:10:00-05:00",
-    "2026-12-30T23:50:00-05:00",
-    "today",
-  ],
-  [
-    "six dates on, an hour short of six days",
-    "2027-03-12T12:00:00-05:00",
-    "2027-03-18T12:00:00-04:00",
-    "in 6 days",
-  ],
-  [
-    "six dates on, over the spring change and past midnight",
-    "2027-03-13T23:30:00-05:00",
-    "2027-03-19T00:30:00-04:00",
-    "in 6 days",
-  ],
-  [
-    "six dates on, an hour over six days",
-    "2026-10-30T12:00:00-04:00",
-    "2026-11-05T12:00:00-05:00",
-    "in 6 days",
-  ],
-])("the days left: %s", (_when, now, at, want) => {
-  inNewYork(() => {
-    expect(daysLeftLabel(new Date(at), Date.parse(now))).toBe(want);
-  });
-});

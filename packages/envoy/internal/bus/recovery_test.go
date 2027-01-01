@@ -18,7 +18,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -173,7 +172,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	publisher := testnats.Connect(t, uri)
 	defer publisher.Close()
 
-	if client.CoreSubOK("notifications.team.core-sub-ok") {
+	if client.CoreSubOK() {
 		t.Fatal("CoreSubOK is true before SubscribeCore")
 	}
 	var received atomic.Int32
@@ -182,25 +181,20 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if err != nil {
 		t.Fatalf("subscribe core: %v", err)
 	}
-	if !client.CoreSubOK(subject) {
+	if !client.CoreSubOK() {
 		t.Fatal("CoreSubOK is false after SubscribeCore")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the client to bind a replacement core subscription", func() bool { return client.CoreSubOK(subject) })
+	waitFor(t, "the client to bind a replacement core subscription", client.CoreSubOK)
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
-	flushes, release := clock.WithShownDeadline(testwait.Context(t))
-	t.Cleanup(release)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.FlushWithContext(flushes); err != nil {
-			if testwait.PastGiveUp(flushes) {
-				return false
-			}
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -229,16 +223,11 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	}
 
 	client.Conn.Close()
-	flushes, release := clock.WithShownDeadline(testwait.Context(t))
-	t.Cleanup(release)
 	waitFor(t, "core role subscription to recover beside a durable that refuses the bind", func() bool {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.FlushWithContext(flushes); err != nil {
-			if testwait.PastGiveUp(flushes) {
-				return false
-			}
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -605,7 +594,6 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
-	giveUp := testwait.Context(t)
 	go func() {
 		_, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
@@ -616,9 +604,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 			_ = msg.Ack()
 		})
 		bindReturned.Store(true)
-		if err == nil || !testwait.PastGiveUp(giveUp) {
-			bound <- err
-		}
+		bound <- err
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
 		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)

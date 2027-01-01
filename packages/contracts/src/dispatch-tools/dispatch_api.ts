@@ -16,9 +16,7 @@ export function dispatch_api() {
       "POST /api/v2/session-moves reserves a session move. Use no query for that route. The command sends no other session-move request. " +
       "For writes with a named command, use that command. " +
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
-      "This command follows no redirects. " +
-      "It sends a new Idempotency-Key for each PUT or DELETE to /api/v2 whose route reads one, and none for a POST or PATCH. " +
-      "It does not repeat a write after a lost answer. " +
+      "This command sends no Idempotency-Key and follows no redirects. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
       "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +

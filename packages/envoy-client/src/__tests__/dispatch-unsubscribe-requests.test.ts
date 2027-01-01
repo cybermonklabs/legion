@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
 
@@ -12,15 +11,14 @@ const ROW = {
 
 function client(answer: () => Response) {
   const sent: { readonly method: string; readonly url: string; readonly body: unknown }[] = [];
-  const dispatch = new DispatchClient(
-    "http://dispatch.test",
-    bearerCredential("test"),
-    keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
-      const body = init?.body == null ? undefined : JSON.parse(String(init.body));
-      sent.push({ method: init?.method ?? "GET", url: String(input), body });
-      return answer();
-    }) as typeof fetch
-  );
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => {
+    const body = init?.body == null ? undefined : JSON.parse(String(init.body));
+    sent.push({ method: init?.method ?? "GET", url: String(input), body });
+    return answer();
+  }) as typeof fetch);
   return { dispatch, sent };
 }
 

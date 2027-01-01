@@ -267,10 +267,6 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}, "alice").WithContext(ctx)
 		}
 		rig.requireClosedByItsClient(t, lock, http.MethodPost, route, create)
-		const pastBound = "near-copy check did not answer within its bound"
-		if lines := rig.logged.Lines(pastBound); lines != "" {
-			t.Errorf("a create whose client left during its near-copy check logged\n%s\nwant no line about the check's bound", lines)
-		}
 
 		const bound = 100 * time.Millisecond
 		*api.ServerDuplicateBoundForTest(rig.served) = bound
@@ -288,9 +284,6 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			t.Errorf("near_copy_check = %q, want %q", check, want)
 		}
 		requireRouteStatus(t, rig.logged.String()[from:], http.MethodPost, route, http.StatusCreated)
-		if lines := rig.logged.Lines(pastBound); strings.Count(lines, "\n") != 1 {
-			t.Errorf("a live create past its near-copy check's bound logged\n%s\nwant one line about that bound", lines)
-		}
 	})
 
 	t.Run("write advice", func(t *testing.T) {

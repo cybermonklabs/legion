@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -13,131 +12,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-type roomStateWriter interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-func writeRoomStateRowTx(ctx context.Context, q roomStateWriter, artifactID string, generation, head int64) error {
-	if _, err := q.Exec(ctx, `
-		insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-		values ($1, $2, $3, false, null)
-		on conflict (artifact_id) do update
-		set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-	`, artifactID, generation, head); err != nil {
-		return fmt.Errorf("write doc_room_state (%d, %d) of %s: %w", generation, head, artifactID, err)
-	}
-	return nil
-}
-
-func writeRoomStateRow(t *testing.T, q roomStateWriter, artifactID string, generation, head int64) {
-	t.Helper()
-	if err := writeRoomStateRowTx(testwait.Context(t), q, artifactID, generation, head); err != nil {
-		t.Fatalf("%v", err)
-	}
-}
-
-func replacementRows(t *testing.T, V int64, newMarkdown string, extra ...[]byte) [][]byte {
-	t.Helper()
-	h := newProofHistory(t, 901)
-	rows := make([][]byte, 0, V)
-	rows = append(rows, h.write(newMarkdown))
-	rows = append(rows, extra...)
-	for int64(len(rows)) < V {
-		padDoc := crdt.New(crdt.WithClientID(crdt.ClientID(910 + len(rows))))
-		padMap := padDoc.GetMap("pad")
-		padDoc.Transact(func(txn *crdt.Transaction) {
-			padMap.Set(txn, fmt.Sprintf("k%d", len(rows)), true)
-		})
-		rows = append(rows, crdt.EncodeStateAsUpdateV1(padDoc, nil))
-	}
-	return rows
-}
-
-func writeReplacedHistory(ctx context.Context, database *store.Store, artifactID string, newGen int64, rows [][]byte) error {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin history replacement tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, stmt := range []string{
-		`delete from doc_checkpoints where artifact_id = $1`,
-		`delete from doc_snapshots where artifact_id = $1`,
-		`delete from doc_updates where artifact_id = $1`,
-	} {
-		if _, err := tx.Exec(ctx, stmt, artifactID); err != nil {
-			return fmt.Errorf("clear stored history (%s): %w", stmt, err)
-		}
-	}
-	for i, u := range rows {
-		if _, err := tx.Exec(ctx, `
-			insert into doc_updates (artifact_id, version, update, content_changed)
-			values ($1, $2, $3, true)
-		`, artifactID, int64(i+1), u); err != nil {
-			return fmt.Errorf("insert replacement doc_updates row %d: %w", i+1, err)
-		}
-	}
-	if err := writeRoomStateRowTx(ctx, tx, artifactID, newGen, int64(len(rows))); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit history replacement: %w", err)
-	}
-	return nil
-}
-
-func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID string, newGen, V int64, newMarkdown string, extra ...[]byte) {
-	t.Helper()
-	rows := replacementRows(t, V, newMarkdown, extra...)
-	if err := writeReplacedHistory(testwait.Context(t), database, artifactID, newGen, rows); err != nil {
-		t.Fatalf("replace the stored history of %s at generation %d: %v", artifactID, newGen, err)
-	}
-}
-
-type rebuildRaceStore struct {
-	VersionedStore
-	room    string
-	armed   atomic.Bool
-	between func()
-}
-
-func (s *rebuildRaceStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
-	if room == s.room && s.armed.CompareAndSwap(true, false) {
-		s.between()
-		return StoredLoad{}, fmt.Errorf("%w: injected unloadable history for rebuild race test", ErrDocumentUnloadable)
-	}
-	return s.VersionedStore.LoadRoom(ctx, room)
-}
-
-func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	loaded, err := s.LoadRoom(ctx, room)
-	if err != nil {
-		return persistence.LoadResult{}, err
-	}
-	return loaded.loadResult(), nil
-}
-
-func (s *rebuildRaceStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
-	if room == s.room && s.armed.CompareAndSwap(true, false) {
-		s.between()
-		return LoadedDocument{}, fmt.Errorf("%w: injected unloadable history for rebuild race test", ErrDocumentUnloadable)
-	}
-	return s.VersionedStore.LoadForEdit(ctx, room, client)
-}
 
 const (
 	replacedHistoryText   = "Old branch text.\n"
@@ -341,7 +228,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 	})
 
 	t.Run("historyReplacedUnderLock", func(t *testing.T) {
-		pair, alice, notes, V := newRoomOfReplacedHistory(t)
+		pair, alice, notes, _ := newRoomOfReplacedHistory(t)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		replaced, err := pair.taskA.historyReplacedUnderLock(ctx, pair.artifactID, live)
 		if err != nil {
@@ -350,11 +237,15 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		if !replaced {
 			t.Fatalf("historyReplacedUnderLock = false for room at generation %d vs row at %d (same head), want true", replacedGeneration, replacementGeneration)
 		}
+		drain(notes.decided)
 		drain(notes.reads)
-		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, replacementGeneration, V))
+		if _, err := pair.database.Pool.Exec(ctx, `select pg_notify('`+documentChangedChannel+`', $1)`, pair.artifactID); err != nil {
+			t.Fatalf("send the bare change notification: %v", err)
+		}
+		waitNote(t, notes.decided, pair.artifactID, "the bare change notification to be decided")
 		awaitCatchUpLane(t, pair.taskA)
 		if countNotes(notes.reads, pair.artifactID) == 0 {
-			t.Fatal("historyReplacedUnderLock: the new generation's head signal asked no catch-up of the room")
+			t.Fatal("historyReplacedUnderLock: the bare change notification asked no catch-up of the room")
 		}
 		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "historyReplacedUnderLock", replacementText, "Old branch")
 	})
@@ -399,10 +290,17 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "lostAtStoredHead", replacementText, "Old branch")
 	})
 
-	t.Run("headSignalled with the head at the cursor and the next generation", func(t *testing.T) {
-		pair, alice, _, V := newRoomOfReplacedHistory(t)
-		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, replacementGeneration, V))
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headSignalled", replacementText, "Old branch")
+	t.Run("headNotified with v at cursor and g+1", func(t *testing.T) {
+		pair, alice, notes, V := newRoomOfReplacedHistory(t)
+		drain(notes.decided)
+		if _, err := pair.database.Pool.Exec(ctx,
+			`select pg_notify('`+documentHeadChannel+
+				`', json_build_object('r', $1::text, 'v', $2::bigint, 'p', 'other-process', 'g', $3::bigint)::text)`,
+			pair.artifactID, V, replacementGeneration); err != nil {
+			t.Fatalf("send the head notification: %v", err)
+		}
+		waitNote(t, notes.decided, pair.artifactID, "headNotified to decide {v:V, g:g+1}")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headNotified", replacementText, "Old branch")
 	})
 
 	t.Run("preload of an older generation at reused version V", func(t *testing.T) {
@@ -457,7 +355,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		V := storedHead(t, pair.database, pair.artifactID)
 		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, replacedGeneration, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
-		handler := newRoomSync(pair.taskA).handlers().catchUps
+		handler := newRoomSync(pair.taskA).handlers()[0]
 		lane := newRoomSyncLane(handler)
 		handler.attach(lane)
 		laneCtx, cancelLane := context.WithCancel(context.Background())

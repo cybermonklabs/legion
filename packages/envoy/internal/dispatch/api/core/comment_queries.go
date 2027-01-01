@@ -47,7 +47,6 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 	var basis CommentListBasis
 	if !atCut {
 		var err error
-		generation := s.ListAnswerGeneration()
 		basis, err = s.ReadCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -57,7 +56,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		if AnswerNotModified(w, r, etag) {
 			return
 		}
-		key = s.ListAnswerKeyFor(r, generation, commentListRoute, name, etag)
+		key = ListAnswerKeyFor(r, commentListRoute, name, etag)
 		if s.ListAnswers.Answer(w, key) {
 			return
 		}
@@ -109,9 +108,6 @@ type CommentListBasis struct {
 	CreatedAt time.Time `json:"-" dispatch:"private"`
 	OwnerHeld bool      `json:"-" dispatch:"private"`
 	Sight     string    `json:"-" dispatch:"private"`
-	// generation is the comment lists' generation (CommentListCache.Forget) before the read of
-	// the basis, the read's first: a list built from a basis read before Forget is not kept.
-	generation uint64
 }
 
 func (b CommentListBasis) Keeps() bool {
@@ -146,7 +142,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	default:
 		return CommentListBasis{}, Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	basis := CommentListBasis{generation: s.CommentLists.generationNow()}
+	var basis CommentListBasis
 	var createdAt *time.Time
 	if err := s.Deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
 		&basis.LastSeq, &createdAt, &basis.OwnerHeld); err != nil {

@@ -68,7 +68,7 @@ func duplicateNamesAnotherIssue(newTitle string) string {
                  where candidate.key = named.key))`
 }
 
-const duplicateCutScoreBound = 500 * time.Millisecond
+const readRollbackBound = 2 * time.Second
 
 const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_tsvector('english', search_text($1 || '-0'))) l)`
 
@@ -313,10 +313,8 @@ func (s *Server) duplicateGate(
 	case "":
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
 	case NearCopyNotMadeBound:
-		if !store.EndedByClient(ctx, err) {
-			s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
-				"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
-		}
+		s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
+			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
 	default:
 		s.Log().Error("dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
@@ -369,7 +367,11 @@ func (s *Server) readDuplicateCandidates(
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	defer store.RollbackDetached(ctx, tx)
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
 		return nil, err
 	}
@@ -378,7 +380,7 @@ func (s *Server) readDuplicateCandidates(
 		return nil, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = NearCopyStageTerms
-	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, viewer, priceUnheldTerms)
+	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)
 	if err != nil {
 		return nil, err
 	}
@@ -393,33 +395,19 @@ func (s *Server) readDuplicateCandidates(
 		ancestors = []string{}
 	}
 	seen, sees := refs.VisibilityArg(who), access.VisibilityArgument(viewer)
-	scores := len(lexemes) >= duplicateMinTerms && picked.TextLexemes > duplicateMinTerms
-	if picked.Cut || !scores {
-		equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery,
+	if len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms {
+		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
 			project, title, storedMarkdown(spec), ancestors, seen, sees)
-		if err != nil || !scores || len(equal) > 0 {
-			return equal, err
+		if err != nil {
+			return nil, err
 		}
+		return scanDuplicateCandidates(rows)
 	}
 	if _, err := tx.Exec(ctx, duplicateScorePlanSetting); err != nil {
 		return nil, err
 	}
-	arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}
-	if !picked.Cut {
-		return queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
-	}
-	_, err = readWithin(ctx, tx, duplicateCutScoreBound, func(tx pgx.Tx) (err error) {
-		candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
-		return err
-	})
-	for index := range candidates {
-		candidates[index].Refused = false
-	}
-	return candidates, err
-}
-
-func queryDuplicateCandidates(ctx context.Context, q Queryer, statement string, arguments ...any) ([]scoredDuplicate, error) {
-	rows, err := q.Query(ctx, statement, arguments...)
+	rows, err := tx.Query(ctx, duplicateScoreQuery,
+		project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees)
 	if err != nil {
 		return nil, err
 	}

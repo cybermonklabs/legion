@@ -58,7 +58,7 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !bus.PrivateProjectsMarkerCounts(synced.Value, synced.FromServer) {
+	if !synced.Listed || synced.Marker || synced.FromServer {
 		return false, errListNotWhole
 	}
 	own, err := p.read(ctx, project)

@@ -719,22 +719,14 @@ messages on `notifications.envoy.github_rate.<account>._`,
 a reader takes each as that daemon's. They take the source `program` from no caller either: a
 program of the deployment publishes under it straight to NATS, on the topics under
 `notifications.team.program.`. The publish route refuses a body whose `source` is
-`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. With
-`ENVOY_LISTENER_SOURCE_CHECK` on, that `400` names `source_session` instead where the `source_session` is
-a publisher's name, except on a topic under `notifications.team.program.`, `notifications.envoy.exceptions.`
-or `notifications.legion.` (but for `notifications.legion.<project>.controller`). Of the refusals
+`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. Of the refusals
 of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
 `notifications.envoy.` or `notifications.team.program.`, and a daemon's agent input
-(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. With
-`ENVOY_LISTENER_SOURCE_CHECK` on, it judges the sender before such a topic: a `source` that may not
-publish there is refused naming `source`, and a `source_session` that is a publisher's name is refused
-naming `source_session`. Three of these keep the refusal that names `topic`: `notifications.team.program.`,
-and `notifications.envoy.exceptions.` and a daemon's agent input, where only source `envoy` is refused
-naming `source`. The send route refuses sources `github`,
+(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
 `legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
@@ -772,9 +764,7 @@ holds the role and no daemon takes a handoff, the listener can keep an eligible 
 hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
 Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or when the listener cannot confirm that the caller may see the claim. Otherwise, if the claim's holder is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
 `holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
-its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
-project not counted, because no session can claim it: the publish is answered `404` with the reason
-`unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
+its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
 session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
@@ -1487,9 +1477,9 @@ The listener reports three kinds of wake on `notifications.legion.wake`: `role_m
 role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
-followed-topic wake once for a session and a subject in each five minutes, and once more each time
-the session has run and stopped again within them. An edge listener reports none. The listener also
-publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
+followed-topic wake at most once for a session and a subject in each five minutes, and an edge
+listener or a listener of an earlier release reports none. The listener also publishes
+`listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known project a second time, on that project's own wake
@@ -1759,8 +1749,7 @@ Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deploymen
 One with `ENVOY_STREAMS_OPERATOR_MADE=1` does neither and runs no keeper.
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
 A start never writes fewer copies or a smaller limit than it found.
-A start, a keeper pass and the switch to interest retention each read the stream again right before they write it.
-But JetStream's stream update has no compare-and-swap: a start can still write back old subjects, copies, limit, retention or metadata when another start's update comes between that read and its write.
+But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit, retention or metadata it read before another start's update.
 
 Any other shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
@@ -1820,12 +1809,10 @@ subject arrives before a durable covers it.
 Dispatch and edge listeners do not reconcile the notification stream.
 
 The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
-it reads it right before each write, and keeps atomic batches (`allow_atomic`) off. A start, a
-keeper pass and the switch to interest retention set no value of their own, so a setting that is
-turned on while a start waits for the stream's leader stays on; one that changes between that read
-and the write can still be undone. A listener of a lower stream generation, whose writes would drop
-the setting, leaves the stream as it is. A server that knows no fast batch reports no such setting,
-and the listener's writes carry none.
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
+switch to interest retention set no value of their own, and a listener of a lower stream
+generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
+batch reports no such setting, and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

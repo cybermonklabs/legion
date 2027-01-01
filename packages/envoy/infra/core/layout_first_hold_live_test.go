@@ -157,7 +157,7 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCapturableSubjects()...)
+	notifications := createIn(t, side.Conn, bus.Stream, append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")...)
 	c := static(t, r.s.url, writer.name, writer.seed)
 	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
 		t.Run(family, func(t *testing.T) {
@@ -1178,7 +1178,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				var subjects []string
 				switch {
 				case stream == bus.Stream:
-					subjects = bus.StreamCapturableSubjects()
+					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">", native.NoticePrefix+">")
 				case strings.HasPrefix(stream, "KV_"):
 					subjects = []string{"$KV." + strings.TrimPrefix(stream, "KV_") + ".>"}
 				case strings.HasPrefix(stream, "OBJ_"):

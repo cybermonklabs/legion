@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -84,8 +83,14 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 	}
 }
 
+// PlanTaskTransfer moves a selected task to a new binding in the same issue.
+type PlanTaskTransfer struct {
+	Task    string `json:"task" required:"true"`
+	Binding string `json:"binding" required:"true"`
+}
+
 // TransferTaskSlotKeys attaches new bindings to the original slots.
-func (p *Plan) TransferTaskSlotKeys(tasks []PlanTask, transfers []report.PlanTaskTransfer) error {
+func (p *Plan) TransferTaskSlotKeys(tasks []PlanTask, transfers []PlanTaskTransfer) error {
 	if len(transfers) == 0 {
 		return nil
 	}
@@ -145,45 +150,6 @@ func taskExecutionDefinition(task PlanTask) PlanTask {
 	task.BlockID, task.SlotKey, task.Text = "", "", ""
 	task.Guidance, task.RolePrompt = model.PlanTaskGuidance{}, nil
 	task.QualifiedNeeds, task.DependencyInputs = nil, nil
-	return task
-}
-
-// TasksChangedBy answers, in the plan's order, the ids of its tasks that the version tasks removes
-// or whose execution definition the version changes.
-func (p *Plan) TasksChangedBy(tasks []PlanTask) []string {
-	if !p.TaskForm() {
-		return nil
-	}
-	next := make(map[string]PlanTask, len(tasks))
-	for _, task := range tasks {
-		next[task.ID] = task
-	}
-	var changed []string
-	for _, held := range p.Tasks {
-		task, kept := next[held.ID]
-		if !kept || !reflect.DeepEqual(comparedExecutionDefinition(held), comparedExecutionDefinition(task)) {
-			changed = append(changed, held.ID)
-		}
-	}
-	return changed
-}
-
-// comparedExecutionDefinition is the execution definition with each empty list in one form, as
-// storage omits an empty list.
-func comparedExecutionDefinition(task PlanTask) PlanTask {
-	task = taskExecutionDefinition(task)
-	if len(taskNeeds(task)) == 0 {
-		task.Needs = nil
-	}
-	if task.Attesters != nil && len(*task.Attesters) == 0 {
-		task.Attesters = nil
-	}
-	if len(task.Steps) == 0 {
-		task.Steps = nil
-	}
-	if len(task.Attests) == 0 {
-		task.Attests = nil
-	}
 	return task
 }
 

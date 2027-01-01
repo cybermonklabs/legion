@@ -54,18 +54,11 @@ func TestTheAgentHearsOnceWhyItsReportWasRefused(t *testing.T) {
 		key := r.savesIn("Do it.", nil)
 		r.daemon.refusal = replaced
 		r.launch()
-		v := r.view("watch")
 		r.turn("m1", "Do it.").next()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.", "the task was replaced")
 		if told := r.prompts()[1]; !strings.Contains(told, "RUN_REPORT_CONFLICT") || !strings.Contains(told, r.savedPath(*key)) {
 			t.Fatalf("the agent heard %q, want the reason and the file of its report", told)
-		}
-		v.mu.Lock()
-		lines := slices.Clone(v.lines)
-		v.mu.Unlock()
-		if !slices.Contains(lines, "in from legion: "+r.prompts()[1]) {
-			t.Fatalf("a client saw %q, want the message about the refusal from Legion", lines)
 		}
 		if !r.keeps(*key) {
 			t.Fatal("the refused report is gone, and no other report of the attempt counts")

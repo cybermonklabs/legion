@@ -25,29 +25,28 @@ const (
 	laterMs      = 5_000
 	unreadableMs = 60_000
 
-	chainVerb = "successors"
+	holdersVerb = "holders"
+	chainVerb   = "successors"
 )
 
 type call struct {
 	verb        string
 	from        func(subject, reply string) (native.RoleServiceCaller, bool)
 	scopeless   bool
-	passed      []string
-	answer      func(ctx context.Context, engine *roleservice.Engine, by Caller, request []byte) ([]byte, error)
+	answer      func(ctx context.Context, engine *roleservice.Engine, by rolelease.Caller, request []byte) ([]byte, error)
 	unavailable func(retryAfterMs uint64) ([]byte, error)
 	stranger    func() ([]byte, error)
 }
 
-func callOf[Q, A any](verb string, kinds, passed []string, decode func([]byte) (Q, error), encode func(A) ([]byte, error),
-	ask func(ctx context.Context, engine *roleservice.Engine, by Caller, request Q) A, unavailable func(retryAfterMs uint64) A) call {
+func callOf[Q, A any](verb string, kinds []string, decode func([]byte) (Q, error), encode func(A) ([]byte, error),
+	ask func(ctx context.Context, engine *roleservice.Engine, by rolelease.Caller, request Q) A, unavailable func(retryAfterMs uint64) A) call {
 	return call{
-		verb: verb, passed: passed,
+		verb: verb,
 		from: func(subject, reply string) (native.RoleServiceCaller, bool) {
 			_, caller, ok := native.ParseRoleServiceSubject(subject)
-			takes := slices.Contains(kinds, caller.Kind) || caller.Kind == native.RoleCallerListener && len(passed) > 0
-			return caller, ok && takes && native.ValidRoleServiceReply(reply, caller)
+			return caller, ok && slices.Contains(kinds, caller.Kind) && native.ValidRoleServiceReply(reply, caller)
 		},
-		answer: func(ctx context.Context, engine *roleservice.Engine, by Caller, request []byte) ([]byte, error) {
+		answer: func(ctx context.Context, engine *roleservice.Engine, by rolelease.Caller, request []byte) ([]byte, error) {
 			q, err := decode(request)
 			if err != nil {
 				return nil, err
@@ -62,65 +61,57 @@ func endOf(ms uint64) native.RoleEndAnswer {
 	return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: ms}
 }
 
-func unreadHolder(ms uint64) native.RoleLeaseRead {
-	return native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: ms}
-}
-
-func calls(pass *Pass) []call {
+func calls() []call {
 	holder := []string{native.RoleCallerSession}
-	claim := callOf(native.RoleCallVerbClaim, holder, holder, native.DecodeRoleClaimRequest, native.EncodeRoleClaimAnswer,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleClaimRequest) native.RoleClaimAnswer {
-			return e.Claim(ctx, callerOf(by), q)
+	claim := callOf(native.RoleCallVerbClaim, holder, native.DecodeRoleClaimRequest, native.EncodeRoleClaimAnswer,
+		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleClaimRequest) native.RoleClaimAnswer {
+			return e.Claim(ctx, by, q)
 		},
 		func(ms uint64) native.RoleClaimAnswer {
 			return native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: ms}
 		})
-	claim.stranger = func() ([]byte, error) {
-		return native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed})
-	}
-	catchup := callOf(native.RoleCallVerbCatchup, holder, nil, native.DecodeRoleCatchupRequest, native.EncodeRoleCatchupAnswer,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleCatchupRequest) native.RoleCatchupAnswer {
-			return e.Page(ctx, callerOf(by), q)
+	catchup := callOf(native.RoleCallVerbCatchup, holder, native.DecodeRoleCatchupRequest, native.EncodeRoleCatchupAnswer,
+		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleCatchupRequest) native.RoleCatchupAnswer {
+			return e.Page(ctx, by, q)
 		},
 		func(ms uint64) native.RoleCatchupAnswer {
 			return native.RoleCatchupAnswer{Result: native.RoleCatchupResultUnavailable, RetryAfterMs: ms}
 		})
-	receipt := callOf(native.RoleCallVerbReceipt, holder, nil, native.DecodeRoleReceiptRequest, native.EncodeRoleEndAnswer,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReceiptRequest) native.RoleEndAnswer {
-			return e.Receipt(ctx, callerOf(by), q)
+	receipt := callOf(native.RoleCallVerbReceipt, holder, native.DecodeRoleReceiptRequest, native.EncodeRoleEndAnswer,
+		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleReceiptRequest) native.RoleEndAnswer {
+			return e.Receipt(ctx, by, q)
 		}, endOf)
-	refuse := callOf(native.RoleCallVerbRefuse, holder, nil, native.DecodeRoleRefuseRequest, native.EncodeRoleEndAnswer,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleRefuseRequest) native.RoleEndAnswer {
-			return e.Refuse(ctx, callerOf(by), q)
+	refuse := callOf(native.RoleCallVerbRefuse, holder, native.DecodeRoleRefuseRequest, native.EncodeRoleEndAnswer,
+		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleRefuseRequest) native.RoleEndAnswer {
+			return e.Refuse(ctx, by, q)
 		}, endOf)
-	release := callOf(native.RoleCallVerbRelease, holder, holder, native.DecodeRoleReleaseRequest, native.EncodeRoleEndAnswer,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReleaseRequest) native.RoleEndAnswer {
-			return e.Release(ctx, callerOf(by), q)
+	release := callOf(native.RoleCallVerbRelease, holder, native.DecodeRoleReleaseRequest, native.EncodeRoleEndAnswer,
+		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleReleaseRequest) native.RoleEndAnswer {
+			return e.Release(ctx, by, q)
 		}, endOf)
-	holders := callOf(native.RoleHoldersVerb, []string{native.RoleCallerDispatch}, []string{native.RoleCallerListener},
-		native.DecodeRoleHoldersRequest, native.EncodeRoleHoldersAnswer,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleHoldersRequest) native.RoleHoldersAnswer {
-			return e.Holders(ctx, callerOf(by), q)
+	holders := callOf(holdersVerb, []string{native.RoleCallerDispatch}, native.DecodeRoleHoldersRequest, native.EncodeRoleHoldersAnswer,
+		func(ctx context.Context, e *roleservice.Engine, _ rolelease.Caller, q native.RoleHoldersRequest) native.RoleHoldersAnswer {
+			return e.Holders(ctx, q)
 		},
 		func(ms uint64) native.RoleHoldersAnswer {
 			return native.RoleHoldersAnswer{Result: native.RoleHoldersResultUnavailable, RetryAfterMs: ms}
 		})
-	return []call{claim, readCall(pass), catchup, receipt, refuse, release, holders, chainCall()}
+	return []call{claim, readCall(), catchup, receipt, refuse, release, holders, chainCall()}
 }
 
-func readCall(pass *Pass) call {
+func readCall() call {
+	unavailable := func(ms uint64) native.RoleLeaseRead {
+		return native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: ms}
+	}
 	read := callOf(native.RoleCallVerbRead, []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerDispatch},
-		[]string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerListener}, native.DecodeRoleLeaseReadRequest, native.EncodeRoleLeaseRead,
-		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleLeaseReadRequest) native.RoleLeaseRead {
-			answer, err := e.ReadHolder(ctx, callerOf(by), q)
-			switch {
-			case err == nil:
-				return answer
-			case by.Subject.Kind == native.RoleCallerListener:
-				return unreadHolder(laterMs)
+		native.DecodeRoleLeaseReadRequest, native.EncodeRoleLeaseRead,
+		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleLeaseReadRequest) native.RoleLeaseRead {
+			answer, err := e.ReadHolder(ctx, by, q)
+			if err != nil {
+				return unavailable(laterMs)
 			}
-			return pass.Read(ctx, by, q)
-		}, unreadHolder)
+			return answer
+		}, unavailable)
 	read.stranger = func() ([]byte, error) {
 		return native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})
 	}
@@ -133,9 +124,9 @@ func chainCall() call {
 		from: func(subject, reply string) (native.RoleServiceCaller, bool) {
 			kind, identity, ok := native.ParseRoleChainSubject(subject)
 			inbox, err := native.RoleChainReplyPrefix(kind, identity)
-			return native.RoleServiceCaller{Kind: kind, Identity: identity}, ok && err == nil && strings.HasPrefix(reply, inbox+".") && !strings.HasPrefix(reply, inbox+"."+native.RoleReplyToken+".")
+			return native.RoleServiceCaller{Kind: kind, Identity: identity}, ok && err == nil && strings.HasPrefix(reply, inbox+".")
 		},
-		answer: func(ctx context.Context, engine *roleservice.Engine, _ Caller, request []byte) ([]byte, error) {
+		answer: func(ctx context.Context, engine *roleservice.Engine, _ rolelease.Caller, request []byte) ([]byte, error) {
 			ask, err := native.DecodeRoleChainRequest(request)
 			var refused *native.RoleChainRequestError
 			switch {
@@ -152,80 +143,40 @@ func chainCall() call {
 	}
 }
 
-var errPassed = errors.New("a listener does not make this call for such a caller")
+var errScope = errors.New("the request does not state the scope that this service has for its caller")
 
-func (e *Endpoint) caller(c call, subject native.RoleServiceCaller, header micro.Headers) (Caller, error) {
-	caller := Caller{Subject: subject}
-	if c.scopeless {
-		return caller, nil
-	}
+func (e *Endpoint) caller(subject native.RoleServiceCaller, header micro.Headers) (rolelease.Caller, error) {
 	authority, err := native.DecodeRoleRequestAuthority([]byte(header.Get(rolecaller.AuthorityHeader)))
-	if err == nil {
-		caller, err = e.proven(subject, authority, c.passed)
-	}
-	if err != nil && !errors.Is(err, errPassed) {
-		err = fmt.Errorf("the request does not state the scope that this service has for its caller: %w", err)
-	}
-	return caller, err
-}
-
-func (e *Endpoint) proven(subject native.RoleServiceCaller, authority native.RoleRequestAuthority, passed []string) (Caller, error) {
-	if subject.Kind == native.RoleCallerListener {
-		if err := checkPassed(authority.Delegated, passed); err != nil {
-			return Caller{Subject: subject}, fmt.Errorf("%w: %w", errPassed, err)
-		}
-	}
-	verified, ceiling, err := native.ValidateRoleAuthority(subject, authority, e.trusted.scopeOf(subject))
 	if err != nil {
-		return Caller{Subject: subject}, err
+		return rolelease.Caller{}, fmt.Errorf("%w: %w", errScope, err)
 	}
-	return Caller{Subject: subject, Verified: verified, Ceiling: ceiling}, nil
+	verified, err := native.ValidateRoleAuthority(subject, authority, e.trusted.scopeOf(subject))
+	if err != nil {
+		return rolelease.Caller{}, fmt.Errorf("%w: %w", errScope, err)
+	}
+	return callerOf(verified, subject.ContextID), nil
 }
 
-func checkPassed(delegated *native.VerifiedDelegatedCaller, passed []string) error {
-	kind := native.RoleCallerListener
-	if delegated != nil {
-		kind = delegated.Kind
+func callerOf(verified native.VerifiedDelegatedCaller, contextID string) rolelease.Caller {
+	principal := verified.Identity
+	if verified.Kind == native.RoleCallerSession {
+		principal = principalOf(verified.Scope)
 	}
-	switch {
-	case !slices.Contains(passed, kind):
-		return errors.New(kind)
-	case kind == native.RoleCallerDaemon:
-		return checkDaemon(delegated.Identity, delegated.Scope)
-	}
-	return nil
-}
-
-func callerOf(caller Caller) rolelease.Caller {
-	verified := caller.Verified
-	by := rolelease.Caller{
-		Kind: rolelease.CallerKind(verified.Kind), Principal: verified.Identity, Session: verified.Session,
+	return rolelease.Caller{
+		Kind: rolelease.CallerKind(verified.Kind), Principal: principal, Session: verified.Session, Context: contextID,
 		Owner: verified.Scope.Owner, Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
 	}
-	if verified.Kind == native.RoleCallerSession || verified.Kind == native.RoleCallerUnnamed {
-		by.Principal = principalOf(verified.Scope)
-	}
-	if caller.Subject.Kind == native.RoleCallerSession {
-		by.Context = caller.Subject.ContextID
-	}
-	if ceiling := caller.Ceiling; ceiling != nil && ceiling.Scope != native.RoleScopeAll {
-		by.Ceiling = rolelease.Visibility{Known: true, Projects: ceiling.Projects}
-	}
-	return by
 }
 
 func principalOf(scope native.CanonicalScope) string {
-	if scope.OnBehalfOf == native.RoleUnverified {
-		return ""
-	}
 	digest := sha256.Sum256([]byte(oauthwire.Principal(scope.OnBehalfOf, scope.Scope, scope.Projects, scope.ReadOnly)))
 	return hex.EncodeToString(digest[:])
 }
 
-// AnswerCalls takes the calls about roles beside the sends. While engine gives none, every call hears
-// unavailable. pass asks a listener who holds a role that a listener serves.
-func (e *Endpoint) AnswerCalls(engine func() *roleservice.Engine, pass *Pass) error {
-	for _, c := range calls(pass) {
+// AnswerCalls takes the calls of role holders beside the sends. While engine gives none, every call hears
+// unavailable.
+func (e *Endpoint) AnswerCalls(engine func() *roleservice.Engine) error {
+	for _, c := range calls() {
 		take := func(message micro.Request) { e.takeCall(c, engine, message) }
 		if err := e.service.AddEndpoint(c.verb, micro.HandlerFunc(take), micro.WithEndpointSubject(native.RoleServicePrefix+c.verb+".>")); err != nil {
 			return errors.Join(err, e.service.Stop())
@@ -255,11 +206,14 @@ func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message m
 }
 
 func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.RoleServiceCaller, header micro.Headers, reply string, data []byte) {
-	by, err := e.caller(c, caller, header)
+	var by rolelease.Caller
+	var err error
+	if !c.scopeless {
+		by, err = e.caller(caller, header)
+	}
 	if err != nil {
 		e.logger.Error("role call refused for its scope", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
-		provesItself := caller.Kind == native.RoleCallerSession || caller.Kind == native.RoleCallerListener
-		if c.stranger != nil && (errors.Is(err, errPassed) || !provesItself) {
+		if c.stranger != nil && caller.Kind != native.RoleCallerSession {
 			e.reply(c, reply, c.stranger)
 			return
 		}

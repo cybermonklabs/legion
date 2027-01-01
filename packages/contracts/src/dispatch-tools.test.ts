@@ -866,10 +866,7 @@ describe("dispatchToolSpecs", () => {
       for (let place = "/api/v2".length; place <= spelling.length; place++) {
         for (const character of printable) {
           const other = spelling.slice(0, place) + character + spelling.slice(place);
-          if (
-            servedAsSessionMove(other) &&
-            schema.safeParse({ path: other, method: "POST" }).success
-          )
+          if (servedAsSessionMove(other) && schema.safeParse({ path: other, method: "POST" }).success)
             sent.push(other);
         }
       }
@@ -1778,33 +1775,6 @@ describe("dispatchToolSpecs", () => {
         "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.",
       ]);
     }
-  });
-
-  test("dispatch_review takes one owner, a project only with its document, and names each rule a call breaks", () => {
-    const schema = schemaFor("dispatch_review");
-    const approval = { version: 2, verdict: "approved" };
-    const ownerRule =
-      "Use issue or a supported ref. For a document not attached to an issue, use project and artifact.";
-    const reasonRule =
-      "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
-
-    expect(schema.safeParse({ ...approval, issue: "DSP-1" }).success).toBe(true);
-    expect(schema.safeParse({ ...approval, project: "DSP", artifact: "spec-md" }).success).toBe(
-      true
-    );
-    for (const args of [
-      approval,
-      { ...approval, project: "DSP" },
-      { ...approval, issue: "DSP-1", project: "DSP", artifact: "spec-md" },
-    ]) {
-      const result = schema.safeParse(args);
-      expect(result.success, JSON.stringify(args)).toBe(false);
-      expect(result.error?.issues.map((issue) => issue.message)).toEqual([ownerRule]);
-    }
-    const both = schema.safeParse({ project: "DSP", version: 2, verdict: "changes_requested" });
-    expect(both.error?.issues.map((issue) => issue.message)).toEqual([
-      `${ownerRule} ${reasonRule}`,
-    ]);
   });
 
   test.each(["dispatch_follow", "dispatch_unfollow"] as const)(

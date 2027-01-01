@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -881,37 +880,6 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 		t.Parallel()
 		closeAcrossAChangedStoredBranchAnswer(t, true)
 	})
-}
-
-func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
-	t.Parallel()
-	for name, change := range map[string]func(*testing.T, *mergedFamily){
-		"its commit left the branch": func(t *testing.T, f *mergedFamily) { f.takeOffBranch(t, f.passes[0]) },
-		"its repository's default branch is not read any more": func(t *testing.T, f *mergedFamily) {
-			f.forgetDefaultBranch(t, apitest.CloseCheckRepo)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newMergedFamily(t, "abc")
-			issue, facts := f.issues[0], core.IssueGitHubFacts{}
-			var repeated *core.CloseCheckRead
-			for range 2 {
-				read, err := f.served.ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
-				if err != nil {
-					t.Fatalf("read the checks of %s: %v", issue, err)
-				}
-				repeated = read
-			}
-			if err := f.confirm(t, issue, repeated); err != nil {
-				t.Fatalf("the repeated read, before the answer changes: %v", err)
-			}
-			change(t, f)
-			if err := f.confirm(t, issue, repeated); !errors.Is(err, core.ErrStaleCloseChecks) {
-				t.Errorf("the repeated read, whose kept answer changed: %v, want %v", err, core.ErrStaleCloseChecks)
-			}
-		})
-	}
 }
 
 func closeAcrossAChangedStoredBranchAnswer(t *testing.T, throughState bool) {

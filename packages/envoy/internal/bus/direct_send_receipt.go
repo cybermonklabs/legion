@@ -192,7 +192,7 @@ func readDirectSendRecord[T any](ctx context.Context, read func(context.Context,
 	if err != nil {
 		return value, false, err
 	}
-	if stored.Subject != subject || (stored.MsgID != subject && !KeyedMessageID(stored.MsgID)) || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
+	if stored.Subject != subject || (stored.MsgID != subject && !canonicalStorageID(stored.MsgID)) || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
 		return value, false, fmt.Errorf("invalid direct Send record")
 	}
 	return value, true, nil

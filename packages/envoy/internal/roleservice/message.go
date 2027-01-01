@@ -68,7 +68,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 		return item, sent, item.Validate()
 	}
 	eventID := id.Keyed(copyID)
-	if by.Kind == rolelease.CallerSession || by.Kind == rolelease.CallerUnnamed {
+	if by.Kind == rolelease.CallerSession {
 		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, takenOverKey) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
@@ -93,9 +93,7 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 	}
 	item := contracts.MessageEnvelope(said, stated.Topic, stated.DedupeKey)
 	item.IssuedAt = e.now().UnixMilli()
-	if session != "" {
-		item.Sender = &contracts.EnvelopeSender{SessionID: session}
-	}
+	item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	return item
 }
 

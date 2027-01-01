@@ -672,7 +672,6 @@
           "items": {
             "$ref": "#/definitions/ApiCloseWaitHeadView"
           },
-          "minItems": 1,
           "type": "array"
         }
       },
@@ -2229,7 +2228,8 @@
           "type": "integer"
         },
         "rounds": {
-          "const": 0
+          "const": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -2910,7 +2910,8 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
-          "const": true
+          "const": true,
+          "type": "boolean"
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -3060,7 +3061,8 @@
           ]
         },
         "review_round_cap": {
-          "const": 3
+          "const": 3,
+          "type": "integer"
         },
         "role_config_files": {
           "additionalProperties": {
@@ -3358,7 +3360,8 @@
           "type": "integer"
         },
         "rounds": {
-          "const": 0
+          "const": 0,
+          "type": "integer"
         }
       },
       "type": "object"

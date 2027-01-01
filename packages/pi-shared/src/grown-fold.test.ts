@@ -61,28 +61,6 @@ test("an advance folds what an array gained so the next call folds none of it, a
   expect(read).toEqual([]);
 });
 
-test("an advance that starts in a timer's callback lets the next timer run between its first two slices", async () => {
-  const read: string[] = [];
-  const walk = grownWalk((entry) => {
-    const { id } = entry as { id: string };
-    read.push(id);
-    const end = performance.now() + LOOP_SLICE_MS + 1;
-    while (performance.now() < end) {}
-    return id;
-  });
-  let readWhenTimerRan: number | undefined;
-  const advanced = Promise.withResolvers<void>();
-  setTimeout(() => {
-    setTimeout(() => {
-      readWhenTimerRan = read.length;
-    }, 0);
-    walk.advance(entriesOf(3, "t")).then(advanced.resolve, advanced.reject);
-  }, 0);
-  await advanced.promise;
-  expect(read).toEqual(["t0", "t1", "t2"]);
-  expect(readWhenTimerRan).toBe(1);
-});
-
 test("a step that throws leaves the walk after the entries it folded, so the next call folds none of them twice", () => {
   let unreadable = true;
   const walk = grownWalk((entry) => {

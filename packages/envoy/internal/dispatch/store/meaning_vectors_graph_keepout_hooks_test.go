@@ -3,13 +3,9 @@
 package store
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -153,143 +149,6 @@ func TestAGraphPassLeavesTwoConnectionsOfEachPool(t *testing.T) {
 			slices.Sort(got.built)
 			if got.err != nil || !slices.Equal(got.built, []string{first.Index.Index, second.Index.Index}) {
 				t.Fatalf("the pass once the writer ended built %v and answered %v, want both graphs", got.built, got.err)
-			}
-		})
-	}
-}
-
-// TestSearchIndexBuildStopsWhileGraphBuildsRun: while a session holds MeaningGraphBuildsKey, as a
-// graph build's does, with an open snapshot, as a partial graph build in its build phase holds one,
-// BuildSearchIndexes builds nothing and answers ErrIndexBuildDeferred; where the key is taken
-// after its first build, it stops before its next one, answering the one it built. Once the key is
-// free it builds the rest. The store's concurrent builds wait 1 s, so a build sent beside the
-// snapshot would time out behind it.
-func TestSearchIndexBuildStopsWhileGraphBuildsRun(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	s := withoutSearchIndexes(t)
-	s.locking.IndexBuildTimeout = time.Second
-	takeShared := fmt.Sprintf(`select pg_advisory_lock_shared(%d)`, MeaningGraphBuildsKey)
-	release := holdSessionLock(t, ctx, s, takeShared, true)
-	built, err := s.BuildSearchIndexes(ctx)
-	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
-		t.Fatalf("BuildSearchIndexes beside graph builds built %v and answered %v, want nothing and ErrIndexBuildDeferred", built, err)
-	}
-	release()
-
-	var releaseLater func()
-	first := searchIndexStatement(searchIndexes[0].Name, "")
-	s.searchIndexHooks.afterStatement = func(ctx context.Context, statement string) error {
-		if releaseLater == nil && strings.HasPrefix(statement, first) {
-			releaseLater = holdSessionLock(t, ctx, s, takeShared, true)
-		}
-		return nil
-	}
-	built, err = s.BuildSearchIndexes(ctx)
-	if !errors.Is(err, ErrIndexBuildDeferred) || !slices.Equal(built, []SearchIndexBuildResult{{Name: searchIndexes[0].Name, Outcome: SearchIndexBuilt}}) {
-		t.Fatalf("BuildSearchIndexes with graph builds starting after its first build returned %+v and %v, want %s built alone and ErrIndexBuildDeferred",
-			built, err, searchIndexes[0].Name)
-	}
-	if releaseLater == nil {
-		t.Fatal("the hook never saw the first build")
-	}
-	releaseLater()
-	s.searchIndexHooks.afterStatement = nil
-	built, err = s.BuildSearchIndexes(ctx)
-	if err != nil || len(built) != len(searchIndexes)-1 {
-		t.Fatalf("BuildSearchIndexes once graph builds ended built %v and answered %v, want the other %d", built, err, len(searchIndexes)-1)
-	}
-}
-
-// TestNoOtherIndexBuildStartsBesideAGraphBuildWhoseProcessStopped: a pass sends a graph build, which
-// a writer of its table holds in its wait for writers, and its process stops, so the pass's own key
-// is free and the build runs on in its backend with MeaningGraphBuildsKey. The search index build,
-// the owed index build and the index retirement then each start nothing and name that key, beside a
-// graph that is partial, as an issue, ask or message graph is, and beside one with no predicate, as
-// a document or comment graph is, which the read of partial builds passes over. Once the writer
-// ends and the graph is built, each does its work.
-func TestNoOtherIndexBuildStartsBesideAGraphBuildWhoseProcessStopped(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ name, predicate string }{
-		{"a partial graph", "k = 'a'"}, {"a graph with no predicate", ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			s := openTestStore(t)
-			readyMeaningFill(t, ctx, s)
-			graph := graphTestBuild(t, ctx, s, "gb_outlived", 200, 65, row.predicate)
-			retired := requireRetiredGraphStands(t, s, "before the graph build")
-			set, err := extendedMigrations(fstest.MapFS{
-				"29991231000010_ib_t.up.sql":   {Data: []byte("create table ib_t (k integer); insert into ib_t select generate_series(1, 100)")},
-				"29991231000011_ib_t_k.up.sql": {Data: markedBuildText("ib_t_k", "ib_t (k)")},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.migrations = set
-			s.largeTableBytes = -1
-			if err := s.Migrate(ctx); err != nil {
-				t.Fatalf("migrate the extra set, recording ib_t_k owed: %v", err)
-			}
-			if _, err := s.Pool.Exec(ctx, `drop index search_items_kind_written_at`); err != nil {
-				t.Fatal(err)
-			}
-
-			writer := connectForTest(t, ctx, s)
-			if _, err := writer.Exec(ctx, `begin; insert into gb_outlived values (array[1, 2, 3]::vector(3), 'a')`); err != nil {
-				t.Fatal(err)
-			}
-			stopping, stop := context.WithCancel(ctx)
-			defer stop()
-			stopped := make(chan error, 1)
-			go func() {
-				_, err := s.runMeaningGraphBuilds(stopping, GraphBuildBudget{}, awaiting(graph))
-				stopped <- err
-			}()
-			testwait.Until(t, "the graph build to wait for the writer", func() (bool, bool) {
-				var waiting bool
-				if err := s.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
-					and query ilike 'create index concurrently%gb_outlived_graph%' and $1 = any(pg_blocking_pids(pid)))`, writer.PgConn().PID()).Scan(&waiting); err != nil {
-					t.Fatal(err)
-				}
-				return waiting, waiting
-			})
-			stop()
-			if err := testwait.Receive(t, "the stopped pass", stopped); !errors.Is(err, context.Canceled) {
-				t.Fatalf("the stopped pass answered %v, want context.Canceled with its build left to run on", err)
-			}
-
-			requireTheSearchBuildDefers(t, ctx, s, "MeaningGraphBuildsKey")
-			owed, err := s.BuildOwedIndexes(ctx, nil, nil)
-			if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(owed) != 0 {
-				t.Fatalf("the owed index build beside the graph build built %v and answered %v, want nothing and ErrIndexBuildDeferred naming MeaningGraphBuildsKey", owed, err)
-			}
-			dropped, err := s.RetireIndexes(ctx)
-			if !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(dropped) != 0 {
-				t.Fatalf("the retirement beside the graph build dropped %q and answered %v, want nothing and ErrIndexRetirementBehindBuild naming MeaningGraphBuildsKey", dropped, err)
-			}
-			if still := requireRetiredGraphStands(t, s, "after the deferred retirement"); still != retired {
-				t.Fatalf("after the deferred retirement the index is %+v, want it as it was, %+v", still, retired)
-			}
-
-			if _, err := writer.Exec(ctx, `rollback`); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Until(t, "the backend to finish its graph and free MeaningGraphBuildsKey", func() (bool, bool) {
-				_, valid := graphIndex(t, ctx, s, graph)
-				held, err := advisoryKeyHeld(ctx, s.Pool, MeaningGraphBuildsKey)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return valid && !held, valid && !held
-			})
-			requireTheSearchBuildBuilds(t, ctx, s)
-			if owed, err := s.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(owed, []IndexName{{Schema: "public", Index: "ib_t_k"}}) {
-				t.Fatalf("the owed index build once the graph was built built %v and answered %v, want ib_t_k", owed, err)
-			}
-			if dropped, err := s.RetireIndexes(ctx); err != nil || !slices.Contains(dropped, retiredGraph) {
-				t.Fatalf("the retirement once the graph was built dropped %q and answered %v, want %s among them", dropped, err, retiredGraph)
 			}
 		})
 	}

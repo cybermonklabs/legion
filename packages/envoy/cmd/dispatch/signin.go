@@ -199,20 +199,18 @@ func collectServedOrigins(boot bootConfig, serverURL string, problems *settingPr
 		problems.group("conflict", fmt.Errorf("%s must be unset with DISPATCH_DEV_SIGNIN=1, which answers every Host but DISPATCH_SERVER_URL's 421 HOST_MISMATCH, so Dispatch could serve no other address", strings.Join(set, " and ")), set...)
 		return
 	}
-	const ownHost = "each address of Dispatch's must be on a host name of its own"
-	var held []taken
 	if problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
-		serverURL = ""
-	} else {
-		canonical, err := url.Parse(serverURL)
-		if err != nil || canonical.Hostname() == "" {
-			for _, name := range set {
-				problems.add(name, "conflict", fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", name))
-			}
-			return
-		}
-		held = append(held, taken{canonical, "DISPATCH_SERVER_URL's", ownHost})
+		return
 	}
+	canonical, err := url.Parse(serverURL)
+	if err != nil || canonical.Hostname() == "" {
+		for _, name := range set {
+			problems.add(name, "conflict", fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", name))
+		}
+		return
+	}
+	const ownHost = "each address of Dispatch's must be on a host name of its own"
+	held := []taken{{canonical, "DISPATCH_SERVER_URL's", ownHost}}
 	var proofs []taken
 	for _, origin := range proofOrigins(serverURL, boot.ProofOrigins)[1:] {
 		parsed, _ := url.Parse(origin)

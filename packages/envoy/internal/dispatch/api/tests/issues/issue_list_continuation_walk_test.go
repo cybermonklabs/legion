@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,11 +31,6 @@ const (
 	walkHidden      = "HIDDEN"
 )
 
-const stateAdvances = `
-	insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-	select $2, k, $3, $4, $5, now(), jsonb_build_object('kind', 'user', 'id', $6::text), $7, true
-	from unnest($1::text[]) as k`
-
 type continuedWalks struct {
 	database *store.Store
 	handler  http.Handler
@@ -53,6 +49,7 @@ type continuedWalks struct {
 type continuedWalkRow struct {
 	name    string
 	filters url.Values
+	limit   int
 	send    pageSender
 }
 
@@ -129,7 +126,11 @@ func newContinuedWalks(t *testing.T) *continuedWalks {
 	seed("label every fifth issue and the routed ones", `update issues set labels = array[$2::text] where key = any($1::text[])`, slices.Concat(every[5], routed), walkLabel)
 	seed("give every fourth issue priority 1 and a word of its title", `
 		update issues set priority = $2::smallint, title = title || ' ' || $3 where key = any($1::text[])`, every[4], walkPriority, walkWord)
-	seed("state the priority on sixteen leaves", stateAdvances, stating, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, w.advances, w.writer, prioritystore.NoEvent)
+	seed("state the priority on sixteen leaves", `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select $2, k, $3, $4, $5, now(), jsonb_build_object('kind', 'user', 'id', $6::text), $7, true
+		from unnest($1::text[]) as k`,
+		stating, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, w.advances, w.writer, prioritystore.NoEvent)
 	seed("reopen the stating leaves", `update issues set status = 'todo', closed_at = null where key = any($1::text[])`, stating)
 	seed("hang a leaf under each stating leaf", `
 		update issues i set parent_key = p.parent
@@ -184,11 +185,9 @@ func (wrote *walkWrites) done() bool {
 	return wrote.statusMoved != "" && wrote.rankMoved != "" && wrote.created != "" && wrote.closed != "" && (wrote.aside != "" || !wrote.asides())
 }
 
-func (wrote *walkWrites) keys() []string {
-	return []string{wrote.statusMoved, wrote.rankMoved, wrote.closed, wrote.aside, wrote.created}
+func (wrote *walkWrites) taken(key string) bool {
+	return slices.Contains([]string{wrote.statusMoved, wrote.rankMoved, wrote.closed, wrote.aside}, key)
 }
-
-func (wrote *walkWrites) taken(key string) bool { return slices.Contains(wrote.keys(), key) }
 
 func (wrote *walkWrites) standing(t *testing.T) []string {
 	t.Helper()
@@ -199,11 +198,13 @@ func (wrote *walkWrites) standing(t *testing.T) []string {
 	return pageKeys(apitest.DecodeV2IssueListPage(t, today))
 }
 
-func (w *continuedWalks) crossing(wrote *walkWrites, issues map[string]apitest.StoredIssueMeta, today []string, readCount int, change func(*apitest.StoredIssueMeta) bool) string {
+func (w *continuedWalks) crossing(t *testing.T, wrote *walkWrites, readCount int, change func(*apitest.StoredIssueMeta) bool) string {
+	t.Helper()
 	compare := oracleCompareIssues
 	if wrote.byRank() {
 		compare = oracleCompareRank
 	}
+	issues, today := apitest.LoadStoredIssues(t, w.database), wrote.standing(t)
 	for _, key := range slices.Backward(wrote.kept[min(readCount, len(wrote.kept)):]) {
 		if wrote.taken(key) || !slices.Contains(today, key) {
 			continue
@@ -225,10 +226,9 @@ func (w *continuedWalks) crossing(wrote *walkWrites, issues map[string]apitest.S
 	return ""
 }
 
-func requireStandsRead(t *testing.T, today []string, key string, readCount int, later ...string) {
+func (w *continuedWalks) requireStandsRead(t *testing.T, wrote *walkWrites, key string, readCount int) {
 	t.Helper()
-	before := slices.DeleteFunc(slices.Clone(today), func(k string) bool { return slices.Contains(later, k) })
-	if place := slices.Index(before, key); place < 0 || place >= readCount {
+	if place := slices.Index(wrote.standing(t), key); place < 0 || place >= readCount {
 		t.Errorf("%s stands at place %d of the list as it stands, want one of the %d places already read", key, place, readCount)
 	}
 }
@@ -236,8 +236,7 @@ func requireStandsRead(t *testing.T, today []string, key string, readCount int, 
 func (w *continuedWalks) write(t *testing.T, wrote *walkWrites, readCount int) {
 	t.Helper()
 	unread := wrote.kept[min(readCount, len(wrote.kept)):]
-	issues, today := apitest.LoadStoredIssues(t, w.database), wrote.standing(t)
-	before := *wrote
+	issues := apitest.LoadStoredIssues(t, w.database)
 	if wrote.statusMoved == "" {
 		first := issues[wrote.kept[0]].Status
 		key := ""
@@ -249,7 +248,7 @@ func (w *continuedWalks) write(t *testing.T, wrote *walkWrites, readCount int) {
 				}
 			}
 		} else {
-			key = w.crossing(wrote, issues, today, readCount, func(m *apitest.StoredIssueMeta) bool {
+			key = w.crossing(t, wrote, readCount, func(m *apitest.StoredIssueMeta) bool {
 				changed := m.Status != first
 				m.Status = first
 				return changed
@@ -260,19 +259,20 @@ func (w *continuedWalks) write(t *testing.T, wrote *walkWrites, readCount int) {
 				update issues set status = $2, closed_at = case when $2 = 'done' then coalesce(closed_at, now()) end
 				where key = $1`, key, first)
 			wrote.statusMoved = key
-			moved := issues[key]
-			moved.Status = first
-			issues[key] = moved
+			if !wrote.byRank() {
+				w.requireStandsRead(t, wrote, key, readCount)
+			}
 		}
 	}
 	if wrote.rankMoved == "" {
-		if key := w.crossing(wrote, issues, today, readCount, func(m *apitest.StoredIssueMeta) bool {
+		if key := w.crossing(t, wrote, readCount, func(m *apitest.StoredIssueMeta) bool {
 			changed := m.Rank != "!"
 			m.Rank = "!"
 			return changed
 		}); key != "" {
 			apitest.SeedExec(t, w.database, "move an unread issue's rank first", `update issues set rank = '!' where key = $1`, key)
 			wrote.rankMoved = key
+			w.requireStandsRead(t, wrote, key, readCount)
 		}
 	}
 	if wrote.created == "" {
@@ -296,72 +296,50 @@ func (w *continuedWalks) write(t *testing.T, wrote *walkWrites, readCount int) {
 			}
 		}
 	}
-	if slices.Equal(wrote.keys(), before.keys()) {
-		return
-	}
-	today = wrote.standing(t)
-	if wrote.statusMoved != before.statusMoved && !wrote.byRank() {
-		requireStandsRead(t, today, wrote.statusMoved, readCount, wrote.rankMoved, wrote.created)
-	}
-	if wrote.rankMoved != before.rankMoved {
-		requireStandsRead(t, today, wrote.rankMoved, readCount, wrote.created)
-	}
-	if !slices.Contains(today, wrote.created) {
-		t.Fatalf("the list as it stands leaves out %s, which the writer created to match the walk's filter", wrote.created)
-	}
-	if wrote.aside != before.aside && slices.Contains(today, wrote.aside) {
-		t.Errorf("the list as it stands still holds %s, which the writer took out of the filter", wrote.aside)
-	}
 }
 
 func (w *continuedWalks) create(t *testing.T, wrote *walkWrites) string {
 	t.Helper()
 	w.creates++
-	title := fmt.Sprintf("Created by writer number %d while a reader pages the %s", w.creates, walkWord)
-	var key string
-	if w.creates == 1 {
-		created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": w.project, "force": true, "title": title}, w.writer)
-		if created.Code != http.StatusCreated {
-			t.Fatalf("the writer's create: status=%d body=%s", created.Code, created.Body.String())
-		}
-		key = apitest.DecodeBody[struct {
-			Key string `json:"key"`
-		}](t, created).Key
-	} else if err := w.database.Pool.QueryRow(t.Context(), `
-		with numbered as (
-			update projects set next_number = next_number + 1 where key = $1 returning next_number - 1 as number
-		)
-		insert into issues (key, project_key, number, title, status, rank, created_by, last_seq)
-		select $1 || '-' || number, $1, number, $2, 'triage', 'z', jsonb_build_object('kind', 'user', 'id', $3::text), 1 from numbered
-		returning key`, w.project, title, w.writer).Scan(&key); err != nil {
-		t.Fatalf("the writer's create: %v", err)
+	create := map[string]any{"project": w.project, "force": true,
+		"title": fmt.Sprintf("Created by writer number %d while a reader pages the %s", w.creates, walkWord)}
+	if wrote.filters.Has("ancestor") || wrote.filters.Has("parent") {
+		create["parent"] = w.anchor
 	}
+	if wrote.filters.Has("label") {
+		create["labels"] = []string{walkLabel}
+	}
+	if wrote.filters.Has("priority") {
+		create["priority"] = json.RawMessage(walkPriority)
+	}
+	if wrote.filters.Has("advances") {
+		create["advances"] = []string{w.advances}
+	}
+	created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues", create, w.writer)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("the writer's create: status=%d body=%s", created.Code, created.Body.String())
+	}
+	key := apitest.DecodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
 	if wrote.wantCreated != "" && key != wrote.wantCreated {
-		t.Fatalf("the writer's create made %s, want %s, which the walk's key= names", key, wrote.wantCreated)
-	}
-	set := func(what, statement string, arguments ...any) {
-		apitest.SeedExec(t, w.database, what, statement, append([]any{key}, arguments...)...)
+		t.Fatalf("the writer's create answered %s, want %s, which the walk's key= names", key, wrote.wantCreated)
 	}
 	switch {
-	case wrote.filters.Has("ancestor") || wrote.filters.Has("parent"):
-		set("hang the created issue under the anchor", `update issues set parent_key = $2 where key = $1`, w.anchor)
-	case wrote.filters.Has("label"):
-		set("label the created issue", `update issues set labels = array[$2::text] where key = $1`, walkLabel)
-	case wrote.filters.Has("priority"):
-		set("give the created issue the priority", `update issues set priority = $2::smallint where key = $1`, walkPriority)
-	case wrote.filters.Has("advances"):
-		apitest.SeedExec(t, w.database, "state the priority on the created issue", stateAdvances, []string{key}, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, w.advances, w.writer, prioritystore.NoEvent)
 	case wrote.filters.Has("route_status"):
-		set("route the created issue to the live role", `update issues set route = $2 where key = $1`, "role:"+continuationLiveRole)
+		apitest.SeedExec(t, w.database, "route the created issue to the live role", `update issues set route = $2 where key = $1`, key, "role:"+continuationLiveRole)
 	case wrote.filters.Has("pinned"):
-		set("pin the created issue", `
+		apitest.SeedExec(t, w.database, "pin the created issue", `
 			insert into user_issue_state (login, issue_key, pinned) values ($2, $1, true)
-			on conflict (login, issue_key) do update set pinned = true`, w.reader)
+			on conflict (login, issue_key) do update set pinned = true`, key, w.reader)
 	case wrote.filters.Has("status"):
-		set("give the created issue a status of the filter", `update issues set status = $2 where key = $1`, wrote.filters["status"][0])
+		apitest.SeedExec(t, w.database, "give the created issue a status of the filter", `update issues set status = $2 where key = $1`, key, wrote.filters["status"][0])
 	case wrote.filters.Has("open_asks"):
-		set("ask on the created issue", `
-			insert into asks (issue_key, author, question, state) values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which way?', 'open')`, walkLiveSession)
+		apitest.SeedExec(t, w.database, "ask on the created issue", `
+			insert into asks (issue_key, author, question, state) values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which way?', 'open')`, key, walkLiveSession)
+	}
+	if !slices.Contains(wrote.standing(t), key) {
+		t.Fatalf("the list as it stands leaves out %s, which the writer created to match the walk's filter", key)
 	}
 	return key
 }
@@ -384,6 +362,9 @@ func (w *continuedWalks) setAside(t *testing.T, wrote *walkWrites, key string) {
 			update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, key, walkLiveSession)
 	case wrote.filters.Has("roots"):
 		apitest.SeedExec(t, w.database, "hang an unread root under the created issue", `update issues set parent_key = $2 where key = $1`, key, wrote.created)
+	}
+	if slices.Contains(wrote.standing(t), key) {
+		t.Errorf("the list as it stands still holds %s, which the writer took out of the filter", key)
 	}
 }
 
@@ -414,8 +395,10 @@ func (w *continuedWalks) walk(t *testing.T, row, on continuedWalkRow) continuedW
 	if wholePage.Total == nil || *wholePage.Total != len(wrote.kept) {
 		t.Fatalf("the whole list answers %d issues of total %v: it does not fit one request of 250", len(wrote.kept), wholePage.Total)
 	}
-	limit := max(1, (len(wrote.kept)-1)/4)
-	first := targetWith(t, targetWith(t, wrote.listTarget, "limit", strconv.Itoa(limit)), "continuation", "true")
+	if len(wrote.kept) <= 3*row.limit {
+		t.Fatalf("the list holds %d issues, no more than three pages of %d", len(wrote.kept), row.limit)
+	}
+	first := targetWith(t, targetWith(t, wrote.listTarget, "limit", strconv.Itoa(row.limit)), "continuation", "true")
 	walk := walkContinuedList(t, row.send, first, func(read []string) {
 		if !wrote.done() {
 			w.write(t, wrote, len(read))
@@ -464,22 +447,21 @@ func (w *continuedWalks) whole(t *testing.T, send pageSender, filters url.Values
 }
 
 // TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt walks continued lists to
-// their end over the lists of newContinuedWalks, each on GET /api/v2/issues?project=PS or on GET
-// /api/v2/projects/PS/issues, as a later page reads the kept keys by one code for both
-// (readLaterIssuePage), and the plain list on both, once as a person and once with moved=true and a
-// read-only broker token. Each walk records the whole list of its filters without continuation in
-// one request with limit=250 just before its first page, takes a page size that makes more than
-// four pages of it, reads a first page with continuation=true and follows each Link target
-// unchanged. Between its pages a writer changes an unread issue's status and moves another unread
-// issue's rank, each into a page already read (the list as it stands shows it there before the next
-// page is read), creates an issue of the list, the first through the API, and closes an unread
-// issue, which takes it out of status= and open=true, each at the first boundary whose unread
-// issues allow it, and all of them before the last page. The joined pages hold each key of the
-// recorded list once, in its order, and no other key; the closed issue shows done at its place; the
-// created issue is on no page; the last page carries no rel="next". Under route_status=live the
-// writer also lets an unread issue's route lapse, which then answers at its place with its reach of
-// now, no_holder; under pinned=true it unpins one, which still answers. key= names 99 of PS's keys
-// and the key the create takes.
+// their end over the lists of newContinuedWalks. Each walk, on GET /api/v2/issues?project=PS and on
+// GET /api/v2/projects/PS/issues, records the whole list of its filters without continuation in one
+// request with limit=250 just before its first page, asserts it holds more than three pages, reads
+// a first page with continuation=true and follows each Link target unchanged. Between its pages a
+// writer changes an unread issue's status and moves another unread issue's rank, each into a page
+// already read (the list as it stands shows it there right after its write), creates an issue of
+// the list through the API, and closes an unread issue, which takes it out of status= and
+// open=true, each at the first boundary whose unread issues allow it, and all of them before the
+// last page. The joined pages hold each key of the recorded list once, in its order, and no other
+// key; the closed issue shows done at its place; the created issue is on no page; the last page
+// carries no rel="next". Under route_status=live the writer also lets an unread issue's route
+// lapse, which then answers at its place with its reach of now, no_holder; under pinned=true it
+// unpins one, which still answers. key= names 99 of PS's keys and the key the create takes. Its
+// negative control pages the plain list by offset with the same writer, which repeats or skips a
+// key.
 func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *testing.T) {
 	t.Parallel()
 	w := newContinuedWalks(t)
@@ -487,34 +469,82 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 	if slices.Equal(narrow, own) {
 		t.Fatalf("advances= and advances= with own=true answer the same %d issues, so the two walks would read one list", len(own))
 	}
-	for index, row := range []continuedWalkRow{
-		{"route_status=live", url.Values{"route_status": {model.RouteLive}}, w.asReader},
-		{"pinned=true", url.Values{"pinned": {"true"}}, w.asReader},
-		{"ancestor=", url.Values{"ancestor": {w.anchor}}, w.asReader},
-		{"parent=", url.Values{"parent": {w.anchor}}, w.asReader},
-		{"key=", url.Values{"key": w.keys[:99]}, w.asReader},
-		{"the plain list", url.Values{}, w.asReader},
-		{"the plain list with moved=true and a read-only broker token", url.Values{"moved": {"true"}}, w.readOnly},
-		{"status=", url.Values{"status": {"backlog", "todo"}}, w.asReader},
-		{"open=true", url.Values{"open": {"true"}}, w.asReader},
-		{"priority=", url.Values{"priority": {walkPriority}}, w.asReader},
-		{"advances=", url.Values{"advances": {w.advances}}, w.asReader},
-		{"advances= with own=true", url.Values{"advances": {w.advances}, "own": {"true"}}, w.asReader},
-		{"label=", url.Values{"label": {walkLabel}}, w.asReader},
+	for _, row := range []continuedWalkRow{
+		{"route_status=live", url.Values{"route_status": {model.RouteLive}}, 4, w.asReader},
+		{"pinned=true", url.Values{"pinned": {"true"}}, 4, w.asReader},
+		{"ancestor=", url.Values{"ancestor": {w.anchor}}, 4, w.asReader},
+		{"parent=", url.Values{"parent": {w.anchor}}, 4, w.asReader},
+		{"key=", url.Values{"key": w.keys[:99]}, 4, w.asReader},
+		{"the plain list", url.Values{}, 25, w.asReader},
+		{"moved=true", url.Values{"moved": {"true"}}, 25, w.asReader},
+		{"a read-only broker token", url.Values{}, 25, w.readOnly},
+		{"status=", url.Values{"status": {"backlog", "todo"}}, 4, w.asReader},
+		{"open=true", url.Values{"open": {"true"}}, 4, w.asReader},
+		{"priority=", url.Values{"priority": {walkPriority}}, 4, w.asReader},
+		{"advances=", url.Values{"advances": {w.advances}}, 4, w.asReader},
+		{"advances= with own=true", url.Values{"advances": {w.advances}, "own": {"true"}}, 4, w.asReader},
+		{"label=", url.Values{"label": {walkLabel}}, 4, w.asReader},
 	} {
-		on := w.routes()[index%2]
-		t.Run(row.name+" on "+on.name, func(t *testing.T) { w.walk(t, row, on) })
+		for _, on := range w.routes() {
+			t.Run(row.name+" on "+on.name, func(t *testing.T) { w.walk(t, row, on) })
+		}
 	}
+
+	t.Run("negative control: the same paging by offset", func(t *testing.T) {
+		const limit = 25
+		listTarget := "/api/v2/issues?project=" + w.project
+		kept := pageKeys(apitest.DecodeV2IssueListPage(t, w.asReader(t, targetWith(t, listTarget, "limit", "250"))))
+		var got []string
+		wrote := &walkWrites{filters: url.Values{"project": {w.project}}, send: w.asReader, listTarget: listTarget, kept: kept}
+		for offset := 0; ; offset += limit {
+			resp := w.asReader(t, fmt.Sprintf("%s&limit=%d&offset=%d", listTarget, limit, offset))
+			if resp.Code != http.StatusOK {
+				t.Fatalf("offset %d: status=%d body=%s", offset, resp.Code, resp.Body.String())
+			}
+			page := pageKeys(apitest.DecodeV2IssueListPage(t, resp))
+			got = append(got, page...)
+			if len(page) < limit {
+				break
+			}
+			if !wrote.done() {
+				w.write(t, wrote, len(got))
+			}
+		}
+		if !wrote.done() {
+			t.Fatalf("by the last offset page the writer had moved %q's status and %q's rank, created %q and closed %q, and no unread issue allowed the rest",
+				wrote.statusMoved, wrote.rankMoved, wrote.created, wrote.closed)
+		}
+		seen := map[string]int{}
+		for _, key := range got {
+			seen[key]++
+		}
+		var repeated, skipped []string
+		for key, count := range seen {
+			if count > 1 {
+				repeated = append(repeated, key)
+			}
+		}
+		for _, key := range kept {
+			if seen[key] == 0 {
+				skipped = append(skipped, key)
+			}
+		}
+		if len(repeated) == 0 && len(skipped) == 0 {
+			t.Errorf("paging by offset with the same writer answered each of the %d recorded keys once: the walk's check would not tell a continuation from an offset", len(kept))
+		} else {
+			t.Logf("paging by offset with the same writer repeats %v and skips %v of the %d keys recorded before its first page, as it must", repeated, skipped, len(kept))
+		}
+	})
 }
 
 // TestAContinuedBoardFilterAnswersEachIssueOnceThoughWritersChangeIt walks the list of each of the
 // Board's filters as TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt walks
-// the others, in sort=status or in sort=rank, where only the rank move crosses a page already read,
-// and on one of the two routes. Each filter leaves out an issue of the project, and between pages
-// the writer also takes an unread issue out of the filter: it deletes the issue's ask, reads it as
-// the reader, claims it or hangs it under another. claim=takeable keeps the issues of a session the
-// listener does not list, which claim=unclaimed leaves out. roots=true answers, for a reader who
-// may not read the parent of an issue, that issue as a root, and not for the writer, who may.
+// the others, in sort=status and in sort=rank, where only the rank move crosses a page already
+// read. Each filter leaves out an issue of the project, and between pages the writer also takes an
+// unread issue out of the filter: it deletes the issue's ask, reads it as the reader, claims it or
+// hangs it under another. claim=takeable keeps the issues of a session the listener does not list,
+// which claim=unclaimed leaves out. roots=true answers, for a reader who may not read the parent of
+// an issue, that issue as a root, and not for the writer, who may.
 func TestAContinuedBoardFilterAnswersEachIssueOnceThoughWritersChangeIt(t *testing.T) {
 	t.Parallel()
 	w := newContinuedWalks(t)
@@ -538,19 +568,22 @@ func TestAContinuedBoardFilterAnswersEachIssueOnceThoughWritersChangeIt(t *testi
 	if slices.Contains(w.whole(t, signedInAs(w.handler, w.writer), url.Values{"roots": {"true"}}), w.orphan) {
 		t.Errorf("roots=true answers %s to the writer, who may read its parent", w.orphan)
 	}
-	for index, filter := range filters {
-		sort, on := []string{"status", "rank"}[index%2], w.routes()[index/2%2]
-		row := continuedWalkRow{name: filter.name, filters: maps.Clone(filter.filters), send: w.asReader}
-		row.filters["sort"] = []string{sort}
-		t.Run(filter.name+" by "+sort+" on "+on.name, func(t *testing.T) {
-			walk := w.walk(t, row, on)
-			if !filter.filters.Has("roots") {
-				return
+	for _, filter := range filters {
+		for _, sort := range []string{"status", "rank"} {
+			for _, on := range w.routes() {
+				row := continuedWalkRow{name: filter.name, filters: maps.Clone(filter.filters), limit: 4, send: w.asReader}
+				row.filters["sort"] = []string{sort}
+				t.Run(filter.name+" by "+sort+" on "+on.name, func(t *testing.T) {
+					walk := w.walk(t, row, on)
+					if !filter.filters.Has("roots") {
+						return
+					}
+					if place := slices.Index(walk.keys(), w.orphan); place < 0 || walk.items[place].Parent != nil {
+						t.Errorf("%s, whose parent the reader may not read, stands at place %d of the walk, want it as a root", w.orphan, place)
+					}
+				})
 			}
-			if place := slices.Index(walk.keys(), w.orphan); place < 0 || walk.items[place].Parent != nil {
-				t.Errorf("%s, whose parent the reader may not read, stands at place %d of the walk, want it as a root", w.orphan, place)
-			}
-		})
+		}
 	}
 }
 

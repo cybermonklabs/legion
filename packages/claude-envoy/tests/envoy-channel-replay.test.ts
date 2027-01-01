@@ -734,7 +734,7 @@ test("a session that lost a controller role gets no unseen mail of its private l
     await second.session.shutdown()
   }
   expect(registered).not.toContain(lane)
-  expect(sink.shown.flatMap(({ eventId }) => eventId ?? [])).toEqual([
+  expect(sink.shown.map(({ eventId }) => eventId)).toEqual([
     "evt-own-after-heartbeat",
     "evt-own-after-restart",
   ])

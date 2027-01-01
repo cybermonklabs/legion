@@ -19,6 +19,8 @@ func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPoint
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}
 }
 
+type PlanTaskCancellationForTest = PlanTaskCancellation
+
 var QueueApprovalGatesForTest = QueueApprovalGates
 
 type ReasoningAuthorForTest = ReasoningAuthor

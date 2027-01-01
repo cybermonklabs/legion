@@ -175,20 +175,8 @@ type SpecGitHub struct {
 	GithubWords    string
 }
 
-func NewSpecGitHub() *SpecGitHub {
-	return &SpecGitHub{
-		CheckRuns: map[int64]SpecCheckRunAnswer{SpecResultsCheckRun: {Name: "go-checks", HeadSHA: SpecResultsCommit}},
-		Files:     map[string]map[string]string{SpecResultsCommit: SpecResultsFiles},
-		Workflows: map[string]map[string]string{SpecResultsCommit: {SpecResultsWorkflowPath: SpecResultsWorkflow}},
-	}
-}
-
 func (g *SpecGitHub) Serve(t *testing.T) string {
 	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: g.Handler().ServeHTTP})
-}
-
-func (g *SpecGitHub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","checks":"read"}}`)
@@ -284,7 +272,7 @@ func (g *SpecGitHub) Handler() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
-	return mux
+	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
 func PassOf(check string) map[string]any {

@@ -19,8 +19,6 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 ### Write the spec
 
-For a conversation spec (`skill://dispatch-writing-specs` says which): hold the interview of step 1 in the issue's conversation tree as that skill says, in place of `skill://brainstorming`; put the Design of step 3 in the `Design` part of the issue's `plan.md`; skip step 4; and follow that skill in place of step 5 and of the rule above on a change after the first approval.
-
 1. **Interview.** Read the root `STRATEGY.md` and `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each affected component, and any design sources named by your repository's architect role instructions, where they exist. Use `skill://brainstorming` to get intent, requirements and checks. Show user-facing changes in a mockup or running build. If the order of concurrent actions could break a requirement, model how the system behaves in the relevant orders.
 2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of four fresh subagents before choosing the design:
    - `task(agent="design-outsider")`: Should this exist? What is the smallest useful solution? Give it only the request.
@@ -73,8 +71,8 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
   Put task guidance on `Skills:` and `Docs:` lines. Use `role="joiner"` with the relevant `needs` to combine ready work. Use `merges="true"` or `merges="false"` when the default merge decision would differ.
   Register the version with `register_plan`. Read any refusal for its task and cause. Missing independent evidence belongs on the pull request at merge.
 - **A wait that needs your action.** Name the event or answer you need in a declared wait. Plan dependencies belong in `needs`.
-- **Start a child.** A child already under your issue is part of the tree, whoever filed it. For a child you manage in `triage` or `backlog` that was never set to `todo`, register its plan with `register_plan`. Then add the `legion` label to it and set its status to `todo` in Dispatch. Admission needs the child's own label. The status confirms the write, not admission. Read the child's `why` with `read_record` if it does not start. A requirement that it adds goes to the root's spec.
-- **A child in `todo` that does not start** waits for its `legion` label, the root's gate, its blockers or a free admission slot. Read the child's `why` with `read_record`.
+- **Start a child.** A child already under your issue is part of the tree, whoever filed it. For a child you manage in `triage` or `backlog` that was never set to `todo`, register its plan with `register_plan`. Then set its status to `todo` in Dispatch. The status confirms the write, not admission. Read the child's `why` with `read_record` if it does not start. A requirement that it adds goes to the root's spec.
+- **A child in `todo` that does not start** waits for the root's gate, its blockers or a free admission slot. Read the child's `why` with `read_record`.
 - **Acceptance.** Use the exact input revisions assigned to the task. If the brief includes `Task report identity:`, use `handoff_complete` with that identity and your verdict. Use `sign_off` only for a plan with ordered steps. Read the current attempt before acting on a repeated notice.
 - **Failing acceptance.** For a bound task, name the input tasks that need repair in `failed_tasks`. For ordered steps, use `request_backward_move` for required repair. Missing evidence alone does not return work.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.

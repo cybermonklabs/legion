@@ -1,3 +1,0 @@
-v1 v2 RESULTS_SCOPE_REQUIRED 403, v1 RESULTS_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"RESULTS_SCOPE_REQUIRED","error":"m"}
-v2 problem v2 RESULTS_SCOPE_REQUIRED 403, v1 RESULTS_SCOPE_REQUIRED 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#results_scope_required","title":"Forbidden","status":403,"detail":"m","code":"RESULTS_SCOPE_REQUIRED","error":"m"}
-v2 v2 RESULTS_SCOPE_REQUIRED 403, v1 RESULTS_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"RESULTS_SCOPE_REQUIRED","error":"m"}

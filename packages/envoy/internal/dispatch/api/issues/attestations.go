@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,8 +15,16 @@ import (
 )
 
 type attestationInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.AttestationWrite
+	Actor           *model.Actor `json:"actor"`
+	TaskBlockID     string       `json:"task_block_id,omitempty"`
+	AttesterBlockID string       `json:"attester_block_id,omitempty"`
+	Step            *string      `json:"step" required:"true"`
+	Entry           *int64       `json:"entry" required:"true"`
+	Attempt         *int64       `json:"attempt" required:"true"`
+	SourceHead      *string      `json:"source_head" required:"true"`
+	ReadHead        *string      `json:"read_head" required:"true"`
+	Verdict         *string      `json:"verdict" enum:"pass,fail,read" required:"true"`
+	Report          *string      `json:"report"`
 }
 
 func (input attestationInput) write(r *http.Request) (workflowstore.AttestationWrite, error) {

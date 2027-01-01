@@ -10,6 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// upsertHeadRow stores a pull's head and, beside it, the base commit only where base and head are
+// whole commit ids of one form: 40 lowercase hex digits in a SHA-1 repository, 64 in a SHA-256 one.
+// A fake Queryer records the exact values the write sends; no database is opened.
+
 type commitIDFormsAppliedRow struct{}
 
 func (commitIDFormsAppliedRow) Scan(dest ...any) error {

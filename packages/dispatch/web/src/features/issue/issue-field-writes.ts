@@ -746,10 +746,6 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
   undone: (client, write) => {
     const watch = watchOf(client);
     if (!watch.live.delete(write.id)) return;
-    const { detail } = write;
-    const back = () => putBack(client, watch, detail);
-    if (detail.field === "priority") {
-      pressThroughReads(client, pickPresses.get(detail) ?? null, back);
-    } else back();
+    putBack(client, watch, write.detail);
   },
 });

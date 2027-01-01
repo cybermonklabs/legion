@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -339,13 +337,6 @@ func (b *liveDispatch) listing() {
 	b.lists = true
 }
 
-// stopListing ends what listing started: the board again lists no issue, as before listing.
-func (b *liveDispatch) stopListing() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.lists = false
-}
-
 func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
 	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
@@ -534,17 +525,17 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews")):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"artifact not found"}`)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
-		b.putRating(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), "/rating"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/experiment"):
-		b.putExperiment(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), "/experiment"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/commit-set"):
-		b.putCommits(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), "/commit-set"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/"):
-		b.putStep(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/"):
-		b.takePlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/attestations/"):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
+		b.putRating(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/rating"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/experiment"):
+		b.putExperiment(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/experiment"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/commit-set"):
+		b.putCommits(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/commit-set"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/"):
+		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
+		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
@@ -554,6 +545,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.bindRunLaunch(key, path, req, w)
 	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
 		b.retireRunLaunch(key, path, req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && (b.showsWorkflow(key) || b.storedPlansOnly):
+		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
 		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
@@ -668,19 +661,13 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 	b.reportKeys[key] = receipt
 	_ = json.NewEncoder(w).Encode(receipt)
 }
-
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	query := req.URL.Query()
-	statuses := query["status"]
-	parent := strings.TrimSpace(query.Get("parent"))
+	statuses := req.URL.Query()["status"]
 	for _, key := range slices.Sorted(maps.Keys(b.issues)) {
 		issue := b.issues[key]
-		if parent != "" && issue.parent != parent {
-			continue
-		}
 		switch {
 		case b.parkedListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
@@ -690,58 +677,8 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 			listed = append(listed, b.issueBody(key))
 		}
 	}
-	if err := json.NewEncoder(w).Encode(dispatchtest.Page(query, listed)); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), listed)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue list: %v", err)
-	}
-}
-
-// TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
-// Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
-// (packages/envoy/internal/dispatch/api/core/v2_issues.go) and keeps an issue when the query names no parent or when
-// the issue's parent_key is that parent's key (issueListParentFilterV2 in core/issue_list_v2.go). So ListChildren
-// answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
-// no parent answers every issue as before.
-func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
-	t.Parallel()
-	board := newLiveDispatch(t, "ACME")
-	board.place("ACME-1", "in_progress", "", true)
-	board.place("ACME-2", "backlog", "ACME-1", true)
-	board.place("ACME-3", "todo", "ACME-1", false)
-	board.place("ACME-4", "backlog", "ACME-2", true)
-	board.place("ACME-5", "todo", "", true)
-	board.listing()
-	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
-	keys := func(issues []dispatch.IssueSummary) []string {
-		listed := []string{}
-		for _, issue := range issues {
-			listed = append(listed, issue.Key)
-		}
-		slices.Sort(listed)
-		return listed
-	}
-
-	for _, c := range []struct {
-		parent string
-		want   []string
-	}{
-		{"ACME-1", []string{"ACME-2", "ACME-3"}},
-		{"ACME-2", []string{"ACME-4"}},
-		{"ACME-5", []string{}},
-	} {
-		children, err := client.ListChildren(t.Context(), c.parent)
-		if err != nil {
-			t.Fatalf("ListChildren(%s): %v", c.parent, err)
-		}
-		if got := keys(children); !slices.Equal(got, c.want) {
-			t.Errorf("ListChildren(%s) = %v, want %v: Dispatch lists only the issues whose parent is %s", c.parent, got, c.want, c.parent)
-		}
-	}
-	all, err := client.ListIssues(t.Context(), "ACME", nil)
-	if err != nil {
-		t.Fatalf("ListIssues(ACME): %v", err)
-	}
-	if got, want := keys(all), []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5"}; !slices.Equal(got, want) {
-		t.Errorf("ListIssues(ACME) = %v, want %v: a listing that names no parent lists every issue", got, want)
 	}
 }
 
@@ -1006,7 +943,6 @@ func (b *liveDispatch) daemonWrite(key, what string, req *http.Request, w http.R
 		return nil, false
 	}
 	delete(write, "actor")
-	maps.DeleteFunc(write, func(_ string, member any) bool { return member == nil })
 	return write, true
 }
 
@@ -1081,25 +1017,6 @@ func setOnce(nodes map[string]map[string]any, key, id string, write map[string]a
 		}
 	}
 	return stored
-}
-
-func (b *liveDispatch) takePlan(key, id string, req *http.Request, w http.ResponseWriter) {
-	body, err := io.ReadAll(req.Body)
-	var plan map[string]any
-	if err == nil {
-		err = json.Unmarshal(body, &plan)
-	}
-	if err != nil {
-		b.t.Errorf("decode the plan %s of %s: %v", id, key, err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	if liveTaskForm(plan) {
-		b.takeTaskPlan(key, id, req, w)
-		return
-	}
-	b.putPlan(key, id, req, w)
 }
 
 func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.ResponseWriter) {
@@ -1918,7 +1835,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is workflowAdmissionEligible;
 //     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
 //   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
-//     published (PUT /api/v2/issues/{key}/plans/{id}).
+//     published (PUT /api/v1/issues/{key}/plans/{id}).
 //     Derived: where the daemon published none for an issue the board holds handed and in flight, the plan is the
 //     positional default plan the engine publishes for it (workflow/plan.go, planNode): id workflow.PlanID(key,
 //     generation), source default, one task "default" without a role, at the greatest generation of the issue's

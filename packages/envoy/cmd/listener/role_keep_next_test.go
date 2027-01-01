@@ -616,7 +616,7 @@ func TestAWalkedCopyThatIsGoneStopsNoSearchWhereTheNewestKeptMessageCannotBeRead
 	}
 	gone := bus.KeptPosition{Sequence: end.Sequence + 1000, Stored: end.Stored}
 	harness.config.roleKeepDrains.walked.Store(&keptCopyWalk{
-		lanes:  map[string]map[keptLane][]walkedKeptCopy{lane.role: {lane: {{KeptPosition: gone}}}},
+		lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {lane.keepFor: {{KeptPosition: gone}}}},
 		end:    gone,
 		leader: leader,
 	})

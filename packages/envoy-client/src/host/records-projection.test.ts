@@ -54,16 +54,11 @@ describe("a new record", () => {
     const debt: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
     const process = { pid: 1 };
     const queued = { identity: PERSON, thread: "thread-a", digest: "digest-a", process };
-    const word = { noticeId: "word", effect: EFFECT };
-    const replay = { messageId: "message-a", givenAt: T0, effect: EFFECT };
     expect(hostRecord(BINDING, "completion", passedOver, T0).required).toBe(true);
     expect(hostRecord(BINDING, "owed", { identity: PERSON, debt }, T0).required).toBe(false);
     expect(hostRecord(BINDING, "queued-input", queued, T0).required).toBe(false);
     expect(hostRecord(BINDING, "hand-over", { identity: PERSON }, T0).required).toBe(false);
     expect(hostRecord(BINDING, "session-thread", { thread: "a" }, T0).required).toBe(false);
-    expect(hostRecord(BINDING, "native-session", {}, T0).required).toBe(false);
-    expect(hostRecord(BINDING, "notice-shown", word, T0).required).toBe(false);
-    expect(hostRecord(BINDING, "operator-replay", replay, T0).required).toBe(false);
   });
 });
 

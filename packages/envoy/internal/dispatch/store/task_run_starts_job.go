@@ -640,11 +640,7 @@ func (b *taskRunStartsBatch) computeOne(ctx context.Context, tx pgx.Tx, read tas
 	}
 	previous := version.key.previous()
 	pending, restarts := b.pending(version, previous)
-	var starts map[string]int
-	ids, err := versions.StoredPlanTaskIDs(read.text)
-	if err == nil {
-		starts, err = versions.TaskRunStartsForWrite(ctx, taskRunStartsReads{tx}, version.key.artifactID, version.key.number, ids, pending)
-	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, taskRunStartsReads{tx}, version.key.artifactID, version.key.number, read.text, pending)
 	if _, fromDatabase := errors.AsType[taskRunStartsReadError](err); fromDatabase || err != nil && ctx.Err() != nil {
 		return false, err
 	}

@@ -317,10 +317,6 @@ begin reset-database
 two_builds_reset_database
 pass
 
-begin nats
-two_builds_nats
-pass
-
 begin fake-envoy
 two_builds_fake_envoy
 pass

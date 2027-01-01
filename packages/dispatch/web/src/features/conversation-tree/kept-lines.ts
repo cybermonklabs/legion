@@ -1,6 +1,4 @@
-import type { UnsentChange } from "../shell/sign-in-channel";
-import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
-import type { Line } from "./tree-lines";
+import { entryNames, removeEntry } from "../writes/tab-storage";
 
 const KEPT_PREFIX = "dispatch.tree-lines.v2:";
 
@@ -10,84 +8,6 @@ function prefixOf(login: string): string {
 
 export function keptLinesEntry(login: string, issueKey: string): string {
   return `${prefixOf(login)}${issueKey}`;
-}
-
-export const LINE_PREFIX = "line:";
-
-export const ROW_LINE_PREFIX = `${LINE_PREFIX}row:`;
-
-export function rowLineKey(row: string): string {
-  return `${ROW_LINE_PREFIX}${row}`;
-}
-
-const trimmed = (words: string | undefined) => (words ?? "").trim();
-
-export type EarlierEditPlace = "row" | "saved" | "none";
-
-export function keepEarlierEdit(login: string, issueKey: string, line: Line): EarlierEditPlace {
-  try {
-    const storage = window.localStorage;
-    const entry = keptLinesEntry(login, issueKey);
-    const held = JSON.parse(storage.getItem(entry) ?? "[]") as readonly Line[];
-    const before = held.find((each) => each.key === line.key);
-    if (before?.savedText !== undefined) {
-      const same = [before.savedText, before.text].some(
-        (words) => trimmed(words) === trimmed(line.text)
-      );
-      return same ? "saved" : "none";
-    }
-    storage.setItem(entry, JSON.stringify([...held.filter((each) => each !== before), line]));
-    return "row";
-  } catch {
-    return "none";
-  }
-}
-
-function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boolean {
-  const out = stored === undefined ? create : edit;
-  if (failed !== undefined || out === undefined) return false;
-  return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
-}
-
-function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
-  if (trimmed(text) === "" && trimmed(negative) === "") return false;
-  return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
-}
-
-function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {
-  try {
-    const storage = window.localStorage;
-    return entryNames(storage, prefixOf(login)).flatMap((entry) => {
-      const held = readEntry(storage, entry);
-      return (Array.isArray(held) ? (held as readonly Line[]) : [])
-        .filter(holdsUnsaved)
-        .map((line) => ({ entry, line }));
-    });
-  } catch {
-    return [];
-  }
-}
-
-export function unsentLines(login: string): UnsentChange[] {
-  return unsavedLines(login).map(({ entry, line }) => ({
-    key: `${entry}:${line.key}`,
-    label: `Words in the conversation of ${entry.slice(prefixOf(login).length)}`,
-  }));
-}
-
-export const LINE_SAVES_MS = 2_000;
-
-async function lineSavesOut(login: string): Promise<void> {
-  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  const until = Date.now() + LINE_SAVES_MS;
-  await pause(0);
-  while (Date.now() < until && unsavedLines(login).some(({ line }) => isOnItsWay(line))) {
-    await pause(50);
-  }
-}
-
-export function lineSavesAnswered(login: string): Promise<void> | undefined {
-  return unsavedLines(login).length === 0 ? undefined : lineSavesOut(login);
 }
 
 const signingOut = new Set<(login: string) => void>();

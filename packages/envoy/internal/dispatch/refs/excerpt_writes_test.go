@@ -289,11 +289,10 @@ func owedWakes(t *testing.T, database *store.Store) func() bool {
 }
 
 var refsIndexes = map[string][]string{
-	"refs_pkey":             {"from_id", "from_kind", "to_id", "to_kind"},
-	"refs_to":               {"to_id", "to_kind"},
-	"refs_to_block_range":   {"to_id", "to_kind"},
-	"refs_excerpt_drift":    {"excerpt_version", "from_id", "from_kind"},
-	"refs_from_block_owner": {"from_id", "from_kind"},
+	"refs_pkey":           {"from_id", "from_kind", "to_id", "to_kind"},
+	"refs_to":             {"to_id", "to_kind"},
+	"refs_to_block_range": {"to_id", "to_kind"},
+	"refs_excerpt_drift":  {"excerpt_version", "from_id", "from_kind"},
 }
 
 const refsIndexQuery = `
@@ -334,7 +333,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		want, known := refsIndexes[name]
 		switch {
 		case !known:
-			t.Errorf("refs has the index %s (keys %v, expressions %q, predicate %q), which reads %v: it is none of refsIndexes, so what a write of a mention row costs it is a decision no one has made; make it in refsIndexes",
+			t.Errorf("refs has the index %s (keys %v, expressions %q, predicate %q), which reads %v: it is none of refs_pkey, refs_to and refs_excerpt_drift, so what a write of a mention row costs it is a decision no one has made; make it in refsIndexes",
 				name, keys, expressions, predicate, columns)
 		case !slices.Equal(columns, want):
 			t.Errorf("refs' index %s reads %v, and refsIndexes says it reads %v: a change of what it reads is a decision; make it in refsIndexes", name, columns, want)

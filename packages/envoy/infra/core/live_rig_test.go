@@ -229,7 +229,6 @@ type rigServiceEntry struct {
 
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
-	{natsgrant.KindDispatchListener, "dispatch-listener/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},

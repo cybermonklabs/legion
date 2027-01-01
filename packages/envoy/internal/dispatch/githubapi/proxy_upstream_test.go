@@ -413,26 +413,3 @@ func TestEach5xxAndEachKeptAnswerLogsOneWarn(t *testing.T) {
 		})
 	}
 }
-
-// TestEveryKindOfPathIsJudgedByItsAnswerOrSaysWhyNot: a pull request or an issue that only its own title
-// or branch ties to a hidden project is known as such once GitHub has answered, so its kind of path judges
-// the answer too. A kind whose first judgement is enough stands here with the reason, and a new kind
-// without the second one is refused until it does.
-func TestEveryKindOfPathIsJudgedByItsAnswerOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	judgedBeforeTheRead := map[int]string{
-		checksGroup: "the commit is judged before the read, and the answer holds its check runs alone",
-		runsGroup:   "the commit is judged before the read, and the answer holds its workflow runs alone",
-	}
-	names := readable.SubexpNames()
-	for _, read := range kinds {
-		why, listed := judgedBeforeTheRead[read.group]
-		if judged := read.answeredSight != nil; judged == listed {
-			t.Errorf("the kind of path %q judges GitHub's answer: %t, and its reason not to is %q", names[read.group], judged, why)
-		}
-		delete(judgedBeforeTheRead, read.group)
-	}
-	for group := range judgedBeforeTheRead {
-		t.Errorf("a reason stands for %q, which no kind of path reads", names[group])
-	}
-}

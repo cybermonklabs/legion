@@ -184,9 +184,7 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 	}
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.ComparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
-	if stands := apitest.StandsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false); stands.Repo != applicabilitySource {
-		t.Fatalf("a source-owned pass before any merge stands %+v, want other_commit decided in %s", stands, applicabilitySource)
-	}
+	apitest.StandsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false)
 	check := apitest.CheckOf(t, read, "default")
 	if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != "" {
 		t.Fatalf("default_branch lost its pre-merge source-owned pass: %+v", check)

@@ -67,8 +67,6 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
-const BOX_CELL = "flex any-pointer-coarse:-mr-2 any-pointer-coarse:justify-center";
-
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
@@ -76,33 +74,23 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <span
-        className={`${BOX_CELL} min-w-0 flex-1 any-pointer-coarse:-ml-1 md:any-pointer-coarse:-ml-2`}
-      >
-        <Checkbox
-          checked={table.getIsAllPageRowsSelected()}
-          label="Select every row on this page"
-          labelHidden
-          onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
-          pressSquare
-        />
-      </span>
+      <Checkbox
+        checked={table.getIsAllPageRowsSelected()}
+        label="Select every row on this page"
+        labelHidden
+        onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+      />
     ),
     cell: ({ row }) => (
-      <span
-        className={`${BOX_CELL} any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:h-11 any-pointer-coarse:items-center`}
-      >
-        <Checkbox
-          checked={row.getIsSelected()}
-          label={`Select ${row.original.issue.key}`}
-          labelHidden
-          onCheckedChange={(checked) => {
-            if (checked) onMark(row.id);
-            row.toggleSelected(checked);
-          }}
-          pressSquare
-        />
-      </span>
+      <Checkbox
+        checked={row.getIsSelected()}
+        label={`Select ${row.original.issue.key}`}
+        labelHidden
+        onCheckedChange={(checked) => {
+          if (checked) onMark(row.id);
+          row.toggleSelected(checked);
+        }}
+      />
     ),
     enableHiding: false,
   },

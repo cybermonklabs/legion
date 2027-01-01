@@ -432,7 +432,7 @@ type outstandingWindow struct {
 
 // The backlog's gate counts sends outstanding one at a time, so this rig keeps each lane's sends one
 // at a time.
-func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
 	return (publishOnly{}).PublishBatchAsync(ctx, items)
 }
 

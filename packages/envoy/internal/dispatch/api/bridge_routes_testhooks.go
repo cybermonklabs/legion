@@ -185,8 +185,6 @@ var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
 
-var StartTestHookFanoutForTest = startTestHookFanout
-
 var SweepRequestInvocationsForTest = sweepRequestInvocations
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload

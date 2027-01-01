@@ -130,8 +130,8 @@ type worksAtOnce struct {
 	work func()
 }
 
-func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error) {
-	session, err := p.Program.Open(ctx, conn, conversation)
+func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string, owed bool) (*acpclient.Session, error) {
+	session, err := p.Program.Open(ctx, conn, conversation, owed)
 	go p.work()
 	time.Sleep(time.Millisecond)
 	return session, err

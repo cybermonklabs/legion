@@ -345,51 +345,6 @@ func TestTheSendRouteAndTheResolveDecideOneSendAlike(t *testing.T) {
 	}
 }
 
-func TestTheResolveRefusesTheSendersThatTheSendRouteRefuses(t *testing.T) {
-	t.Parallel()
-	const agent = "ses_refused_sender_agent"
-	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprintf("source_check_%t", on), func(t *testing.T) {
-			t.Parallel()
-			rig := newEndpointsRig(t, bus.WithSourceCheck(on))
-			withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
-			rig.serve(t)
-			handed := uint64(0)
-			for _, row := range []struct {
-				source, session, project string
-				refused                  bool
-			}{
-				{source: "agent"},
-				{source: "dispatch", project: "INFRA"},
-				{source: "dispatch", refused: true},
-				{source: "slack", refused: true},
-				{source: "agent", session: "Slack", refused: true},
-				{source: "dispatch", session: "slack", project: "INFRA", refused: true},
-			} {
-				what := fmt.Sprintf("a send of %+v", row)
-				item := contracts.AgentSendEnvelope(agent, "", contracts.Message{Source: row.source, SourceSession: row.session, Text: "the words of this message"})
-				if row.source == "dispatch" {
-					item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-				}
-				subject, topic, err := contracts.DispatchSessionCopyNames(row.project, agent)
-				if err != nil {
-					t.Fatalf("name the subject of %s: %v", what, err)
-				}
-				item.Topic = topic
-				fields := resolveRequest(item, agent, map[string]any{"subject": subject})
-				if on && row.refused {
-					requireRefusal(t, what, rig.resolve(t, fields), listenerwire.DispatchOutcomeBadRequest, "")
-				} else {
-					rig.requireOutcome(t, what, fields, listenerwire.DispatchOutcomeHandedOff)
-					handed++
-				}
-				rig.requireHandoffs(t, agent, handed)
-			}
-			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
-		})
-	}
-}
-
 func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 	t.Parallel()
 	const project = "PRIV"

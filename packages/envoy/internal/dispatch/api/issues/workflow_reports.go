@@ -701,7 +701,7 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	if err != nil {
 		return "", err
 	}
-	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
+	if teamIssue != "" && writer.CallerProject != teamProject {
 		return "", core.ErrReportSession
 	}
 	if teamProject != "" {
@@ -891,7 +891,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
+	if write.teamIssue != "" && write.writer.CallerProject != write.teamProject {
 		return nil, core.ErrReportSession
 	}
 	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)

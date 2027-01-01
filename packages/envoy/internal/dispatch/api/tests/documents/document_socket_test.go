@@ -165,11 +165,11 @@ func TestATokensDocumentSocketTakesNoEdit(t *testing.T) {
 	apitest.RequireEditDropped(t, rig.Database, peer, rig.ArtifactID, "Typed through the token's socket.")
 
 	const written = "The spec, as the token wrote it through the edits route."
-	edited := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/artifacts/"+rig.ArtifactID+"/edits", token, map[string]any{
+	edited := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/artifacts/"+rig.ArtifactID+"/edits", token, map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": written}},
 	}))
 	if edited.Code != http.StatusOK {
-		t.Fatalf("the same token's POST /api/v2/artifacts/%s/edits: status=%d body=%s, want 200", rig.ArtifactID, edited.Code, edited.Body.String())
+		t.Fatalf("the same token's POST /api/v1/artifacts/%s/edits: status=%d body=%s, want 200", rig.ArtifactID, edited.Code, edited.Body.String())
 	}
 	testwait.Until(t, fmt.Sprintf("the edits route's write %q to be stored (the stored document)", written), func() (string, bool) {
 		stored := apitest.StoredDocumentText(t, rig.Database, rig.ArtifactID)

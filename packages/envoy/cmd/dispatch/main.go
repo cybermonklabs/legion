@@ -26,6 +26,8 @@ func mustBuildSettings() buildOptions {
 	return build
 }
 
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func main() {
 	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()

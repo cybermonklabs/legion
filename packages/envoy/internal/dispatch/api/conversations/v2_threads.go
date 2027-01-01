@@ -527,7 +527,6 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
-	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -539,7 +538,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	s.AnswerCommentListV2(w, r, generation, commentListV2Route, key, etag, basis, func() (any, error) {
+	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
 		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
 		if err != nil {
 			return nil, err

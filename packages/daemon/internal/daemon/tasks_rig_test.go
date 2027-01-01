@@ -672,18 +672,13 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
-	return r.nextPromptWithin(what, r.stepWait())
-}
-
-func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
-	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
 		r.queue = r.queue[1:]
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
 		tokens := make([]claim.Token, 0, len(r.claims))
@@ -701,7 +696,7 @@ func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClai
 		}
 		return false
 	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, bound)
+		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
 	}
 	first, _, _ := strings.Cut(got.prompt.Message, "\n")
 	step, _ := taskStepOf(got.prompt)

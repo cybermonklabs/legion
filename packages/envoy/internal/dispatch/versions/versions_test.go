@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -636,12 +635,7 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids, err := versions.StoredPlanTaskIDs(task)
-		if err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatal(err)
-		}
-		starts, err := versions.TaskRunStartsForWrite(ctx, tx, earlier, 6, ids, nil)
+		starts, err := versions.TaskRunStartsForWrite(ctx, tx, earlier, 6, task, nil)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("a plan write after a corrupt older version, with no version holding its value: %v", err)
@@ -1220,13 +1214,13 @@ func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlier
 		}
 	}
 
-	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, []string{"review"}, nil)
+	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, task, nil)
 	if err != nil || starts != nil {
 		t.Fatalf("version 4 after version 3, which stores no starts, answers %v and %v, want no starts", starts, err)
 	}
 	requireOneVersionRead("version 4")
 
-	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, nil, nil); err != nil || empty == nil || len(empty) != 0 {
+	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, "No tasks.\n", nil); err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("version 4 with no plan task answers %v and %v, want an empty map", empty, err)
 	}
 	requireOneVersionRead("version 4 with no plan task")
@@ -1348,46 +1342,4 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 			t.Errorf("the schema before the version form holds artifact_version_forms: (%v, %v)", forms, err)
 		}
 	})
-}
-
-func TestPreparedTaskRunsPreserveStoredHistoryBoundaries(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db := storetest.Open(t)
-	const task = ":::plan_task{#review}\nReview the change.\n:::\n"
-	for index, test := range []struct {
-		name    string
-		numbers []int
-		fileAt  int
-		pending *map[string]int
-		want    map[string]int
-	}{
-		{name: "missing predecessor", numbers: []int{1}, want: map[string]int{"review": 4}},
-		{name: "file predecessor", numbers: []int{1, 2}, fileAt: 3, want: map[string]int{"review": 4}},
-		{name: "queued predecessor with no task", numbers: []int{1, 2}, pending: &map[string]int{}, want: map[string]int{"review": 4}},
-		{name: "queued predecessor with the task", numbers: []int{1, 2}, pending: &map[string]int{"review": 2}, want: map[string]int{"review": 2}},
-		{name: "queued predecessor that stores no starts", numbers: []int{1, 2}, pending: new(map[string]int)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			document := seedDocument(t, db, "RUN", "RUN-1", 1, fmt.Sprintf("plan-%d", index))
-			for _, number := range test.numbers {
-				insertWholeVersion(t, db, document, number, task, 1)
-			}
-			if test.fileAt != 0 {
-				if _, err := db.Pool.Exec(ctx, `
-					insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-					values ($1::uuid, $2, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd', '[]')
-				`, document, test.fileAt); err != nil {
-					t.Fatalf("insert file predecessor %d: %v", test.fileAt, err)
-				}
-			}
-			got, err := versions.TaskRunStartsForWrite(ctx, db.Pool, document, 4, []string{"review"}, test.pending)
-			if err != nil {
-				t.Fatalf("read the task run starts of version 4: %v", err)
-			}
-			if !maps.Equal(got, test.want) || (got == nil) != (test.want == nil) {
-				t.Errorf("version 4 stores the task run starts %#v, want %#v", got, test.want)
-			}
-		})
-	}
 }

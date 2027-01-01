@@ -52,13 +52,18 @@ type ListenerCIRig struct {
 	Ttl    time.Duration
 }
 
-func NewListenerCIRig(t *testing.T, opts ...cirecordtest.Option) *ListenerCIRig {
+func NewListenerCIRig(t *testing.T) *ListenerCIRig {
+	t.Helper()
+	return NewListenerCIRigOf(t, false)
+}
+
+func NewListenerCIRigOf(t *testing.T, verify bool) *ListenerCIRig {
 	t.Helper()
 	const ttl = time.Hour
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	store, err := cirecordtest.Open(t.Context(), envoybustest.Fixture(conn), logging.New("listener"), append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(ttl), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}, opts...)...)
+	store, err := cirecordtest.Open(t.Context(), envoybustest.Fixture(conn), logging.New("listener"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(ttl), cirecordtest.WithVerify(verify), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}

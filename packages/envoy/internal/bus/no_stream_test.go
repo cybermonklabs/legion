@@ -460,7 +460,7 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Cleanup(client.Close)
 	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
 	client.mu.Lock()
-	client.js = plainCalls{counted}
+	client.js = counted
 	client.mu.Unlock()
 	return client, counted
 }
@@ -618,7 +618,7 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	client.mu.Lock()
 	first := client.Conn
 	publisher := &closingPublisher{JetStreamContext: client.js, client: client}
-	client.js = plainCalls{publisher}
+	client.js = publisher
 	client.mu.Unlock()
 	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
 	msg := &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`), Header: nats.Header{nats.MsgIdHdr: []string{"reconnect-near-deadline"}}}
@@ -757,7 +757,7 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 
 	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
 	client.mu.Lock()
-	client.js = plainCalls{counted}
+	client.js = counted
 	client.mu.Unlock()
 
 	if err := adminJS.DeleteStream(Stream); err != nil {
@@ -819,7 +819,7 @@ func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
 			client, _ := countedClient(t)
 			js := client.JS()
 			client.mu.Lock()
-			client.js = plainCalls{wrongNotificationAck{js, row.ack}}
+			client.js = wrongNotificationAck{js, row.ack}
 			client.mu.Unlock()
 			reported := false
 			sequence, err := client.PublishStoredEachWithin(rowWait(t), offSubjectEnvelope, Stream, "test-key",

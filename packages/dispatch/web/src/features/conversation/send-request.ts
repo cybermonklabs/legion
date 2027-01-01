@@ -27,8 +27,8 @@ import {
   SendAnewError,
   SendExpiredError,
   SendStoppedError,
-  stoppedErrorFor,
   stoppedWriteNote,
+  unkeyedStoppedError,
 } from "../writes/keyed-write";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
@@ -404,7 +404,7 @@ export function editAttempt(
       } catch (error) {
         if (!isPreconditionFailed(error)) throw error;
         const read = await api.getCommentBody(edit.id).catch(() => {
-          throw stoppedErrorFor(request);
+          throw unkeyedStoppedError();
         });
         if (readsAsSent(read.answer.body, sent)) return read.answer;
         throw error;

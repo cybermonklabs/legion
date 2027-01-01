@@ -323,7 +323,7 @@ func TestADocumentSocketAnswersOnlyForItsPagesOwnClient(t *testing.T) {
 			if !slices.EqualFunc(reached, test.reach, slices.Equal[[]uint64]) {
 				t.Errorf("the socket's awareness messages reached ygo with clients %v, want %v", reached, test.reach)
 			}
-			if answers := relay.roomIn(limitRoom).local; !maps.Equal(answers, test.answers) {
+			if answers := relay.local[limitRoom]; !maps.Equal(answers, test.answers) {
 				t.Errorf("the relay answers for clients %v by clock, want %v", answers, test.answers)
 			}
 			if _, held := host.aw.GetStates()[0]; held {

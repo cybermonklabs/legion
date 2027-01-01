@@ -1,11 +1,10 @@
-//go:build testhooks
-
 package store
 
 import (
 	"cmp"
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ import (
 func heldStore(t *testing.T, extra fstest.MapFS) *Store {
 	t.Helper()
 	store := openEmptyTestStore(t)
-	store.largeTableBytes = -1
+	store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
 	if extra != nil {
 		set, err := extendedMigrations(extra)
 		if err != nil {
@@ -239,7 +238,7 @@ func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {
 		t.Helper()
 		store := openMigratedTestStore(t, shipped[at-1].Version)
 		store.budget = time.Nanosecond
-		store.largeTableBytes = -1
+		store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
 		return store
 	}
 	requireBuilt := func(t *testing.T, store *Store) uint32 {

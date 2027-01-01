@@ -876,11 +876,11 @@ func (h *mergeBotRuntime) nextRecord() {
 	}
 	defer func() { _ = row.Rollback(ctx) }()
 	var held bool
-	if err := row.QueryRow(ctx, `select true from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, runtimeRepo).Scan(&held); err != nil {
+	if err := row.QueryRow(ctx, `select true from merge_bot_judgements where repo = $1 for update`, runtimeRepo).Scan(&held); err != nil {
 		t.Fatalf("hold the bot's judgement row: %v", err)
 	}
 	h.wakeWindow()
-	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`)
+	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_judgements where repo = $1 for update`)
 	groups, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold of the table of groups: %v", err)
@@ -897,7 +897,7 @@ func (h *mergeBotRuntime) nextRecord() {
 		h.alive()
 		var err error
 		if queued, err = storetest.QueuedBehind(reading, groups, record); err == nil && !queued {
-			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_marks'))`, record).Scan(&open)
+			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_judgements'))`, record).Scan(&open)
 		}
 		return readWith(fmt.Sprintf("record %d: queued %t, in its transaction %t, error %v", record, queued, open, err), h.process.Output), err == nil && (queued || !open)
 	})

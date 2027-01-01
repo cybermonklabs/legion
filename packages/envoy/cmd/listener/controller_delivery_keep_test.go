@@ -106,7 +106,7 @@ func TestKeptRoleDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, parked, 1)
 			require.Greater(t, parked[0].Sequence, first.Sequence)
-			require.Equal(t, bus.KeptCopyIdentity{Key: bus.MsgIDKey(routine).String(), Role: role, Attempt: 1, After: first.Sequence}.LogicalID(), parked[0].MsgID)
+			require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.1", first.Sequence), parked[0].MsgID)
 			require.Equal(t, keep.For, parked[0].Keep.For)
 			require.Equal(t, keep.Key, parked[0].Keep.Key)
 			require.Equal(t, since.UnixMilli(), parked[0].Keep.Since.UnixMilli())
@@ -126,45 +126,6 @@ func TestKeptRoleDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
 			require.Len(t, copies, 1, "retry of %s delivered another session copy", routine.EventID)
 		})
 	}
-}
-
-func TestARoutineCopyParkedForAnOrdinaryHolderNamesItsSourceUnderEitherMessageID(t *testing.T) {
-	t.Parallel()
-	withAndWithoutAMessageIDKey(t, func(t *testing.T, options ...bus.ConnectOption) {
-		ctx := testwait.Context(t)
-		client := setupPublishTestClientOn(t, testnats.URL(t), options...)
-		cfg := newListenerDeliveryHarnessOver(t, client, client.Conn, nil, nil).config
-		const role, holder = "parked-source-identity", "ses_parked_source_holder"
-		lane := keptLane{role: role}
-		routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-61")
-		routine.EventID, routine.Source, routine.SourceEventID = "dispatch-61", "dispatch", "61"
-		routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
-		routine.Payload = `{"type":"issue.updated","issue_key":"TT-1"}`
-		since := time.Now().Truncate(time.Millisecond)
-		identity := bus.KeptCopyIdentity{Key: bus.MsgIDKey(routine).String(), Role: role, Attempt: 2}
-		ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), routine, identity.LogicalID(),
-			bus.Keep{Since: since, Origin: routine.Topic, WriterCopy: &identity})
-		require.NoError(t, err)
-		source, err := client.StoredMessageAt(ctx, lane.subject(), ack.Sequence)
-		require.NoError(t, err)
-
-		for range 2 {
-			require.NoError(t, keepForOrdinaryHolder(ctx, cfg, role, holder, source, routine))
-		}
-		parked, err := readStored(ctx, client, bus.KeptRoleOrdinarySubject(role))
-		require.NoError(t, err)
-		require.Len(t, parked, 1, "a repeated park must find the copy it stored")
-		require.Greater(t, parked[0].Sequence, source.Sequence)
-		require.Equal(t, client.UsesKeyedMessageIDs(), bus.KeyedMessageID(parked[0].MsgID))
-		item, err := bus.ReadKeptCopy(parked[0], role)
-		require.NoError(t, err)
-		require.Equal(t, routine.EventID, item.EventID)
-		require.Equal(t, since.UnixMilli(), parked[0].Keep.Since.UnixMilli())
-		notice := keptCopyExpiry(role, parked[0], item, since.Add(time.Hour), false)
-		require.True(t, notice.DeferredForOrdinaryHolder)
-		require.Equal(t, source.Sequence, notice.Sequence)
-		require.Equal(t, 2, notice.Attempt)
-	})
 }
 
 func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
@@ -554,7 +515,7 @@ func TestKeptRoleDeliberateCopyPassesARefusedWrite(t *testing.T) {
 					frame, err := roleframe.Read(effects[0].Data)
 					require.NoError(t, err)
 					require.Equal(t, routine, frame.Envelope())
-					require.Equal(t, bus.KeptCopyIdentity{Key: bus.MsgIDKey(routine).String(), Role: role, Attempt: 3, After: first.Sequence}.LogicalID(), effects[0].MsgID)
+					require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.3", first.Sequence), effects[0].MsgID)
 					require.Equal(t, keep.Since.UnixMilli(), effects[0].Keep.Since.UnixMilli())
 					require.Equal(t, keep.Origin, effects[0].Keep.Origin)
 					requireKeptClaim(t, restarted, recipient, role)
@@ -919,11 +880,11 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 				requireLetterKey(letter.MsgID)
 				require.Greater(t, letter.Sequence, uint64(2))
 				committedLetter = letter.Sequence
-				witness, err := reader.StoredMessageAt(ctx, bus.ControllerDeliveryPermits+">", committedLetter-2)
+				witness, err := reader.StoredMessageAt(ctx, committedLetter-2)
 				require.NoError(t, err)
 				require.True(t, strings.HasPrefix(witness.Subject, bus.ControllerDeliveryPermits))
 				require.Equal(t, string(bus.DeliveryPermitCommitted), string(witness.Data))
-				duplicate, err := reader.StoredMessageAt(ctx, bus.ControllerDeliveryDuplicates+">", committedLetter-1)
+				duplicate, err := reader.StoredMessageAt(ctx, committedLetter-1)
 				require.NoError(t, err)
 				require.True(t, strings.HasPrefix(duplicate.Subject, bus.ControllerDeliveryDuplicates))
 				require.Equal(t, strings.TrimPrefix(witness.Subject, bus.ControllerDeliveryPermits), string(duplicate.Data))
@@ -959,7 +920,7 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 				probe.Source, probe.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
 				ack, err := writer.PublishStoredAckKeptFor(ctx, target, probe, probe.DedupeKey, bus.Keep{})
 				require.NoError(t, err, "the writer must still be able to publish deliberately to the exact holder subject")
-				witness, err := reader.StoredMessageAt(ctx, target, ack.Sequence)
+				witness, err := reader.StoredMessageAt(ctx, ack.Sequence)
 				require.NoError(t, err)
 				require.Equal(t, target, witness.Subject)
 				require.Equal(t, probe.DedupeKey, witness.MsgID)
@@ -1155,7 +1116,7 @@ func TestKeptRoleDrainPassesAnOwedCopyRemovedByRetention(t *testing.T) {
 			continue
 		}
 		require.Len(t, parked, 1, "the next walk must park the surviving owed copy")
-		require.Equal(t, bus.KeptCopyIdentity{Key: bus.MsgIDKey(want).String(), Role: role, Attempt: 1, After: kept}.LogicalID(), parked[0].MsgID)
+		require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.1", kept), parked[0].MsgID)
 		frame, err := roleframe.Read(parked[0].Data)
 		require.NoError(t, err)
 		require.Equal(t, want, frame.Envelope())

@@ -5,13 +5,18 @@ package docs
 import (
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,6 +33,36 @@ func requireRoomHead(t *testing.T, got, want RoomHead, what string) {
 	t.Helper()
 	if got != want {
 		t.Fatalf("%s: the room head reads %+v, want %+v", what, got, want)
+	}
+}
+
+func residentRoomHead(service *Service, artifactID string) (RoomHead, bool) {
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomHead{}, false
+	}
+	instance := service.instanceOf(live)
+	if instance == nil {
+		return RoomHead{}, false
+	}
+	generation, head := instance.committed.read()
+	return RoomHead{Generation: generation, Head: head}, true
+}
+
+func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
+	t.Helper()
+	kept, ok := residentRoomHead(service, artifactID)
+	if !ok {
+		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
+	}
+	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
+}
+
+func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
+	t.Helper()
+	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
+		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
+			what, kept.Generation, kept.Head, row.Generation, row.Head)
 	}
 }
 
@@ -245,3 +280,50 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 			committed, "through the pool after the rollback")
 	})
 }
+
+func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
+	t.Helper()
+	service.catchUps.mu.Lock()
+	lane := service.catchUps.lane
+	service.catchUps.mu.Unlock()
+	if lane == nil {
+		t.Fatal("the process runs no catch-up lane")
+	}
+	held, reached := make(chan struct{}), make(chan struct{})
+	lane.push(func(context.Context) {
+		close(reached)
+		<-held
+	})
+	var once sync.Once
+	release = func() { once.Do(func() { close(held) }) }
+	testcleanup.Add(t, release)
+	testwait.Receive(t, "the catch-up lane to reach the work the test holds it with", reached)
+	return release
+}
+
+type readerStatements struct {
+	reader atomic.Uint64
+	count  atomic.Int64
+}
+
+func (c *readerStatements) started(statements int) {
+	if reader := c.reader.Load(); reader != 0 && goroutinetest.ID() == reader {
+		c.count.Add(int64(statements))
+	}
+}
+
+func (c *readerStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.started(1)
+	return ctx
+}
+
+func (c *readerStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *readerStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.started(data.Batch.Len())
+	return ctx
+}
+
+func (c *readerStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *readerStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

@@ -97,46 +97,43 @@ def _pull_token(rctx, url):
         return None
     return decoded["token"]
 
-def alpine_registry(rctx):
-    registry = ci_tools_registry(rctx.read(rctx.attr.ci_tools))
-    if not registry or "/" not in registry:
-        fail("alpine_tools: %s names no registry: <host>/<path>, where each package's copy lives" % rctx.attr.ci_tools)
-    return registry
+def _fetch_packages(rctx, release, arch, packages, registry):
+    """Downloads each APK of the lock to downloads/<name>.tar.gz, held to its sha256.
 
-def fetch_alpine_packages(rctx, release, arches, packages, registry):
-    """Downloads and verifies the APKs at downloads/<arch>/<package>.tar.gz.
-
-    Starts both architectures together when the caller needs both.
-    Alpine's CDN can remove superseded APKs, so each pinned digest has a registry copy."""
+    Try Alpine's CDN first, then the digest-named blob in the configured registry. Alpine can
+    remove superseded packages. The fallback only works for blobs that someone has mirrored.
+    The downloads start together, and --http_max_parallel_downloads bounds how many run at
+    a time. Bazel refuses bytes whose SHA-256 does not match the lock from either URL."""
     host, _, path = registry.partition("/")
     base = rctx.getenv("LEGION_ALPINE_COPY_BASE", "https://" + host)
     cdn = rctx.getenv("LEGION_ALPINE_CDN", "https://dl-cdn.alpinelinux.org")
 
     token = _pull_token(rctx, "%s/token?service=%s&scope=repository:%s:pull" % (base, host, path))
     pending = []
-    for arch in arches:
-        for name in sorted(packages.keys()):
-            entry = packages[name]
-            digest = entry[arch]
-            copy = "%s/v2/%s/blobs/sha256:%s" % (base, path, digest)
-            apk = "%s/alpine/%s/main/%s/%s-%s.apk" % (cdn, release, arch, name, entry["version"])
-            auth = {copy: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
-            download = rctx.download(
-                url = [apk, copy],
-                output = "downloads/%s/%s.tar.gz" % (arch, name),
-                sha256 = digest,
-                auth = auth,
-                allow_fail = True,
-                block = False,
-            )
-            pending.append((arch, "%s-%s (sha256 %s): neither %s nor its copy %s" % (name, entry["version"], digest, apk, copy), download))
-    failed = {}
-    for arch, failure, download in pending:
+    for name in sorted(packages.keys()):
+        entry = packages[name]
+        digest = entry[arch]
+        copy = "%s/v2/%s/blobs/sha256:%s" % (base, path, digest)
+        apk = "%s/alpine/%s/main/%s/%s-%s.apk" % (cdn, release, arch, name, entry["version"])
+
+        auth = {copy: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
+        download = rctx.download(
+            url = [apk, copy],
+            output = "downloads/%s.tar.gz" % name,
+            sha256 = digest,
+            auth = auth,
+            allow_fail = True,
+            block = False,
+        )
+        pending.append(("%s-%s (sha256 %s): neither %s nor its copy %s" % (name, entry["version"], digest, apk, copy), download))
+    failed = []
+    for failure, download in pending:
         if not download.wait().success:
-            failed.setdefault(arch, []).append(failure)
+            failed.append(failure)
     if failed:
-        fail("alpine_tools: %s; %s" % (
-            "; ".join(["for %s, %s served the bytes the lock pins" % (arch, "; ".join(errors)) for arch, errors in failed.items()]),
+        fail("alpine_tools: for %s, %s served the bytes the lock pins; %s" % (
+            arch,
+            "; ".join(failed),
             "the copy was asked for with the pull token" if token else "the token request answered no token, so the copy was asked for with none",
         ))
 
@@ -145,9 +142,12 @@ def _alpine_tools_impl(rctx):
     lock = json.decode(rctx.read(rctx.attr.lock))
     release = lock["release"]
     packages = lock["packages"]
-    fetch_alpine_packages(rctx, release, [arch], packages, alpine_registry(rctx))
+    registry = ci_tools_registry(rctx.read(rctx.attr.ci_tools))
+    if not registry or "/" not in registry:
+        fail("alpine_tools: %s names no registry: <host>/<path>, where each package's copy lives" % rctx.attr.ci_tools)
+    _fetch_packages(rctx, release, arch, packages, registry)
     for name in sorted(packages.keys()):
-        rctx.extract(archive = "downloads/%s/%s.tar.gz" % (arch, name), output = "pkg/" + name)
+        rctx.extract(archive = "downloads/%s.tar.gz" % name, output = "pkg/" + name)
 
         for member in rctx.path("pkg/" + name).readdir():
             if member.basename.startswith("."):

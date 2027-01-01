@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var errNoBatches = errors.New("the test sender sends no fast batch")
@@ -15,12 +16,12 @@ var errNoBatches = errors.New("the test sender sends no fast batch")
 type NoBatches struct{}
 
 // BatchRefusals answers no refusal for any item, and no refusal of the window.
-func (NoBatches) BatchRefusals(items []bus.BatchItem) ([]error, error) {
+func (NoBatches) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	return make([]error, len(items)), nil
 }
 
 // PublishBatchAsync answers a stop with nothing sent, as the call returns.
-func (NoBatches) PublishBatchAsync(_ context.Context, items []bus.BatchItem) bus.BatchSends {
+func (NoBatches) PublishBatchAsync(_ context.Context, items []contracts.Envelope) bus.BatchSends {
 	return stopBatch(len(items))
 }
 

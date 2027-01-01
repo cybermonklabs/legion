@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,28 +48,6 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
-var signalWires sync.Map
-
-func signalWireOf(database *store.Store) *docstest.SignalWire {
-	wire, _ := signalWires.LoadOrStore(database.Pool.Config().ConnConfig.Database, docstest.NewSignalWire())
-	return wire.(*docstest.SignalWire)
-}
-
-func signalFromAnotherProcess(t *testing.T, database *store.Store, signals ...roombus.Signal) {
-	t.Helper()
-	bus := roombus.New(signalWireOf(database), "another process", roombus.Options{})
-	for _, signal := range signals {
-		bus.PublishSignal(signal)
-	}
-	bus.Flush(testwait.Context(t))
-}
-
-func storeOfAnotherProcess(database *store.Store) *PgVersioned {
-	versioned := NewPgVersioned(database)
-	versioned.roomBus = roombus.New(signalWireOf(database), "another process", roombus.Options{})
-	return versioned
-}
-
 func testServiceDeps(database *store.Store) Deps {
 	return Deps{
 		Store:    database,
@@ -79,7 +55,6 @@ func testServiceDeps(database *store.Store) Deps {
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
-		Rooms:    signalWireOf(database),
 	}
 }
 

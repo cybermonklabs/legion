@@ -10,7 +10,6 @@ import "github.com/sjawhar/envoy/natscred"
 // all the same.
 const (
 	KindDispatch          = "dispatch"
-	KindDispatchListener  = "dispatch-listener"
 	KindListener          = "listener"
 	KindWebhookListener   = "webhook-listener"
 	KindIntakeReceiver    = "intake-receiver"

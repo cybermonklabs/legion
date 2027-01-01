@@ -1058,7 +1058,7 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
     await page.keyboard.press("ArrowDown");
     const search = listOf(picker).getByRole("combobox");
     await expect(search).toBeFocused();
-    await page.keyboard.press("ArrowDown");
+    await search.pressSequentially("P2");
     await page.keyboard.press("Enter");
     await expect.poll(held.count, { message: "Enter sends one pick" }).toBe(1);
     await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");

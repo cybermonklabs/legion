@@ -43,12 +43,11 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 		t.Fatalf("blocks = %#v, want an ordered_list", blocks)
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{
 			{"op": "move", "block": "decision", "after": "no drift."},
 			{"op": "delete", "block": listID},
 		},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":2`) {
 		t.Fatalf("block edits: status=%d body=%s", edited.Code, edited.Body.String())
@@ -70,10 +69,7 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 		{name: "move without an anchor", op: map[string]any{"op": "move", "block": "decision"}, status: http.StatusBadRequest, code: "INVALID_OP", detail: "after or before"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-				"ops":          []map[string]any{test.op},
-				"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
-			}, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]any{test.op}}, "alice")
 			body := response.Body.String()
 			if response.Code != test.status || !strings.Contains(body, `"code":"`+test.code+`"`) || !strings.Contains(body, test.detail) {
 				t.Fatalf("%s: status=%d body=%s", test.name, response.Code, body)
@@ -351,7 +347,7 @@ func TestDocumentEditsRefuseBlockHTMLWithAdviceToKeepItInsideALine(t *testing.T)
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TA", "block HTML", "Intro.\n\nBody.\n")
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "<div>x</div>"}},
 	}, "alice")
 	body := response.Body.String()
@@ -407,9 +403,8 @@ func TestAdjacentListsAnEditLeavesReadBackAsTwoLists(t *testing.T) {
 					t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 				}
 			} else {
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-					"ops":          []map[string]any{test.op},
-					"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+					"ops": []map[string]any{test.op},
 				}, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("edit: status=%d body=%s", response.Code, response.Body.String())
@@ -454,7 +449,7 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "T"+string(rune('A'+index)), test.name, test.spec)
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
 			}, "alice")
 			if response.Code != http.StatusOK {
@@ -475,7 +470,7 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 		})
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "TZ", "an ask's only option", "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- Body.\n:::\n")
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
 	}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_ASK_BLOCK"`) {
@@ -670,7 +665,7 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "E"+string(rune('A'+index)), "colons in code", test.spec)
-			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": test.with}},
 			}, "alice")
 			if edited.Code != http.StatusOK {
@@ -1062,7 +1057,7 @@ func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "C"+string(rune('A'+index)), test.name, test.spec)
-			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": test.find, "with": test.with}},
 			}, "alice")
 			if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"changed":true`) {
@@ -1106,16 +1101,15 @@ func TestDocumentEditsDeleteTableHeaderRowInPlace(t *testing.T) {
 		t.Fatalf("blocks = %#v, want a table", blocks)
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops":          []map[string]any{{"op": "delete_row", "block": tableID, "index": 0}},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "delete_row", "block": tableID, "index": 0}},
 	}, "alice")
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":1`) {
 		t.Fatalf("delete table header row: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	const want = "| A10 | old |\n| --- | --- |\n| A11 | new |\n"
 	if text.Markdown != want {
 		t.Fatalf("after header-row deletion = %q, want %q", text.Markdown, want)
@@ -1169,9 +1163,8 @@ func TestDocumentEditsRejectInvalidTableIndicesWithoutChangingDocument(t *testin
 			if test.hasIndex {
 				op["index"] = test.index
 			}
-			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-				"ops":          []map[string]any{op},
-				"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				"ops": []map[string]any{op},
 			}, "alice")
 			body := rejected.Body.String()
 			message := apitest.DecodeBody[struct {
@@ -1184,7 +1177,7 @@ func TestDocumentEditsRejectInvalidTableIndicesWithoutChangingDocument(t *testin
 			}
 			text := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
-			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 			if text.Markdown != want {
 				t.Fatalf("invalid %s table index changed document = %q, want %q", test.name, text.Markdown, want)
 			}
@@ -1208,16 +1201,15 @@ func TestDocumentEditsDeleteTableColumnInPlace(t *testing.T) {
 		t.Fatalf("blocks = %#v, want a table", blocks)
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops":          []map[string]any{{"op": "delete_column", "block": tableID, "index": 1}},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "delete_column", "block": tableID, "index": 1}},
 	}, "alice")
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":1`) {
 		t.Fatalf("delete table column: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	const want = "| Key | Notes |\n| --- | --- |\n| A10 | first |\n| A11 | second |\n"
 	if text.Markdown != want {
 		t.Fatalf("after column deletion = %q, want %q", text.Markdown, want)
@@ -1250,16 +1242,15 @@ func TestDocumentEditsCanonicalizeRaggedTableBeforeColumnDeletion(t *testing.T) 
 		t.Fatalf("blocks = %#v, want a table", blocks)
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops":          []map[string]any{{"op": "delete_column", "block": tableID, "index": 1}},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "delete_column", "block": tableID, "index": 1}},
 	}, "alice")
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":1`) {
 		t.Fatalf("delete ragged table column: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	after := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	const want = "| One | Three |\n| --- | --- |\n| first | third |\n| only |  |\n"
 	if after.Markdown != want {
 		t.Fatalf("ragged column deletion = %q, want %q", after.Markdown, want)
@@ -1293,9 +1284,9 @@ func TestDocumentEditsRejectDeletionOfLastTableRowOrColumn(t *testing.T) {
 			}
 			before := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
-			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 
-			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": test.op, "block": tableID, "index": test.index}},
 			}, "alice")
 			body := rejected.Body.String()
@@ -1306,7 +1297,7 @@ func TestDocumentEditsRejectDeletionOfLastTableRowOrColumn(t *testing.T) {
 			}
 			after := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
-			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 			if after.Markdown != before.Markdown {
 				t.Fatalf("last %s deletion changed document = %q, want %q", test.name, after.Markdown, before.Markdown)
 			}
@@ -1336,14 +1327,13 @@ func TestDocumentEditsExplainCascadedBlockInAtomicBatch(t *testing.T) {
 	}
 	before := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{
 			{"op": "delete", "block": parentID},
 			{"op": "delete", "block": childID},
 		},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	body := rejected.Body.String()
 	if rejected.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_OP"`) ||
@@ -1353,7 +1343,7 @@ func TestDocumentEditsExplainCascadedBlockInAtomicBatch(t *testing.T) {
 	}
 	after := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	if after.Markdown != before.Markdown {
 		t.Fatalf("cascaded block batch changed document = %q, want %q", after.Markdown, before.Markdown)
 	}
@@ -1412,7 +1402,7 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 	}
 	before := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	for _, test := range []struct {
 		name  string
 		op    string
@@ -1422,7 +1412,7 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 		{name: "column", op: "delete_column", index: 1},
 	} {
 		t.Run("open anchors block "+test.name+" deletion", func(t *testing.T) {
-			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": test.op, "block": tableID, "index": test.index}},
 			}, "alice")
 			body := rejected.Body.String()
@@ -1433,7 +1423,7 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 			}
 			after := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
-			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 			if after.Markdown != before.Markdown {
 				t.Fatalf("live anchors did not block %s deletion: %q, want %q", test.name, after.Markdown, before.Markdown)
 			}
@@ -1445,16 +1435,15 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 	if resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve table comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops":          []map[string]any{{"op": "delete_column", "block": tableID, "index": 1}},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "delete_column", "block": tableID, "index": 1}},
 	}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("delete table column with historical anchors: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	const want = "| Key | Keep |\n| --- | --- |\n| A10 | first |\n| A11 | second |\n"
 	if text.Markdown != want {
 		t.Fatalf("table after deleting historical anchors = %q, want %q", text.Markdown, want)
@@ -1477,12 +1466,11 @@ func TestDocumentEditsExplainCascadedTableInAtomicBatch(t *testing.T) {
 	if tableID == "" {
 		t.Fatalf("blocks = %#v, want a table", blocks)
 	}
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{
 			{"op": "delete", "block": tableID},
 			{"op": "delete_row", "block": tableID, "index": 0},
 		},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	body := rejected.Body.String()
 	if rejected.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_OP"`) ||
@@ -1492,7 +1480,7 @@ func TestDocumentEditsExplainCascadedTableInAtomicBatch(t *testing.T) {
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	const want = "| Key |\n| --- |\n| A10 |\n"
 	if text.Markdown != want {
 		t.Fatalf("cascaded table batch changed document = %q, want %q", text.Markdown, want)
@@ -1509,7 +1497,7 @@ func TestDocumentEditsRefuseCumulativeTablePadding(t *testing.T) {
 		ops[index] = map[string]string{"op": "insert", "after": "end", "markdown": tablePaddingInsert(100)}
 	}
 
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": ops,
 	}, "alice")
 	body := rejected.Body.String()
@@ -1533,7 +1521,7 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 		}
 	}
 	edit := func(width int) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]any{
 				{"op": "delete_row", "block": tableID, "index": 2},
 				{"op": "insert", "after": "end", "markdown": tablePaddingInsert(width)},
@@ -1556,7 +1544,7 @@ func TestDocumentEditsRefuseAPaddedTableBeforeItsCells(t *testing.T) {
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 	markdown := tablePaddingInsert(500)
 
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	}, "alice")
 	body := refused.Body.String()

@@ -129,34 +129,6 @@
       }
     },
     {
-      "name": "a ceiling that delegates a session that nobody verified",
-      "codec": "authority",
-      "body": {
-        "ceiling": {
-          "scope": "all",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "listener:listener-a"
-        },
-        "delegated": {
-          "kind": "session",
-          "identity": "ses_a",
-          "session": "ses_a",
-          "process": "",
-          "scope": {
-            "scope": "public",
-            "read_only": false,
-            "approve_only": false,
-            "projects": [],
-            "binding_generation": 0,
-            "on_behalf_of": "unverified"
-          }
-        }
-      }
-    },
-    {
       "name": "a send",
       "codec": "send_request",
       "body": {
@@ -362,78 +334,6 @@
               "projects": ["INFRA"],
               "binding_generation": 0,
               "on_behalf_of": "dispatch:dispatch-a"
-            }
-          }
-        }
-      }
-    },
-    {
-      "name": "a send that names no session, from a caller that nobody verified",
-      "codec": "send_request",
-      "body": {
-        "publication_id": "publish.publication-a",
-        "role": "controller",
-        "project": "INFRA",
-        "projects": ["INFRA"],
-        "envelope": "{\"event_id\":\"event-a\",\"source\":\"agent\",\"source_event_id\":\"source-a\",\"topic\":\"notifications.role.INFRA.controller\",\"dedupe_key\":\"publish.publication-a\",\"issued_at\":1,\"payload_summary\":\"a <b> & c\",\"trace_id\":\"trace-a\"}",
-        "delivery_mode": "ordinary",
-        "authority": {
-          "ceiling": {
-            "scope": "all",
-            "read_only": false,
-            "approve_only": false,
-            "projects": [],
-            "binding_generation": 0,
-            "on_behalf_of": "listener:listener-a"
-          },
-          "delegated": {
-            "kind": "unnamed",
-            "identity": "-",
-            "session": "",
-            "process": "",
-            "scope": {
-              "scope": "public",
-              "read_only": false,
-              "approve_only": false,
-              "projects": [],
-              "binding_generation": 0,
-              "on_behalf_of": "unverified"
-            }
-          }
-        }
-      }
-    },
-    {
-      "name": "a send that names no session, from a caller with an identity alone",
-      "codec": "send_request",
-      "body": {
-        "publication_id": "publish.publication-a",
-        "role": "controller",
-        "project": "INFRA",
-        "projects": ["INFRA"],
-        "envelope": "{\"event_id\":\"event-a\",\"source\":\"agent\",\"source_event_id\":\"source-a\",\"topic\":\"notifications.role.INFRA.controller\",\"dedupe_key\":\"publish.publication-a\",\"issued_at\":1,\"payload_summary\":\"a <b> & c\",\"trace_id\":\"trace-a\"}",
-        "delivery_mode": "ordinary",
-        "authority": {
-          "ceiling": {
-            "scope": "all",
-            "read_only": false,
-            "approve_only": false,
-            "projects": [],
-            "binding_generation": 0,
-            "on_behalf_of": "listener:listener-a"
-          },
-          "delegated": {
-            "kind": "unnamed",
-            "identity": "-",
-            "session": "",
-            "process": "",
-            "scope": {
-              "scope": "public",
-              "read_only": false,
-              "approve_only": false,
-              "projects": [],
-              "binding_generation": 0,
-              "on_behalf_of": "oidc:alex"
             }
           }
         }
@@ -1096,111 +996,6 @@
         "delegated.process": "p\nq"
       },
       "refusal": "process holds a control character"
-    },
-    {
-      "name": "a caller of kind unnamed outside a send",
-      "from": "a ceiling that delegates a service",
-      "set": {
-        "delegated.kind": "unnamed",
-        "delegated.identity": "-"
-      },
-      "refusal": "delegated is of kind unnamed, which a send alone names"
-    },
-    {
-      "name": "a direct scope that nobody verified",
-      "from": "a direct scope",
-      "set": {
-        "scope.scope": "public",
-        "scope.projects": [],
-        "scope.on_behalf_of": "unverified"
-      },
-      "refusal": "on_behalf_of is unverified, which a listener states of its caller alone"
-    },
-    {
-      "name": "a ceiling that nobody verified",
-      "from": "an all-project ceiling",
-      "set": {
-        "ceiling.on_behalf_of": "unverified"
-      },
-      "refusal": "on_behalf_of is unverified, which a listener states of its caller alone"
-    },
-    {
-      "name": "a delegation of a service that nobody verified",
-      "from": "a ceiling that delegates a service",
-      "set": {
-        "delegated.scope": {
-          "scope": "public",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "unverified"
-        }
-      },
-      "refusal": "on_behalf_of is unverified for a caller of kind daemon"
-    },
-    {
-      "name": "a delegation of an unverified caller with a project",
-      "from": "a ceiling that delegates a session that nobody verified",
-      "set": {
-        "delegated.scope.projects": ["INFRA"]
-      },
-      "refusal": "an unverified caller has another scope than public with no projects"
-    },
-    {
-      "name": "a delegation of an unverified caller with a named scope",
-      "from": "a ceiling that delegates a session that nobody verified",
-      "set": {
-        "delegated.scope.scope": "named"
-      },
-      "refusal": "an unverified caller has another scope than public with no projects"
-    },
-    {
-      "name": "a send of an unnamed caller under an identity",
-      "from": "a send that names no session, from a caller that nobody verified",
-      "set": {
-        "authority.delegated.identity": "job-a"
-      },
-      "refusal": "identity of a caller of kind unnamed is not -"
-    },
-    {
-      "name": "a send of an unnamed caller that names a session",
-      "from": "a send that names no session, from a caller that nobody verified",
-      "set": {
-        "authority.delegated.session": "ses_a"
-      },
-      "refusal": "session does not match the caller's kind and identity"
-    },
-    {
-      "name": "a send of an unnamed caller whose envelope names its source session",
-      "from": "a send that names no session, from a caller that nobody verified",
-      "set": {
-        "envelope": "{\"event_id\":\"event-a\",\"source\":\"agent\",\"source_session\":\"ses_a\",\"source_event_id\":\"source-a\",\"topic\":\"notifications.role.INFRA.controller\",\"dedupe_key\":\"publish.publication-a\",\"issued_at\":1,\"payload_summary\":\"a <b> & c\",\"trace_id\":\"trace-a\"}"
-      },
-      "refusal": "the envelope names a source session, and its caller is of kind unnamed"
-    },
-    {
-      "name": "a send of kind unnamed with no listener",
-      "from": "a send",
-      "set": {
-        "authority": {
-          "delegated": {
-            "kind": "unnamed",
-            "identity": "-",
-            "session": "",
-            "process": "",
-            "scope": {
-              "scope": "public",
-              "read_only": false,
-              "approve_only": false,
-              "projects": [],
-              "binding_generation": 0,
-              "on_behalf_of": "unverified"
-            }
-          }
-        }
-      },
-      "refusal": "missing field scope or ceiling"
     },
     {
       "name": "a send without publication_id",
@@ -2797,144 +2592,6 @@
       "verified": null
     },
     {
-      "name": "a listener that sends for a caller that names no session",
-      "caller": {
-        "kind": "listener",
-        "identity": "listener-a",
-        "context_id": "512625d3a18efd0e25c0b3714a43865f58a47ed2236aa56d1606ca422e4f87f9"
-      },
-      "authority": {
-        "ceiling": {
-          "scope": "all",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "listener:listener-a"
-        },
-        "delegated": {
-          "kind": "unnamed",
-          "identity": "-",
-          "session": "",
-          "process": "",
-          "scope": {
-            "scope": "public",
-            "read_only": false,
-            "approve_only": false,
-            "projects": [],
-            "binding_generation": 0,
-            "on_behalf_of": "unverified"
-          }
-        }
-      },
-      "verified": {
-        "kind": "unnamed",
-        "identity": "-",
-        "session": "",
-        "process": "",
-        "scope": {
-          "scope": "public",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "unverified"
-        }
-      }
-    },
-    {
-      "name": "a listener for a session that nobody verified",
-      "caller": {
-        "kind": "listener",
-        "identity": "listener-a",
-        "context_id": "512625d3a18efd0e25c0b3714a43865f58a47ed2236aa56d1606ca422e4f87f9"
-      },
-      "authority": {
-        "ceiling": {
-          "scope": "all",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "listener:listener-a"
-        },
-        "delegated": {
-          "kind": "session",
-          "identity": "ses_a",
-          "session": "ses_a",
-          "process": "",
-          "scope": {
-            "scope": "public",
-            "read_only": false,
-            "approve_only": false,
-            "projects": [],
-            "binding_generation": 0,
-            "on_behalf_of": "unverified"
-          }
-        }
-      },
-      "verified": {
-        "kind": "session",
-        "identity": "ses_a",
-        "session": "ses_a",
-        "process": "",
-        "scope": {
-          "scope": "public",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "unverified"
-        }
-      }
-    },
-    {
-      "name": "an unnamed caller with no listener",
-      "caller": {
-        "kind": "unnamed",
-        "identity": "-",
-        "context_id": ""
-      },
-      "authority": {
-        "scope": {
-          "scope": "public",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "oidc:alex"
-        }
-      },
-      "trusted_scope": {
-        "scope": "public",
-        "read_only": false,
-        "approve_only": false,
-        "projects": [],
-        "binding_generation": 0,
-        "on_behalf_of": "oidc:alex"
-      },
-      "verified": null
-    },
-    {
-      "name": "a session that says that nobody verified it, under the context of that scope",
-      "caller": {
-        "kind": "session",
-        "identity": "ses_a",
-        "context_id": "6541465d000ffa7dd10f339693e960dd7d409a1a16621f43916f5413b41139e6"
-      },
-      "authority": {
-        "scope": {
-          "scope": "public",
-          "read_only": false,
-          "approve_only": false,
-          "projects": [],
-          "binding_generation": 0,
-          "on_behalf_of": "unverified"
-        }
-      },
-      "verified": null
-    },
-    {
       "name": "a session with the member full",
       "caller": {
         "kind": "session",
@@ -3224,7 +2881,7 @@
         "context_id": "e07832425a6a186ca4665be934cee8791101c3d700f477ef8a5a3265865ef4e3"
       },
       "send": "envoy.roles.v1.send.listener.edge-a.e07832425a6a186ca4665be934cee8791101c3d700f477ef8a5a3265865ef4e3",
-      "reply_prefix": "_INBOX_envoy.listener.edge-a.roles.e07832425a6a186ca4665be934cee8791101c3d700f477ef8a5a3265865ef4e3"
+      "reply_prefix": "_INBOX_envoy.listener.edge-a.e07832425a6a186ca4665be934cee8791101c3d700f477ef8a5a3265865ef4e3.roles"
     },
     {
       "caller": {
@@ -3309,16 +2966,6 @@
       "kind": "dispatch",
       "identity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
       "context_id": ""
-    },
-    {
-      "kind": "unnamed",
-      "identity": "-",
-      "context_id": ""
-    },
-    {
-      "kind": "unnamed",
-      "identity": "-",
-      "context_id": "512625d3a18efd0e25c0b3714a43865f58a47ed2236aa56d1606ca422e4f87f9"
     }
   ],
   "refused_subjects": [
@@ -3336,9 +2983,7 @@
     "notifications.role.INFRA.controller",
     "envoy.roles.v1.send.session.ses_a",
     "envoy.roles.v1.send.session.ses_a.0a2a7e82dbe06cfc1feb954b0f5d9d77e57f4406d5737e9f4a0c76960b3a6491.extra",
-    "envoy.roles.v1.send.webhook.hook-a",
-    "envoy.roles.v1.pass.read",
-    "envoy.roles.v1.send.unnamed.-"
+    "envoy.roles.v1.send.webhook.hook-a"
   ],
   "replies": [
     {

@@ -43,7 +43,7 @@ func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the issue read on /api/v2: status=%d body=%s", created.Code, created.Body.String())
 		}
-		owner := "/api/v2/issues/" + apitest.DecodeBody[struct {
+		owner := "/api/v1/issues/" + apitest.DecodeBody[struct {
 			Key string `json:"key"`
 		}](t, created).Key
 		for _, row := range []struct {

@@ -48,8 +48,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
-import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
+import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
@@ -168,7 +168,7 @@ function renderPalette({
         <KeymapProvider>
           <CurrentRoute />
           {control}
-          <ShellSearch onClose={onClose} open />
+          <SearchPalette onClose={onClose} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -950,7 +950,7 @@ test("a background refresh that fails keeps the hits the query has, and the high
 
 function PaletteHost(): ReactNode {
   const [open, setOpen] = useState(true);
-  return <ShellSearch onClose={() => setOpen(false)} open={open} />;
+  return <SearchPalette onClose={() => setOpen(false)} open={open} />;
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
@@ -1538,7 +1538,7 @@ function ReopenablePalette(): ReactNode {
       <button onClick={() => setOpen(true)} type="button">
         Open search
       </button>
-      <ShellSearch onClose={() => setOpen(false)} open={open} />
+      <SearchPalette onClose={() => setOpen(false)} open={open} />
     </>
   );
 }

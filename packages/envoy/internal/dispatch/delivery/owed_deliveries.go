@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	owedDeliveryBatch    = 100
-	owedEnvelopeLifetime = 28 * 24 * time.Hour
-	maxOwedBackoff       = time.Hour
+	owedDeliveryBatch = 100
+	maxOwedBackoff    = time.Hour
 )
 
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
@@ -94,7 +93,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
 		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -11,8 +11,6 @@ import (
 const graphProjectionsVersion = 20261109022248
 
 //nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 20261109022248 gives up its first attempt.
-const graphStoreVersion = 20261109013400
-
 func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlocks(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, graphStoreVersion)

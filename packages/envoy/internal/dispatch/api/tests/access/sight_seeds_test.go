@@ -108,9 +108,6 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
-	apitest.SeedExec(t, tour.Database, "record Dispatch's read of HIDDEN's CI run", `insert into spec_check_run_reads
-		(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, results)
-		values ('legion/arch', 1, 1, $1, '.github/workflows/ci-results-push.yaml', 'push', $2, 'recorded', 1)`, apitest.SightHidden, apitest.HeadCommit)
 	for _, proposed := range []bool{false, true} {
 		written := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
 			map[string]any{"standard": "HIDDEN's rule", "reference": "HIDDEN's notes"}, "alice")

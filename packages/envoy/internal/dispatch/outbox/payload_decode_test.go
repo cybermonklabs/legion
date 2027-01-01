@@ -436,7 +436,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 		_, id, delivered := deliveredItem(event)
 		comment, session, reached := mentionReached(event)
 		followed := newWanted()
-		if err := addFollowerRoutes(event, followed, &destinations{seen: map[string]struct{}{}}, false); err != nil {
+		if err := addFollowerRoutes(event, followed, &destinations{seen: map[string]struct{}{}}); err != nil {
 			t.Fatal(err)
 		}
 		return map[string]any{

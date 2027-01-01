@@ -33,7 +33,6 @@ test("a row before its first copy holds the move note, lists, removal and owed r
     copy: 0n,
     log_id: store,
     from_change: 4n,
-    from_list_log_seq: 9n,
     list: { ...entry, write_before: id },
     previous_list: entry,
     removal_seq: 7n,
@@ -45,7 +44,7 @@ test("a row before its first copy holds the move note, lists, removal and owed r
     expect(() => fanout.encodeFanoutRow({ ...row, ...field } as never)).toThrow();
 });
 
-test("a gap row keeps its change, and a log number with the one time that says where it came from", () => {
+test("a gap row keeps its change and the gap's number where it applies, and no source time", () => {
   const gap = {
     copy: 8n,
     gap: true,
@@ -56,20 +55,13 @@ test("a gap row keeps its change, and a log number with the one time that says w
     change: 2n,
     steps: [],
   } as const;
-  for (const row of [
-    gap,
-    { ...gap, log_seq: 9n, log_time: 1n },
-    { ...gap, log_seq: 9n, gap_at: 1n },
-  ])
-    expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow(row))).toEqual(row);
-  for (const row of [
-    { ...gap, log_seq: 0n, gap_at: 1n },
-    { ...gap, log_time: 1n },
-    { ...gap, gap_at: 1n },
-    { ...gap, log_seq: 9n },
-    { ...gap, log_seq: 9n, log_time: 1n, gap_at: 1n },
-  ])
-    expect(() => fanout.encodeFanoutRow(row)).toThrow();
+  expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow(gap))).toEqual(gap);
+  expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow({ ...gap, log_seq: 9n }))).toEqual({
+    ...gap,
+    log_seq: 9n,
+  });
+  expect(() => fanout.encodeFanoutRow({ ...gap, log_seq: 0n })).toThrow();
+  expect(() => fanout.encodeFanoutRow({ ...gap, log_time: 1n })).toThrow();
   const { change: _, ...unchanged } = gap;
   expect(() => fanout.encodeFanoutRow(unchanged as never)).toThrow();
   const { gap: __, ...copy } = gap;

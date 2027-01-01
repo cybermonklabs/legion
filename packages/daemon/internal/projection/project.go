@@ -546,7 +546,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			continue
 		}
 		entry, known := listed[current.Issue]
-		if ShowsUnrecorded(known, claimsByIssue[current.Issue]) {
+		if !known {
 			unrecorded = append(unrecorded, current.Issue)
 			entry = selectIssueClaims(current.Issue, nil, nil, claimsByIssue[current.Issue], projectToken)
 			entry.observed = record.IssueObservation{Phase: api.Unrecorded}

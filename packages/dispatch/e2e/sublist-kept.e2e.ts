@@ -67,7 +67,7 @@ async function openPriorityDescription(
   });
   await page.goto(`/priorities/${priority.id}`);
   const stored = async () =>
-    (await listPriorities()).find((row) => row.id === priority.id)?.description ?? "";
+    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
   return {
     editor: page.getByRole("textbox", { exact: true, name: "Description" }),
     id: priority.id,
@@ -94,7 +94,7 @@ for (const [label, name, selector, block] of [
     const saved = page.waitForResponse(
       (answer) =>
         answer.request().method() === "PATCH" &&
-        new URL(answer.url()).pathname === `/api/v2/priorities/${id}`
+        new URL(answer.url()).pathname === `/api/v1/priorities/${id}`
     );
     await page.keyboard.press("Tab");
     const nested: Item[] = [

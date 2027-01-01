@@ -1,7 +1,7 @@
 /** @stack real the priority's description editor loads the description the server stores, and the
  *  server stores what a paste writes back and keeps each version in the priority's history */
 import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
-import { createPriority, listPriorities, listPriorityActs } from "./api";
+import { createPriority, getPriorityHistory, listPriorities } from "./api";
 import { engineTables } from "./read-back";
 import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
@@ -45,9 +45,9 @@ test("a copy of b to d across the short row of a table in a priority's descripti
     title: "Copy across a short row",
   });
   const storedDescription = async () =>
-    (await listPriorities()).find((row) => row.id === priority.id)?.description;
+    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description;
   const descriptionVersions = async () =>
-    (await listPriorityActs(priority.id)).filter((act) => act.field === "description").length;
+    (await getPriorityHistory(priority.id)).filter((act) => act.field === "description").length;
   const stored = await storedDescription();
   const versions = await descriptionVersions();
 

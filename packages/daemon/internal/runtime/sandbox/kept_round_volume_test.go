@@ -542,15 +542,12 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 	from := ghrepo.MustParse("sjawhar/legion-smoke")
 	renamed := ghrepo.MustParse("sjawhar/legion-renamed")
 	for _, tc := range []struct {
-		name        string
-		to, current ghrepo.Repository
-		renames     ghrepo.Renames
-		named       string
+		name    string
+		to      ghrepo.Repository
+		renames ghrepo.Renames
 	}{
-		{name: "case_only", to: ghrepo.MustParse("sjawhar/LEGION-Smoke"), named: "sjawhar/legion-smoke"},
-		{name: "configured_rename", to: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String())), named: "sjawhar/legion-renamed"},
-		{name: "record_kept_on_the_old_name", to: from, current: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String())),
-			named: "sjawhar/legion-renamed"},
+		{name: "case_only", to: ghrepo.MustParse("sjawhar/LEGION-Smoke")},
+		{name: "configured_rename", to: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String()))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -571,7 +568,7 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 				return false, nil
 			}
 			spec = nextGeneration(spec, 2)
-			spec.Repository, spec.CurrentRepository = tc.to, tc.current
+			spec.Repository = tc.to
 			spec.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
 			spec.ResumeSessionFile = filepath.Join("/legion/scratch/state/implementer/codex", string(spec.Claim), "1/sessions/rollout-2026-01-01T12-00-00-"+spec.ResumeSessionID+".jsonl")
 			g.clearActions()
@@ -601,11 +598,6 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			}
 			if got, err := g.r.PodRepository(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &resumed}); err != nil || got != from.String() {
 				t.Errorf("the retained pod's repository = %q, %v, want the physical checkout of %s", got, err, from)
-			}
-			attributes := startEnv(start)[runtime.SpendAttributesVariable]
-			if got, named := detectedAttributes(t, attributes)[runtime.SpendRepositoryAttribute]; !named || got != tc.named {
-				t.Errorf("the alias launch's %s = %q names %s %q (named: %t), want the repository's current name %s, not the pod's checkout of %s",
-					runtime.SpendAttributesVariable, attributes, runtime.SpendRepositoryAttribute, got, named, tc.named, from)
 			}
 		})
 	}

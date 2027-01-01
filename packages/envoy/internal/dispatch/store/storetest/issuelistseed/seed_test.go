@@ -529,29 +529,15 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 // the priorities its corpus names, the stating child under the hidden middle with its own priority
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
-// with no event, and its private project's access as the access package stores it. SmallAccessTree
-// holds the same over 403 issues.
+// with no event, and its private project's access as the access package stores it.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	t.Parallel()
-	for _, tree := range []struct {
-		profile         Profile
-		issues, private int
-	}{{AccessTree, accessTreeIssues, 100}, {SmallAccessTree, smallAccessTreeIssues, 40}} {
-		t.Run(tree.profile.String(), func(t *testing.T) {
-			t.Parallel()
-			holdsItsAccessTree(t, tree.profile, tree.issues, tree.private)
-		})
-	}
-}
-
-func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
-	t.Helper()
-	database, corpus := seeded(t, profile)
+	database, corpus := seeded(t, AccessTree)
 	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, issues+3)
+	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, accessTreeIssues+3)
 	}
-	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < private || inPrivate >= issues {
+	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= accessTreeIssues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
 	}
 	var visibility, owner string
@@ -705,7 +691,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	if got := productionLayout().corpus.LargestProjectReader; got != "" {
 		t.Fatalf("Production's layout names the largest project's reader %q, want none", got)
 	}
-	l := accessTreeLayout(AccessTree, accessTreeIssues)
+	l := accessTreeLayout()
 	l.corpus.LargestProjectReader = LargestProjectReader
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -718,7 +704,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {
@@ -785,20 +771,12 @@ func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
 }
 
-// Production's seed fills the same three tables the same way. Tenth is its shape at a tenth of its
-// size, with 25 projects and parents in other projects.
-func TestATenthSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
-	t.Parallel()
-	seedInBatchesLeavesWhatItsTriggersWrite(t, Tenth, tenthIssues)
-}
-
 func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issues int) {
 	t.Helper()
 	type written struct {
 		resolved, members, titles, triggers, counts []string
 	}
-	write := func(t *testing.T, inBatches bool) written {
-		t.Helper()
+	write := func(inBatches bool) written {
 		l, err := layoutOf(profile)
 		if err != nil {
 			t.Fatal(err)
@@ -834,20 +812,7 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 		}
 	}
-	var batched, triggered written
-	t.Run("seeds", func(t *testing.T) {
-		t.Run("in batches", func(t *testing.T) {
-			t.Parallel()
-			batched = write(t, true)
-		})
-		t.Run("through the triggers", func(t *testing.T) {
-			t.Parallel()
-			triggered = write(t, false)
-		})
-	})
-	if t.Failed() {
-		return
-	}
+	batched, triggered := write(true), write(false)
 	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
 		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
 			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)

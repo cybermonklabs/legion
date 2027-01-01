@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-// Reader is who a message is cut for. What names a session of Replaced counts as naming the reader.
+// Reader is who a message is cut for.
 type Reader struct {
 	Session           string
-	Replaced          []string
 	Sees              func(project string) bool
 	SeesUnplaced      func() bool
 	SeesUnknownQuote  func() bool
@@ -29,9 +28,7 @@ type Reader struct {
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
 
-func (r Reader) is(id string) bool { return id == r.Session || slices.Contains(r.Replaced, id) }
-
-func (r Reader) seesSession(id string) bool { return r.is(id) || r.seesUnplaced() }
+func (r Reader) seesSession(id string) bool { return id == r.Session || r.seesUnplaced() }
 
 // Failure is a panic of the code that cuts a Dispatch event, with the event that it was cutting.
 // It goes to a log, so EventID is a whole number or a fixed text, and Kind a type of
@@ -179,13 +176,15 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 	if err == nil && len(raw) != 0 {
 		err = json.Unmarshal(raw, &keys)
 	}
-	kept = maps.Clone(keys)
-	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.is(id) })
-	if err == nil && len(kept) == len(keys) || r.seesUnplaced() {
+	own, named := keys[r.Session]
+	if err == nil && (len(keys) == 0 || named && len(keys) == 1) || r.seesUnplaced() {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if named {
+		kept = map[string]string{r.Session: own}
 	}
 	return kept, true, nil
 }
@@ -296,7 +295,7 @@ type heldRole struct {
 func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (bool, error) {
 	_, changed := payload[approvalFollowers]
 	delete(payload, approvalFollowers)
-	others := func(id string) bool { return !r.is(id) }
+	others := func(id string) bool { return id != r.Session }
 	if follower, named := payload["session_id"]; named && slices.Contains(followerEventTypes, kind) &&
 		others(roleframe.JSONText(follower)) && !r.seesUnplaced() {
 		delete(payload, "session_id")
@@ -365,7 +364,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 	changed := false
 	for _, member := range [...]string{"suppressed_route_session_id", "suppressed_route"} {
 		session, addressed := strings.CutPrefix(roleframe.JSONText(payload[member]), "session:")
-		if session != "" && !r.is(session) && (addressed || member != "suppressed_route") {
+		if session != "" && session != r.Session && (addressed || member != "suppressed_route") {
 			delete(payload, member)
 			changed = true
 		}
@@ -375,7 +374,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		if err := json.Unmarshal(raw, &authors); err != nil {
 			return false, err
 		}
-		kept := slices.DeleteFunc(authors, func(session string) bool { return !r.is(session) })
+		kept := slices.DeleteFunc(authors, func(session string) bool { return session != r.Session })
 		if len(kept) != len(authors) {
 			payload["suppressed_authors"], _ = json.Marshal(kept)
 			changed = true
@@ -428,7 +427,7 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 }
 
 func (r Reader) hideDelivery(delivery map[string]json.RawMessage, none string) bool {
-	if session := roleframe.JSONText(delivery["session_id"]); session != "" && r.is(session) {
+	if session := roleframe.JSONText(delivery["session_id"]); session != "" && session == r.Session {
 		return false
 	}
 	changed := false

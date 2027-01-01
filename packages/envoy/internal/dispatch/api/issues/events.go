@@ -43,7 +43,6 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	var kept core.ListAnswerKey
 	issueHeld := false
 	if !atCut && !limited {
-		generation := s.ListAnswerGeneration()
 		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -54,7 +53,7 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		kept = s.ListAnswerKeyFor(r, generation, eventFeedRoute, key, "")
+		kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "")
 		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return

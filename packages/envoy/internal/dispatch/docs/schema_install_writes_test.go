@@ -67,7 +67,7 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 		}
 		answered = stored.Markdown
 		ledger := ledgerFrom(ctx)
-		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
+		_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{reuseAgent}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
 		return err
 	}); err != nil {
 		t.Fatalf("an upload an install overtook answered %v, want it taken", err)
@@ -94,7 +94,7 @@ func TestASeedsVersionQueuedAfterATighteningInstallKeepsTheSeedsStamp(t *testing
 			t.Fatalf("install the schema whose callout holds paragraphs alone: %v", err)
 		}
 		ledger := ledgerFrom(ctx)
-		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{seeder}, nil)
+		_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{seeder}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
 		return err
 	}); err != nil {
 		t.Fatalf("the seed and its version answered %v, want them taken", err)

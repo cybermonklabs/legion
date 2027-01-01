@@ -22,7 +22,6 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -42,6 +41,7 @@ import type {
   Issue,
   IssueDetails,
   MessageWithTrees,
+  Priorities,
   ReferenceTargets,
   UserState,
 } from "../../api/types";
@@ -2924,12 +2924,16 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
   }
 });
 
-const noLivePriorities = prioritiesAnswer([], {
+const noLivePriorities = {
   empty: "No priority is live now, so the list is empty.",
-});
+  priorities: [],
+  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+};
 
-const oneLivePriority = prioritiesAnswer(
-  [
+const oneLivePriority: Priorities = {
+  empty: "",
+  priorities: [
     {
       description: "",
       id: "evals-now",
@@ -2948,8 +2952,9 @@ const oneLivePriority = prioritiesAnswer(
       },
     },
   ],
-  { empty: "" }
-);
+  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+};
 
 test("the add control is not drawn on a closed issue, nor when every property has a value", async () => {
   const { getIssue, restore } = stubIssueApi();

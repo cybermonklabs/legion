@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -271,22 +270,18 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	serving, done := make(chan struct{}), make(chan struct{})
 	close(serving)
 	clock := clocktest.New(time.Now())
-	logger := apitest.TestServerLogger(t)
 	go func() {
 		defer close(done)
-		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock, Logger: logger})
+		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock})
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the recount to stop", done) }()
+	clock.AwaitArmed(t, "the wait before the first recount", 1)
+	clock.Advance(24 * time.Hour)
 	testwait.Eventually(t, "the recount to recreate the stored window age", func() bool {
-		armed := clock.Armed()
-		attemptRuns := slices.ContainsFunc(armed, clock.Now().Add(upkeep.WholeInputTimeout).Equal)
 		var fixed bool
 		if err := db.Pool.QueryRow(ctx, `select exists(select from search_upkeep_window_ages
 			where id='recount#1' and written_at=$1)`, written).Scan(&fixed); err != nil {
 			t.Fatal(err)
-		}
-		if !fixed && !attemptRuns && len(armed) > 0 {
-			clock.Set(armed[0])
 		}
 		return fixed
 	})

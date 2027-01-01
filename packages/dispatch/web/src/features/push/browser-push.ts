@@ -285,11 +285,7 @@ async function removePushEndpoint(endpoint: string, login: string): Promise<void
     .replaceAll("/", "_")
     .replace(/=+$/u, "");
   try {
-    await api.deletePushSubscription(id, {
-      key: crypto.randomUUID(),
-      login,
-      deadlineMs: KEYED_SEND_ATTEMPT_MS,
-    });
+    await api.deletePushSubscription(id, { key: "", login, deadlineMs: KEYED_SEND_ATTEMPT_MS });
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 404)) throw error;
   }

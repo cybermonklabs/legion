@@ -1,14 +1,9 @@
-import { afterEach, expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import {
-  EnvoyApiError,
-  EnvoyUnreachedError,
-  type Interest,
-  type SubscribeResult,
-} from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
@@ -36,10 +31,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-
-afterEach(() => {
-  jest.useRealTimers()
-})
 
 class IdleNats implements ChannelConnection {
   subscribe(): ChannelTopicSubscription {
@@ -347,64 +338,6 @@ test("a refusal naming this session under another process keeps the record, asks
       role: "legion-claim",
       client_instance_id: INSTANCE,
     })
-  } finally {
-    await session.shutdown()
-  }
-})
-
-test("a role taken after an outage runs no regain hook, and a role held in one runs it once", async () => {
-  jest.useFakeTimers()
-  const stateDirectory = scratchState()
-  let isDown = true
-  let refusals = 0
-  let roleReads = 0
-  const client: FakeClient = {
-    subscribe: async () => {
-      if (!isDown) return registered()
-      refusals += 1
-      throw new EnvoyUnreachedError("connect ECONNREFUSED")
-    },
-    getInterest: async () => interest(),
-    unsubscribe: async () => undefined,
-    unregisterSession: async () => undefined,
-    setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
-    getRole: async () => {
-      roleReads += 1
-      return { role: "reviewer", holder: "ses_current", last_seen: 1, state: "live" }
-    },
-  }
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
-      connection: new IdleNats(),
-      client,
-      heartbeatMs: 60_000,
-      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-      clientInstanceID: INSTANCE,
-    }),
-  )
-  const regains: string[] = []
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-  })
-  const step = { each: () => jest.advanceTimersByTime(500) }
-  const twoHeartbeats = async (): Promise<void> => {
-    const before = roleReads
-    await turnsUntil("two heartbeats that read the role", () => roleReads >= before + 2, step)
-  }
-
-  try {
-    expect(refusals).toBeGreaterThan(0)
-    isDown = false
-    await session.rememberRole("reviewer")
-    await twoHeartbeats()
-    expect(regains).toEqual([])
-
-    isDown = true
-    const before = refusals
-    await turnsUntil("a heartbeat that the listener refuses", () => refusals > before, step)
-    isDown = false
-    await twoHeartbeats()
-    expect(regains).toEqual(["reviewer reregistered"])
   } finally {
     await session.shutdown()
   }

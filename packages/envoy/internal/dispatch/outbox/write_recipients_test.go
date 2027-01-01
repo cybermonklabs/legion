@@ -543,8 +543,12 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 	if inAsk {
 		ask := seedAsk(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "What can ship?")
 		seedFollower(t, rig.database, ask, feedHolder)
-		changeFollower(t, rig.database, ask, func(ctx context.Context, unsent *asks.Unsent, lock store.OwnerLock) (asks.Following, error) {
-			return asks.Unfollow(ctx, unsent, lock, ask, feedHolder, author, time.Now())
+		inFollowTransaction(t, rig.database, func(tx pgx.Tx) error {
+			unfollowed, err := asks.Unfollow(ctx, tx, ask, feedHolder, author, time.Now())
+			if err != nil || !unfollowed.Removed {
+				t.Fatalf("unfollow the answered author's ask thread: %+v, %v", unfollowed, err)
+			}
+			return nil
 		})
 		if _, err := rig.database.Pool.Exec(ctx, `update comments set ask_id = $1, reply_to = null where id in ($2, $3)`, ask, question, reply); err != nil {
 			t.Fatalf("record the two comments in the ask thread: %v", err)

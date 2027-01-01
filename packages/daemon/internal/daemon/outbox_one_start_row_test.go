@@ -156,8 +156,8 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		}
 		rig.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 		_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token})
-		if got := machine.Claim(); got.State != supervise.StateExhausted || got.Pending == nil || got.Pending.ID != "outbox:40" {
-			t.Fatalf("the claim before the start row = %+v, want it exhausted still holding the task it was working: the case's own premise", got)
+		if got := machine.Claim(); got.State != supervise.StateFailed || got.Pending == nil || got.Pending.ID != "outbox:40" {
+			t.Fatalf("the claim before the start row = %+v, want it failed still holding the task it was working: the case's own premise", got)
 		}
 		start := theOneStartRow(t, rig.pool, rig.issue.Key)
 

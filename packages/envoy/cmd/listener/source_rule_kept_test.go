@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -83,97 +81,6 @@ func testSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T, options
 				t.Errorf("Dispatch has %d expiry notices, want %d", got, wantNotices)
 			}
 		})
-	}
-}
-
-func TestSourceRuleAForgedCopyUnderAForwardsIDIsNoDelivery(t *testing.T) {
-	t.Parallel()
-	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprint(on), func(t *testing.T) {
-			t.Parallel()
-			rig := sourceRuleRig(t, on)
-			const role, holder = "source-walk", "ses_source_walk"
-			startSessionStandIn(t, rig.url, holder, answerDone)
-			rig.register(t, holder, nil)
-			sourceRuleClaim(t, rig.harness, holder, role)
-			item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
-			item.Source, item.SourceSession, item.ControllerDelivery = "dispatch", "", contracts.ControllerDeliveryDeliberate
-			agent := contracts.LegacyAgentSubject(holder)
-			handed := roleForward{item: item, sessionID: holder}
-			forged, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: agent, Data: marshalListenerEnvelope(t, handed.forwarded()), Header: natsgo.Header{natsgo.MsgIdHdr: {handed.msgID(agent)}}}, natsgo.Context(sourceRuleContext(t)))
-			if err != nil || forged.Duplicate {
-				t.Fatalf("UNKNOWN: plant the forged copy: %+v, %v; want it stored", forged, err)
-			}
-			sourceRuleStore(t, rig.harness.client, bus.KeptRoleSubject(role), item, "envoy.roles.v1.send.dispatch.caller")
-			if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
-				t.Fatal(err)
-			}
-			want := 1
-			if on {
-				want = 2
-			}
-			if got := copiesOf(storedEnvelopes(t, rig.harness.client, agent), item.EventID); got != want {
-				t.Errorf("the holder has %d copies beside a forged one, want %d", got, want)
-			}
-			if _, _, err := readHoldersCopy(sourceRuleContext(t), rig.harness.config, holder, forged.Sequence); errors.Is(err, errStoredCopyRefused) != on {
-				t.Errorf("the forged copy reads back as %v, want it refused: %t", err, on)
-			}
-		})
-	}
-}
-
-func TestTheDrainAndTheJudgeOfADuplicateReadACopyAlike(t *testing.T) {
-	t.Parallel()
-	const role, holder = "read-alike", "ses_read_alike"
-	url, lane, agent := testnats.URL(t), bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(holder)
-	item := passEnvelope(role, "agent", passSender, "own-key-"+id.New(), "a kept message")
-	identity := keptRoleIdentity(role, item)
-	clearID, keyedID := identity.LogicalID(), "envoy.storage.v1."+strings.Repeat("a", 64)
-	whole := marshalListenerEnvelope(t, item)
-	forged, named := item, item
-	forged.Source, named.SourceSession = "dispatch", "github"
-	frame := roleForward{item: item, sessionID: holder}.forwarded()
-	frame.DedupeKey = callersForwardKey(item)
-	key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
-	mark := takenCopyIdentity(role, key, 7)
-	const never, unchecked, always = "never", "with the check off", "always"
-	for _, row := range []struct {
-		name, subject, msgID string
-		data                 []byte
-		copy                 *bus.KeptCopyIdentity
-		reaches              string
-		withdrawn            bool
-	}{
-		{"a whole copy", lane, clearID, whole, nil, always, false},
-		{"a whole copy under a keyed id", lane, keyedID, whole, &identity, always, false},
-		{"a whole copy on the role's keep-time lane", bus.KeptRoleForSubject(2*time.Hour, role), clearID, whole, nil, always, false},
-		{"a copy under a keyed id without coordinates", lane, keyedID, whole, nil, never, false},
-		{"no envelope", lane, clearID, undecodableCopy(t, item), nil, never, false},
-		{"a copy on another subject", agent, clearID, whole, nil, never, false},
-		{"a copy on another role's lane", bus.KeptRoleSubject(role + "-other"), clearID, whole, nil, never, false},
-		{"a publisher's source", lane, clearID, marshalListenerEnvelope(t, forged), nil, unchecked, false},
-		{"a publisher's name for its sender", lane, clearID, marshalListenerEnvelope(t, named), nil, unchecked, false},
-		{"two sources", lane, clearID, bytes.Replace(whole, []byte("{"), []byte(`{"source":"agent",`), 1), nil, unchecked, false},
-		{"a withdrawal mark", lane, mark.LogicalID(), marshalListenerEnvelope(t, withdrawnFrame(frame, key, 7)), nil, always, true},
-	} {
-		for _, on := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/check=%t", row.name, on), func(t *testing.T) {
-				t.Parallel()
-				cfg := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, url, on)).config
-				stored := bus.StoredMessage{Subject: row.subject, Sequence: 9, MsgID: row.msgID, Data: row.data, Time: time.Now(), Keep: bus.Keep{Origin: item.Topic, Copy: row.copy}}
-				if _, keepFor, kept := bus.ParseKeptRoleSubject(row.subject); kept && keepFor > 0 {
-					stored.Keep.For, stored.Keep.Key = keepFor, item.DedupeKey
-				}
-				want := row.reaches == always || row.reaches == unchecked && !on
-				if _, reaches := readKeptCopy(cfg, stored, role); reaches != want {
-					t.Errorf("a writer that meets the copy as a duplicate lets it stand: %t, want %t", reaches, want)
-				}
-				drained := judgeKeptRoleCopy(cfg, role, holder, session.SessionEntry{}, stored, keptCopyClaim{}, time.Now, func(bus.MsgKey, string) bool { return false })
-				if forwards := drained.step == keptCopyForward; forwards != (want && !row.withdrawn) {
-					t.Errorf("the drain hands the copy over: %t (step %d), want %t", forwards, drained.step, want && !row.withdrawn)
-				}
-			})
-		}
 	}
 }
 
@@ -331,28 +238,25 @@ func TestSourceRuleUnsetKeepsExistingOutcomesOnEveryReader(t *testing.T) {
 
 func TestSourceRulePendingHandoverFindsNoRefusedMail(t *testing.T) {
 	t.Parallel()
-	const previous, role = "ses_source_pending", "PP.source-pending"
 	for _, on := range []bool{false, true} {
-		for _, row := range []struct {
-			name, subject, topic, source, origin string
-			unread                               bool
-		}{
-			{"a forged source", contracts.AgentSubject("PP", previous), contracts.AgentSubject("PP", previous), "dispatch", "", !on},
-			{"a session's message", contracts.AgentSubject("PP", previous), contracts.AgentSubject("PP", previous), "agent", "", true},
-			{"Dispatch's hand-over", contracts.LegacyAgentSubject(previous), contracts.RoleTopicPrefix + role, "dispatch", passDispatchSends, true},
-		} {
-			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
-				t.Parallel()
-				harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
-				item := listenerTestEnvelope(row.topic, "pending-"+id.New())
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
+			const previous, role = "ses_source_pending", "PP.source-pending"
+			record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
+			for _, row := range []struct {
+				source string
+				unread bool
+			}{{"dispatch", !on}, {"agent", true}} {
+				item := listenerTestEnvelope("notifications.agent.PP."+previous, "pending-"+id.New())
 				item.Source = row.source
-				sourceRuleStore(t, harness.client, row.subject, item, row.origin)
-				unread, err := handoverUnread(sourceRuleContext(t), harness.config, bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()})
+				sourceRuleStore(t, harness.client, item.Topic, item, "")
+				unread, err := handoverUnread(sourceRuleContext(t), harness.config, record)
 				if err != nil || unread != row.unread {
-					t.Errorf("the check for unread mail answered %t, %v; want %t", unread, err, row.unread)
+					t.Errorf("after mail from source %s the check answered %t, %v; want %t", row.source, unread, err, row.unread)
 				}
-			})
-		}
+			}
+		})
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -17,7 +18,7 @@ func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 	t.Cleanup(lane.Close)
 
 	lane.subscriptionsMu.Lock()
-	registration := *lane.coreSubscriptions["notifications.role.>"]
+	registration := lane.subscriptions[coreSubscription]
 	lane.subscriptionsMu.Unlock()
 	if messages, bytes, err := registration.active.PendingLimits(); err != nil || messages != RoleLanePendingMsgs || bytes != RoleLanePendingBytes {
 		t.Fatalf("the role lane's pending limits = %d messages, %d bytes (%v); want %d and %d", messages, bytes, err, RoleLanePendingMsgs, RoleLanePendingBytes)

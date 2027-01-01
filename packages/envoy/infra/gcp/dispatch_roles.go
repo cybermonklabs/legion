@@ -183,7 +183,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 141
+const dispatchConnectionsPerPod = 142
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
@@ -223,6 +223,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
 	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
+	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
 	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }

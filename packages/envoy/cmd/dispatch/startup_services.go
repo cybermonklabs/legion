@@ -79,14 +79,9 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
-		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
-	if err := applyRoomSettings(boot, documentService); err != nil {
-		slog.Error("dispatch: apply the test process's room settings", "error", err)
-		startup.exitBoot()
-	}
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {

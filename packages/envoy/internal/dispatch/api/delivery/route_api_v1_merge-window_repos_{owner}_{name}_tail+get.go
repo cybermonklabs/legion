@@ -16,8 +16,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).getMergeWindowTail(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/merge-window/tail?repo={owner}/{name}"),
-
 	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{Status: http.StatusOK, Response: delivery.WindowTail{}},
 })

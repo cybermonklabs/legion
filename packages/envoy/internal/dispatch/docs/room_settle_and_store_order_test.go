@@ -177,9 +177,20 @@ func (g *gatedAppends) release() {
 
 func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *gatedAppends) {
 	t.Helper()
-	gated := newGatedAppends(database, nil)
+	return newGatedServiceInstanceTo(t, database, nil)
+}
+
+func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *gatedAppends) {
+	t.Helper()
+	return newGatedServiceInstanceOnClock(t, database, logger, nil)
+}
+
+func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
+	t.Helper()
+	gated := newGatedAppends(database, logger)
 	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle = gated, time.Hour
+	deps.Persistence = gated
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)

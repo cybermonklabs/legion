@@ -1899,9 +1899,11 @@ type clientWrite struct {
 func clientWrites() []clientWrite {
 	const step = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 	const plan = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
-	retro := report.StepIdentity{Task: new("default"), Step: new(0), Kind: new("retro"), Role: new("implementer"), Type: new(""),
-		Agent: new("legion-other-other-7-implementer"), Generation: new(int64(2))}
-	const first, last = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	retro := StepWrite{Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
+		Agent: "legion-other-other-7-implementer", Generation: 2}
+	started := retro
+	at := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
+	started.StartedAt = &at
 	return []clientWrite{
 		{
 			method: "SetStatusAt", route: "PATCH /api/v1/issues/OTHER-7",
@@ -1973,54 +1975,50 @@ func clientWrites() []clientWrite {
 			body: `{"holders":[{"role":"implementer","session":"ses-implementer"}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStep", route: "PUT /api/v2/issues/OTHER-7/steps/" + step,
+			method: "PutStep", route: "PUT /api/v1/issues/OTHER-7/steps/" + step,
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStep(ctx, "OTHER-7", step, report.StepWrite{StepRun: report.StepRun{StepIdentity: retro,
-					StartedAt: new(time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)), ReturnedTo: new(0), Answers: &[]report.StepAnswerInput{}}})
+				return client.PutStep(ctx, "OTHER-7", step, started)
 			},
-			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"answers":[],"started_at":"2026-11-16T23:00:00Z","returned_to":0,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"started_at":"2026-11-16T23:00:00Z","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStepRating", route: "PUT /api/v2/issues/OTHER-7/steps/" + step + "/rating",
+			method: "PutStepRating", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/rating",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStepRating(ctx, "OTHER-7", step, report.StepRatingWrite{StepRun: report.StepRun{StepIdentity: retro},
-					Rating: new(4), RatingReason: new("The plan put the tests after the review.")})
+				return client.PutStepRating(ctx, "OTHER-7", step, retro, PlanRating{Rating: 4, Reason: "The plan put the tests after the review."})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"rating":4,"rating_reason":"The plan put the tests after the review.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStepExperiment", route: "PUT /api/v2/issues/OTHER-7/steps/" + step + "/experiment",
+			method: "PutStepExperiment", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/experiment",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStepExperiment(ctx, "OTHER-7", step, report.StepExperimentWrite{StepRun: report.StepRun{StepIdentity: retro},
-					Experiment: new("memory"), Variant: new("off")})
+				return client.PutStepExperiment(ctx, "OTHER-7", step, retro, StepExperiment{Experiment: "memory", Variant: "off"})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"experiment":"memory","variant":"off","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutStepCommits", route: "PUT /api/v2/issues/OTHER-7/steps/" + step + "/commit-set",
+			method: "PutStepCommits", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/commit-set",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutStepCommits(ctx, "OTHER-7", step, report.StepCommitsWrite{StepIdentity: retro, StartCommit: new(first), EndCommit: new(last)})
+				return client.PutStepCommits(ctx, "OTHER-7", step, retro, StepCommits{StartCommit: "1111111111111111111111111111111111111111",
+					EndCommit: "2222222222222222222222222222222222222222"})
 			},
-			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"` + first + `","end_commit":"` + last + `","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"1111111111111111111111111111111111111111","end_commit":"2222222222222222222222222222222222222222","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutPlan", route: "PUT /api/v2/issues/OTHER-7/plans/" + plan,
+			method: "PutPlan", route: "PUT /api/v1/issues/OTHER-7/plans/" + plan,
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutPlan(ctx, "OTHER-7", plan, report.PlanWrite{Generation: new(int64(2)), Source: new("owner"),
-					ArtifactID: new("6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"), Version: new(4), Tasks: []report.PlanTaskInput{
-						{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{}, Attesters: &[]report.PlanAttester{{Task: "api", Place: 1}}},
-						{ID: "api", Steps: []string{"implementer"}}}})
+				return client.PutPlan(ctx, "OTHER-7", plan, PlanWrite{Generation: 2, Source: "default",
+					Tasks: []PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}})
 			},
-			body: `{"generation":2,"source":"owner","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","version":4,"tasks":[{"id":"ui","steps":["tester","implementer:ui"],"needs":[],"attesters":[{"task":"api","place":1}]},{"id":"api","steps":["implementer"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"generation":2,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutAttestation", route: "PUT /api/v2/issues/OTHER-7/attestations/2/a/c/1",
+			method: "PutAttestation", route: "PUT /api/v1/issues/OTHER-7/attestations/2/a/c/1",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutAttestation(ctx, "OTHER-7", AttestationKey{Generation: 2, Task: "a", Attester: "c", Place: 1},
-					report.AttestationWrite{Step: new(step), Entry: new(int64(3)), Attempt: new(int64(1)), SourceHead: new(first),
-						ReadHead: new(last), Verdict: new("pass")})
+					AttestationWrite{Step: plan, Entry: 3, Attempt: 1, SourceHead: "1111111111111111111111111111111111111111",
+						ReadHead: "2222222222222222222222222222222222222222", Verdict: "pass"})
 			},
-			body: `{"step":"` + step + `","entry":3,"attempt":1,"source_head":"` + first + `","read_head":"` + last + `","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"step":"` + plan + `","entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "HandOver", route: "PATCH /api/v1/issues/OTHER-7",

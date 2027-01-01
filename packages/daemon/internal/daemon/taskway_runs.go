@@ -53,7 +53,6 @@ type taskwayRuns struct {
 	waiting     map[claim.Token]agentStateOfPod
 	refusals    *taskCustodyRefusals
 	diagnostics taskwayDiagnostics
-	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
 type agentStateOfPod struct {
@@ -474,7 +473,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
-	return t.lastTry(ctx, token, ended)
+	return nil
 }
 
 // SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,

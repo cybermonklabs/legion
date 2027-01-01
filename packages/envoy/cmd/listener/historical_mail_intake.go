@@ -99,7 +99,7 @@ func owesHistoricalCustody(message deliveryMessage, sessionID string) bool {
 	if message.msg != nil {
 		header = message.msg.Header
 	}
-	mail, historical, _ := bus.ReadHistoricalDispatchMail(message.subject, message.frame.Data(), header)
+	mail, historical, _ := bus.ReadHistoricalDispatchMail(message.subject, message.data, header)
 	return historical && !mail.Deliberate
 }
 

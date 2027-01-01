@@ -35,7 +35,6 @@ type connLife struct {
 
 	checkRead   atomic.Pointer[func()]
 	reportTaken atomic.Pointer[func()]
-	refusals    refusalOrder
 	follows     uint64
 }
 

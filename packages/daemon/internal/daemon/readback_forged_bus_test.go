@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -65,23 +64,15 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		dropped(t, delivered)
 		next := r.issueUpdated(sequenced, "in_progress", 2)
 		r.store(next)
-		r.serveStoredHistory(sequenced)
-		// The issue's worker takes a status event by reading the issue and its history. It marks no
-		// processed event and moves no recorded sequence for a status the record already holds: the
-		// event is taken once its notification is acknowledged without a drop.
-		r.handled(r.publish(next))
-		if lines := r.notStoredLines(dispatchSubject(sequenced, next.Type), next.ID); len(lines) != 0 {
-			t.Fatalf("the drop lines naming %s's real event dispatch-%d = %v, want none: the forged event at 50 must not stop it", sequenced, next.ID, lines)
-		}
-		if root := r.recorded(sequenced); root.LastDispatchSeq > 2 {
-			t.Fatalf("%s's recorded sequence after its next real event = %d, want at most 2", sequenced, root.LastDispatchSeq)
+		r.applied(next)
+		if root := r.recorded(sequenced); root.LastDispatchSeq != 2 {
+			t.Fatalf("%s's recorded sequence after its next real event = %d, want 2", sequenced, root.LastDispatchSeq)
 		}
 	})
 
 	t.Run("a copy of a stored event's payload under an id not stored yet", func(t *testing.T) {
 		genuine := r.approval(copied, "spec-"+copied, 1, 2, busPerson)
 		r.store(genuine)
-		r.serveStoredHistory(copied)
 		forgery := genuine
 		forgery.ID = r.freshID()
 		forged(t, forgery)
@@ -89,13 +80,10 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no event of id %d", copied, gateShown(gate), forgery.ID)
 		}
 		dropped(t, forgery)
-		// Dispatch then stores an event of that id, the next in the issue's history: its envelope applies.
-		envelope := forgery
-		envelope.Seq = genuine.Seq + 1
-		r.store(envelope)
-		r.applied(envelope)
+		r.store(forgery)
+		r.applied(forgery)
 		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, envelope.ID, gateShown(gate))
+			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, forgery.ID, gateShown(gate))
 		}
 	})
 
@@ -110,14 +98,12 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
 		dropped(t, onOther)
-		r.serveStoredHistory(stored)
-		r.handled(r.publish(own))
-		if root := r.recorded(stored); root.LastDispatchSeq > 2 {
-			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want at most 2", stored, own.ID, root.LastDispatchSeq)
+		r.applied(own)
+		if root := r.recorded(stored); root.LastDispatchSeq != 2 {
+			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want 2", stored, own.ID, root.LastDispatchSeq)
 		}
-		if reads := r.board.idReadsOf(own.ID); len(reads) == 0 || reads[0].Issue != other ||
-			slices.ContainsFunc(reads[1:], func(read liveDispatchIDRead) bool { return read.Issue != stored }) {
-			t.Fatalf("the fake's reads of event %d = %v, want the other root's once and then only %s's", own.ID, reads, stored)
+		if reads := r.board.idReadsOf(own.ID); len(reads) != 2 || reads[1] != (liveDispatchIDRead{Issue: stored, ID: own.ID}) {
+			t.Fatalf("the fake's reads of event %d = %v, want the other root's and then %s's", own.ID, reads, stored)
 		}
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)

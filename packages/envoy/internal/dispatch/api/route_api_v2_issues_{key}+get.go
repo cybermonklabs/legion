@@ -84,8 +84,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:    apiissues.IssueReadV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Query:       apiissues.IssueReadV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

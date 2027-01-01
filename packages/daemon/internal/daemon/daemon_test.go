@@ -2411,7 +2411,7 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		issue, id, step := strings.Cut(key, "/steps/")
+		issue, id, step := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -2434,7 +2434,7 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
 			}
-		case r.Method == http.MethodPut && ofIssue && step &&
+		case r.Method == http.MethodPut && step && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
 			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {

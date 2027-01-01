@@ -16,7 +16,12 @@ const readRole = "dispatch_reader"
 
 const readRoleMigration = 20261224052013
 
-func (s *Store) theReadRole() string { return s.readRoleFor(readRole) }
+func (s *Store) theReadRole() string {
+	if s.readRoleName != "" {
+		return s.readRoleName
+	}
+	return readRole
+}
 
 const readRoleStands = "select exists (select from pg_catalog.pg_roles where rolname = $1)"
 

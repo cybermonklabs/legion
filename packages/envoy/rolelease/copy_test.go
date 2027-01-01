@@ -21,7 +21,6 @@ var (
 	fromDispatch = rolelease.Sender{Kind: rolelease.CallerDispatch, Principal: "dispatch"}
 	fromDaemon   = rolelease.Sender{Kind: rolelease.CallerDaemon, Principal: "legion-daemon:ACME", Session: "legion-daemon:ACME"}
 	fromOperator = rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam"}
-	fromUnnamed  = rolelease.Sender{Kind: rolelease.CallerUnnamed}
 )
 
 func answers(known map[string]rolelease.Answer) rolelease.Public {
@@ -102,7 +101,6 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"Dispatch's", toNoSession(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
 		{"a daemon's", toNoSession(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
 		{"an operator's", toNoSession(fromOperator), []string{"ACME"}, ""},
-		{"an unnamed sender's", toNoSession(fromUnnamed), []string{"ACME"}, ""},
 		{"an operator's for a session", message(operatorFor), []string{"ACME"}, "notifications.envoy.notice.ACME.s7"},
 	} {
 		c, err := rolelease.NewCopy(row.m)
@@ -147,10 +145,7 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 		return c
 	}
 	codec(t, rolelease.EncodeCopy, rolelease.DecodeCopy,
-		[]rolelease.CopyRecord{
-			good, copyOf(t, unplaced), copyOf(t, message(fromDispatch)), copyOf(t, message(fromDaemon)), copyOf(t, message(fromOperator)),
-			copyOf(t, message(fromUnnamed)), copyOf(t, message(rolelease.Sender{Kind: rolelease.CallerUnnamed, Principal: "a-verified-one"})),
-		},
+		[]rolelease.CopyRecord{good, copyOf(t, unplaced), copyOf(t, message(fromDispatch)), copyOf(t, message(fromDaemon)), copyOf(t, message(fromOperator))},
 		map[string]rolelease.CopyRecord{
 			"nothing":                    {},
 			"a sender whom nobody tells": changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "" }),
@@ -210,9 +205,7 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 			t.Errorf("%s: the listener refuses the id %s on %s", row.what, n.ID, n.Subject)
 		}
 	}
-	for _, from := range []rolelease.Sender{fromOperator, fromUnnamed} {
-		if n, told := rolelease.NoticeOf(copyOf(t, message(from)), rolelease.EndExpired); told {
-			t.Errorf("a %s without a session is told %+v", from.Kind, n)
-		}
+	if n, told := rolelease.NoticeOf(copyOf(t, message(fromOperator)), rolelease.EndExpired); told {
+		t.Errorf("an operator without a session is told %+v", n)
 	}
 }

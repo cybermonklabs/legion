@@ -347,7 +347,6 @@ func newReadCacheServiceOnClock(t *testing.T, database *store.Store, persistence
 		Origins:     testOrigins,
 		Settle:      time.Hour,
 		Clock:       serviceClock,
-		Rooms:       signalWireOf(database),
 	})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)

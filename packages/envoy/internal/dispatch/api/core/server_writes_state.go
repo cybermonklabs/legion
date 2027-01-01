@@ -9,7 +9,6 @@ import (
 
 type ServerWriteState struct {
 	AfterIssueLoad                                         func(ctx context.Context, key string) `json:"-" dispatch:"private"`
-	BeforeCloseOwnerLocks                                  func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	AfterControllerAdmitted                                func(ctx context.Context)             `json:"-" dispatch:"private"`
 	InboxStatementBound                                    time.Duration                         `json:"-" dispatch:"private"`
 	ClaimWalkStatement                                     string                                `json:"-" dispatch:"private"`

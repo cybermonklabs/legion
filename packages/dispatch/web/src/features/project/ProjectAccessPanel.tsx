@@ -146,8 +146,8 @@ function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
   return !asWanted(record, change.input);
 }
 
-function refusalText(change: RefusedChange): string {
-  const { error } = change;
+function refusalText(project: string, change: RefusedChange): string {
+  const { error, input } = change;
   if (envoyIsBehind(change)) {
     return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
   }
@@ -158,10 +158,8 @@ function refusalText(change: RefusedChange): string {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
   if (error instanceof SendStoppedError) {
-    return stoppedWriteNote("the access change", "saved", {
-      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
-      stopped: error,
-    });
+    const request = accessRequest(project, input);
+    return stoppedWriteNote("the access change", "saved", { ...request, stopped: error });
   }
   return apiErrorMessage(error, "Could not change project access.");
 }
@@ -266,7 +264,9 @@ export function ProjectAccessPanel({
   const refusals = new Set(
     refused
       .filter((change) => stillHolds(record, change))
-      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
+      .map(
+        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
+      )
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;

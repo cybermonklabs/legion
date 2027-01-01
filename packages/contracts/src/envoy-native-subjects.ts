@@ -49,9 +49,7 @@ export const ENVOY_ROLE_CALL_VERBS = [
   "release",
 ] as const;
 export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
-export const ENVOY_ROLE_HOLDERS_VERB = "holders" as const;
-export const ENVOY_ROLE_HOLDERS_PREFIX =
-  `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_HOLDERS_VERB}.dispatch.` as const;
+export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
 export const ENVOY_DISPATCH_ENDPOINTS = [
   "interests_list",
   "interests_unfollow",

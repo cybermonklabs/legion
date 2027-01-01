@@ -151,15 +151,9 @@ func watchLocks(q any, owners []Owner) {
 	}
 }
 
-func watchWaits(q any, queued []*pgx.QueuedQuery) {
-	watch := watchedTurns.Load()
-	if watch == nil || openingTurn(q) == nil {
-		return
-	}
-	for _, query := range queued {
-		if strings.Contains(query.SQL, "pg_advisory") {
-			watch.fault(q, "waits in its opening for "+query.SQL)
-		}
+func watchWait(q any, sql string) {
+	if watch := watchedTurns.Load(); watch != nil && openingTurn(q) != nil && strings.Contains(sql, "pg_advisory") {
+		watch.fault(q, "waits in its opening for "+sql)
 	}
 }
 

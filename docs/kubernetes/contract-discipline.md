@@ -132,11 +132,6 @@ A `legion` that knows the claim words but states no contract must be upgraded be
 Until it is upgraded, name each claim with `legion claims retry --claim <token>`.
 The default covers no other answer.
 
-The locator of an operator claim answer follows the request's header in the same way (entry `20261231152433`).
-A request with no header, with one that is not a positive number, or with a contract below `locator-task-repository` (entry `20261226215213`) is answered each locator without `sandbox.taskRepository`.
-A request like that, or one with a contract below `locator-outside-task` (entry `20261231133701`), is answered each locator without `outsideTask`.
-Every `legion` reads an operator claim strictly, so a `legion` from before an entry, the release an operator rolls back to included, refuses a claim that holds the entry's key.
-
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.
 It is that sweep's own word, written whole when the sweep decided it, and it is printed whenever the command prints at all, over no claims as over many:

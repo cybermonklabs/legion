@@ -565,7 +565,6 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	passes := []core.SearchStep{
 		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
 		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
-		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
 	}
 	core.AppendSearchTraceStepsForTest(trace, passes...)
 	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)

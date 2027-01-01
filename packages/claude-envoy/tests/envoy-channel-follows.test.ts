@@ -957,7 +957,6 @@ async function formerController(optionsOn: OptionsOn, setRole: FakeClient["setRo
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const registry = listener({ [SESSION]: [legacyAgentSubject(SESSION), CONTROLLER_TOPIC] })
-  let holder = SESSION
   const starting = startChannelSession(
     optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
@@ -965,12 +964,8 @@ async function formerController(optionsOn: OptionsOn, setRole: FakeClient["setRo
       heartbeatMs: 25,
       client: {
         ...registry.client,
-        setRole: async (input) => {
-          const answer = await setRole(input)
-          holder = answer.claimed ? input.sessionID : answer.holder
-          return answer
-        },
-        getRole: async (role) => ({ role, holder, last_seen: 1, state: "live" }),
+        setRole,
+        getRole: async (role) => ({ role, holder: SESSION, last_seen: 1, state: "live" }),
       },
     }),
   )
@@ -1016,22 +1011,6 @@ test("a controller that lost its role shows the notices from before it learned s
     expect(await post(4, -60)).toEqual({ answer: "done", shown: 1 })
     expect(await post(5, 60)).toEqual({ answer: "done", shown: 0 })
     expect(registered()).toBe(false)
-  } finally {
-    await session.shutdown()
-  }
-})
-
-test("a controller that takes another role shows the notices from before the move, and none from after", async () => {
-  const { starting, post } = await formerController(sessionOptions, async () => ({
-    claimed: true,
-    interest: noInterest(SESSION),
-    warnings: [],
-  }))
-  const session = await starting
-  try {
-    await session.rememberRole("reviewer")
-    expect(await post(4, -60)).toEqual({ answer: "done", shown: 1 })
-    expect(await post(5, 60)).toEqual({ answer: "done", shown: 0 })
   } finally {
     await session.shutdown()
   }

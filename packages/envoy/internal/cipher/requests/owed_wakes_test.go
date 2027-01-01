@@ -261,8 +261,7 @@ func TestAnExpiryOnTheLaneRecordsNoWakeForASessionTheLaneCannotName(t *testing.T
 // is the same person, but a pod's account's for a pod, even one under a person's login, unless it
 // is a person's pod named for the session its Sandbox recorded. A name no principal holds gets the
 // receipt, and so does one the requester's own principal holds. The request stays readable by its
-// id either way. Each row's holder takes the name after its request is made, so the test also
-// shows that who holds a name is read as the sweep ends the request, not as the request is made.
+// id either way.
 func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -400,6 +399,32 @@ func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T)
 		if read, err := m.Get(ctx, id); err != nil || read.State != "expired" {
 			t.Errorf("%s: the request reads %+v, %v; want it expired and readable by its id", name, read, err)
 		}
+	}
+}
+
+// Whether another principal holds the name a request named is read as the sweep ends the request,
+// not as the request is made: a name no principal held when the request was made, which another
+// principal holds by the time the request expires, gets no receipt.
+func TestAnExpiryReadsWhoHoldsTheNamedSessionAsItRuns(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, _, _, _ := newFixture(t)
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: true}
+	m.PendingTTL = -time.Hour
+	person, personKey := newEnrollment(t, m.Store, "session", "box-person-"+t.Name(), new(fixtureOperator), nil)
+	const session = "ses-held-after-the-request"
+	req, err := m.Create(ctx, fixturePrincipal(t, m, person), signRequest(t, m, personKey, "names a session nobody holds yet", "DEEL_API_KEY"), session)
+	if err != nil || req.State != "pending" {
+		t.Fatalf("Create = %+v, %v; want it pending", req, err)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'person:ada@example.com', now() + interval '1 hour')`, session); err != nil {
+		t.Fatalf("bind the session to another person: %v", err)
+	}
+	if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+		t.Fatalf("ExpirePending = %d, %v; want the request expired", n, err)
+	}
+	if got := owedSessions(t, m); len(got) != 0 {
+		t.Fatalf("the expiry recorded the wakes %v; want none, since another person holds %s as the sweep runs", got, session)
 	}
 }
 

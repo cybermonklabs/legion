@@ -3,9 +3,7 @@ package textversions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"slices"
 	"testing"
 	"time"
 
@@ -143,63 +141,6 @@ func TestThePauseFollowsItsSignal(t *testing.T) {
 				} else if line["backends"] != float64(want.backends) || line["bound"] != float64(bound) {
 					t.Errorf("load transition log = %v, want backends %d and bound %d", line, want.backends, bound)
 				}
-			}
-		})
-	}
-}
-
-func TestAPauseThatItsDeadlineCutsGoesOnAtTheNextCall(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		deadline bool
-		want     []string
-	}{
-		{"cut by its deadline", true, []string{"paused", "continues after 3000 ms"}},
-		{"cancelled", false, []string{"paused", "paused", "continues after 1000 ms"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fake := clocktest.New(fakeStart)
-			ctx, cut := context.WithCancel(t.Context())
-			end := cut
-			if row.deadline {
-				ctx, end = fake.WithDeadline(ctx, fakeStart.Add(2*time.Second))
-				cut = func() {}
-			}
-			defer end()
-			clock := pauseTestClock{Fake: fake, sleep: func(ctx context.Context, d time.Duration) error {
-				fake.Set(fake.Now().Add(d))
-				if fake.Now().Equal(fakeStart.Add(2 * time.Second)) {
-					cut()
-				}
-				return ctx.Err()
-			}}
-			busy := loadSignalFunc(func(context.Context) (int, error) {
-				if fake.Now().Before(fakeStart.Add(time.Minute + 3*time.Second)) {
-					return 3, nil
-				}
-				return 0, nil
-			})
-			var logs logtest.Buffer
-			pause := NewPause(busy, 3, &clock, slog.New(slog.NewJSONHandler(&logs, nil)), PauseLines{Paused: "paused", Continues: "continues"})
-			if err := pause(ctx); err == nil {
-				t.Fatal("the cut wait took its batch under load")
-			}
-			fake.Set(fake.Now().Add(time.Minute))
-			if err := pause(t.Context()); err != nil {
-				t.Fatalf("the wait after the cut one: %v", err)
-			}
-			var said []string
-			for _, line := range logtest.JSONLines(t, logs.String()) {
-				words := line["msg"].(string)
-				if took, ends := line["paused_ms"]; ends {
-					words += fmt.Sprintf(" after %v ms", took)
-				}
-				said = append(said, words)
-			}
-			if !slices.Equal(said, row.want) {
-				t.Errorf("the two waits wrote %q, want %q", said, row.want)
 			}
 		})
 	}

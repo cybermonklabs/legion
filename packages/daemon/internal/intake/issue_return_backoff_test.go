@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -120,95 +119,4 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 		t.Fatalf("the event came back after %v, want %v", returned, returnedDelays)
 	}
 	warnedOnceAtFirstFailure(t, logs, "could not reconcile the issue affected by a retained event")
-}
-
-// TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce: the issue worker could not settle a
-// notification. Where it answers that Dispatch does not store the event, or the workflow read stays
-// behind the notification and Dispatch, asked by the event's id once the notification is old, stores
-// no such event, the intake writes one warning and acknowledges the notification. A notification
-// still young, a stored event, a failed read, and any other answer give the notification back.
-func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) {
-	t.Parallel()
-	example := dependencyWakeExample(t)
-	var envelope envoyEnvelope
-	if err := json.Unmarshal(example, &envelope); err != nil {
-		t.Fatal(err)
-	}
-	errBehind := errors.New("workflow is behind the notification")
-	errUnavailable := errors.New("Dispatch answered 503 to the read of the event")
-	unconfirmed := func(hint IssueHint) error {
-		return &DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: errBehind}
-	}
-	stores := func(hint IssueHint) (json.RawMessage, bool, error) {
-		raw, err := json.Marshal(dispatch.Event{ID: hint.Event, Seq: hint.Revision, Type: hint.Kind, IssueKey: hint.Issue})
-		return raw, true, err
-	}
-	for _, tc := range []struct {
-		name    string
-		answer  func(IssueHint) error
-		read    func(IssueHint) (json.RawMessage, bool, error)
-		age     time.Duration
-		dropped bool
-		reads   int
-	}{
-		{name: "the worker answers that Dispatch does not store the event", dropped: true, answer: func(hint IssueHint) error {
-			return errors.Join(errBehind, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision})
-		}},
-		{name: "an old unconfirmed notification whose event Dispatch does not store", answer: unconfirmed, age: time.Minute, dropped: true, reads: 1,
-			read: func(IssueHint) (json.RawMessage, bool, error) { return nil, false, nil }},
-		{name: "an old unconfirmed notification whose event Dispatch stores", answer: unconfirmed, age: time.Minute, reads: 1, read: stores},
-		{name: "an old unconfirmed notification whose read fails", answer: unconfirmed, age: time.Minute, reads: 1,
-			read: func(IssueHint) (json.RawMessage, bool, error) { return nil, false, errUnavailable }},
-		{name: "a young unconfirmed notification", answer: unconfirmed, read: stores},
-		{name: "the worker's read of the event fails", answer: func(IssueHint) error { return errUnavailable }, age: time.Minute},
-		{name: "the worker answers about another notification's event", age: time.Minute, answer: func(hint IssueHint) error {
-			return &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event + 1, Revision: hint.Revision + 1}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			logs := &lockedBuffer{}
-			spec := returnSpec(t, logs)
-			var offered []IssueHint
-			spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
-				offered = append(offered, hint)
-				complete(tc.answer(hint))
-				return true
-			}
-			var reads int
-			spec.ReadDispatchEvent = func(_ context.Context, issue string, id int64) (json.RawMessage, bool, error) {
-				reads++
-				if tc.read == nil || len(offered) != 1 || issue != offered[0].Issue || id != offered[0].Event {
-					t.Errorf("the intake read event %d of %s; want no read but of the notification's event", id, issue)
-					return nil, false, errUnavailable
-				}
-				return tc.read(offered[0])
-			}
-			run := consumerRun{spec: spec, pool: testpg.ForProject(migratedPool(t)), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}}
-			delivery := newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, example, 1, spec.Clock.Now().Add(-tc.age))
-			consumers := Consumers{spec: spec}
-			if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run, &consumerProgress{}) || len(offered) != 1 {
-				t.Fatalf("the issue receiver passed over the notification; offered %v", offered)
-			}
-			if reads != tc.reads {
-				t.Fatalf("the intake read the notification's event %d times; want %d", reads, tc.reads)
-			}
-			acks, terms, naks := delivery.asked()
-			dropLines := warnings(logs, DispatchEventNotStoredLine)
-			if !tc.dropped {
-				if acks != 0 || terms != 0 || len(naks) != 1 || len(dropLines) != 0 {
-					t.Fatalf("a notification the worker could not settle: %d acks, %d terms, returns %v, drop lines %q; want one return and no drop",
-						acks, terms, naks, dropLines)
-				}
-				return
-			}
-			if acks != 1 || terms != 0 || len(naks) != 0 {
-				t.Fatalf("a notification whose event Dispatch does not store: %d acks, %d terms, returns %v; want it acknowledged once", acks, terms, naks)
-			}
-			if len(dropLines) != 1 || !strings.Contains(dropLines[0], "event_id="+DispatchEventID(offered[0].Event)) ||
-				!strings.Contains(dropLines[0], "subject="+envelope.Topic) {
-				t.Fatalf("the drop lines = %q; want one naming event_id %s and subject %s", dropLines, DispatchEventID(offered[0].Event), envelope.Topic)
-			}
-		})
-	}
 }

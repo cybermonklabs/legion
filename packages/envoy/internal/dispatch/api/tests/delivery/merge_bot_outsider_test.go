@@ -17,9 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -91,16 +89,12 @@ func outsiderPerson(t *testing.T, login string) func(target string) *http.Reques
 	}
 }
 
-func outsiderAgent(t *testing.T, broker *ciphertokentest.StubBroker, person string, projects ...string) func(target string) *http.Request {
+func outsiderAgent(t *testing.T, handler http.Handler, person string, projects ...string) func(target string) *http.Request {
 	t.Helper()
-	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-	answer.Person, answer.Projects = person, projects
-	token := "a-token-of-an-agent-of-" + person
-	broker.Says(token, answer)
+	token := apitest.MintListingToken(t, handler, person, "an agent of "+person+"'s", projects)
 	return func(target string) *http.Request {
 		t.Helper()
-		return caller.Presenting(t, http.MethodGet, target, token, nil)
+		return apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, "")
 	}
 }
 
@@ -118,7 +112,7 @@ func outsiderOutcome(number int, at time.Time, run int64, test string) mergebot.
 	return outcome
 }
 
-func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (http.Handler, func(visibility string)) {
+func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string)) {
 	t.Helper()
 	members := []mergebot.Member{
 		{Number: vaultRankedPull, Head: outsiderPullHead(vaultRankedPull), Rank: outsiderRank("VAULT-1")},
@@ -160,8 +154,6 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 	}, []shadowRun{
 		{id: 201, sha: "s1", branch: outsiderStagingBranch, created: shadowAt(10, 0), conclusion: "success"},
 		{id: 202, sha: "s2", branch: "automation/merge-bot/VAULT-1-fix", created: shadowAt(10, 30), conclusion: "success"},
-	}, func(options *testserver.TestServerOptions) {
-		options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
@@ -203,8 +195,6 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 	titled := stagingDayRow(t, database, shadowRepo, shadowAt(6, 0), []mergebot.Member{members[1],
 		{Number: vaultTitlePull, Head: outsiderPullHead(vaultTitlePull), Rank: outsiderRank("HUB-1")}})
 	unnamed := stagingDayRow(t, database, shadowRepo, shadowAt(7, 0), []mergebot.Member{members[1], {}})
-	conflicting := stagingDayRow(t, database, shadowRepo, shadowAt(8, 0), []mergebot.Member{
-		{Number: hubConflictPull, Head: outsiderPullHead(hubConflictPull), Rank: outsiderRank("HUB-1")}})
 	for _, left := range slices.Concat([]outsiderLeftPull{{number: vaultRankedPull, word: "narwhal", rank: "VAULT-1"}, {number: hubRankedPull, word: "plum", rank: "HUB-1"}}, outsiderLeftPulls) {
 		apitest.SeedExec(t, database, "a departure", `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
 			values ($1, $2, $3, $4, $5, 'own_failure', 41, $6)`, shadowRepo, mixed, left.number, outsiderPullHead(left.number), left.rank, "//left:"+left.word+"_test")
@@ -223,7 +213,6 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 		{titled, hubConflictPull, mergebot.LeftConflict, "docs/plum_conflict.md"},
 		{unnamed, hubRankedPull, mergebot.LeftFailedAlone, "//shared:kudu_test"},
 		{visible, hubRankedPull, mergebot.LeftCancelledThrice, "the plum_cancelled job"},
-		{conflicting, hubConflictPull, mergebot.LeftFailedAlone, "//shared:plum_alone_test"},
 		{visible, hubLeftPull, mergebot.LeftNotReady, "#907101 waits: VAULT-1 holds the jerboa check"},
 	} {
 		apitest.SeedExec(t, database, "a departure of the whole batch", `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
@@ -285,9 +274,8 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 // that page is a guard.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
 	t.Parallel()
-	broker := ciphertokentest.NewStubBroker(t)
-	handler, makeVault := mergeBotOutsiderHandler(t, broker)
-	alice, bob, agent := outsiderPerson(t, "alice"), outsiderPerson(t, "bob"), outsiderAgent(t, broker, "alice", "HUB")
+	handler, makeVault := mergeBotOutsiderHandler(t)
+	alice, bob, agent := outsiderPerson(t, "alice"), outsiderPerson(t, "bob"), outsiderAgent(t, handler, "alice", "HUB")
 	routes := []string{"groups", "staging", "journal", "tree-checks", "shadow"}
 	leftWords := func(ofVault bool) (words []string) {
 		for _, pull := range outsiderLeftPulls {
@@ -315,7 +303,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		"staging": append([]string{"dispatch://VAULT-1/comment/comment-narwhal", "dispatch://HUB-1/comment/comment-plum", `"target":"//shared:numbat_test"`, `"retried":["//shared:numbat_test"]`, "the numbat job", "narwhal",
 			`"target":"//shared:zorilla_test"`, `"retried":["//shared:zorilla_test"]`, "the zorilla job",
 			`"target":"//shared:dugong_test"`, `"retried":["//shared:dugong_test"]`, "the dugong job",
-			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job", "//shared:plum_alone_test"}, slices.Concat(leftWords(true), leftWords(false))...),
+			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"shadow":      append([]string{"VAULT-1", `"test":"//vault:narwhal_test"`, `"tests":["//vault:narwhal_test"]`, `"test":"//hub:plum_test"`, `"tests":["//hub:plum_test"]`, "automation/merge-bot/VAULT-1-fix", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
 		"tree-checks": {outsiderPullHead(vaultRankedPull)},

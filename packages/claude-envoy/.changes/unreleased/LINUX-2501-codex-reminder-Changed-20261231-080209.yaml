@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  In the live view of a Codex session, a reminder that Legion queues shows under "Legion". Before,
-  it showed as a person's words. Legion now queues it under an ID of its own and records that ID.
-time: 2026-12-31T08:02:09Z
-custom:
-  Issue: LINUX-2501

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -28,25 +26,13 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 	return err
 }
 
-const (
-	windowMergeableReads    = 20
-	windowUncomputedReads   = 3
-	windowUncomputedWait    = 5 * time.Second
-	windowUncomputedTimeout = 30 * time.Second
-	windowUncomputedReserve = 30 * time.Second
-	windowUncomputed        = "UNKNOWN"
-)
+const windowMergeableReads = 20
 
 type windowMergeableTarget struct {
 	repo   string
 	number int
 	head   string
 	base   string
-}
-
-type windowMergeableAnswer struct {
-	mergeable string
-	readAt    time.Time
 }
 
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
@@ -131,64 +117,7 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) readUncomputedMergeability(ctx context.Context, repo windowRepo, repairs *windowRepairBatch, checkMode bool, cost *windowPassCost) error {
-	left := cost.uncomputed
-	limit := min(windowUncomputedTimeout, cost.passEnd.Sub(r.clock.Now())-windowUncomputedReserve)
-	if len(left) == 0 || limit <= 0 {
-		return nil
-	}
-	cost.mergeableAgain += len(left)
-	defer func() { cost.uncomputed = left }()
-	asking, cancel := r.clock.WithTimeout(ctx, limit)
-	defer cancel()
-	answered := &windowRepairBatch{owed: repairs.owed}
-	var failed []error
-	stopped := false
-	for read := 0; read < windowUncomputedReads && len(left) > 0 && !stopped; read++ {
-		if read > 0 {
-			if err := r.clock.Sleep(asking, windowUncomputedWait); err != nil {
-				failed = append(failed, err)
-				break
-			}
-		}
-		asked := left
-		left, failed = nil, nil
-		for batch := range slices.Chunk(asked, windowMergeableReads) {
-			if stopped {
-				left = append(left, batch...)
-				continue
-			}
-			answers, err := r.readMergeable(asking, repo, batch, cost)
-			if err != nil {
-				failed = append(failed, err)
-				_, limited := githubapp.AsRateLimit(err)
-				stopped = limited || asking.Err() != nil
-			}
-			for _, target := range batch {
-				a, known := answers[target.number]
-				if !known || a.mergeable == windowUncomputed {
-					left = append(left, target)
-					continue
-				}
-				p := windowGitHubPull{Number: target.number, State: "OPEN", Head: target.head, BaseRef: target.base, Mergeable: a.mergeable}
-				if answered.owed[target.number].canReuseMergeability(p) {
-					answered.record(repo, p, a.readAt)
-				}
-			}
-		}
-	}
-	if err := r.endWindowRepairs(ctx, repo.full, answered, checkMode); err != nil {
-		failed = append(failed, fmt.Errorf("end the repairs of answers read again: %w", err))
-	}
-	return errors.Join(failed...)
-}
-
 func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost) error {
-	_, err := r.readMergeable(ctx, repo, targets, cost)
-	return err
-}
-
-func (r *WindowReconcile) readMergeable(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost) (map[int]windowMergeableAnswer, error) {
 	numbers := make([]int, len(targets))
 	heads := make([]string, len(targets))
 	for i, target := range targets {
@@ -202,7 +131,7 @@ func (r *WindowReconcile) readMergeable(ctx context.Context, repo windowRepo, ta
 		on conflict (repo, number) do update set head_sha = excluded.head_sha,
 			attempted_at = excluded.attempted_at`,
 		repo.full, numbers, heads); err != nil {
-		return nil, fmt.Errorf("record mergeability attempts: %w", err)
+		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
 	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
@@ -213,15 +142,14 @@ func (r *WindowReconcile) readMergeable(ctx context.Context, repo windowRepo, ta
 	var data windowDirectRead
 	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if data.Repository == nil {
-		return nil, errors.New("the mergeability read answered no repository")
+		return errors.New("the mergeability read answered no repository")
 	}
 	if _, err := repo.spelledAs(data.Repository.NameWithOwner); err != nil {
-		return nil, err
+		return err
 	}
-	answers := make(map[int]windowMergeableAnswer, len(targets))
 	var failed []error
 	for i, target := range targets {
 		alias := "p" + strconv.Itoa(i)
@@ -239,11 +167,10 @@ func (r *WindowReconcile) readMergeable(ctx context.Context, repo windowRepo, ta
 			answer = p.Mergeable
 		}
 		if err := r.writeMergeableTarget(ctx, target, answer, started); err != nil {
-			return answers, errors.Join(append(failed, err)...)
+			return errors.Join(append(failed, err)...)
 		}
-		answers[target.number] = windowMergeableAnswer{answer, started}
 	}
-	return answers, errors.Join(failed...)
+	return errors.Join(failed...)
 }
 
 func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windowMergeableTarget, answer string, started time.Time) error {

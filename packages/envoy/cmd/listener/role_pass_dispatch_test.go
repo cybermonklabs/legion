@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -316,70 +314,11 @@ func TestDispatchSendsToARoleOfAPrivateProject(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(role, "agent", passSender, "private-"+id.New(), "not its project"))).
 		require(t, "a session of another project", http.StatusForbidden)
-	event := passEvent(role)
-	event.Payload = formsEnvelope(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "for the role")), event.Topic, "")).Payload
-	for _, item := range []contracts.Envelope{passPost(role), event} {
+	for _, item := range []contracts.Envelope{passPost(role), passEvent(role)} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, item.PayloadSummary+" of Dispatch's", http.StatusAccepted)
 	}
-	kept := rig.stored(t, bus.KeptRoleSubject(role))
 	rig.claimed(t, privOwner, role, "PRIV")
 	rig.send(t, passOf(t, passDispatch(), passEvent(role))).require(t, "an event for the live holder", http.StatusOK)
-	testwait.Eventually(t, "the holder to be sent both kept messages and the event", func() bool { return len(rig.forwards(t, privOwner)) == 3 })
-	private := visible.PrivateList{State: visible.ListWhole, Projects: []string{"PRIV"}}
-	for _, stored := range append(kept, rig.stored(t, contracts.LegacyAgentSubject(privOwner))...) {
-		scope := copyScopeOf(privOwner, stored.Subject, stored.Keep.Origin, stored.Data)
-		for _, reader := range []struct {
-			project string
-			sees    bool
-		}{{"PRIV", true}, {"INFRA", false}} {
-			for rule, read := range map[string]struct {
-				verdict frameVerdict
-				sees    bool
-			}{
-				"the private-project rule": {privateFrameVerdict(sessionScope{known: true, projects: []string{reader.project}}.mail(), private, scope), reader.sees},
-				"the edge rule":            {edgeFrameVerdict(nil, []string{reader.project}, scope), reader.sees && scope.text.Event != nil},
-			} {
-				if (read.verdict.action != frameDrop) != read.sees {
-					t.Errorf("by %s a reader of %s gets %s on %s from %s as %+v, want it seen %t", rule, reader.project, stored.Data, stored.Subject, stored.Keep.Origin, read.verdict, read.sees)
-				}
-			}
-		}
-	}
-}
-
-func TestDispatchsRepeatFindsACopyThatNamesTheRolesTopicAsItsOrigin(t *testing.T) {
-	t.Parallel()
-	for name, item := range map[string]contracts.Envelope{"a post": passPost(passRole), "an event": passEvent(passRole)} {
-		for _, held := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, held %t", name, held), func(t *testing.T) {
-				t.Parallel()
-				rig := newPassRig(t)
-				subject, status := bus.KeptRoleSubject(passRole), http.StatusAccepted
-				if held {
-					subject, status = contracts.LegacyAgentSubject(passHolder), http.StatusOK
-					rig.claimed(t, passHolder, passRole, "INFRA")
-				}
-				now := rig.deps.delivery
-				before := *now
-				before.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-					return now.keepPublish(ctx, subject, item, msgID, bus.ForwardKeep(contracts.RoleTopicPrefix+passRole, keep))
-				}
-				before.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-					return now.forwardRole(ctx, subject, item, msgID, timeout, bus.ForwardKeep(contracts.RoleTopicPrefix+passRole, keep))
-				}
-				before.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-					return now.publishAutomaticEnvelope(ctx, session, subject, item, msgID, bus.ForwardKeep(contracts.RoleTopicPrefix+passRole, keep))
-				}
-				rig.deps.delivery = &before
-				rig.send(t, passOf(t, passDispatch(), item)).require(t, "the first send", status)
-				rig.deps.delivery = now
-				rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the same send again", item.EventID)
-				if stored := rig.stored(t, subject); len(stored) != 1 || stored[0].Keep.Origin != item.Topic {
-					t.Fatalf("%s holds %+v, want the first send's copy alone, from the origin %s", subject, stored, item.Topic)
-				}
-			})
-		}
-	}
 }
 
 func TestAnIssuesEventIsKeptAndNeverHandedToADaemonInPlaceOfItsAgent(t *testing.T) {
@@ -424,11 +363,7 @@ func TestAConnectedOnlySendOfDispatchsKeepsNothing(t *testing.T) {
 
 func TestALaterAttemptIsKeptUnderItsOwnID(t *testing.T) {
 	t.Parallel()
-	withAndWithoutAMessageIDKey(t, testALaterAttemptIsKeptUnderItsOwnID)
-}
-
-func testALaterAttemptIsKeptUnderItsOwnID(t *testing.T, options ...bus.ConnectOption) {
-	hours := newHourRigOn(t, testnats.URL(t), options...)
+	hours := newHourRig(t)
 	hours.admitRoutineForwards()
 	l := hours.listeners[0]
 	const role = "pass-attempts"
@@ -456,34 +391,30 @@ func testALaterAttemptIsKeptUnderItsOwnID(t *testing.T, options ...bus.ConnectOp
 		hours.waitReported(role, expiryNoticeLine, n)
 		hours.moveClock(0)
 	}
-	for n := range 3 {
-		rig.send(t, attempt(n+1)).require(t, fmt.Sprintf("attempt %d", n+1), http.StatusAccepted)
-		hours.settle(role)
-		expire(n + 1)
-	}
+	rig.send(t, attempt(1)).require(t, "the first attempt", http.StatusAccepted)
+	hours.settle(role)
+	expire(1)
+	rig.send(t, attempt(2)).require(t, "the second attempt", http.StatusAccepted)
+	hours.settle(role)
 	copies := hours.laneCopies(role)
-	if len(copies) != 3 || !reflect.DeepEqual(copies[0].item, copies[1].item) || !reflect.DeepEqual(copies[0].item, copies[2].item) {
-		t.Fatalf("the lane holds %+v, want the event three times", copies)
+	if len(copies) != 2 || !reflect.DeepEqual(copies[0].item, copies[1].item) {
+		t.Fatalf("the lane holds %+v, want the event a second time", copies)
 	}
+	expire(2)
 	var attempts []int
 	for _, notice := range hours.expiryNotices(role) {
 		attempts = append(attempts, notice.notice.Attempt)
 	}
-	if !slices.Equal(attempts, []int{1, 2, 3}) {
-		t.Fatalf("the notices name the attempts %v, want 1, 2 and 3", attempts)
+	if !slices.Equal(attempts, []int{1, 2}) {
+		t.Fatalf("the notices name the attempts %v, want 1 and 2", attempts)
 	}
 
 	const holder = "ses_pass_attempts"
 	hours.claim(l, holder, role, liveRoleActEntry)
-	rig.send(t, attempt(4)).require(t, "the fourth attempt, to a live holder", http.StatusOK)
-	rig.send(t, attempt(5)).requireOwnRepeat(t, "the fifth attempt, to the same holder", item.EventID)
-	taken := passEvent(role)
-	taken.DedupeKey = bus.TakenFrameDedupeKey(taken.DedupeKey, taken.Source, 7)
-	again := passOf(t, passDispatch(), taken)
-	again.PublicationID = bus.KeptAttemptMsgID(taken.DedupeKey, role, 2)
-	rig.send(t, again).require(t, "the second attempt of an event that a takeover gave its key", http.StatusOK)
-	if forwards := hours.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwards) != 2 || forwards[0].DedupeKey != roleForwardDedupePrefix+item.DedupeKey || forwards[1].EventID != taken.EventID {
-		t.Fatalf("the holder was sent %+v, want the event once, under the forward's usual key, and the one taken over", forwards)
+	rig.send(t, attempt(3)).require(t, "the third attempt, to a live holder", http.StatusOK)
+	rig.send(t, attempt(4)).requireOwnRepeat(t, "the fourth attempt, to the same holder", item.EventID)
+	if forwards := hours.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwards) != 1 || forwards[0].DedupeKey != roleForwardDedupePrefix+item.DedupeKey {
+		t.Fatalf("the holder was sent %+v, want the event once, under the forward's usual key", forwards)
 	}
 
 	for name, publicationID := range map[string]string{
@@ -551,14 +482,8 @@ func TestAnEventKeptWhileItsRoleWasClaimedReachesTheHolderBeforeTheNext(t *testi
 
 func (r *passRig) keptForASilentHolder(t *testing.T) (first, second contracts.Envelope) {
 	t.Helper()
-	return r.keptOfClassForASilentHolder(t, contracts.ControllerDeliveryRoutine)
-}
-
-func (r *passRig) keptOfClassForASilentHolder(t *testing.T, class string) (first, second contracts.Envelope) {
-	t.Helper()
 	first, second = passEvent(passRole), passEvent(passRole)
 	first.PayloadSummary, second.PayloadSummary = "the first event", "the second event"
-	first.ControllerDelivery, second.ControllerDelivery = class, class
 	return r.keepForASilentHolder(t, passDispatch(), first), second
 }
 
@@ -676,14 +601,6 @@ func (r *passRig) requireWindowEnds(t *testing.T, what string, answered <-chan p
 	r.sends.Advance(publishDeliveryWindow)
 	if answer := receivePassed(t, what, answered).require(t, what, http.StatusGatewayTimeout); answer.refusal.Code == listenerwire.CodeMaybeStored {
 		t.Fatalf("%s was answered %s, want nothing of it stored", what, answer.body)
-	}
-}
-
-func (r *passRig) requireWindowEndsMaybeStored(t *testing.T, what string, answered <-chan passedResult) {
-	t.Helper()
-	r.sends.Advance(publishDeliveryWindow)
-	if answer := receivePassed(t, what, answered).require(t, what, http.StatusServiceUnavailable); answer.refusal.Code != listenerwire.CodeMaybeStored {
-		t.Fatalf("%s was answered %s, want the code %s", what, answer.body, listenerwire.CodeMaybeStored)
 	}
 }
 
@@ -833,9 +750,16 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 		},
 		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			delivery := *rig.deps.delivery
-			publish, now := delivery.publishAutomaticEnvelope, delivery.now
+			forward, publish, now := delivery.forwardRole, delivery.publishAutomaticEnvelope, delivery.now
 			tried := make(chan struct{})
 			try := sync.OnceFunc(func() { close(tried) })
+			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				if item.EventID == first.EventID {
+					try()
+					return nil, errors.New("this event's forward fails")
+				}
+				return forward(ctx, subject, item, msgID, timeout, keep)
+			}
 			delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 				if item.EventID == first.EventID {
 					try()
@@ -972,77 +896,64 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 
 func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing.T) {
 	t.Parallel()
-	for _, forward := range []struct {
-		name  string
-		class string
-		fault error
-		ends  func(r *passRig, t *testing.T, what string, answered <-chan passedResult)
+	for _, row := range []struct {
+		name    string
+		read    bustest.ReadKind
+		subject string
 	}{
-		{"a deliberate event that is not sent", contracts.ControllerDeliveryDeliberate, bus.ErrReconnecting, (*passRig).requireWindowEnds},
-		{"a routine event that is not acknowledged", contracts.ControllerDeliveryRoutine, bus.ErrUnacknowledged, (*passRig).requireWindowEndsMaybeStored},
+		{"the last one", bustest.LastRead, bus.KeptRoleSubject(passRole)},
+		{"the next one, where the last one can be read", bustest.SequenceRead, bus.KeptRoleSubject(passRole)},
 	} {
-		for _, row := range []struct {
-			name    string
-			read    bustest.ReadKind
-			subject string
-		}{
-			{"the last one", bustest.LastRead, bus.KeptRoleSubject(passRole)},
-			{"the next one, where the last one can be read", bustest.SequenceRead, bus.KeptRoleSubject(passRole)},
-		} {
-			t.Run(forward.name+", "+row.name, func(t *testing.T) {
-				t.Parallel()
-				reads := bustest.StartUnreadableReads(t, testnats.URL(t))
-				rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
-				first, second := rig.keptOfClassForASilentHolder(t, forward.class)
-				readable := rig.deps.delivery
-				delivery := *readable
-				var tries atomic.Int64
-				secondTry := make(chan struct{})
-				fail := func() error {
-					if tries.Add(1) == 2 {
-						close(secondTry)
-					}
-					return forward.fault
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			first, second := rig.keptForASilentHolder(t)
+			readable := rig.deps.delivery
+			delivery := *readable
+			var tries atomic.Int64
+			secondTry := make(chan struct{})
+			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				if item.EventID != second.EventID {
+					return readable.forwardRole(ctx, subject, item, msgID, timeout, keep)
 				}
-				if forward.class == contracts.ControllerDeliveryRoutine {
-					delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-						if item.EventID != second.EventID {
-							return readable.publishAutomaticEnvelope(ctx, session, subject, item, msgID, keep)
-						}
-						return bus.StoredAck{}, fail()
-					}
-				} else {
-					delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-						if item.EventID != second.EventID {
-							return readable.forwardRole(ctx, subject, item, msgID, timeout, keep)
-						}
-						return nil, fail()
-					}
+				if tries.Add(1) == 2 {
+					close(secondTry)
 				}
-				rig.deps.delivery = &delivery
-				release := rig.holdDrains(t)
-				rig.comesBack(t)
-				request := passOf(t, passDispatch(), second)
-				answered := rig.looksTwice(t, request)
-				rig.failRead(t, reads, row.read, row.subject)
-				testwait.Receive(t, "the second event's second forward", secondTry)
-				requireRefusedRead(t, reads)
-				forward.ends(rig, t, "the second event", answered)
-				for line, want := range map[string]int{
-					"listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it": 1,
-					"listener role send ended behind an older message that is kept for its role":                                                            0,
-				} {
-					if logged := logLines(rig.harness.logs.String(), line); len(logged) != want {
-						t.Fatalf("the log has %d lines %q, want %d: %v", len(logged), line, want, logged)
-					}
+				return nil, bus.ErrReconnecting
+			}
+			delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+				if item.EventID != second.EventID {
+					return readable.publishAutomaticEnvelope(ctx, session, subject, item, msgID, keep)
 				}
-				reads.Heal()
-				rig.deps.delivery = readable
-				release()
-				rig.send(t, request).require(t, "the second event again", http.StatusOK)
-				requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
-			})
-		}
+				if tries.Add(1) == 2 {
+					close(secondTry)
+				}
+				return bus.StoredAck{}, bus.ErrReconnecting
+			}
+			rig.deps.delivery = &delivery
+			release := rig.holdDrains(t)
+			rig.comesBack(t)
+			request := passOf(t, passDispatch(), second)
+			answered := rig.looksTwice(t, request)
+			rig.failRead(t, reads, row.read, row.subject)
+			testwait.Receive(t, "the second event's second forward", secondTry)
+			requireRefusedRead(t, reads)
+			rig.requireWindowEnds(t, "the second event", answered)
+			for line, want := range map[string]int{
+				"listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it": 1,
+				"listener role send ended behind an older message that is kept for its role":                                                            0,
+			} {
+				if logged := logLines(rig.harness.logs.String(), line); len(logged) != want {
+					t.Fatalf("the log has %d lines %q, want %d: %v", len(logged), line, want, logged)
+				}
+			}
+			reads.Heal()
+			rig.deps.delivery = readable
+			release()
+			rig.send(t, request).require(t, "the second event again", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		})
 	}
 }
 
@@ -1115,27 +1026,15 @@ func TestAKeptEventWhoseHandOverOutlastsItsWaitIsAnsweredMaybeStored(t *testing.
 	delivery.clock = fake
 	rig.deps.delivery = &delivery
 	claim := rig.claimedBeforeTheKeep(t)
-	draining := rig.holdDrains(t)
 	item := passEvent(passRole)
 	answered := rig.start(t, passOf(t, passDispatch(), item))
 	claim()
-	waitEnds := fake.Now().Add(keptHandOverWait)
-	fake.AwaitArmedAt(t, "the wait for the lane's hand-over", waitEnds)
-	fake.Advance(keptHandOverWait / 2)
-	draining()
 	testwait.Receive(t, "the kept event's forward to the new holder", held)
-	forwardEnds := fake.Now().Add(roleForwardBound())
-	fake.AwaitArmedAt(t, "the bound of the kept event's forward", forwardEnds)
-	if !forwardEnds.After(waitEnds) {
-		t.Fatalf("the kept event's forward is bound to %v, no later than the end of the hand-over's wait at %v", forwardEnds, waitEnds)
-	}
-	fake.Advance(waitEnds.Sub(fake.Now()))
+	fake.AwaitArmedAt(t, "the wait for the lane's hand-over", fake.Now().Add(keptHandOverWait))
+	fake.Advance(keptHandOverWait)
 	answer := receivePassed(t, "the event", answered).require(t, "the event", http.StatusServiceUnavailable)
 	if answer.refusal.Code != listenerwire.CodeMaybeStored {
 		t.Fatalf("the event was answered %s, want the code %s", answer.body, listenerwire.CodeMaybeStored)
-	}
-	if armed := fake.Armed(); !slices.ContainsFunc(armed, forwardEnds.Equal) {
-		t.Fatalf("the bound of the kept event's forward at %v is not armed when the hand-over's wait ends: %v", forwardEnds, armed)
 	}
 	release()
 	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)

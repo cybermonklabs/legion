@@ -249,7 +249,9 @@ func anotherTaskAdminRefollow(t *testing.T) {
 	})
 	r.a.storeEvent(t, contracts.LegacyAgentSubject(r.s.id))
 	standIn.receive(t, 1)
-	expireReceiptWaitIntoPause(t, relayClock, relayPauseFirst)
+	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
+	relayClock.Advance(relayReceiptWait)
+	relayClock.AwaitArmedAt(t, "the paused relay's restart deadline", relayClock.Now().Add(relayPauseFirst))
 	if err := r.js(t).DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
 		t.Fatalf("remove the consumer of %s: %v", r.s.id, err)
 	}

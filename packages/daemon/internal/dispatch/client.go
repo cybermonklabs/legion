@@ -17,7 +17,6 @@ import (
 
 	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/envoy/clock"
@@ -378,52 +377,48 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	}, nil)
 }
 
-func stepPath(issue, id string) string {
-	return workflowIssuePath(issue) + "/steps/" + url.PathEscape(id)
+func (c *HTTPClient) PutStep(ctx context.Context, key, id string, write StepWrite) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id), stepWrite{
+		StepWrite: write,
+		Actor:     c.actor(key),
+	}, nil)
 }
 
-func (c *HTTPClient) PutStep(ctx context.Context, key, id string, write report.StepWrite) error {
-	return c.request(ctx, http.MethodPut, stepPath(key, id), struct {
-		report.StepWrite
-		Actor actor `json:"actor"`
-	}{write, c.actor(key)}, nil)
+func (c *HTTPClient) PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/rating", stepRatingWrite{
+		StepWrite:  write,
+		PlanRating: rating,
+		Actor:      c.actor(key),
+	}, nil)
 }
 
-func (c *HTTPClient) PutStepRating(ctx context.Context, key, id string, write report.StepRatingWrite) error {
-	return c.request(ctx, http.MethodPut, stepPath(key, id)+"/rating", struct {
-		report.StepRatingWrite
-		Actor actor `json:"actor"`
-	}{write, c.actor(key)}, nil)
+func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/experiment", stepExperimentWrite{
+		StepWrite:      write.identity(),
+		StepExperiment: experiment,
+		Actor:          c.actor(key),
+	}, nil)
 }
 
-func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, write report.StepExperimentWrite) error {
-	return c.request(ctx, http.MethodPut, stepPath(key, id)+"/experiment", struct {
-		report.StepExperimentWrite
-		Actor actor `json:"actor"`
-	}{write, c.actor(key)}, nil)
+func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/commit-set", stepCommitsWrite{
+		StepWrite:   write.identity(),
+		StepCommits: commits,
+		Actor:       c.actor(key),
+	}, nil)
 }
 
-func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write report.StepCommitsWrite) error {
-	return c.request(ctx, http.MethodPut, stepPath(key, id)+"/commit-set", struct {
-		report.StepCommitsWrite
-		Actor actor `json:"actor"`
-	}{write, c.actor(key)}, nil)
+func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/plans/"+url.PathEscape(id), planWrite{
+		PlanWrite: plan,
+		Actor:     c.actor(key),
+	}, nil)
 }
 
-func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan report.PlanWrite) error {
-	return c.request(ctx, http.MethodPut, workflowIssuePath(key)+"/plans/"+url.PathEscape(id), struct {
-		report.PlanWrite
-		Actor actor `json:"actor"`
-	}{plan, c.actor(key)}, nil)
-}
-
-func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error {
-	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", workflowIssuePath(issue), key.Generation,
+func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
+	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
 		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
-	return c.request(ctx, http.MethodPut, path, struct {
-		report.AttestationWrite
-		Actor actor `json:"actor"`
-	}{write, c.actor(issue)}, nil)
+	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
 }
 
 func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) error {

@@ -12,7 +12,7 @@ usage() {
 require_env DATABASE_URL
 require_env NEW_SERVER_BIN
 require_env OLD_SERVER_BIN
-require_commands bun curl go jq openssl psql python3
+require_commands bun curl jq openssl psql python3
 
 readonly driver=parent-pull-requests-roll.sh
 readonly database_url="$DATABASE_URL"
@@ -123,11 +123,10 @@ db boot "read the run's database before the servers start" \
   "select count(*) from information_schema.tables where table_schema = 'public'"
 [[ "$answer" == 0 ]] || fail boot "the run's database is empty" "it holds $answer tables"
 start_fakes
-start_nats
 baseline_signin_key="$(openssl rand -hex 32)"
 fake setup "seed the fake GitHub with $fork and its parent $parent" '.'
-DISPATCH_E2E_NATS_URLS="$nats_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s \
-  DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s boot_server setup "the new server" "$NEW_SERVER_BIN"
+DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s \
+  boot_server setup "the new server" "$NEW_SERVER_BIN"
 new_base="$base" new_pid="$server_pid"
 sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
@@ -157,7 +156,7 @@ pass learn "the new server recorded a pass of c1 at $h1"
 await_value learn "pull request 7 is stored under $parent alone, read via $fork, open, credited to $key" \
   "$parent#7 read_via=$fork state=open issue=$key" "$(heads_of 7)"
 
-DISPATCH_E2E_NATS_URLS="$nats_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s boot_server old "the old server" "$OLD_SERVER_BIN"
+DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s boot_server old "the old server" "$OLD_SERVER_BIN"
 old_pid="$server_pid"
 db observed "the live processes' commits" \
   "select string_agg(coalesce(nullif(commit, ''), '<none>'), ' ' order by started_at) from server_processes where heartbeat_at > now() - interval '15 seconds'"

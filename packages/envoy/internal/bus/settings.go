@@ -69,11 +69,10 @@ func ParseListenerRole(value string) (bool, error) {
 // session consumers' calls or the read of their selection bucket. Dispatch's user
 // (natsgrant.Dispatch) holds only two of them, the read of a session consumer's state and a direct
 // get from the selection bucket, which Dispatch makes to find where historical mail stands
-// (Client.ReadHistoricalMailboxFloor), and the entry of the listener beside it
-// (natsgrant.DispatchListener) holds none. A listener so configured sends none of these calls.
-// Without the setting, the server refuses the others and the hub and the listener each log the
-// refusal at ERROR, and an answered read makes the listener take the grant as held. Neither grant
-// holds a hand-over of the role service, so the listener takes none. It lives here because the
+// (Client.ReadHistoricalMailboxFloor). A listener so configured sends none of these calls. Without
+// the setting, the server refuses the others and the hub and the listener each log the refusal at
+// ERROR, and an answered read makes the listener take the grant as held. That user's grant holds no
+// hand-over of the role service either, so the listener takes none. It lives here because the
 // listener's parse (internal/config) and envoy-infra's rendering (github.com/sjawhar/envoy/infra),
 // which may not compile a listener package, name the same variable.
 const NoSessionConsumerGrantEnvVar = "ENVOY_NO_SESSION_CONSUMER_GRANT"

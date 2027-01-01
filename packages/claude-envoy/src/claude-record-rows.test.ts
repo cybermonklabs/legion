@@ -238,41 +238,6 @@ test("new absence differs from disappearance of an indexed transcript", async ()
   expect((await rows.read()).kind).toBe("unavailable")
 })
 
-test("a transcript that another start notes between this start's look for it and its lock is found", async () => {
-  const dir = temp()
-  const path = join(dir, "transcript.jsonl")
-  const metadataFile = join(dir, "journal")
-  const seen = async () => (existsSync(path) ? path : undefined)
-  const running = createClaudeRecordRows({ binding, path: seen, metadataFile })
-  expect(await running.read()).toEqual({ kind: "absent" })
-  const lookedFor = Promise.withResolvers<void>()
-  const noted = Promise.withResolvers<void>()
-  let looks = 0
-  const next = createClaudeRecordRows({
-    binding,
-    metadataFile,
-    path: async () => {
-      const transcript = await seen()
-      looks += 1
-      if (looks === 1) {
-        lookedFor.resolve()
-        await noted.promise
-      }
-      return transcript
-    },
-  })
-  const reading = next.read()
-  try {
-    await lookedFor.promise
-    await writeFile(path, line(user("one")))
-    expect(found(await running.read()).rows.map(({ uuid }) => uuid)).toEqual(["one"])
-    expect(await readFile(metadataFile, "utf8")).toContain('"fileId"')
-  } finally {
-    noted.resolve()
-  }
-  expect(found(await reading).rows.map(({ uuid }) => uuid)).toEqual(["one"])
-})
-
 test("a scanner that has read its transcript never makes a removed directory again, and a new one makes its own", async () => {
   const directory = join(temp(), "workspace")
   const path = join(directory, "transcript.jsonl")

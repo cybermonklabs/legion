@@ -7,7 +7,6 @@ import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
-import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
 const reached: string[] = [];
@@ -76,13 +75,14 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),
-  http.get("/api/v2/priorities", () =>
-    Response.json(
-      prioritiesAnswer([], {
-        empty:
-          "No priority is live now, so the list is empty. Write one, then say which work advances it.",
-      })
-    )
+  http.get("/api/v1/priorities", () =>
+    Response.json({
+      empty:
+        "No priority is live now, so the list is empty. Write one, then say which work advances it.",
+      priorities: [],
+      priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+      work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+    })
   ),
   http.get("/api/v1/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");

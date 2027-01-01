@@ -72,7 +72,7 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 				if WithdrawnKeptFrame(stored, item, role) {
 					t.Fatal("a caller's withdrawn. key became a withdrawal")
 				}
-				if KeyedMessageID(stored.MsgID) != keyed {
+				if canonicalStorageID(stored.MsgID) != keyed {
 					t.Fatalf("%s stored ID %q", path, stored.MsgID)
 				}
 				forward := item
@@ -83,69 +83,6 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 				held, err := reader.LastStoredMessage(ctx, forward.Topic)
 				if err != nil || held.Keep.Copy != nil || held.Keep.CopyInvalid {
 					t.Fatalf("stale identity copied onto a forward: %+v, %v", held.Keep, err)
-				}
-			}
-		})
-	}
-}
-
-func TestTheWindowKeepsAMessagePastCopiesThatReachNobody(t *testing.T) {
-	t.Parallel()
-	url, withKey := testnats.URL(t), messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
-	const elsewhere, another = "notifications.agent.ses_elsewhere", KeptRoleSubjectPrefix + "another-role"
-	for n, row := range []struct {
-		name  string
-		keyed bool
-		held  func(lane string) []string
-	}{
-		{"none", false, func(string) []string { return nil }},
-		{"none, with a key", true, func(string) []string { return nil }},
-		{"one on another subject", false, func(string) []string { return []string{elsewhere} }},
-		{"one on another role's lane", false, func(string) []string { return []string{another} }},
-		{"one without coordinates", true, func(lane string) []string { return []string{lane} }},
-		{"three", true, func(lane string) []string { return []string{lane, elsewhere, lane} }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			environment := func(string) (string, bool) { return "", false }
-			if row.keyed {
-				environment = withKey
-			}
-			client, err := ConnectOwningStream([]string{url}, WithEnvironment(environment))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
-			role := fmt.Sprintf("window-past-%d", n)
-			ctx, lane, window := testwait.Context(t), KeptRoleSubject(role), client.WindowUntil(nil)
-			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "kept body", SourceSession: "ses_sender"}, contracts.RoleTopicPrefix+role, "key-of-"+role)
-			data, err := json.Marshal(item)
-			if err != nil {
-				t.Fatal(err)
-			}
-			identity := KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1}
-			last := identity
-			for _, subject := range row.held(lane) {
-				planted := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.MsgIdHdr: {string(client.storageID("envelope", last.LogicalID()))}}}
-				ack, err := client.JS().PublishMsg(planted, nats.Context(ctx))
-				if err != nil || ack.Duplicate {
-					t.Fatalf("plant a copy on %s: %+v, %v", subject, ack, err)
-				}
-				last.After = ack.Sequence
-			}
-			kept := uint64(0)
-			for range 2 {
-				if err := <-window.PublishStoredAsync(lane, item, identity.LogicalID(), &identity); err != nil {
-					t.Fatal(err)
-				}
-				stored, err := client.LastStoredMessage(ctx, lane)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if kept == 0 {
-					kept = stored.Sequence
-				}
-				if got, valid := validatedKeptIdentity(stored, item, role); !valid || got != last || stored.Sequence != kept {
-					t.Errorf("the lane's last copy is %+v at %d, want one copy under %+v at %d", got, stored.Sequence, last, kept)
 				}
 			}
 		})
@@ -184,6 +121,9 @@ func TestKeptIdentityRequiresExactLineageAndTrustedCoordinates(t *testing.T) {
 		func(s *StoredMessage) { s.Subject = contracts.LegacyAgentSubject("ses_other") },
 		func(s *StoredMessage) { s.Keep.Copy = &KeptCopyIdentity{Key: identity.Key, Role: "other", Attempt: 2} },
 		func(s *StoredMessage) { s.Keep.Copy = &KeptCopyIdentity{Key: "other", Role: role, Attempt: 2} },
+		func(s *StoredMessage) {
+			s.Keep.Copy = &KeptCopyIdentity{Key: identity.Key, Role: role, Attempt: 2, After: 9}
+		},
 	} {
 		bad := stored
 		change(&bad)
@@ -510,6 +450,11 @@ func TestKeptCopyFormerRequiresValidatedKeyedCoordinates(t *testing.T) {
 					bad.Key = "unrelated"
 					s.Keep.Copy = &bad
 				},
+				func(s *StoredMessage) {
+					bad := *s.Keep.Copy
+					bad.After = s.Sequence
+					s.Keep.Copy = &bad
+				},
 			} {
 				bad := stored
 				change(&bad)
@@ -674,14 +619,13 @@ func TestClearKeptCoordinatesRemainReadableWithReservedCallerPrefixes(t *testing
 	t.Parallel()
 	const role = "reserved-caller-key"
 	for _, key := range []string{storageIDPrefix + "mine", storageIDPrefix + strings.Repeat("a", 64)} {
-		for _, source := range []struct {
-			frame   uint64
-			attempt int
-		}{{0, 1}, {0, 2}, {41, 1}} {
+		for _, frame := range []uint64{0, 41} {
 			for _, after := range []uint64{0, 49} {
-				frame := source.frame
 				item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "retained mail"}, contracts.RoleTopicPrefix+role, key)
-				identity := KeptCopyIdentity{Key: key, Role: role, Frame: frame, Attempt: source.attempt, After: after}
+				identity := KeptCopyIdentity{Key: key, Role: role, Frame: frame, Attempt: 1, After: after}
+				if frame != 0 && after != 0 {
+					continue
+				}
 				if frame != 0 {
 					item.DedupeKey = TakenFrameDedupeKey(key, item.Source, frame)
 				}
@@ -689,11 +633,11 @@ func TestClearKeptCoordinatesRemainReadableWithReservedCallerPrefixes(t *testing
 				if InvalidKeptIdentity(stored, item, role) {
 					t.Fatalf("a clear caller key was treated as a malformed storage id: %q", stored.MsgID)
 				}
-				if attempt, gotAfter, valid := ValidatedKeptAttempt(stored, item, role); !valid || attempt != source.attempt || gotAfter != after {
+				if attempt, gotAfter, valid := ValidatedKeptAttempt(stored, item, role); !valid || attempt != 1 || gotAfter != after {
 					t.Fatalf("clear coordinates were lost for %q: attempt %d, after %d, valid %t", stored.MsgID, attempt, gotAfter, valid)
 				}
 				if former := KeptCopyFormer(stored, item, role); former != (frame != 0 || after != 0) {
-					t.Errorf("former-holder uncertainty for %q = %t", stored.MsgID, former)
+					t.Fatalf("former-holder uncertainty for %q = %t", stored.MsgID, former)
 				}
 				if frame != 0 {
 					if original, sequence, valid := KeptFrameOriginal(stored, item, role); !valid || original != key || sequence != frame {
@@ -731,7 +675,7 @@ func TestAnOmittedKeepKeyIsReadOnlyFromAValidatedKeyedCopy(t *testing.T) {
 		{"metadata beside a clear id", subject, TakenFrameMsgID(key, role, frame), metadata, 9, copied, ""},
 		{"no metadata", subject, keyed, "", 9, copied, ""},
 		{"no stored sequence", subject, keyed, metadata, 0, copied, ""},
-		{"a copy whose stream was numbered anew", subject, keyed, strings.Replace(metadata, " 7 0 ", " 7 90 ", 1), 9, copied, key},
+		{"lineage after its stored sequence", subject, keyed, strings.Replace(metadata, " 7 0 ", " 7 9 ", 1), 9, copied, ""},
 		{"another role's lane", KeptRoleForSubject(time.Hour, "another-role"), keyed, metadata, 9, copied, ""},
 		{"a listener forward rather than a kept lane", "notifications.agent.ses_omitted_keep_key", keyed, metadata, 9, copied, ""},
 	} {

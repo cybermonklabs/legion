@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
@@ -896,6 +897,117 @@ go_test_part(
     services = ["postgres"],
     shared = True,
     tags = ["cpu:2"],
+)
+
+# keep
+filegroup(
+    name = "entry16_judge_control_patches",
+    srcs = glob(["controls/entry16-judge/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "entry16_serving_control_patches",
+    srcs = glob(["controls/entry16-serving/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_c2_judge_sender_clock_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestTheColdJudgeTradeUsesBothHTTPArmsAndTheSenderClock",
+    library = ":cipherd_lib",
+    message = "cold trade requested [10s 10s]; want outer 10s, sender 30s, exchange 10s",
+    patch = "controls/entry16-judge/lose-sender-clock.patch",
+    services = [],
+    tags = [
+        "manual",
+        "nightly-harness-control",
+        "no-test-services",
+    ],
+    test = ":cipherd_judge_timeout_controls_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_a1_startup_aggregate_judge_phase_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents/aggregate",
+    library = ":cipherd_lib",
+    message = [
+        "the startup aggregate",
+        "test.timeout=20s",
+    ],
+    patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
+    services = [],
+    tags = [
+        "manual",
+        "nightly-harness-control",
+        "no-test-services",
+    ],
+    test = ":cipherd_judge_timeout_controls_test",
+    # The mutant never closes the aggregate's done channel, so the run ends when testwait gives up, at
+    # three quarters of -test.timeout: 20 s ends it about 15 s in, where the default ended it after 40 s.
+    test_args = [
+        "-test.run=^TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents$/^aggregate$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_a2_startup_aggregate_access_phase_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestTheStartupAggregateStillOwnsTheAccessAccountPhase",
+    library = ":cipherd_lib",
+    message = [
+        "the aggregate to cancel its access-account phase",
+        "test.timeout=20s",
+    ],
+    patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
+    services = [],
+    tags = [
+        "manual",
+        "nightly-harness-control",
+        "no-test-services",
+    ],
+    test = ":cipherd_judge_timeout_controls_test",
+    # As in control_entry16_a1_startup_aggregate_judge_phase_run, the run ends when testwait gives up.
+    test_args = [
+        "-test.run=^TestTheStartupAggregateStillOwnsTheAccessAccountPhase$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_serving_judge_client_clock_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard",
+    library = ":cipherd_lib",
+    message = "entry16 S1 classified live-serving Client.Timeout ended the held judge issue before fixture release",
+    patch = "controls/entry16-serving/lose-judge-client-clock.patch",
+    services = ["postgres"],
+    tags = [
+        "cpu:2",
+        "manual",
+        "nightly-harness-control",
+    ],
+    test = ":cipherd_judge_serving_s1_test",
 )
 
 # keep

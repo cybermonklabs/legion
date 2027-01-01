@@ -3,10 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -211,10 +206,10 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	after := latestChange(t, ctx, pool)
 
 	for _, pr := range []DeliveryPullRequest{complete, partial} {
-		partialUpdate := changeTestPR(pr.Number, merged, pr.Title)
-		partialUpdate.Partial = true
-		if err := UpsertPullRequest(ctx, pool, partialUpdate); err != nil {
-			t.Fatalf("re-upsert partial data for #%d: %v", pr.Number, err)
+		searched := changeTestPR(pr.Number, merged, pr.Title)
+		searched.Partial = true
+		if err := UpsertPullRequest(ctx, pool, searched); err != nil {
+			t.Fatalf("reconcile re-upsert of #%d: %v", pr.Number, err)
 		}
 	}
 	for range 2 {
@@ -382,182 +377,6 @@ func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
 	if pruned != 1 || len(kept) != 1 || kept[0] != "23h" {
 		t.Fatalf("PruneChanges deleted %d and kept %v, want 1 deleted and the change 23 hours old kept", pruned, kept)
 	}
-}
-
-func logIssueFacts(t *testing.T, ctx context.Context, pool *store.Pool, hours ...int) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
-		t.Fatalf("clear the change log: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `insert into delivery_changes (at, kind, repo, ref)
-		select now() - make_interval(hours => hours), 'issue_facts', 'PRUNE', hours::text from unnest($1::int[]) with ordinality given(hours, place) order by place`, hours); err != nil {
-		t.Fatalf("log the changes: %v", err)
-	}
-}
-
-func requireIssueFacts(t *testing.T, ctx context.Context, pool *store.Pool, when string, hours ...int) {
-	t.Helper()
-	var left []int
-	if err := pool.QueryRow(ctx, `select coalesce(array_agg(ref::int order by seq), '{}') from delivery_changes where kind = 'issue_facts'`).Scan(&left); err != nil {
-		t.Fatalf("read the change log: %v", err)
-	}
-	if !slices.Equal(left, hours) {
-		t.Fatalf("%s, the log holds the changes of %v hours, want %v", when, left, hours)
-	}
-}
-
-func TestEveryPassPrunesTheChangeLog(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		configured bool
-		withoutApp bool
-		prepare    func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub)
-		wantError  string
-	}{
-		{name: "with no delivery settings"},
-		{name: "with no App key", withoutApp: true},
-		{name: "after steps that failed", configured: true, wantError: "replay owed deliveries",
-			prepare: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
-				if _, err := pool.Exec(ctx, `alter table delivery_owed_envelopes rename to delivery_owed_envelopes_away`); err != nil {
-					t.Fatalf("take the owed envelopes away: %v", err)
-				}
-			}},
-		{name: "with a GitHub permission missing", configured: true, wantError: "Actions",
-			prepare: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) {
-				fake.permissions = map[string]string{"contents": "read", "pull_requests": "read"}
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			fake := newFakeGitHub(t)
-			answerGitHub(t, fake, nil)
-			if tc.configured {
-				seedDeliverySettings(t, ctx, pool)
-			}
-			if tc.prepare != nil {
-				tc.prepare(t, ctx, pool, fake)
-			}
-			logIssueFacts(t, ctx, pool, 72, 25, 23, 0)
-
-			app, reader := fake.newTestClient(), (*githubapp.Client)(nil)
-			if tc.withoutApp {
-				app, reader = nil, app
-			}
-			NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).leasedPass(ctx, deliveryTestLeases(t, pool), time.Now())
-			requireIssueFacts(t, ctx, pool, "after one pass", 23, 0)
-			settings, err := GetSettings(ctx, pool)
-			if !tc.configured {
-				if !errors.Is(err, ErrNoSettings) {
-					t.Fatalf("the delivery settings after the pass: %v, want none saved", err)
-				}
-				return
-			}
-			if err != nil || settings.LastError == nil || !strings.Contains(*settings.LastError, tc.wantError) {
-				t.Fatalf("the pass recorded %+v (%v), want a failure that names %q", settings, err, tc.wantError)
-			}
-		})
-	}
-}
-
-func TestAChangeLogThatCannotBePrunedStopsNothingElseOfAPass(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	fake := newFakeGitHub(t)
-	answerGitHub(t, fake, nil)
-	logIssueFacts(t, ctx, pool, 25, 23)
-	refuseChangeDeletes(t, ctx, pool, 25)
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-	requireIssueFacts(t, ctx, pool, "after a pass whose prune failed", 25, 23)
-	if settings, err := GetSettings(ctx, pool); err != nil || settings.LastReconcileAt == nil || settings.LastError != nil {
-		t.Fatalf("the pass recorded %+v (%v), want the success of its other steps", settings, err)
-	}
-}
-
-func refuseChangeDeletes(t *testing.T, ctx context.Context, pool *store.Pool, hours int) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`
-		create function refuse_change_delete() returns trigger language plpgsql as $$ begin raise exception 'delete refused'; end $$;
-		create trigger refuse_change_delete before delete on delivery_changes for each row when (old.ref = '%d') execute function refuse_change_delete()`, hours)); err != nil {
-		t.Fatalf("refuse the delete of the change of %d hours: %v", hours, err)
-	}
-}
-
-func TestAPruneTakesTheOldestChangesInBatchesOfTheirOwn(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		end     time.Duration
-		refused int
-		pruned  int64
-		left    []int
-	}{
-		{name: "with time for every batch", end: time.Hour, pruned: 5, left: []int{23}},
-		{name: "with its time over after one batch", pruned: 2, left: []int{70, 60, 50, 23}},
-		{name: "with a third batch that fails", end: time.Hour, refused: 50, pruned: 4, left: []int{50, 23}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			logIssueFacts(t, ctx, pool, 90, 80, 70, 60, 50, 23)
-			if tc.refused != 0 {
-				refuseChangeDeletes(t, ctx, pool, tc.refused)
-			}
-			pruned, err := pruneChangesUntil(ctx, pool, 2, time.Now().Add(tc.end))
-			if (err != nil) != (tc.refused != 0) || pruned != tc.pruned {
-				t.Fatalf("the prune took %d changes, %v; want %d, and an error only for a refused change", pruned, err, tc.pruned)
-			}
-			requireIssueFacts(t, ctx, pool, "after the prune", tc.left...)
-			if tc.refused != 0 {
-				return
-			}
-			if _, err := PruneChanges(ctx, pool); err != nil {
-				t.Fatalf("prune again: %v", err)
-			}
-			requireIssueFacts(t, ctx, pool, "after the next prune", 23)
-		})
-	}
-}
-
-func TestAPruneLeavesNoGapBehindAHeldChange(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	logIssueFacts(t, ctx, pool, 90, 80, 70, 60, 50, 23)
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if held, err := holder.Exec(ctx, `select from delivery_changes where ref = '70' for update`); err != nil || held.RowsAffected() != 1 {
-		t.Fatalf("hold the change of 70 hours: %d rows, %v", held.RowsAffected(), err)
-	}
-	if pruned, err := pruneChangesUntil(ctx, pool, 2, time.Now().Add(time.Hour)); err != nil || pruned != 2 {
-		t.Fatalf("the prune took %d changes, %v; want the 2 before the held one", pruned, err)
-	}
-	requireIssueFacts(t, ctx, pool, "with a change held", 70, 60, 50, 23)
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := PruneChanges(ctx, pool); err != nil {
-		t.Fatalf("prune again: %v", err)
-	}
-	requireIssueFacts(t, ctx, pool, "with the change let go", 23)
-}
-
-func TestAPruneThatEndsAmongChangesOfOneTimeTakesTheEarlierOnes(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	logIssueFacts(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `insert into delivery_changes (seq, at, kind, repo, ref)
-		select 900000 + place, now() - interval '25 hours', 'issue_facts', 'PRUNE', place::text from generate_series(3, 1, -1) place`); err != nil {
-		t.Fatalf("log three changes of one time, the last one first: %v", err)
-	}
-	if pruned, err := pruneChangesUntil(ctx, pool, 2, time.Now()); err != nil || pruned != 2 {
-		t.Fatalf("one batch took %d changes, %v; want 2", pruned, err)
-	}
-	requireIssueFacts(t, ctx, pool, "after a batch that ends among them", 3)
 }
 
 func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {

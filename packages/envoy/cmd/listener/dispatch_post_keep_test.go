@@ -491,7 +491,7 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
 	const role = "delivery-claimed-role"
-	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "evt_delivery", Source: "dispatch", SourceEventID: bus.DispatchPostEventID(deliveredPost),
 		DedupeKey: bus.PublishDedupePrefix + "claimed", Payload: `{"delivery":{"mode":"steer"}}`,

@@ -41,8 +41,6 @@ interface DispatchAnswerSend {
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
   readonly mayBeStored?: boolean | undefined;
-  readonly now?: (() => number) | undefined;
-  readonly pause?: ((ms: number, signal: AbortSignal) => Promise<unknown>) | undefined;
 }
 
 export type DispatchAnswerEnd =
@@ -62,8 +60,6 @@ export async function sendDispatchAnswer({
   tell,
   log,
   mayBeStored,
-  now = Date.now,
-  pause = (ms, signal) => delay(ms, undefined, { signal }),
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let waitingSince: number | undefined;
@@ -105,14 +101,14 @@ export async function sendDispatchAnswer({
       );
       const cause = waitCause(error);
       if (cause !== undefined) {
-        waitingSince ??= now();
-        if (!waitTold && now() - waitingSince >= WAIT_NOTICE_MS) {
+        waitingSince ??= Date.now();
+        if (!waitTold && Date.now() - waitingSince >= WAIT_NOTICE_MS) {
           waitTold = true;
           void tellWaiting(cause);
         }
       }
     }
-    await pause(wait, signal);
+    await delay(wait, undefined, { signal });
     wait = Math.min(wait * 2, LONGEST_WAIT_MS);
   }
 }

@@ -36,7 +36,7 @@ var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
 
 var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
-	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
+	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch,
 	config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
 	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,

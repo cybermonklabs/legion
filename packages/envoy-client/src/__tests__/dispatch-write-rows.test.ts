@@ -304,21 +304,6 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
   },
   {
-    method: "deleteArtifact",
-    route: "DELETE /api/v2/artifacts/{id}",
-    call: (client) => client.deleteArtifact("doc-1", actor),
-  },
-  {
-    method: "followAsk",
-    route: "PUT /api/v2/asks/{id}/followers/{session_id}",
-    call: (client) => client.followAsk("ask-1", "session-1", actor),
-  },
-  {
-    method: "unfollowAsk",
-    route: "DELETE /api/v2/asks/{id}/followers/{session_id}",
-    call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
-  },
-  {
     method: "resolveComment",
     route: "POST /api/v1/comments/{id}/resolve",
     call: (client) => client.resolveComment("comment-1", actor),

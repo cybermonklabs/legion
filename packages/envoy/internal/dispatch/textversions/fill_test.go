@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -353,85 +352,6 @@ func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 			if next < 0 || lines[reset+next].First != firstNew {
 				t.Fatalf("after the reset the fill logged %+v; want a batch starting at the new log's first event %d", lines[reset:], firstNew)
 			}
-		})
-	}
-}
-
-// TestAFillUnderWhichTheEventLogIsResetWritesAnEventThatWasOpen: the event log is reset after the
-// first pass of a fill has read the old log's horizon. When the fill goes on, the new log has grown
-// past that horizon while its first event is still open. The fill writes that event's rows once it
-// commits. The first reset takes the log's lock, and the second waits for no reader.
-func TestAFillUnderWhichTheEventLogIsResetWritesAnEventThatWasOpen(t *testing.T) {
-	t.Parallel()
-	for _, window := range []struct {
-		name, reset string
-		stopAt      func(t *testing.T, database *store.Store, fill *filler, stop func())
-	}{
-		{"truncated before the first batch", `truncate events restart identity cascade`,
-			func(_ *testing.T, _ *store.Store, fill *filler, stop func()) {
-				fill.pause = func(context.Context) error {
-					stop()
-					return nil
-				}
-			}},
-		{"deleted between the first batch's check of the log and its read", `delete from events; alter sequence events_id_seq restart`,
-			func(t *testing.T, database *store.Store, fill *filler, stop func()) {
-				gate := storetest.NewStatementGate()
-				gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == readEventsQuery },
-					func(context.Context, *pgx.Conn) { stop() })
-				fill.pool = storetest.TracedStore(t, database, gate).Pool
-			}},
-	} {
-		t.Run(window.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			textversionstest.SeedIssue(t, database)
-			seedOtherIssue(t, database)
-			broker := events.NewBroker()
-			var old int64
-			for range 3 {
-				old = commitComment(t, database, broker, otherIssue).id
-			}
-			ctx := t.Context()
-			fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
-			stopped, goOn := make(chan struct{}), make(chan struct{})
-			window.stopAt(t, database, fill, sync.OnceFunc(func() {
-				close(stopped)
-				select {
-				case <-goOn:
-				case <-ctx.Done():
-				}
-			}))
-			filled := make(chan error, 1)
-			go func() { filled <- fill.toHorizon(ctx) }()
-			testwait.Receive(t, "the fill to stop with the old log's horizon read", stopped)
-
-			if _, err := database.Pool.Exec(ctx, window.reset); err != nil {
-				t.Fatalf("reset the event log: %v", err)
-			}
-			open := beginComment(t, database)
-			low := appendComment(t, open.tx, broker, textversionstest.Issue, open.startedAt)
-			ids := []int64{low}
-			for ids[len(ids)-1] <= old {
-				ids = append(ids, commitComment(t, database, broker, otherIssue).id)
-			}
-			if low >= old {
-				t.Fatalf("the new log's open event is %d, want it below the old log's horizon %d", low, old)
-			}
-			close(goOn)
-			testwait.Eventually(t, "the fill to end its pass or to wait for the open write", func() bool {
-				return len(filled) > 0 || fill.horizon.Lag() > 0
-			})
-			if err := open.tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the write that stayed open: %v", err)
-			}
-			if err := testwait.Receive(t, "the fill to reach the horizon", filled); err != nil {
-				t.Fatalf("the fill the reset fell in: %v", err)
-			}
-			if err := fill.toHorizon(ctx); err != nil {
-				t.Fatalf("the fill after it: %v", err)
-			}
-			textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
 		})
 	}
 }

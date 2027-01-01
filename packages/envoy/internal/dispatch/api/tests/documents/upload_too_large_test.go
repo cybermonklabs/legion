@@ -20,22 +20,11 @@ import (
 func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 	const place = "gs://example-results/<ISSUE-KEY>/"
-	type oversize struct {
-		name  string
-		size  int
-		keyed bool
-	}
-	oversizes := []oversize{
-		{"a file one byte past 25 MiB", core.MaxArtifactBlobSizeForTest + 1, false},
-		{"a body past the route's limit", core.MaxArtifactBlobSizeForTest + (1 << 20) + 1, false},
-		{"a keyed body past the route's limit, as the CLI sends it", core.MaxArtifactBlobSizeForTest + (1 << 20) + 1, true},
-	}
 	for _, setting := range []struct {
 		name, value, want string
-		uploads           []oversize
 	}{
-		{"a place set", place, "artifact blob exceeds 25 MB; put a larger file in " + place + ", and link it from the issue", oversizes},
-		{"no place set", "", "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue", oversizes[:1]},
+		{"a place set", place, "artifact blob exceeds 25 MB; put a larger file in " + place + ", and link it from the issue"},
+		{"no place set", "", "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,7 +36,15 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 				{"/api/v2", "REQUEST_TOO_LARGE"},
 			} {
 				target := version.prefix + "/issues/" + issue.Key + "/artifacts"
-				for _, upload := range setting.uploads {
+				for _, upload := range []struct {
+					name  string
+					size  int
+					keyed bool
+				}{
+					{"a file one byte past 25 MiB", core.MaxArtifactBlobSizeForTest + 1, false},
+					{"a body past the route's limit", core.MaxArtifactBlobSizeForTest + (1 << 20) + 1, false},
+					{"a keyed body past the route's limit, as the CLI sends it", core.MaxArtifactBlobSizeForTest + (1 << 20) + 1, true},
+				} {
 					before := issueArtifactCount(t, database, issue.Key)
 					response := oversizeUpload(t, handler, target, upload.size, upload.keyed)
 					body := apitest.DecodeBody[struct{ Code, Error string }](t, response)
@@ -62,11 +59,9 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 					}
 				}
 			}
-			if setting.value != "" {
-				stored := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, core.MaxArtifactBlobSizeForTest), "alice")
-				if stored.Code != http.StatusCreated {
-					t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
-				}
+			stored := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, core.MaxArtifactBlobSizeForTest), "alice")
+			if stored.Code != http.StatusCreated {
+				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 			}
 			limitSet := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/limit-set", nil, "alice")
 			set := apitest.DecodeBody[struct {

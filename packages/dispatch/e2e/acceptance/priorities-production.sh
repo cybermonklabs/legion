@@ -27,11 +27,11 @@ readonly merge="$MERGE_SHA"
 [[ -z "${FLEET_SINCE:-}" || -z "${WINDOW_START:-}" ]] ||
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
-readonly route=/api/v2/priorities full='the full read'
+readonly route=/api/v1/priorities full='the full read'
 readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
 readonly forms=(summary)
 declare -rA title=([summary]='the summary')
-declare -rA probe_path=([summary]="$route?limit=0")
+declare -rA probe_path=([summary]="$route?summary=true")
 readonly agent_prefix=priorities-production probe_route="$route"
 
 work_dir
@@ -95,7 +95,7 @@ readonly start end
 access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
   "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-route_lines=0 kept=0 unchanged=0 probes=0 summaries=0 reads=0 smallest='' largest=''
+route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
 access_fields time method route user_agent status elapsed_ms bytes
 while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
@@ -106,12 +106,7 @@ while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
   status=$((10#$status))
   elapsed=$((10#$elapsed))
   bytes=$((10#$bytes))
-  [[ "$method" == GET ]] || continue
-  if ((status == 304)); then
-    unchanged=$((unchanged + 1))
-    continue
-  fi
-  ((status == 200)) || continue
+  if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
   if [[ "$agent" == "$agent_prefix/"* ]]; then
     probes=$((probes + 1))
@@ -128,8 +123,6 @@ while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
 done <"$work/fields"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
   "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
-printf 'the three hours hold %d GET answered 304: their lines do not tell a full read from a summary, so no verdict reads them\n' \
-  "$unchanged"
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \
   "$summaries" "$summary_below"
 

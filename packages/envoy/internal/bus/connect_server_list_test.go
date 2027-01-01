@@ -41,7 +41,12 @@ func TestAConnectionRedialsEachServerByTheSchemeOfItsFirstDial(t *testing.T) {
 	require.NoError(t, err)
 	server, _ := testnats.StartConfig(t, fmt.Sprintf(`websocket { host: "127.0.0.1", port: -1, tls { cert_file: %q, key_file: %q } }`,
 		written("cert.pem", "CERTIFICATE", pair.Certificate[0]), written("key.pem", "PRIVATE KEY", key)), nil, true)
-	hub := webSocketURL(t, server)
+	response, err := http.Get(server.MonitorURL() + "/varz")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	var runs natsserver.Varz
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&runs))
+	hub := fmt.Sprintf("ws://%s:%d", runs.Websocket.Host, runs.Websocket.Port)
 
 	conn, err := connectTrying(context.Background(), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "server-list"), "server-list",
 		[]string{hub, "second.example.invalid", "wss://third.example.invalid"}, nats.Secure(&tls.Config{InsecureSkipVerify: true}), nil,
@@ -53,16 +58,6 @@ func TestAConnectionRedialsEachServerByTheSchemeOfItsFirstDial(t *testing.T) {
 		redialled = append(redialled, server.URL.String())
 	}
 	require.ElementsMatch(t, []string{hub, "ws://second.example.invalid:80", "wss://third.example.invalid:443"}, redialled)
-}
-
-func webSocketURL(t *testing.T, server *testnats.Server) string {
-	t.Helper()
-	response, err := http.Get(server.MonitorURL() + "/varz")
-	require.NoError(t, err)
-	defer response.Body.Close()
-	var runs natsserver.Varz
-	require.NoError(t, json.NewDecoder(response.Body).Decode(&runs))
-	return fmt.Sprintf("ws://%s:%d", runs.Websocket.Host, runs.Websocket.Port)
 }
 
 func TestAServersRefusalIsNotHiddenByTheServersThatItAnnounces(t *testing.T) {

@@ -195,10 +195,6 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 			before[who.name] = *n
 		}
-		if before["author"] != before["person"]+2 {
-			t.Errorf("%s issue's count is %d for its author and %d for another person, want 2 more for the author: a private block and a private comment link to the issue",
-				name, before["author"], before["person"])
-		}
 		var comment string
 		if err := database.Pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body)

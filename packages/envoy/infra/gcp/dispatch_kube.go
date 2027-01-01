@@ -54,18 +54,18 @@ func renderKubeconfig(endpoint, ca, name string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
-- name: %q
+- name: %s
   cluster:
     server: https://%s
     certificate-authority-data: %s
 contexts:
-- name: %q
+- name: %s
   context:
-    cluster: %q
-    user: %q
-current-context: %q
+    cluster: %s
+    user: %s
+current-context: %s
 users:
-- name: %q
+- name: %s
   user:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1

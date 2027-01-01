@@ -24,9 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			threadLogLimitText),
 		Handler:  (&Server{Server: s}).listIssueCommentThreadsV2,
 		Resource: "comment-threads", Kind: core.KindLogForAPI, Position: core.ThreadPosition,
-		Query:    commentThreadsV2Query{},
-		List:     core.ThreadList,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[commentThreadLogItemV2]{}},
-		Refusals: core.ThreadLogRefusals(),
+		Query:       commentThreadsV2Query{},
+		List:        core.ThreadList,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[commentThreadLogItemV2]{}},
+		Refusals:    core.ThreadLogRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

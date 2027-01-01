@@ -46,7 +46,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	rig := testserver.NewDocumentSocketTokenRig(t, heartbeat, fake, withBrokerTokenServer)
 	rig.CreateSpec(t)
-	read := httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+rig.ArtifactID+"?include=text", nil)
+	read := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.ArtifactID+"/text", nil)
 	read.AddCookie(rig.Cookie)
 	response := httptest.NewRecorder()
 	rig.Api.ServeHTTP(response, read)

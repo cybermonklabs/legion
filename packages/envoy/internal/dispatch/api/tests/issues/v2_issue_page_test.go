@@ -417,7 +417,7 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement apitest
 // The page of every project and the page of the largest project, at the first page and at a later
 // page, each read on AccessTree's corpus with sequential scans off, at limit 7 and offset 500, and
 // on Production's at limit 250 and offset 5,000 (TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction,
-// a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
+// a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), analyzed, as person-0, who may read every issue: the page reads its keys in one
 // statement and counts them in another, and each statement is run again under the plan made for its
 // arguments and under the generic plan. The keys read scans issues_list_order, or
@@ -568,7 +568,7 @@ func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk(t *testing.T) {
 
 // A route_status page in the status order, either way, on both routes, read as person-0 on
 // AccessTree's corpus, and on Production's (TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction,
-// a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
+// a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), with the listener stand-in's roster, for a state it lists issues in and for one it does
 // not: it reads the keys and the routes of its candidates in one statement (a _routes text), and
 // that statement answers only the issues the roster keeps in that state, as many as the page's
@@ -651,7 +651,7 @@ func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issue
 // through the cut chain.
 // Each corpus is a test of its own, and Production one for each reader (this one is AccessTree),
 // so that none holds Bazel's 60 s case cap.
-// Production's three are scale tests: issue_list_scale_test and the Job's scale-tests mode run them with
+// Production's three are scale tests: api_norace_test and the Job's scale-tests mode run them with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). The AccessTree test holds
 // the same totals to the same counts as all three readers.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
@@ -765,7 +765,7 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, readers []st
 // (v2ReaderCuts), and that run holds the bounds alone. The readers read beside each other, each
 // through a server of its own, since the statements a server sends are captured for one reader.
 // TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction holds every form as Production's
-// pinner: a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
+// pinner: a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
@@ -1165,7 +1165,7 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 // are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
 // TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
 // two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
-// GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test and the Job's
+// GET /api/v2/issues. Production's two are scale tests, which api_norace_test and the Job's
 // scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // They read the gathering text's whole answer once for each form and hold each page to its slice of
 // it, where AccessTree's read that text at each page's own offset.

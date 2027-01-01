@@ -9,7 +9,6 @@ POOL_WSS_TESTS = [
 go_library(
     name = "launcher",
     srcs = [
-        "agentbeside.go",
         "agentlogin.go",
         "agentorders.go",
         "agentrun.go",
@@ -53,9 +52,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/claudecode",
-        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
-        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fault",
@@ -79,7 +76,6 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
         "//packages/envoy/launcherwire",
-        "//packages/envoy/legionacp",
         "//packages/envoy/tlstimeout",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@org_golang_x_oauth2//:oauth2",
@@ -140,10 +136,7 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
-        "agent_last_try_test.go",
         "agentanswer_test.go",
-        "agentbeside_test.go",
-        "agentclients_namespace_test.go",
         "agentend_test.go",
         "agentended_test.go",
         "agentgone_test.go",
@@ -210,7 +203,6 @@ go_test(
         "roleinit_microvm_stop_test.go",
         "roleinit_microvm_test.go",
         "roleinit_mounts_test.go",
-        "roleinit_outside_test.go",
         "roleinit_refused_call_test.go",
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
@@ -298,7 +290,6 @@ go_test(
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",

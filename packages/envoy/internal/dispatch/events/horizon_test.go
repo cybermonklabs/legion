@@ -1,7 +1,6 @@
 package events
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,32 +87,6 @@ func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 			t.Errorf("after observation %d: HeldBack(%d), the safe of a reader that read before it, = %t, want %t", step+1, before, got, want.earlier)
 		}
 	}
-}
-
-func TestHorizonHeldBackAsksForAnotherLookOnceAnotherReaderForgotIt(t *testing.T) {
-	t.Parallel()
-	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
-		{newest: 8, xid: 103, selfProves: true},
-		{newest: 8, xid: 104, selfProves: true},
-	}})
-	requireHeldBack := func(when string, want bool) {
-		t.Helper()
-		if got := horizon.HeldBack(8); got != want {
-			t.Errorf("%s, HeldBack(8) = %t, want %t", when, got, want)
-		}
-	}
-	observe := func() {
-		t.Helper()
-		if safe, err := horizon.Safe(t.Context()); err != nil || safe != 8 {
-			t.Fatalf("Safe = %d, %v, want 8", safe, err)
-		}
-	}
-	observe()
-	requireHeldBack("with nothing above the horizon", false)
-	horizon.Reset()
-	requireHeldBack("once a reset forgot what stood above it", true)
-	observe()
-	requireHeldBack("after the next observation", false)
 }
 
 func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
@@ -995,49 +968,6 @@ func TestHorizonResetForgetsTheOldLog(t *testing.T) {
 	}
 }
 
-func TestHorizonForgetsItsLogOnceAnObservationSeesAnother(t *testing.T) {
-	t.Parallel()
-	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
-		{newest: 8, xid: 101, selfProves: true, log: "old"},
-		{newest: 9, writer: 90, xid: 102, log: "old"},
-		{newest: 8, writer: 103, xid: 104, log: "new"},
-		{newest: 8, xid: 105, selfProves: true, log: "new"},
-	}})
-	for _, want := range []struct {
-		name string
-		safe int64
-		log  string
-		gap  Gap
-	}{
-		{"an event of the old log, proven", 8, "old", GapNone},
-		{"one more above an open write", 8, "old", GapUnproven},
-		{"the new log's event at the old horizon, above an open write", 0, "new", GapUnproven},
-		{"the new log's event, proven", 8, "new", GapNone},
-	} {
-		answered, err := horizon.Safe(t.Context())
-		if err != nil {
-			t.Fatalf("observe %s: %v", want.name, err)
-		}
-		safe, log := horizon.ProvenLog()
-		if answered != want.safe || safe != want.safe || log != want.log || horizon.Gap() != want.gap {
-			t.Errorf("once it saw %s the horizon answers %d and stands at %d of the %s log with gap %d, want %d of the %s log with gap %d",
-				want.name, answered, safe, log, horizon.Gap(), want.safe, want.log, want.gap)
-		}
-	}
-}
-
-func TestHorizonTakesNoObservationAndNoMarkOfALogItCannotName(t *testing.T) {
-	t.Parallel()
-	nameless := scriptedObservation{newest: 8, xid: 101, selfProves: true, unknownLog: true}
-	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{nameless, nameless}})
-	if safe, err := horizon.Safe(t.Context()); err == nil || safe != 0 || horizon.Newest() != 0 {
-		t.Errorf("Safe over a log with no known identity = %d, %v, with newest %d recorded; want an error and nothing recorded", safe, err, horizon.Newest())
-	}
-	if mark, err := horizon.Mark(t.Context()); err == nil {
-		t.Errorf("Mark of a log with no known identity = %+v, want an error", mark)
-	}
-}
-
 func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1785,19 +1715,6 @@ func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	}
 }
 
-func overEachReset(t *testing.T, check func(t *testing.T, reset string)) {
-	t.Helper()
-	for _, row := range []struct{ name, sql string }{
-		{"truncated", `truncate events restart identity cascade`},
-		{"deleted with its ids restarted", `delete from events; alter sequence public.events_id_seq restart`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			check(t, row.sql)
-		})
-	}
-}
-
 type scriptedHorizonDB struct {
 	script    []scriptedObservation
 	holder    func(dest ...any) error
@@ -1810,8 +1727,6 @@ type scriptedObservation struct {
 	newestAt   time.Time
 	writer     uint64
 	xid        uint64
-	log        string
-	unknownLog bool
 	selfProves bool
 	err        error
 }
@@ -1879,9 +1794,6 @@ func (r *scriptedResults) QueryRow() pgx.Row {
 			*dest[1].(**time.Time) = &at
 		}
 		*dest[2].(*string) = strconv.FormatUint(r.observation.xid, 10)
-		if !r.observation.unknownLog {
-			*dest[3].(*string) = cmp.Or(r.observation.log, "a log")
-		}
 		return nil
 	})
 }
@@ -1999,34 +1911,6 @@ func TestWriterFloorPassesOverAMarkFromBeforeAReset(t *testing.T) {
 	if floor, ok, err := horizon.WriterFloor(ctx, before); err != nil || ok || floor != 0 {
 		t.Fatalf("WriterFloor with only a mark from before the reset = %d, %t, %v; want H (0), not ok", floor, ok, err)
 	}
-}
-
-func TestWriterFloorPassesOverAHorizonAndAMarkAtTheNewestIDOfALogSinceReset(t *testing.T) {
-	t.Parallel()
-	overEachReset(t, func(t *testing.T, reset string) {
-		database := storetest.Open(t)
-		resetEventLog(t.Context(), t, database)
-		horizon := NewHorizon(database.Pool)
-		commitHorizonEvent(t.Context(), t, database)
-		old := commitHorizonEvent(t.Context(), t, database)
-		if safe, err := horizon.Await(t.Context()); err != nil || safe != old {
-			t.Fatalf("the old log's horizon = %d, %v; want %d", safe, err, old)
-		}
-		before, err := horizon.Mark(t.Context())
-		if err != nil || before.Newest != old {
-			t.Fatalf("mark before the reset = %+v, %v; want newest %d", before, err, old)
-		}
-
-		sequenceSQL(t, database, reset)
-		writer, _ := openEventWriter(t.Context(), t, database)
-		open := insertHorizonEvent(t.Context(), t, writer)
-		if newest := commitHorizonEvent(t.Context(), t, database); newest != old || open >= old {
-			t.Fatalf("the new log holds event %d open and %d committed, want one below %d and %d", open, newest, old, old)
-		}
-		if floor, ok, err := horizon.WriterFloor(t.Context(), before); err != nil || ok || floor != 0 {
-			t.Errorf("WriterFloor from the old log's horizon and mark = %d, %t, %v while event %d of the new log is open; want 0, not ok", floor, ok, err, open)
-		}
-	})
 }
 
 func TestWriterFloorIgnoresATransactionThatHasInsertedNoEvent(t *testing.T) {

@@ -75,7 +75,7 @@ type checkResultDryRun struct {
 type resultRequest struct {
 	issueKey       string
 	input          core.ResultWrite
-	callerProject  core.ProjectTie
+	callerProject  string
 	actor          model.Actor
 	check          ResolvedCheck
 	repo           *string
@@ -108,9 +108,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// The read is of the check issue's pull requests, which can be an ancestor's: ask that issue
-	// whether its pull requests come only from events.
-	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.check.IssueKey) {
+	if request.input.CarriedFrom == nil {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
@@ -126,21 +124,6 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
-}
-
-// RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
-// only from GitHub's pull_request events: a result for a check of that issue reads no pull request
-// from GitHub. Where the answer cannot be read, it reads none either.
-func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return false
-	}
-	runs, err := core.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
-	if err != nil {
-		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
-		return true
-	}
-	return runs
 }
 
 func (s *Server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
@@ -212,7 +195,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
+		if _, err := s.PrepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -276,7 +259,7 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, err := s.CallerProject(r)
+	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
 		return refused(err)
 	}
@@ -334,8 +317,8 @@ func (s *Server) ResultCheckRepository(ctx context.Context, q core.Queryer, chec
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
-func RefuseUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, check string) error {
-	if !caller.Tied() {
+func RefuseUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
+	if caller == "" {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)
@@ -356,7 +339,7 @@ func freshResultViewer(ctx context.Context, q core.Queryer) (context.Context, er
 	return readCtx, err
 }
 
-func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.ProjectTie, project string, private bool, value string) error {
+func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
@@ -367,7 +350,7 @@ func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.
 	return nil
 }
 
-func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, value string) error {
+func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkIssue, value string) error {
 	project, private, err := core.IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return err
@@ -490,7 +473,7 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 }
 
 func (s *Server) recordResultUnderOwnerLocks(
-	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
+	ctx context.Context, issueKey, callerProject string, check CheckBlockRef, resolved checkResolution,
 	input core.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
 	tx, err := s.Begin(ctx)
@@ -537,7 +520,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
+		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, current, &input)
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}

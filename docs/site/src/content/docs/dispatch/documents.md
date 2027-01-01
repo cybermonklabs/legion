@@ -352,8 +352,9 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-An approval stands at the version it names. Dispatch carries it forward to a later version when
-that version restores the approved text or when every change since that version is one of these:
+An approval stands at the version it names. Except for a parent architect's approval, Dispatch
+carries it forward to a later version when that version restores the approved text or when every
+change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
   Such a change writes one version, which changes only the block's `state`, who answered and when,
@@ -364,27 +365,18 @@ that version restores the approved text or when every change since that version 
   `## Decisions` part.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
-- The `run` of a check block that version holds, which says how the check is run, such as the name
-  of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
-  attribute stay what was approved, and a check added or removed is no such change.
-- Prose outside the blocks, such as queue instructions, moved to another place with its words
-  unchanged. Prose added, removed or reworded is no such change.
-
-A parent architect's approval carries forward only over the last two: a changed `run` or moved
-prose. Editing only execution instructions needs no new approval.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
-decided, marked or moved, or how a check runs. An answer carries an approval that already stands;
-it never approves a document nobody approved. After a carry, the approval stands at the version it
-was carried to, and the next version is compared with that one: a check can gain one mark in an
-edit and the other in a later edit, carrying the approval each time.
+decided or marked. An answer carries an approval that already stands; it never approves a document
+nobody approved. After a carry, the approval stands at the version it was carried to, and the next
+version is compared with that one: a check can gain one mark in an edit and the other in a later
+edit, carrying the approval each time.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
-changed beside its marks and its `run`, prose added, removed or reworded, an ask block added or
-removed, a decided ask block whose question or options were changed, or a request for changes newer
-than the approval.
+changed beside its marks, an ask block added or removed, a decided ask block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
@@ -403,8 +395,7 @@ Give the child's issue key and the current version of its spec, its test plan (V
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
-history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
-(above). The standing approval read excludes
+history. A newer draft does not inherit this approval. The standing approval read excludes
 a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
 A person must also approve changes to term definitions in the child's spec or Verification.

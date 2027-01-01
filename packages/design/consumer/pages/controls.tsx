@@ -237,12 +237,6 @@ export function Page() {
             Past changes
           </DisclosureButton>
           {pastOpen ? <p>Two changes came before this one.</p> : null}
-          <h3 className="flex text-sm font-semibold text-text">
-            <DisclosureButton dense onClick={() => setPastOpen((open) => !open)} open={pastOpen}>
-              Todo
-              <span className="font-normal text-text-muted">2 issues</span>
-            </DisclosureButton>
-          </h3>
         </div>
       </Section>
       <Section heading="Icons">
@@ -283,7 +277,7 @@ export function Page() {
             {["INFRA-1", "INFRA-2"].map((name) => (
               <tr data-table-row={name} key={name}>
                 <td className="px-2 py-2">
-                  <Checkbox label={`Select ${name}`} labelHidden pressSquare />
+                  <Checkbox label={`Select ${name}`} labelHidden />
                 </td>
                 <td className="px-2 py-2">
                   {name}

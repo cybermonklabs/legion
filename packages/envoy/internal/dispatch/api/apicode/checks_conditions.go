@@ -50,9 +50,6 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
-	// CarryByItsImplementer is a carry whose session filed the accepted report that delivered the
-	// earlier commit to its pull request: the implementer cannot authorize reuse for its own merge.
-	CarryByItsImplementer = Condition{"carry by the session whose report delivered the earlier commit"}
 	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}

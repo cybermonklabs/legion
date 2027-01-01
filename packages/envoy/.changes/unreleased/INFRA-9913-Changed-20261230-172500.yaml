@@ -3,10 +3,10 @@ body: |-
   A service that connects to NATS with a platform token, as Dispatch and the listener do,
   draws the moment at which it logs in again. The moment was fixed: 8 minutes 30 seconds after each
   login, or 10 minutes before the token expired. So two copies whose tokens ended together lost
-  their connections in the same moment, and stayed in step after it. Now each login starts to be
-  renewed after 60 to 100 percent of the wait that it allows, 5 minutes 6 seconds to 8 minutes 30
-  seconds on a token with 15 minutes or more left. A token is used for another login only while it
-  has more than 10 minutes left, as before.
+  their connections in the same moment, and stayed in step after it. Now each login is renewed after
+  60 to 100 percent of the wait that it allows, 5 minutes 6 seconds to 8 minutes 30 seconds on a
+  token with 15 minutes or more left. A token is used for another login only while it has more than
+  10 minutes left, as before.
 time: 2026-12-30T17:25:00Z
 custom:
     Issue: INFRA-9913

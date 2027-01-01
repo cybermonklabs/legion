@@ -10,7 +10,6 @@ var (
 	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict, "The earlier commit has no standing pass of the check for its current revision, so there is no result to carry.")
 	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict, "The two commits are not known heads of the same open or merged pull request of the issue, so the result does not carry between them.")
 	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict, "The check's subject is production or graph, which reads a live system, so its pass does not carry. Run it again and record a new result.")
-	CarryByImplementer          = both("CARRY_BY_IMPLEMENTER", http.StatusConflict, "The session that carries the pass filed the accepted report that delivered the earlier commit to its pull request. The implementer does not authorize reuse of a pass for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.")
 	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict, "The check names a CI job, so CI proves it: an agent's result is recorded only when the job is absent at that commit, which Dispatch could not confirm here, and its pass does not carry.")
 )
 
@@ -60,21 +59,21 @@ var (
 )
 
 var (
-	ResultsScopeRequired = both("RESULTS_SCOPE_REQUIRED", http.StatusForbidden, "The credential is not a CI job's results token, and only that token writes the result of a check of the spec files.")
+	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
 
-	CommitNotTheRuns = both("COMMIT_NOT_THE_RUNS", http.StatusForbidden, "The result names another commit than the one the token's CI run tested.")
+	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
 
-	RepositoryNotTheProjects = both("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden, "The repository of the token's CI run is not the project's default repository.")
+	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
 
-	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden, "GitHub names the token's check run at another commit than the one its CI run tested.")
+	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
 
-	CheckRunNotShown = both("CHECK_RUN_NOT_SHOWN", http.StatusForbidden, "GitHub refuses Dispatch the read of the token's check run, so the run is not proven, and the same write is refused again.")
-	SpecFilesRefused = both("SPEC_FILES_REFUSED", http.StatusConflict, "The spec files at the run's commit have a problem, so they hold no check to write a result for.")
+	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
+	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
 
-	CheckNotInFiles = both("CHECK_NOT_IN_FILES", http.StatusConflict, "The spec files at the run's commit hold no check with that id.")
+	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 
-	CheckNotThisJobs = both("CHECK_NOT_THIS_JOBS", http.StatusConflict, "The run's workflow file does not show the token's check run to be a run of the check's job.")
-	WorkflowNotShown = both("WORKFLOW_NOT_SHOWN", http.StatusConflict, "GitHub refuses Dispatch the read of the run's workflow file, which says whose job the check run is, and the same write is refused again.")
+	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
+	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of
 	// the check run, the spec files or the workflow file: the result was not judged, and the job
 	// writes it again.

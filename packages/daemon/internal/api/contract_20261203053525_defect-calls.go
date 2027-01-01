@@ -9,7 +9,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // checks of its goal, and the issues' `closeWait`, which names what the close waits for, are the
 // verifying entry's (verifyingContract), which stands below this one.
 // `POST /legion/v1/defects/report` (`api.DefectReportRequest`: `grantId`, `issue`, `defect`,
-// `head`, a whole SHA-1 commit id, and an optional `check`) records a defect of the issue's change for
+// `head`, 40 lowercase hex, and an optional `check`) records a defect of the issue's change for
 // its next change and answers `api.DefectReportResponse`: `defect`, the defect's id as a decimal
 // string, `state`, `recorded`, `same` (an open defect of the issue whose text, trimmed with its
 // white space folded, is the report's) or `joined` (a reason of the issue the report's `check`

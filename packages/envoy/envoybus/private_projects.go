@@ -44,10 +44,10 @@ type ForeignEntry struct {
 
 // PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
 // after that, whether another process wrote or deleted a key that it was about to, whether the bucket
-// carries a completion marker that counts, the project keys it wrote and deleted, the entries that
-// Dispatch did not write and that it replaced, and the projects it left as they were because no switch
-// explains them. A key that it wrote over such an entry is in Put too, and a deletion of one is in
-// Foreign alone.
+// carries the mark without which a listener that has just started takes every project for public, the
+// project keys it wrote and deleted, the entries that Dispatch did not write and that it replaced, and
+// the projects it left as they were because no switch explains them. A key that it wrote over such an
+// entry is in Put too, and a deletion of one is in Foreign alone.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Overtaken    bool

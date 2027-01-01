@@ -25,17 +25,6 @@ import {
 } from "./transport";
 import { realZodSchemaApi } from "./zod-schema-api";
 
-export const heldRoleText = (role: string, released: string | undefined): string =>
-  released === undefined
-    ? `Now holding role: ${role}`
-    : `Now holding role: ${role} (released role ${released})`;
-
-export const lostRoleText = (role: string, holder: string): string =>
-  `This session no longer has the role ${role}: ${holder} holds it.`;
-
-export const legionRoleStaysText = (role: string): string =>
-  `Legion gave this agent the role ${role}, and it stays`;
-
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
@@ -310,7 +299,6 @@ export const envoyToolSpecs = [
     name: "envoy_role_set",
     description:
       "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
-      "A session holds one role: a new role gives the older one back, and a role that Legion gave stays. " +
       "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.setRole,

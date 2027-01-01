@@ -10,5 +10,5 @@
 -		left = min(left, l.tokenExpiry.Sub(l.started)-time.Second)
 +		left = min(left, l.tokenExpiry.Sub(l.started))
  	}
- 	earliest := l.started.Add(natscred.ShortestCalloutLife(left)).Truncate(time.Second)
+ 	earliest := l.started.Add(natsgrant.ShortestCalloutLife(left)).Truncate(time.Second)
  	if now.Before(earliest.Add(-timing.RenewBefore)) {

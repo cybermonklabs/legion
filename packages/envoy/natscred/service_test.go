@@ -273,9 +273,7 @@ func serviceLogins(t *testing.T, replacedBefore time.Duration, draws ...func(n i
 	for end := began.Add(tokens * (tokenLife - replacedBefore)); ; {
 		next := slices.MinFunc(fake.AwaitArmed(t, "each keeper to wait for its next renewal", len(draws)), time.Time.Compare)
 		for i, nc := range conns {
-			made := int(nc.Stats().Reconnects)
-			require.LessOrEqual(t, made, len(logins[i]), "copy %d logged in more than once between two looks", i)
-			if made == len(logins[i]) {
+			if int(nc.Stats().Reconnects) == len(logins[i]) {
 				logins[i] = append(logins[i], serviceLogin{fake.Now(), tokenEnds()})
 			}
 		}
@@ -307,20 +305,16 @@ func TestTwoServiceKeepersWhoseTokensEndTogetherLogInAgainApart(t *testing.T) {
 
 func TestServiceDrawsEachRenewalFromTheLastTwoFifthsOfItsWait(t *testing.T) {
 	const longest = 8*time.Minute + 30*time.Second
+	_, keeper := natscred.Service(readerFunc(func() (string, error) { return "", nil }))
 	loggedIn := time.Now()
-	draws := func() (waits []time.Duration) {
-		_, keeper := natscred.Service(readerFunc(func() (string, error) { return "", nil }))
-		for range 20 {
-			wait := natscred.RenewalOf(keeper, loggedIn, loggedIn.Add(time.Hour)).Sub(loggedIn)
-			require.GreaterOrEqual(t, wait, longest*3/5)
-			require.LessOrEqual(t, wait, longest)
-			waits = append(waits, wait)
-		}
-		return waits
+	drawn := map[time.Duration]bool{}
+	for range 20 {
+		wait := natscred.RenewalOf(keeper, loggedIn, loggedIn.Add(time.Hour)).Sub(loggedIn)
+		require.GreaterOrEqual(t, wait, longest*3/5)
+		require.LessOrEqual(t, wait, longest)
+		drawn[wait] = true
 	}
-	one, other := draws(), draws()
-	require.NotEqual(t, slices.Min(one), slices.Max(one), "the keeper gave one login the same renewal 20 times")
-	require.NotEqual(t, one, other, "two keepers drew the same renewals")
+	require.Greater(t, len(drawn), 1, "the keeper gave one login the same renewal 20 times")
 }
 
 // Whatever a keeper draws, it logs in again before the hub can end its login, and it leaves the hub
@@ -353,10 +347,10 @@ type readerFunc func() (string, error)
 
 func (r readerFunc) Read() (string, error) { return r() }
 
-// On a token with natscred.ServiceRenewBefore or less left the keeper does not log in again, and it
-// waits for a later one: a login on that token would end at the token's expiry, or sooner where the
-// hub draws its length, so each such login would end sooner than the one before.
-func TestAServiceKeeperLogsInAgainOnNoTokenWithTooLittleLeft(t *testing.T) {
+// Once a token is due for renewal itself, the keeper logs in again only on a later token: a login on
+// the same token would end at the token's expiry, or sooner where the hub draws its length, so each
+// such login would end sooner than the one before.
+func TestAServiceKeeperLogsInOnNoTokenDueForRenewalItself(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)
 	fake := clocktest.New(time.Now())
@@ -383,13 +377,13 @@ func TestAServiceKeeperLogsInAgainOnNoTokenWithTooLittleLeft(t *testing.T) {
 	fake.AwaitArmedAt(t, "the keeper's wait for the login's renewal", due)
 	fake.Set(due)
 	fake.AwaitArmedAt(t, "the keeper's wait to read the token again", due.Add(natscred.ServicePoll))
-	require.Equal(t, 1, seen.count(token), "the keeper presented the token with too little left again")
-	require.Zero(t, reconnected.Load(), "the keeper logged in again on the token with too little left")
+	require.Equal(t, 1, seen.count(token), "the keeper presented the token due for renewal again")
+	require.Zero(t, reconnected.Load(), "the keeper logged in again on the token due for renewal")
 
 	written.Store(true)
 	fake.Advance(natscred.ServicePoll)
 	awaitReconnect(t, firstReconnect, 10*time.Second, "the keeper's reconnect on the later token")
-	require.Equal(t, 1, seen.count(token), "the keeper presented the token with too little left again")
+	require.Equal(t, 1, seen.count(token), "the keeper presented the token due for renewal again")
 	require.Equal(t, 2, seen.count(later), "the hub was presented the later token %d times; want at the probe and the reconnect", seen.count(later))
 }
 

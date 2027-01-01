@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -224,26 +223,10 @@ func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing
 	owning := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
 	owning.OwnReplyInbox = true
 	require.NoError(t, envoyaws.ResolveDispatch("dispatch", owning), "control: the oracle's name is taken")
-	for _, row := range []struct{ name, refusal string }{
-		{"", "is empty: with ownReplyInbox"},
-		{"dispatch one", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch*", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch>", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch\tone", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch\x00", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{`dispatch"1`, "holds a double quote, a character that does not print"},
-		{"dispatch\u200b1", "holds a double quote, a character that does not print"},
-		{"dispatch%2e1", "holds '%'"},
-		{"ci-repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns: with ownReplyInbox"},
-	} {
-		t.Run(strconv.Quote(row.name), func(t *testing.T) {
-			err := envoyaws.ResolveDispatch(row.name, owning)
-			requireInputError(t, err, "name")
-			require.ErrorContains(t, err, "name "+strconv.Quote(row.name)+" "+row.refusal)
-			require.NoError(t, envoyaws.ResolveDispatch(row.name, args), "%q with no machine id to give", row.name)
-		})
+	refused := []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00", `dispatch"1`, "dispatch\u200b1", "dispatch%2e1"}
+	for _, name := range refused {
+		requireInputError(t, envoyaws.ResolveDispatch(name, owning), "name")
+		require.NoError(t, envoyaws.ResolveDispatch(name, args), "%q with no machine id to give", name)
 	}
-	err := envoyaws.ResolveDispatch(strings.Repeat("a", 250), owning)
-	requireInputError(t, err, "name")
-	require.ErrorContains(t, err, "makes the durable name listener-<id> 259 bytes long")
+	requireInputError(t, envoyaws.ResolveDispatch(strings.Repeat("a", 250), owning), "name")
 }

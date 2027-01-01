@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,7 +28,6 @@ func newSchemaRepairService(database *store.Store) *Service {
 		Events:  events.NewBroker(),
 		Origins: testOrigins,
 		Settle:  20 * time.Millisecond,
-		Rooms:   roombus.None(),
 	})
 }
 

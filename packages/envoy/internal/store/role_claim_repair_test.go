@@ -126,21 +126,7 @@ func (rig *repairRig) register(sessionID, instance string, topics ...string) Int
 	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row, 0, nil, HolderStatement{}); err != nil {
 		rig.t.Fatalf("renew %s's role claims: %v", sessionID, err)
 	}
-	rig.awaitCaughtUp("interest", rig.reg.watcher)
-	rig.awaitCaughtUp("role claim", rig.reg.roleWatcher)
 	return row
-}
-
-func (rig *repairRig) awaitCaughtUp(name string, watcher *kvwatch.Watcher) {
-	rig.t.Helper()
-	ctx := testwait.Context(rig.t)
-	testwait.Until(rig.t, "the "+name+" watcher to deliver every write of its bucket", func() (kvwatch.Progress, bool) {
-		progress, err := watcher.WaitCaughtUp(ctx, 0)
-		if err != nil {
-			rig.t.Fatalf("read the stream of the %s bucket: %v", name, err)
-		}
-		return progress, progress.CaughtUp
-	})
 }
 
 func loseRoleClaim(reg *Registry, role string) {

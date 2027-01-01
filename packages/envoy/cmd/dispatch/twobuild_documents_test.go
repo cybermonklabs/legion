@@ -195,18 +195,14 @@ type pageParameters struct {
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
 
-func newPageParameters(version, creatable int, sendsCreatable bool) pageParameters {
-	query := url.Values{"schema_version": {strconv.Itoa(version)}}
-	if sendsCreatable {
-		query.Set("schema_creatable", strconv.Itoa(creatable))
-	} else {
-		creatable = 1
-	}
-	return pageParameters{query: query, token: strconv.Itoa(version), version: version, creatable: creatable, sendsCreatable: sendsCreatable}
-}
-
 func (m blockManifest) page(sendsCreatable bool) pageParameters {
-	return newPageParameters(m.Version, m.creatable(), sendsCreatable)
+	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
+	creatable := 1
+	if sendsCreatable {
+		creatable = m.creatable()
+		query.Set("schema_creatable", strconv.Itoa(creatable))
+	}
+	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable, sendsCreatable: sendsCreatable}
 }
 
 func (m blockManifest) refusesAPageWithoutCreatable() bool {

@@ -13,18 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const followedWakeInterval = roleWakeInterval
 
-func followedWakeID(sessionID, subject string, lastSeen int64, now time.Time) string {
-	key := "legion.wake.followed." + sessionID + "." + subject + "." +
+func followedWakeID(sessionID, subject string, now time.Time) string {
+	return "legion.wake.followed." + sessionID + "." + subject + "." +
 		strconv.FormatInt(now.Truncate(followedWakeInterval).Unix(), 10)
-	if lastSeen != 0 {
-		key += "." + strconv.FormatInt(lastSeen, 10)
-	}
-	return key
 }
 
 type followedWakeMemo struct {
@@ -35,17 +30,8 @@ type followedWakeMemo struct {
 }
 
 type followedWakeKey struct {
-	session  string
-	subject  string
-	lastSeen int64
-}
-
-// followedWakeKeyOf tells one stop of a session from the next by its known-session record's
-// last_seen: a stop moves it, and no message moves it while the session is gone. The reaper moves it
-// once more for a session that ended without a stop.
-func followedWakeKeyOf(cfg listenerDeliveryHandlerConfig, sessionID, subject string) followedWakeKey {
-	record, _ := cfg.known.Get(sessionID)
-	return followedWakeKey{session: sessionID, subject: subject, lastSeen: record.LastSeen}
+	session string
+	subject string
 }
 
 type followedWakeAttempt struct {
@@ -133,7 +119,7 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 		!cfg.followedWakes.stored(interval, key)
 }
 
-func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() visible.Copy) (bool, error) {
+func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() copyScope) (bool, error) {
 	if cfg.private == nil {
 		return true, nil
 	}
@@ -148,7 +134,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		if last.noToken || !last.known {
 			access = mailAccess{known: true, noToken: last.noToken}
 		}
-		switch privateAnswerVerdict(visible.JudgeWake(privateReader("", access), cfg.private.visibilityList(), published())).action {
+		switch privateNamedVerdict(access, cfg.private.current, published()).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown
@@ -180,16 +166,16 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	if message.msg != nil {
 		subject, origin = message.msg.Subject, bus.KeepOf(message.msg.Subject, message.msg.Header).Origin
 	}
-	published := sync.OnceValue(func() visible.Copy { return checkedCopyScope("", origin, message.frame).copied })
+	published := sync.OnceValue(func() copyScope { return checkedCopyScope("", origin, message.frame) })
 	undecided := false
-	notStored := func(key followedWakeKey, err error) {
-		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", key.session, item.Topic, item.EventID, "wake_not_stored",
-			slog.String("dedupe_key", followedWakeID(key.session, item.Topic, key.lastSeen, interval)), slog.String("error", err.Error()))
+	notStored := func(sessionID string, err error) {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
+			slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", err.Error()))
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	report := func(sessionID string) {
-		key := followedWakeKeyOf(cfg, sessionID, subject)
+		key := followedWakeKey{session: sessionID, subject: subject}
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
 			!followedWakeOwed(cfg, interval, key, overlapsPrivate) {
 			return
@@ -204,7 +190,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			if err != nil {
 				undecided = true
 				if !canRetry {
-					notStored(key, err)
+					notStored(sessionID, err)
 				}
 			}
 			return
@@ -225,13 +211,13 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
 				err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-					followedWakeID(sessionID, item.Topic, key.lastSeen, interval), project)
+					followedWakeID(sessionID, item.Topic, interval), project)
 				cfg.followedWakes.finish(key, pending, err)
 			} else {
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
-				notStored(key, pending.err)
+				notStored(sessionID, pending.err)
 			}
 			return pending.err
 		})

@@ -42,7 +42,9 @@ func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)
 	e1, _ := rig.storeEvent(t, agent)
 	requireFrames(t, silent.receive(t, 1), e1)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
 	e2, _ := rig.storeEvent(t, agent)
 	fake.Set(backoff.Add(-time.Nanosecond))
 	requireRelayStillPaused(t, fake, backoff, silent)
@@ -65,17 +67,12 @@ func expireReceiptWaitIntoPause(t *testing.T, fake *clocktest.Fake, pause time.D
 	onlyReceipt := func(armed []time.Time) bool {
 		return slices.ContainsFunc(armed, receipt.Equal) && !slices.ContainsFunc(armed, backoff.Equal)
 	}
-	setWhenArmed(t, fake, receipt, "the unanswered frame's receipt deadline, with no other timer due at the end of the pause after it", onlyReceipt)
+	for moved := false; !moved; {
+		fake.AwaitArmedWhere(t, "the unanswered frame's receipt deadline, with no other timer due at the end of the pause after it", onlyReceipt)
+		_, moved = fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return receipt, onlyReceipt(armed) })
+	}
 	fake.AwaitArmedAt(t, "the relay's own pause", backoff)
 	return backoff
-}
-
-func setWhenArmed(t *testing.T, fake *clocktest.Fake, to time.Time, what string, holds func(armed []time.Time) bool) {
-	t.Helper()
-	for moved := false; !moved; {
-		fake.AwaitArmedWhere(t, what, holds)
-		_, moved = fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return to, holds(armed) })
-	}
 }
 
 func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
@@ -226,7 +223,9 @@ func TestAnEventOnTheOtherFormOfAFollowedTopicComesAgainInAProbeAndAfterARestart
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	event, _ := rig.storeEvent(t, stored)
 	requireFrames(t, standIn.receive(t, 1), event)
-	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
 	fake.Set(backoff)
 	requireFrames(t, standIn.receive(t, 1), event)
 	requireRewinds(t, rig, sessionID)

@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -102,7 +104,7 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		nodes.lens.Address, nodes.risk.Address, nodes.constraint.Address,
 		"dispatch://" + graphstore.KindInteraction + "/" + nodes.run.ID, "dispatch://" + graphstore.KindLensKind + "/trade-off",
 	}
-	references := append(slices.Clone(named), nodes.finding.Address, rig.Check)
+	references := append(slices.Clone(named), nodes.finding.Address)
 	for _, route := range testserver.ReferenceTargetsRoutes {
 		target := route.Target(references...)
 		carrying, members, _ := route.Read(t, rig.Handler, references, apitest.ListReadOptions{Trees: true})
@@ -116,14 +118,8 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 			apitest.RequireTreeOf(t, "GET "+target+": the name of "+named[index], json.RawMessage(member.NameTree), member.Name,
 				texttrees.ModeOfKind(member.Kind))
 		}
-		if finding := members[len(named)]; finding.Gone || finding.Kind != "block" || finding.Name != nodes.finding.Text ||
-			len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
-			t.Errorf("GET %s answers the finding %s as %+v, want a block named %q with its text_tree and no name_tree",
-				target, nodes.finding.Address, finding, nodes.finding.Text)
-		}
-		if document := members[len(named)+1]; document.Gone || document.Kind != "block" || len(document.TextTree) == 0 {
-			t.Errorf("GET %s answers the document block %s behind the finding as %+v, want a block with its text_tree",
-				target, rig.Check, document)
+		if finding := members[len(named)]; finding.Gone || len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
+			t.Errorf("GET %s answers the finding %s as %+v, want its text_tree and no name_tree", target, nodes.finding.Address, finding)
 		}
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 		alone := route.Target(named...)
@@ -186,6 +182,31 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	node, _ := testserver.ReadOpenAPITree(t)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	const target = "/api/v1/schema/blocks"
+	read := apitest.DecodeBody[documents.BlockSchemaReadForTest](t, apitest.TreesRequest(t, handler, target, true))
+	if len(read.LensKinds) == 0 {
+		t.Fatalf("GET %s answers no lens kind, so the read proves nothing", target)
+	}
+	for _, kind := range read.LensKinds {
+		apitest.RequireTreeOf(t, "the words of the lens kind "+kind.ID, json.RawMessage(kind.WordsTree), kind.Words, pmdoc.DisplayLatest)
+		for _, source := range kind.Sources {
+			apitest.RequireTreeOf(t, "the standard of "+source.Ref, json.RawMessage(source.StandardTree), source.Standard, pmdoc.DisplayLatest)
+			apitest.RequireTreeOf(t, "the reference of "+source.Ref, json.RawMessage(source.ReferenceTree), source.Reference, pmdoc.DisplayLatest)
+		}
+	}
+	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, handler, target, false))
+
+	node, _ := testserver.ReadOpenAPITree(t)
+	document, _ := node.(map[string]any)
+	for _, path := range []string{"lens_kinds.0.words_tree", "lens_kinds.0.sources.0.standard_tree", "lens_kinds.0.sources.0.reference_tree"} {
+		apitest.RequireTreeInAnswerSchema(t, document, target, path)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

@@ -17,8 +17,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to 200 (default 50) and offset.",
 		Handler:  (&Server{Server: s}).listBroadcastsV2,
 		Resource: "broadcasts", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:    broadcastsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[broadcastSummary]{}},
-		Refusals: core.ListRefusals(),
+		Query:       broadcastsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[broadcastSummary]{}},
+		Refusals:    core.ListRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

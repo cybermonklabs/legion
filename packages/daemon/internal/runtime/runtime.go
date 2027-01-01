@@ -250,7 +250,7 @@ type IssuePodReviewCommits interface {
 }
 
 // IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
+// of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
 type IssuePodSHA256ReviewHeads interface {
 	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
 }
@@ -631,25 +631,21 @@ type SpawnSpec struct {
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
 	WaitForPodRound          bool
 
-	TaskScope       bool
-	Claim           claim.Token
-	Project         string
-	Tree            string
-	Issue           string
-	KeepIssueVolume bool
-	Role            claim.Role
-	RoleType        string
-	Generation      uint64
-	BootToken       string
-	Env             map[string]string
-	Secrets         map[string]string
-	Prompt          PromptParts
-	Repository      ghrepo.Repository
-	DefaultBranch   string
-	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
-	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
-	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.
-	CurrentRepository  ghrepo.Repository
+	TaskScope          bool
+	Claim              claim.Token
+	Project            string
+	Tree               string
+	Issue              string
+	KeepIssueVolume    bool
+	Role               claim.Role
+	RoleType           string
+	Generation         uint64
+	BootToken          string
+	Env                map[string]string
+	Secrets            map[string]string
+	Prompt             PromptParts
+	Repository         ghrepo.Repository
+	DefaultBranch      string
 	ResumeSessionFile  string
 	ResumeSessionID    string
 	ResumeSession      string

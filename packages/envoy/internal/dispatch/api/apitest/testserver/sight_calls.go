@@ -192,8 +192,7 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			session = f.HiddenSession
 		}
 		return []string{"id=" + session}
-	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
-		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
+	case strings.HasSuffix(pattern, "/projects/{key}/results"):
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/projects/{key}/related"):
 		return []string{url.Values{"title": {f.Lookup(`select name from projects where key = $1`, of.Key) + " work"}, "text": {"A passage."}}.Encode()}

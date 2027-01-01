@@ -411,7 +411,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	texts.Add("tM", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "A message on the spec."}, "alice").ID)
 	texts.Add("tM2", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "The message itself."}, "alice").ID)
 	for _, name := range []string{"tP", "tP2"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
 			map[string]any{"body": "On the project notes: " + name + "."}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("comment %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
@@ -420,7 +420,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 			ID string `json:"id"`
 		}](t, response).ID)
 	}
-	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/asks",
+	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/asks",
 		map[string]any{"question": "Does the project passage hold?"}, "alice")
 	if askResponse.Code != http.StatusCreated {
 		t.Fatalf("ask on the project document: status=%d body=%s", askResponse.Code, askResponse.Body.String())
@@ -428,7 +428,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	texts.Add("tPA", "ask", apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, askResponse).ID)
-	quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
+	quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
 		map[string]any{"ask_id": texts.id("tPA"), "body": "On the project question.",
 			"reply_to_block": apitest.AskPartID(t, database, texts.id("tPA"), 0)}, "bob")
 	if quoting.Code != http.StatusCreated {

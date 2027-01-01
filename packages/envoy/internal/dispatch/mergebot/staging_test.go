@@ -25,13 +25,9 @@ import (
 )
 
 const stagingRepo = "acme/widgets"
-const stagingTestLeg = "test-arm64 (1)"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: stagingTestLeg, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-	}
+	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
 }
 
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
@@ -43,11 +39,10 @@ func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
-	for i := range jobs {
-		job := &jobs[i]
-		job.Conclusion, job.Steps, job.FailedSteps = "failure", 1, 1
-		job.FailedInGroupsStep = job.Name == stagingTestLeg
-	}
+	jobs[0].Conclusion = "failure"
+	jobs[2].Conclusion = "failure"
+	jobs[0].Steps, jobs[0].FailedSteps = 1, 1
+	jobs[2].Steps, jobs[2].FailedSteps, jobs[2].FailedInGroupsStep = 1, 1, true
 	return jobs
 }
 

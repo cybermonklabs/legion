@@ -3,6 +3,7 @@ package launcher
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -12,6 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestTheLauncherSaysWhichAgentProgramsItRunsItself(t *testing.T) {
+	t.Parallel()
+	hello := newRig(t).hello
+	if want := []string{shimwire.AgentProgramClaudeCode}; !slices.Equal(hello.AgentPrograms, want) {
+		t.Errorf("the hello names the agent programs %q, want %q", hello.AgentPrograms, want)
+	}
+}
 
 func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	t.Parallel()

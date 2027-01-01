@@ -77,22 +77,6 @@ function OtherDialog({ children, onClose }: { children?: ReactNode; onClose: () 
   );
 }
 
-function RenameButton({ restoreFocusTo }: { restoreFocusTo?: () => HTMLElement | null }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button onClick={() => setOpen(true)} type="button">
-        Rename…
-      </button>
-      {open ? (
-        <AppDialog label="Rename" onClose={() => setOpen(false)} restoreFocusTo={restoreFocusTo}>
-          <input aria-label="Name" />
-        </AppDialog>
-      ) : null}
-    </>
-  );
-}
-
 function Page() {
   const [open, setOpen] = useState(false);
   return (
@@ -489,40 +473,6 @@ for (const [which, before] of DIALOGS) {
       await waitFor(() => expect(dialog()).toBeNull());
       expect(action).toHaveFocus();
     }
-  });
-
-  test(`Escape closes ${which} alone where another dialog holds its button`, async () => {
-    await before();
-    const user = userEvent.setup();
-    render(
-      <KeymapProvider>
-        <OtherDialog onClose={() => undefined}>
-          <RenameButton />
-        </OtherDialog>
-      </KeymapProvider>
-    );
-    const opener = screen.getByRole("button", { name: "Rename…" });
-    await user.click(opener);
-    await waitFor(() => expect(nameField()).toHaveFocus());
-    await user.keyboard("{Escape}");
-    expect(dialog()).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Other" })).toBeInTheDocument();
-    expect(opener).toHaveFocus();
-  });
-
-  test(`${which} gives the focus to the place that its page names`, async () => {
-    await before();
-    const user = userEvent.setup();
-    render(
-      <KeymapProvider>
-        <RenameButton restoreFocusTo={() => document.querySelector("a")} />
-        <a href="#named">Named</a>
-      </KeymapProvider>
-    );
-    await user.click(screen.getByRole("button", { name: "Rename…" }));
-    await user.keyboard("{Escape}");
-    expect(dialog()).toBeNull();
-    expect(screen.getByRole("link", { name: "Named" })).toHaveFocus();
   });
 
   test(`${which}, opened from a control of a dialog that has gone, gives the focus into that dialog`, async () => {

@@ -21,7 +21,7 @@ const FORM_FIELDS = ["button", "textarea", "input", "select"];
 
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
 
-const TAB_STOP = `[tabindex]:not(:disabled)${IN_TAB_ORDER}`;
+const TAB_STOP = `[tabindex]${IN_TAB_ORDER}`;
 
 const SUMMARY = "details > summary:first-of-type";
 
@@ -1207,10 +1207,6 @@ let pressedPath = "";
 const HOLDING_KEYS: readonly string[] = ["Enter", " "];
 const pressedOn = new Map<string, EventTarget | null>();
 
-export function keepRepeatsAway({ key, target }: KeyboardEvent): void {
-  pressedOn.set(key, target);
-}
-
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
@@ -1219,15 +1215,10 @@ if (typeof window !== "undefined") {
     "keydown",
     (event) => {
       const { key, target } = event;
-      const holds = HOLDING_KEYS.includes(key);
+      if (!HOLDING_KEYS.includes(key)) return;
       if (!event.repeat) {
-        if (holds) pressedOn.set(key, target);
-        else pressedOn.delete(key);
-      } else if (
-        (holds || pressedOn.has(key)) &&
-        pressedOn.get(key) !== target &&
-        !inputMethodKey(event)
-      ) {
+        pressedOn.set(key, target);
+      } else if (pressedOn.get(key) !== target && !inputMethodKey(event)) {
         event.preventDefault();
         event.stopPropagation();
       }

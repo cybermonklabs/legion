@@ -9,10 +9,7 @@ package bus
 // Dispatch's intakes, which make it, read it to see the subscription the client holds, which no
 // other call shows.
 func (c *Client) SubOKForTest() bool {
-	connOK := c.connOpen()
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	return connOK && subscriptionOK(&c.streamSubscription)
+	return c.subscriptionOK(jetStreamSubscription)
 }
 
 // SubSubjectForTest is the subject the subscription this client holds on the JetStream transport
@@ -24,7 +21,7 @@ func (c *Client) SubOKForTest() bool {
 func (c *Client) SubSubjectForTest() string {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	active := c.streamSubscription.active
+	active := c.subscriptions[jetStreamSubscription].active
 	if active == nil || !active.IsValid() {
 		return ""
 	}

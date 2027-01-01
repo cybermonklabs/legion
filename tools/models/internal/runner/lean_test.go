@@ -48,6 +48,7 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 
 package model
 // #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
+// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
 // extern int legion_named_answer;
 // extern int legion_direct_answer;
@@ -101,31 +102,8 @@ func answer() (got int) {
 
 func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
-	capture, flags := r.Capture, ""
-	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] == "go" && c.Args[1] == "test" {
-			flags = c.Env["CGO_LDFLAGS"]
-		}
-		return capture(ctx, c)
-	}
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
 		t.Fatal(err)
-	}
-	_, group, _ := strings.Cut(flags, " -Wl,--start-group ")
-	group, closed := strings.CutSuffix(group, " -Wl,--end-group")
-	if archives := strings.Fields(group); !closed || len(archives) != 2 {
-		t.Errorf("CGO_LDFLAGS %q: want Lake's two libraries in one linker group, since either may need the other", flags)
-	}
-}
-
-func TestCgoFlagQuotesAnArgumentGoWouldSplit(t *testing.T) {
-	for arg, want := range map[string]string{"/a/libm.a": "/a/libm.a", "/a b/libm.a": "'/a b/libm.a'", "/a b/it's.a": `"/a b/it's.a"`} {
-		if got, err := cgoFlag(arg); err != nil || got != want {
-			t.Errorf("cgoFlag(%q) = %q, %v; want %q", arg, got, err, want)
-		}
-	}
-	if got, err := cgoFlag(`/a b/it's "x".a`); err == nil {
-		t.Errorf("cgoFlag of both quotes = %q, want an error", got)
 	}
 }
 

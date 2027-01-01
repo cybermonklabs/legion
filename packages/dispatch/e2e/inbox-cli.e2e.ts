@@ -197,7 +197,7 @@ async function seedInbox(): Promise<SeededInbox> {
     asker
   );
 
-  const expiredSecond = new Date(Date.now() - 3_600_000).toISOString().split(".")[0];
+  const expiredDeadline = new Date(Date.now() - 3_600_000).toISOString();
   await setPendingCredentialRequests([
     {
       approve_url: "https://secrets.internal.example/approve/record-inbox-cli",
@@ -222,7 +222,7 @@ async function seedInbox(): Promise<SeededInbox> {
         requested_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
         session: { enrollment: worker.session_id, request: worker.session_id },
       },
-      `${expiredSecond}.910Z`
+      expiredDeadline
     ),
   ]);
 
@@ -247,7 +247,7 @@ async function seedInbox(): Promise<SeededInbox> {
   return {
     approvalAsk: approval.ask.id,
     deferredAsk: deferredAsk.id,
-    expiredDeadline: `${expiredSecond}.91Z`,
+    expiredDeadline,
     gateIssue: gate.key,
     ordinaryAsk: ordinaryAsk.id,
     reviewedArtifact: reviewed.primary_artifact_id,

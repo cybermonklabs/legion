@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -37,9 +36,9 @@ const stepRefusedLine = "outbox step record refused by Dispatch and dropped"
 type stepPut struct {
 	Issue      string
 	ID         string
-	Write      report.StepRun
-	Rating     *record.PlanRating
-	Experiment *record.StepExperiment
+	Write      dispatch.StepWrite
+	Rating     *dispatch.PlanRating
+	Experiment *dispatch.StepExperiment
 }
 
 type stepRecordDispatch struct {
@@ -52,18 +51,16 @@ type stepRecordDispatch struct {
 	statuses []string
 }
 
-func (d *stepRecordDispatch) PutStep(ctx context.Context, key, id string, write report.StepWrite) error {
-	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write.StepRun})
+func (d *stepRecordDispatch) PutStep(ctx context.Context, key, id string, write dispatch.StepWrite) error {
+	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write})
 }
 
-func (d *stepRecordDispatch) PutStepRating(ctx context.Context, key, id string, write report.StepRatingWrite) error {
-	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write.StepRun,
-		Rating: &record.PlanRating{Rating: *write.Rating, Reason: *write.RatingReason}})
+func (d *stepRecordDispatch) PutStepRating(ctx context.Context, key, id string, write dispatch.StepWrite, rating dispatch.PlanRating) error {
+	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write, Rating: &rating})
 }
 
-func (d *stepRecordDispatch) PutStepExperiment(ctx context.Context, key, id string, write report.StepExperimentWrite) error {
-	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write.StepRun,
-		Experiment: &record.StepExperiment{Experiment: *write.Experiment, Variant: *write.Variant}})
+func (d *stepRecordDispatch) PutStepExperiment(ctx context.Context, key, id string, write dispatch.StepWrite, experiment dispatch.StepExperiment) error {
+	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write, Experiment: &experiment})
 }
 
 func (d *stepRecordDispatch) putStep(ctx context.Context, put stepPut) error {
@@ -74,7 +71,7 @@ func (d *stepRecordDispatch) putStep(ctx context.Context, put stepPut) error {
 	return recordPutAnswer(ctx, n, answer, hold)
 }
 
-func (d *stepRecordDispatch) PutPlan(ctx context.Context, key, id string, plan report.PlanWrite) error {
+func (d *stepRecordDispatch) PutPlan(ctx context.Context, key, id string, plan dispatch.PlanWrite) error {
 	d.mu.Lock()
 	d.plans = append(d.plans, planPut{Issue: key, ID: id, Plan: plan})
 	n, answer, hold := len(d.puts)+len(d.plans)-1, d.answer, d.hold
@@ -252,7 +249,7 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	t.Parallel()
 	rig := newStepRecordRig(t, nil)
 	rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	route := "/api/v2/issues/" + stepIssue + "/steps/" + stepRecordID
+	route := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
 
 	var mu sync.Mutex
 	routed, asked := false, 0
@@ -265,7 +262,7 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 		if !routed || req.Method != http.MethodPut || (req.URL.Path != route && req.URL.Path != route+"/commit-set") {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v2 lists every route",
+				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
 			})
 			return
 		}
@@ -273,12 +270,12 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 			return
 		}
-		var write report.StepWrite
+		var write dispatch.StepWrite
 		if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		landed = append(landed, stepPut{Issue: stepIssue, ID: stepRecordID, Write: write.StepRun})
+		landed = append(landed, stepPut{Issue: stepIssue, ID: stepRecordID, Write: write})
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 	}))
 	t.Cleanup(server.Close)
@@ -307,7 +304,16 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	routed = true
 	mu.Unlock()
 	rig.run()
-	want := []stepPut{{Issue: stepIssue, ID: stepRecordID, Write: stepRunOf(stepRecordOf())}}
+	started, ended := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC), time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
+	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
+	returnedTo := 2
+	want := []stepPut{{Issue: stepIssue, ID: stepRecordID, Write: dispatch.StepWrite{Task: "default", Step: 4, Kind: "step",
+		Role: "reviewer", Type: "review", Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session,
+		Model: &model, SetModel: &setModel,
+		Answers:   &[]dispatch.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile:   &profile,
+		StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report}}}
 	if !reflect.DeepEqual(landed, want) {
 		t.Fatalf("once the route was served the stand-in took %+v, want %+v", landed, want)
 	}
@@ -396,7 +402,7 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
 
 	board := newLiveDispatch(t, "LEGION")
-	stepRoute := "/api/v2/issues/" + stepIssue + "/steps/" + stepRecordID
+	stepRoute := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
 	experimentRoute := stepRoute + "/experiment"
 	var mu sync.Mutex
 	served := false
@@ -415,7 +421,7 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v2 lists every route",
+				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
 			})
 			return
 		}
@@ -497,7 +503,49 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
-	recordType := reflect.TypeFor[record.StepRecord]()
+	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()
+	recordFields := map[string]reflect.StructField{}
+	for i := range recordType.NumField() {
+		field := recordType.Field(i)
+		if name := field.Name; name != "ID" && name != "PlanRating" && name != "StepExperiment" &&
+			name != "StartCommit" && name != "EndCommit" && name != "Reportable" {
+			recordFields[field.Name] = field
+		}
+	}
+	if len(recordFields) != writeType.NumField() {
+		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits, its experiment and its daemon-only Reportable mark, dispatch.StepWrite %d: a field of one is not a field of the other",
+			len(recordFields), writeType.NumField())
+	}
+	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
+	pullType, writePullType := reflect.TypeFor[*record.StepPullRequest](), reflect.TypeFor[*dispatch.StepPullRequest]()
+	for i := range writeType.NumField() {
+		field := writeType.Field(i)
+		mirror, ok := recordFields[field.Name]
+		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType ||
+			mirror.Type == pullType && field.Type == writePullType)
+		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
+			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
+				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
+		}
+	}
+	for _, mirrored := range []struct{ record, write reflect.Type }{
+		{reflect.TypeFor[record.ModelCalls](), reflect.TypeFor[dispatch.ModelCalls]()},
+		{reflect.TypeFor[record.StepPullRequest](), reflect.TypeFor[dispatch.StepPullRequest]()},
+		{reflect.TypeFor[record.PlanRating](), reflect.TypeFor[dispatch.PlanRating]()},
+		{reflect.TypeFor[record.StepExperiment](), reflect.TypeFor[dispatch.StepExperiment]()},
+	} {
+		if mirrored.record.NumField() != mirrored.write.NumField() {
+			t.Errorf("%s has %d fields, %s %d", mirrored.record, mirrored.record.NumField(), mirrored.write, mirrored.write.NumField())
+			continue
+		}
+		for i := range mirrored.write.NumField() {
+			w, r := mirrored.write.Field(i), mirrored.record.Field(i)
+			if w.Name != r.Name || w.Type != r.Type || w.Tag.Get("json") != r.Tag.Get("json") {
+				t.Errorf("%s's field %d is %s %s %q; %s's is %s %s %q", mirrored.write, i, w.Name, w.Type, w.Tag.Get("json"),
+					mirrored.record, r.Name, r.Type, r.Tag.Get("json"))
+			}
+		}
+	}
 	end, noCall, rating := stepRecordOf(), stepRecordOf(), ratingRecordOf()
 	noCall.Answers = &[]record.ModelCalls{}
 	end.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
@@ -528,23 +576,11 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.FailNow()
 	}
 
-	membersOf := func(t *testing.T, value any) map[string]string {
-		t.Helper()
-		var raw map[string]json.RawMessage
-		encoded, err := json.Marshal(value)
-		if err == nil {
-			err = json.Unmarshal(encoded, &raw)
+	shown := func(v reflect.Value) any {
+		if v.Kind() == reflect.Pointer && !v.IsNil() {
+			return v.Elem().Interface()
 		}
-		if err != nil {
-			t.Fatalf("read the members of %+v: %v", value, err)
-		}
-		members := map[string]string{}
-		for name, member := range raw {
-			if string(member) != "null" {
-				members[name] = string(member)
-			}
-		}
-		return members
+		return v.Interface()
 	}
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
@@ -554,37 +590,45 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 			if err := runner.run(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
 				t.Fatalf("publish the record: %v", err)
 			}
-			run := membersOf(t, rec)
-			for _, elsewhere := range []string{"id", "rating", "rating_reason", "experiment", "variant", "startCommit", "endCommit"} {
-				delete(run, elsewhere)
-			}
-			identity := maps.Clone(run)
-			maps.DeleteFunc(identity, func(name, _ string) bool {
-				return !slices.Contains([]string{"task", "step", "kind", "role", "type", "agent", "generation"}, name)
-			})
 			puts := client.received()
 			if len(puts) != 2 {
 				t.Fatalf("PUTs = %+v, want the record's own write and then its variant's", puts)
 			}
-			for n, want := range []struct {
+			var rating *dispatch.PlanRating
+			if rec.PlanRating != nil {
+				rating = new(dispatch.PlanRating(*rec.PlanRating))
+			}
+			for n, sent := range []struct {
 				route      string
-				run        map[string]string
-				rating     *record.PlanRating
-				experiment *record.StepExperiment
+				rating     *dispatch.PlanRating
+				experiment *dispatch.StepExperiment
 			}{
-				{"the record's own route", run, rec.PlanRating, nil},
-				{"the experiment route", identity, nil, rec.StepExperiment},
+				{"the record's own route", rating, nil},
+				{"the experiment route", nil, new(dispatch.StepExperiment(*rec.StepExperiment))},
 			} {
 				put := puts[n]
 				if put.Issue != stepIssue || put.ID != rec.ID {
-					t.Errorf("the write to %s is of record %s under %s, want record %s under %s", want.route, put.ID, put.Issue, rec.ID, stepIssue)
+					t.Errorf("the write to %s is of record %s under %s, want record %s under %s", sent.route, put.ID, put.Issue, rec.ID, stepIssue)
 				}
-				if got := membersOf(t, put.Write); !maps.Equal(got, want.run) {
-					t.Errorf("the write to %s states %v of the run, want the record's %v", want.route, got, want.run)
+				written, value := reflect.ValueOf(put.Write), reflect.ValueOf(rec)
+				for i := range writeType.NumField() {
+					field := writeType.Field(i)
+					got, want := written.Field(i), value.FieldByName(field.Name)
+					if field.Name == "Answers" {
+						want = reflect.ValueOf(dispatchAnswersOf(rec.Answers))
+					}
+					if field.Name == "StepPullRequest" {
+						want = reflect.ValueOf(dispatchPullRequestOf(rec.StepPullRequest))
+					}
+					if !reflect.DeepEqual(got.Interface(), want.Interface()) {
+						t.Errorf("the write to %s has %s = %v, want the record's %v", sent.route, field.Name, shown(got), shown(want))
+					}
 				}
-				if !reflect.DeepEqual(put.Rating, want.rating) || !reflect.DeepEqual(put.Experiment, want.experiment) {
-					t.Errorf("the write to %s carries the rating %+v and the experiment %+v, want %+v and %+v",
-						want.route, put.Rating, put.Experiment, want.rating, want.experiment)
+				if !reflect.DeepEqual(put.Rating, sent.rating) {
+					t.Errorf("the write to %s carries the rating %+v, want %+v", sent.route, put.Rating, sent.rating)
+				}
+				if !reflect.DeepEqual(put.Experiment, sent.experiment) {
+					t.Errorf("the write to %s carries the experiment %+v, want %+v", sent.route, put.Experiment, sent.experiment)
 				}
 			}
 		})
@@ -597,7 +641,7 @@ func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
 		Agent: "legion-legion-legion-1-merger", Generation: 1, StartedAt: new(time.Now().UTC())}
 	rig := newStepRecordRigOf(t, start, nil)
 	var puts []map[string]json.RawMessage
-	path := "/api/v2/issues/" + stepIssue + "/steps/" + start.ID
+	path := "/api/v1/issues/" + stepIssue + "/steps/" + start.ID
 	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		if req.Method != http.MethodPut || req.URL.Path != path {
@@ -628,6 +672,24 @@ func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
 	end.StepPullRequest = &record.StepPullRequest{Repo: "acme/widgets", Number: 12}
 	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
 	publish(`"acme/widgets"`, "12")
+}
+
+func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
+	if answers == nil {
+		return nil
+	}
+	converted := make([]dispatch.ModelCalls, len(*answers))
+	for i, answer := range *answers {
+		converted[i] = dispatch.ModelCalls(answer)
+	}
+	return &converted
+}
+
+func dispatchPullRequestOf(pull *record.StepPullRequest) *dispatch.StepPullRequest {
+	if pull == nil {
+		return nil
+	}
+	return &dispatch.StepPullRequest{Repo: pull.Repo, Number: pull.Number}
 }
 
 func TestAReturnToTheRetroReachesDispatchAsPlaceZero(t *testing.T) {
@@ -680,7 +742,6 @@ func TestAStepRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 		err  *dispatch.Error
 	}{
 		{name: "404 ISSUE_NOT_FOUND", err: &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no issue LEGION-1"}},
-		{name: "404 STEP_NOT_FOUND", err: &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.StepNotFound, Message: "no step record has the id"}},
 		{name: "400 " + steprecord.CodeInput, err: &dispatch.Error{Status: http.StatusBadRequest, Code: steprecord.CodeInput, Message: "result must be one of passed failed stopped"}},
 		{name: "400 INVALID_JSON", err: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: "invalid JSON body: unexpected EOF"}},
 		{name: "403 " + steprecord.CodeWriter, err: &dispatch.Error{Status: http.StatusForbidden, Code: steprecord.CodeWriter, Message: "only the session legion-daemon:LEGION writes a step record of LEGION-1"}},

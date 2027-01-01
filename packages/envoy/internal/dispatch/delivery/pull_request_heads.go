@@ -75,7 +75,6 @@ type PullRequestHead struct {
 	keptForID                bool
 	creditableByID           bool
 	owesRead                 bool
-	commitRead               bool
 }
 
 func (h PullRequestHead) attributionRules() (credited, uncredited int) {
@@ -547,10 +546,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.creditableByID = head.creditableByID || again.creditableByID
 		}
 	}
-	idsBefore, err := commitReadIdentityBefore(ctx, tx, head, stored)
-	if err != nil {
-		return headWritten{}, err
-	}
 	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
@@ -560,9 +555,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		head.AttributionReason = "GitHub's id shows another pull request than the one credited to " + *left
 	}
 	written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
-	if err := writeCommitReadMark(ctx, tx, head, applied, idsBefore); err != nil {
-		return headWritten{}, err
-	}
 	if applied {
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
@@ -615,47 +607,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	return written, nil
-}
-
-const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`
-
-// commitReadIdentityBefore is the IDs of the stored row that a commit read writes, nil where it
-// writes no stored row.
-func commitReadIdentityBefore(ctx context.Context, tx pgx.Tx, head PullRequestHead, stored bool) (*pullIdentity, error) {
-	if !head.commitRead || !stored {
-		return nil, nil
-	}
-	var ids pullIdentity
-	if err := tx.QueryRow(ctx, `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
-		from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number).Scan(&ids.repositoryID, &ids.pullID); err != nil {
-		return nil, fmt.Errorf("read the IDs of %s#%d: %w", head.Repo, head.Number, err)
-	}
-	return &ids, nil
-}
-
-// writeCommitReadMark marks a row whose IDs a result's commit read wrote: the row it made, or the
-// stored row whose IDs it changed. No launch or report takes the pull request's identity from a
-// marked row, and an event of the pull request ends the mark.
-func writeCommitReadMark(ctx context.Context, tx pgx.Tx, head PullRequestHead, applied bool, before *pullIdentity) error {
-	var err error
-	switch {
-	case head.FromEvent && applied && head.PullRepositoryID > 0 && head.PullRequestID > 0:
-		_, err = tx.Exec(ctx, endCommitReadMark, head.Repo, head.Number)
-	case head.commitRead && applied:
-		var was pullIdentity
-		if before != nil {
-			was = *before
-		}
-		_, err = tx.Exec(ctx, `insert into pull_request_commit_read_heads (repo, number)
-			select lower(h.repo), h.number from pull_request_heads h
-			where h.repo = $1 and h.number = $2 and ($3::boolean
-				or (coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)) <> ($4::bigint, $5::bigint))
-			on conflict do nothing`, head.Repo, head.Number, before == nil, was.repositoryID, was.pullID)
-	}
-	if err != nil {
-		return fmt.Errorf("write the commit read mark of %s#%d: %w", head.Repo, head.Number, err)
-	}
-	return nil
 }
 
 func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
@@ -875,7 +826,13 @@ func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, n
 	return creditBefore{issue: recordIssue, source: string(sourceNone)}, nil
 }
 
-func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }
+const ownContextRollbackBound = 2 * time.Second
+
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via`
 
@@ -3178,7 +3135,6 @@ func (a *Attributor) ReadCommitPulls(
 			return pulls, err
 		}
 		head := headRow(key, readVia, payload, attributed, nil)
-		head.commitRead = true
 		head.HeldRepositoryID = heldIdentity(repoFull, key, payload).storedHeldID()
 		head.unreadMarks = marks
 		if attributed.complete {

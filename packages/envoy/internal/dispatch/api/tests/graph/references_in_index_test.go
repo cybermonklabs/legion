@@ -28,21 +28,8 @@ const currentInIndex = "graph_tuples_current_in"
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
-	seed := seedLinkedIntoIssue(t, 40, 500)
-	t.Run("TheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead", func(t *testing.T) {
-		checkReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead(t, seed)
-	})
-	t.Run("TheEdgeReadIntoANodeOfEveryKind", func(t *testing.T) {
-		checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t, seed)
-	})
-	t.Run("TheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin", func(t *testing.T) {
-		checkReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t, seed)
-	})
-}
-
-func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T, seed linkedIntoIssue) {
-	t.Helper()
 	ctx := context.Background()
+	seed := seedLinkedIntoIssue(t, 40, 500)
 	var document, slug, block string
 	if err := seed.served.Pool.QueryRow(ctx, `
 		select a.ref_key, a.slug,

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -45,12 +44,12 @@ type Client interface {
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
-	PutStep(ctx context.Context, key, id string, write report.StepWrite) error
-	PutStepRating(ctx context.Context, key, id string, write report.StepRatingWrite) error
-	PutStepExperiment(ctx context.Context, key, id string, write report.StepExperimentWrite) error
-	PutStepCommits(ctx context.Context, key, id string, write report.StepCommitsWrite) error
-	PutPlan(ctx context.Context, key, id string, plan report.PlanWrite) error
-	PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error
+	PutStep(ctx context.Context, key, id string, write StepWrite) error
+	PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error
+	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
+	PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error
+	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
+	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
 	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
 	OutageEnd(ctx context.Context, project string, item, effect int64) error
@@ -69,9 +68,91 @@ type RoleHolder struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
+type StepWrite struct {
+	Task       string        `json:"task"`
+	Step       int           `json:"step"`
+	Kind       string        `json:"kind"`
+	Role       string        `json:"role"`
+	Type       string        `json:"type"`
+	Agent      string        `json:"agent"`
+	Generation uint64        `json:"generation"`
+	Session    *string       `json:"session,omitempty"`
+	Model      *string       `json:"model,omitempty"`
+	SetModel   *string       `json:"set_model,omitempty"`
+	Answers    *[]ModelCalls `json:"answers,omitempty"`
+	Profile    *string       `json:"profile,omitempty"`
+	StartedAt  *time.Time    `json:"started_at,omitempty"`
+	EndedAt    *time.Time    `json:"ended_at,omitempty"`
+	Result     *string       `json:"result,omitempty"`
+	ReturnedTo *int          `json:"returned_to,omitempty"`
+	Report     *string       `json:"report,omitempty"`
+	*StepPullRequest
+}
+
+func (w StepWrite) identity() StepWrite {
+	return StepWrite{Task: w.Task, Step: w.Step, Kind: w.Kind, Role: w.Role, Type: w.Type, Agent: w.Agent, Generation: w.Generation}
+}
+
+type ModelCalls struct {
+	Model string `json:"model"`
+	Calls uint64 `json:"calls"`
+}
+
+type PlanRating struct {
+	Rating int    `json:"rating"`
+	Reason string `json:"rating_reason"`
+}
+
+type StepExperiment struct {
+	Experiment string `json:"experiment"`
+	Variant    string `json:"variant"`
+}
+
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+}
+
+type StepCommits struct {
+	StartCommit string `json:"start_commit,omitempty"`
+	EndCommit   string `json:"end_commit,omitempty"`
+}
+
+type PlanWrite struct {
+	Generation uint64 `json:"generation"`
+	Source     string `json:"source"`
+	*PlanDocument
+	Tasks []PlanTask `json:"tasks"`
+}
+
 type PlanDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
+}
+
+type PlanTask struct {
+	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
+}
+
+type AttestationWrite struct {
+	Step            string `json:"step"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
 }
 
 type AttestationKey struct {
@@ -678,10 +759,7 @@ func Kept(err error) bool {
 	return errors.As(err, &kept)
 }
 
-const (
-	IssueNotFound = "ISSUE_NOT_FOUND"
-	StepNotFound  = "STEP_NOT_FOUND"
-)
+const IssueNotFound = "ISSUE_NOT_FOUND"
 
 const ProjectNotFound = "PROJECT_NOT_FOUND"
 

@@ -963,9 +963,9 @@ def main(argv=None):
     run.add_argument("--label", required=True)
     run.add_argument("--out", required=True, type=Path)
     run.add_argument("--commit",
-                     help="the commit that the server's /healthz names; with it the run reads the search coverage "
-                          "and /healthz before its first search, and /healthz, its searches' records and the "
-                          "coverage after its last, and refuses the run as a gate run requires")
+                     help="the commit that the server's /healthz names; with it the run reads /healthz before "
+                          "and after, then the search coverage and its searches' records, and refuses the run "
+                          "as a gate run requires")
     run.add_argument("--settings")
     run.add_argument("--paired-header", metavar="NAME=VALUE",
                      help="ask each query twice in a row, without and with this request header, the side asked "

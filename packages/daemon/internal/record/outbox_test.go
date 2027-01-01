@@ -760,10 +760,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a message for a released agent with no text", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer"}, reason: "carries the text the agent is told"},
 		{name: "a message for a released agent carrying a decision with no id", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
 			Text: "Thanks.", Decision: &AgentMessageDecision{Asker: "user:person@example.com", Text: "Selected: B"}}, reason: "names the decision's id"},
-		{name: "the words of a start with no text", payload: AgentMessage{Role: claim.RoleImplementer, Start: true}, reason: "carries the text the agent is told"},
-		{name: "the words of a start that name a session", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Session: "ses_implementer", Text: "Thanks."}, reason: "carry no session and no decision of their own"},
-		{name: "the words of a start that carry a decision", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
-			Decision: &AgentMessageDecision{ID: "dispatch:34"}}, reason: "carry no session and no decision of their own"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
@@ -1117,9 +1113,6 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 				`"decision":{"id":"dispatch:34","asker":"user:person@example.com","ref":"dispatch://LEGION-208/ask/a-1","text":"Selected: B",` +
 				`"answered":true,"askKind":"question","askIssue":"LEGION-208"}}`,
 			want: decided},
-		{name: "the words of a start, for the session its claim runs",
-			payload: `{"role":"architect","claim":"legion-legion-legion-208-architect","session":"","start":true,"text":"Your wait ended by answer."}`,
-			want:    AgentMessage{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Start: true, Text: "Your wait ended by answer."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}

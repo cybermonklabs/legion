@@ -15,13 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func TestAnOriginIsSlacksByItsSubjectAlone(t *testing.T) {
 	t.Parallel()
-	own := contracts.LegacyAgentSubject("ses_reader")
-	frame := checkedStoredFrame(t, own, []byte(`{"source":"agent","topic":"`+own+`","payload":"a text"}`))
 	for _, row := range []struct{ origin, family string }{
 		{"notifications.slack.T1.C1.message", "slack"},
 		{"notifications.slack.dm", "slack"},
@@ -30,7 +27,7 @@ func TestAnOriginIsSlacksByItsSubjectAlone(t *testing.T) {
 		{"notifications.github.acme.private.push", "other"},
 		{"", "other"},
 	} {
-		if family := string(visible.CopyOf(frame, row.origin).OriginFamily()); family != row.family {
+		if family := privateOriginFamily(row.origin); family != row.family {
 			t.Errorf("Slack origin rule: the origin %q is of the family %q, want %q", row.origin, family, row.family)
 		}
 	}
@@ -56,10 +53,10 @@ func TestSlackWaitsForAReadablePrivateList(t *testing.T) {
 			const subject = "notifications.slack.G01234567.message"
 			data := []byte(`{"source":"slack","topic":"notifications.slack.G01234567.message","payload":"private channel text"}`)
 			scope := messageScope("ses_reader", bus.SessionMessage{Subject: subject, Data: data})
-			if projects, err := scope.copied.ProjectFacts(visible.Reader{Session: "ses_reader"}); err != nil || len(projects) != 0 {
+			if projects, _, err := privateFrameProjects(scope); err != nil || len(projects) != 0 {
 				t.Fatalf("Slack fixture names projects %v, %v; want no independently permitted project", projects, err)
 			}
-			got := privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}}.mail(), list.visibilityList(), scope)
+			got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, list.current, list.present, scope)
 			if got.action != row.want || got.reason != "" {
 				t.Fatalf("Slack with %s private list: action %d, reason %q; want action %d without a refusal", row.name, got.action, got.reason, row.want)
 			}

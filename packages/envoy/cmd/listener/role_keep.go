@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -678,15 +679,12 @@ func (g *keptRoleGuard) awaitReconnect(ctx context.Context, cfg listenerDelivery
 	}
 }
 
-func roleKeepable(role string, result roles.Resolution) bool {
-	_, keepable := roleKeptReason(role, result)
+func roleKeepable(result roles.Resolution) bool {
+	_, keepable := roleKeptReason(result)
 	return keepable
 }
 
-func roleKeptReason(role string, result roles.Resolution) (roleKeepReason, bool) {
-	if !roles.Keepable(role, result.State) {
-		return "", false
-	}
+func roleKeptReason(result roles.Resolution) (roleKeepReason, bool) {
 	switch result.State {
 	case roles.Unclaimed:
 		return roleKeptUnclaimed, true
@@ -734,6 +732,8 @@ var errRepeatTooLarge = errors.New("the stream already knew this message, and it
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
+	keep.WriterCopy = &identity
+	msgID := identity.LogicalID()
 	ownSend, known := false, false
 	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
 	fail := func(err error) (keptRoleCopy, error) {
@@ -748,40 +748,33 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		return keptRoleCopy{}, err
 	}
-	var msgID string
-	var published time.Time
-	var held keptRoleCopy
-	ack, err := bus.StoreKeptCopy(identity, func(identity bus.KeptCopyIdentity) (bus.StoredAck, error) {
-		msgID, keep.WriterCopy = identity.LogicalID(), &identity
-		for {
-			published = cfg.now()
-			ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-				return publish(ctx, subject, item, msgID, keep)
-			})
-			ownSend = ownSend || ack.Resent || mayHaveStored(err)
-			if bus.Reconnected(ctx, err) {
-				continue
-			}
-			if err != nil {
-				return ack, fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err)
-			}
-			return ack, nil
+	for {
+		published := cfg.now()
+		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+			return publish(ctx, subject, item, msgID, keep)
+		})
+		ownSend = ownSend || ack.Resent || mayHaveStored(err)
+		if bus.Reconnected(ctx, err) {
+			continue
 		}
-	}, func(seq uint64) (inside bool, err error) {
+		if err != nil {
+			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
+		}
+		if !ack.Duplicate {
+			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
+		}
 		known = true
-		if held, inside, err = heldKeptRoleCopy(ctx, cfg, role, seq); err != nil {
-			return false, fmt.Errorf("the role %s message under %s: %w", role, msgID, err)
+		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
+		if err != nil {
+			return fail(fmt.Errorf("the role %s message under %s: %w", role, msgID, err))
 		}
-		return inside, nil
-	})
-	switch {
-	case err != nil:
-		return fail(err)
-	case ack.Duplicate:
-		held.repeat = !ownSend || held.item.EventID != item.EventID
-		return held, nil
+		if inside {
+			held.repeat = !ownSend || held.item.EventID != item.EventID
+			return held, nil
+		}
+		identity.After = ack.Sequence
+		msgID = identity.LogicalID()
 	}
-	return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
 }
 
 func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) int64 {
@@ -808,8 +801,17 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if keptCopyExpired(cfg.now(), stored) {
 		return keptRoleCopy{}, false, nil
 	}
-	item, reaches := readKeptCopy(cfg, stored, role)
-	if !reaches {
+	checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+	if refusal != "" {
+		refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
+		return keptRoleCopy{}, false, nil
+	}
+	frame, err := checked.RoleFrame()
+	if err != nil {
+		return keptRoleCopy{}, false, nil
+	}
+	item := frame.Envelope()
+	if bus.InvalidKeptIdentity(stored, item, role) {
 		return keptRoleCopy{}, false, nil
 	}
 	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
@@ -820,14 +822,6 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		return keptRoleCopy{}, false, nil
 	}
 	return keptRoleCopy{item: item, until: keptCopyDeadline(stored).UnixMilli(), sequence: seq}, true, nil
-}
-
-func readKeptCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage, role string) (contracts.Envelope, bool) {
-	item, err := bus.ReadKeptCopy(stored, role)
-	if refused, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
-		refuseStoredFrame(cfg, stored.Subject, stored.Data, string(refused))
-	}
-	return item, err == nil && judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason == ""
 }
 
 func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq uint64) (bus.StoredMessage, keptLane, error) {
@@ -1223,7 +1217,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			scanned++
 			stored, result.searched, err = nextKeptCopyOn(ctx, cfg, keptLane, after, result.searched)
 		} else {
-			stored, err = cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), keptLane.subject(), retry.Sequence)
+			stored, err = cfg.client.StoredMessageAt(ctx, retry.Sequence)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				absent, proofErr := keptOwedCopyAbsent(ctx, cfg.client, retry.Sequence, lane.seq)
 				if lostConnection(proofErr) != nil || ctx.Err() != nil {
@@ -1634,27 +1628,10 @@ func keepForOrdinaryHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	keep := stored.Keep
 	keep.Since = keptCopyStart(stored)
 	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
-	attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role)
-	if !known {
-		attempt = bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role)
-	}
-	identity := bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: role, Attempt: attempt, After: stored.Sequence}
-	var msgID string
-	_, err := bus.StoreKeptCopy(identity, func(identity bus.KeptCopyIdentity) (bus.StoredAck, error) {
-		msgID, keep.WriterCopy = identity.LogicalID(), &identity
-		return publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-			return cfg.keepPublish(ctx, bus.KeptRoleOrdinarySubject(role), item, msgID, keep)
-		})
-	}, func(seq uint64) (bool, error) {
-		parked, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			return true, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
-		}
-		_, reaches := readKeptCopy(cfg, parked, role)
-		return reaches, nil
+	attempt := bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role)
+	msgID := fmt.Sprintf("%s%d.%d", keptOrdinaryMsgPrefix, stored.Sequence, attempt)
+	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return cfg.keepPublish(ctx, bus.KeptRoleOrdinarySubject(role), item, msgID, keep)
 	})
 	if err != nil {
 		return fmt.Errorf("keep role %s's routine notice at %d for an ordinary holder: %w", role, stored.Sequence, err)
@@ -1790,23 +1767,29 @@ type keptCopyVerdict struct {
 }
 
 func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
-	item, err := bus.ReadKeptCopy(stored, role)
-	if refused, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
+	checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+	if refusal != "" {
 		return keptCopyVerdict{step: keptCopyEnd, report: func() {
-			refuseStoredFrame(cfg, stored.Subject, stored.Data, string(refused))
+			refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
 		}}
 	}
+	frame, err := checked.RoleFrame()
 	if err != nil {
-		line := "listener kept role message cannot be decoded"
-		if errors.Is(err, bus.ErrInvalidKeptIdentity) {
-			line = "listener kept role message has invalid identity metadata"
-		}
-		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
+		return keptCopyVerdict{step: keptCopyEnd, report: func() {
 			cfg.roleKeptUndecodable.Inc()
-			cfg.logger.Error(line,
+			cfg.logger.Error("listener kept role message cannot be decoded",
 				slog.String("role", role),
 				slog.Uint64("sequence", stored.Sequence),
 				slog.String("error", err.Error()))
+		}}
+	}
+	item := frame.Envelope()
+	if bus.InvalidKeptIdentity(stored, item, role) {
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
+			cfg.roleKeptUndecodable.Inc()
+			cfg.logger.Error("listener kept role message has invalid identity metadata",
+				slog.String("role", role),
+				slog.Uint64("sequence", stored.Sequence))
 		}}
 	}
 	at := now()
@@ -2274,15 +2257,10 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		DroppedAt:          dropped.UnixMilli(),
 		ForwardUnconfirmed: forwardUnconfirmed,
 	}
-	parkedLane := stored.Subject == bus.KeptRoleOrdinarySubject(role)
-	if attempt, after, known := bus.ValidatedKeptAttempt(stored, item, role); known {
+	if attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role); known {
 		notice.Attempt = attempt
-		if parkedLane && after > 0 && after < stored.Sequence {
-			notice.Sequence = after
-			notice.DeferredForOrdinaryHolder = true
-		}
 	}
-	if parkedLane {
+	if stored.Subject == bus.KeptRoleOrdinarySubject(role) {
 		origin, deferred := strings.CutPrefix(stored.MsgID, keptOrdinaryMsgPrefix)
 		sequence, attempt, separate := strings.Cut(origin, ".")
 		seq, seqErr := strconv.ParseUint(sequence, 10, 64)

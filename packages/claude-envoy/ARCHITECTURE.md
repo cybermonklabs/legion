@@ -28,6 +28,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+  A role that the agent asks for is noted before the request (`askedRoleFile`), and the note goes with the answer: so a process that starts after a kill claims it softly, and tells the agent if another session holds it.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.
@@ -37,56 +38,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   With records the mod remembers them only in memory, since the records find each message again: a card by its mark, a person's message by its saved UUID (`writeOnce` in `hooks/mod-writer.ts`).
   In such a session the server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a card without that name is one of a session without records.
   A person's message has its attribution token instead, and a status line has neither.
-
-- A role that the agent or Legion asks for is noted before the request (`askedRoleFile`), beside the record of the role that the session has (`roleStateFile`), and the note goes once what the answer changes is saved.
-  Until then the role counts as wanted, so no heartbeat gives it back between the listener's grant and the record.
-  The note also names the role that the session leaves for it (`leaves`), where it has one.
-  A process that starts after a kill claims the noted role first, and softly.
-  Once the session has it, the process gives the recorded role back and tells the agent of both; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
-  If another session holds the noted role, the process tells the agent so and restores the recorded role, or the one that the note says was left where the record names the refused role already.
-  Where the record names the refused role and the note names no other, the session has no role.
-  While the listener does not answer, the process restores the recorded role, gives nothing back and asks again at each heartbeat.
-  A process leaves another process's note alone while it holds a role that it did not restore just before, since the writer may still run.
-
-- The role changes of a session run one after another in a queue of their own (`moveRole`), each from the look at the role held to its last save.
-  The queue is not `serialized`, since an answer can take minutes and the heartbeats go on meanwhile: a change enters `serialized` only to read, to save and to give a role back, and nothing in `serialized` waits for a change.
-  Before the request and again once the listener has granted the role, `checkMove` asks whether the session is still the one that asked, is not stopping and has no other role from Legion.
-  Where the second look or a save fails, the session keeps the role it had, `envoy_role_set` answers with the failure, and the granted role goes on the list of roles to give back, under the session id that asked for it.
-  Where the session holds that role under its present session id, only the claim under the older id is given back.
-  Where the listener has left the role under the older id to another process that runs that session, nothing is given back.
-  The note of the request goes only once that list is saved.
-  So where that save fails too, and in a stop, which saves nothing, the next process still knows of the role.
-
-- A session has one role, so a role that it takes replaces the older one.
-  The older role goes on the list of roles to give back (`leftRolesFile`) before the record names the new one, and leaves the list once the listener has freed it, so each heartbeat and the next process try again.
-  A role is given back in the name of the process that held it when it moved.
-  Where another process may hold it, as with two terminals on one session, this process first claims it softly and gives it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
-
-- A role whose request got no answer goes on the same list with a time, `until`, since the listener may have granted it, or may still get the request (`roleClaimMayLand`).
-  Each heartbeat and the next process give it back until that time, whatever the listener answered before, and it leaves the list earlier only where the session gets the role by another request, or where the listener leaves the role under the older session id to the process that has that id now.
-  It is no role that the session had, so no answer and no notice names it as the older one, and no process returns to it.
-
-- A role is lost only where another session holds it: a heartbeat or a start then drops the role with its record and tells the agent once which session that is (`loseRole`).
-  A refusal that names the session itself is no loss.
-  A refusal that names no holder is a loss at once, since the listener hides that session from a lookup too.
-  On any other refusal the process asks the listener who holds the role (`claimHeldRole`) and goes by that answer, since the role can have moved since the refusal.
-  So it is no loss where the agent's own tool has taken the role back in between.
-  This session made the claim, under an id from before a `/clear`, where the claim carries the client instance id of this process, or at a start that of the process that wrote the record.
-  A claim that carries no client instance id is another session's.
-  The claim does not say which process has the older id now, since another terminal can have resumed that session.
-  So the process asks for the role once more with the older id as its predecessor, and the listener decides by the registration of that id (`roleSupersessionVerdict` in `packages/envoy/cmd/listener/role_holder.go`).
-  Where the listener grants that, the role moves to the present id and is free at no moment.
-  Where another process has the older id registered, the listener refuses: the role is lost like any other, and the claim, that registration and the role record of the older id stay as they are.
-  Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
-  A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
-
-- A claim that the listener took up before the `/clear` can register the older id again after it.
-  That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.
-  A process that takes the role from an older id, or gives back its own claim under one, ends that registration too.
-  The listener keeps a registration that carries another process's client instance id, so a terminal that has resumed the older session loses nothing.
-
-- A role that Legion gave stays: `claimLegionRole` notes the role for its `ChannelSession`, and `envoy_role_set` refuses another role there and sends nothing.
-  A process whose Legion claim has not begun refuses nothing, since no file says who gave a role.
 
 - The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
@@ -156,8 +107,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
-  On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM.
-  Codex's rollout files then have `SHUTDOWN_SETTLE_MS` to close, since that close waits behind a read or sync that may never return.
+  Codex's rollout files then have the same limit once more to close, since that close waits behind a read or sync that may never return.
   A change of the followed topics that still waits for an earlier save is handed over as the process leaves the session, and at a stop before the session counts as stopping (`leave` of the delivery ledger), since no save begins after that.
   So `shutdown` waits for the last save of the running session and of each one that the process left (`replayWriters` in `src/envoy-channel-server.ts`): within that limit where they have host records, and with no limit where they have none.
   Where the limit passes first, the tool's answer says that the change is not saved, the log names the session, and its next start follows the topics saved before.
@@ -363,10 +313,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The worker's Unix account defines the file access boundary.
   The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt under a deadline while its ordinary tools remain available.
   Its role claim then follows the rule of every Legion claim (`packages/pi-shared/ARCHITECTURE.md`), so an Envoy outage that outlasts that deadline does not end it.
-  A Claude Code pane and a Codex thread claim through one function (`src/legion-role-claim.ts`), which keeps asking for a role that an earlier process of the same session still holds and gives up where another session holds it.
-  A thread that ends or is left while its claim waits makes no further try, and a role that the listener grants it after that is given back.
-  A thread that is resumed under the same id attaches its role again where the earlier claim did not land.
-  Where it is resumed before that claim has ended, it waits for the end, and claims once more if the thread has no role then.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
   The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
   Handoff snapshots the authenticated task's working copy and checks the pushed commit through the same launcher.

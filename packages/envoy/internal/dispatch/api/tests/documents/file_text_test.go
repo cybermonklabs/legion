@@ -122,7 +122,7 @@ func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 		for _, file := range uploads {
 			t.Run(file.name, func(t *testing.T) {
 				artifactID, number := testserver.UploadFileVersion(t, handler, issueKey, file.name, file.declared, file.content)
-				downloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions/1", nil, "alice")
+				downloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/1", nil, "alice")
 				if downloaded.Code != http.StatusOK || !bytes.Equal(downloaded.Body.Bytes(), file.content) {
 					t.Fatalf("download: status=%d with %d bytes, want 200 with the %d bytes uploaded", downloaded.Code, downloaded.Body.Len(), len(file.content))
 				}
@@ -784,14 +784,14 @@ func TestAFileAnAgentsConversationOwnsHasNoFileText(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
 	content := []byte("a note a person put in front of an agent\n")
-	response := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload to the conversation: status=%d body=%s", response.Code, response.Body.String())
 	}
 	conversation := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, response).Artifact
-	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+conversation.ID+"/versions/1", nil, "alice")
+	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+conversation.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), content) {
 		t.Fatalf("download from the conversation: status=%d with %d bytes, want 200 with the %d bytes uploaded", served.Code, served.Body.Len(), len(content))
 	}
@@ -814,7 +814,7 @@ func TestAFileThatBecomesADocumentHasNoFileText(t *testing.T) {
 	if _, ok := readFileTextState(t, database, file); !ok {
 		t.Fatal("the seeded text file has no file_text row, so the test reads nothing")
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
 		"name": "verification.md", "content": "# Verification\n\nThe document the file becomes.\n",
 	}, "alice")
 	if response.Code != http.StatusCreated {

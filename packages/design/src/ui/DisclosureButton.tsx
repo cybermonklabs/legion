@@ -1,36 +1,27 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
-import { CONTROL_TARGET } from "./control-size";
+import type { ComponentPropsWithRef } from "react";
 import { pressOnce } from "./press-once";
 
 export type DisclosureButtonProps = Omit<
   ComponentPropsWithRef<"button">,
   "aria-expanded" | "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly children: ReactNode;
-  readonly dense?: boolean;
+  readonly children: string;
   readonly open: boolean;
 };
 
-export function DisclosureButton({
-  children,
-  dense = false,
-  onKeyDown,
-  open,
-  ...props
-}: DisclosureButtonProps) {
+export function DisclosureButton({ children, onKeyDown, open, ...props }: DisclosureButtonProps) {
   return (
     <button
       {...props}
       aria-expanded={open}
-      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-left ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11 text-sm text-disclosure"}`}
-      data-design-dense={dense ? "" : undefined}
+      className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-disclosure"
       data-design-focus=""
       onKeyDown={pressOnce(onKeyDown)}
       type="button"
     >
       <svg
         aria-hidden="true"
-        className={`size-2.5 shrink-0 ${dense ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
+        className={`size-2.5 shrink-0 text-text-disabled group-hover:text-text-muted ${open ? "rotate-90" : ""}`}
         fill="currentColor"
         viewBox="0 0 10 10"
       >

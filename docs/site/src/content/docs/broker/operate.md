@@ -1902,8 +1902,7 @@ entry may name neither a person nor a project (`<service account>==`, or
 name the account as their service, so they act as the account itself, write wherever Dispatch's own
 rules let a credential naming no project write, and are recorded under that account. That includes
 the writes that belong to the deployment rather than to one project and need no OAuth scope:
-priorities (`POST /api/v2/priorities`, `PATCH` and `DELETE /api/v2/priorities/{id}`, and the same
-writes under `/api/v1`), a new project with its default
+priorities (`POST`, `PATCH` and `DELETE /api/v1/priorities`), a new project with its default
 assignee (`POST /api/v1/projects`), the delivery settings (`PUT /api/v2/settings/delivery`), a
 project's Legion daemon URL (`PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`), and its default
 repository (`PATCH /api/v2/projects/{key}` with `default_repository`). The broker refuses to start on an

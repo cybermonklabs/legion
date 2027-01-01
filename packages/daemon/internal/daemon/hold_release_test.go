@@ -174,11 +174,6 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
-	seedTickIssue(t, pool, record.Issue{
-		Key: pinned, Tree: pinned, Project: "LEGION", Title: "pinned", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true,
-		Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-	})
 
 	run, cancel := context.WithCancel(ctx)
 	consumed := make(chan error, 1)
@@ -625,6 +620,18 @@ func (d *pilotDispatch) ApprovedVersionBefore(context.Context, string, int) (int
 	return 0, nil, nil
 }
 func (d *pilotDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
+func (d *pilotDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+	return nil
+}
+func (d *pilotDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *pilotDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
+func (d *pilotDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
+	return nil
+}
 func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -693,6 +700,18 @@ func (d *filteringDispatch) ApprovedVersionBefore(context.Context, string, int) 
 	return 0, nil, nil
 }
 func (d *filteringDispatch) PutGatedSteps(context.Context, string, []string) error {
+	return nil
+}
+func (d *filteringDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+	return nil
+}
+func (d *filteringDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *filteringDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
+func (d *filteringDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {

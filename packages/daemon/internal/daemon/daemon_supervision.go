@@ -204,7 +204,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if agentRuns != nil {
 		if p.agentRuns != nil {
 			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
-			p.agentRuns.decidesClaims(sup.decideNow)
 		}
 	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
@@ -277,7 +276,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BeforeStartCut:           p.beforeStartCut,
 		BeforeProcessStart:       p.beforeProcessStart,
 		TaskStartDue:             p.taskStartDue,
-		PodRoundWanted:           sup.wantPodRound,
 		TaskProcessHeld:          st.TaskProcessHeld,
 		TaskSessionOwed:          st.TaskSessionOwed,
 		RetireBoundReports:       p.retireBoundReports,

@@ -48,7 +48,7 @@ func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T)
 func TestSearchIntakeStaysPendingWithoutGuardedListener(t *testing.T) {
 	ctx := testwait.Context(t)
 	const recipient = "ses_search_floor_pending"
-	rig := newIssuedDispatchRig(t)
+	rig := newRoleRouteRig(t)
 	rig.register(t, recipient, "Search compatibility recipient")
 	var searchPosts, legacyPosts atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +127,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			const role = "legion-test-controller"
 			const automatic, deliberate = "Automatic Search capture before handover", "A deliberately addressed message before handover"
 			var cfg listenerDeliveryHandlerConfig
-			rig := newIssuedDispatchRig(t, func(relays *sessionRelays) { cfg = relays.cfg })
+			rig := newRoleRouteRig(t, func(relays *sessionRelays) { cfg = relays.cfg })
 			reader := rig.warm.client
 			js, err := jetstream.New(reader.Conn)
 			require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			}
 			handover := func(t *testing.T, successor string, frame roleframe.Frame, source bus.StoredMessage) ([]bus.StoredMessage, error) {
 				t.Helper()
-				err := handOverDirectFrame(ctx, cfg, previous, successor, checkedStoredFrame(t, source.Subject, source.Data), source)
+				err := handOverDirectFrame(ctx, cfg, previous, successor, frame, source)
 				copies, readErr := readStoredFrom(ctx, reader, contracts.LegacyAgentSubject(successor), source.Sequence+1)
 				require.NoError(t, readErr)
 				return copies, err
@@ -355,7 +355,7 @@ func searchIntakeStopsAtControllerClaim(t *testing.T, offline, uncertain bool) {
 	ctx := testwait.Context(t)
 	const recipient, role = "ses_search_claim", "legion-test-controller"
 	const automatic, deliberate = "Automatic Search capture", "A deliberately addressed message"
-	rig := newIssuedDispatchRig(t)
+	rig := newRoleRouteRig(t)
 	reader := rig.warm.client
 	subject := contracts.LegacyAgentSubject(recipient)
 	blocked := testnats.StartUnansweredRelayOn(t, rig.nats, subject)
@@ -551,37 +551,4 @@ func searchIntakeUnconfirmedResponse(t *testing.T, listener http.Handler, holder
 		}
 		return holders(ctx)
 	}, endWait
-}
-
-type issuedDispatchRig struct {
-	*listenerRig
-	issuer   clusterIssuer
-	url      string
-	sends    *sendWatch
-	database *dispatchstore.Store
-}
-
-func newIssuedDispatchRig(t *testing.T, configureRelay ...func(*sessionRelays)) *issuedDispatchRig {
-	t.Helper()
-	warm, cold, sessionClock := stillRouteListeners(t)
-	deliveryLog := startListenerDelivery(t, warm, configureRelay...)
-	useDispatchPrincipal(cold, rigDispatchPrincipal)
-	issuer := newClusterIssuer(t)
-	routes := http.NewServeMux()
-	registerV1Routes(routes, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
-	listener := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "cold listener auth")}, routes)
-	sends := &sendWatch{}
-	server := httptest.NewServer(sends.wrap(listener))
-	t.Cleanup(server.Close)
-	return &issuedDispatchRig{
-		listenerRig: &listenerRig{warm: warm, cold: cold, listener: listener, token: issuer.token(t, rigDispatchPrincipal),
-			deliveryLog: deliveryLog, sessionClock: sessionClock, nats: testnats.URL(t)},
-		issuer: issuer, url: server.URL, sends: sends, database: migratedDispatchDatabase(t),
-	}
-}
-
-func (s *sendWatch) answered() []watchedSend {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]watchedSend(nil), s.answers...)
 }

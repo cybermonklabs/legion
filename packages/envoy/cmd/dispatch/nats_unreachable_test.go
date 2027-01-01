@@ -42,8 +42,8 @@ const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
 const readyWithin = 30 * time.Second
 
-//nolint:paralleltest // each row holds the 30 s from the process's start to its first ready answer to the wall clock.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		lose func(t *testing.T, srv *testnats.Server) (restore func())

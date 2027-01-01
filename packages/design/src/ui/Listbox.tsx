@@ -54,7 +54,6 @@ export type ListboxOptionProps = Omit<
   readonly detail?: string;
   readonly mark: ListboxMark;
   readonly selected: boolean;
-  readonly shortcut?: string;
 };
 
 const OPTION =
@@ -114,7 +113,6 @@ export function ListboxOption({
   detail,
   mark,
   selected,
-  shortcut,
   ...props
 }: ListboxOptionProps) {
   const palette = usePaletteMark();
@@ -122,7 +120,6 @@ export function ListboxOption({
     <button
       {...props}
       {...palette}
-      aria-keyshortcuts={shortcut ?? props["aria-keyshortcuts"]}
       aria-selected={selected}
       className={`${ROW} ${className ?? OPTION}`}
       data-active={active ? "" : undefined}
@@ -134,14 +131,9 @@ export function ListboxOption({
         {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
       </span>
       {children}
-      {detail === undefined && shortcut === undefined ? null : (
+      {detail === undefined ? null : (
         <span {...palette} className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
           {detail}
-          {shortcut === undefined ? null : (
-            <span aria-hidden="true" className={detail === undefined ? undefined : "ml-2"}>
-              {shortcut}
-            </span>
-          )}
         </span>
       )}
     </button>

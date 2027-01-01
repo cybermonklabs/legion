@@ -338,33 +338,20 @@ func TestARelayBacksOffAQuickSecondInjectedLoss(t *testing.T) {
 		sessionID := "ses_relay_lock_wait_" + id.New()
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-		locks := &rig.deps.consumers.locks
-		locked := make(chan func(), 1)
-		t.Cleanup(func() {
-			select {
-			case unlock := <-locked:
-				unlock()
-			default:
-			}
-		})
-		var once sync.Once
-		rig.relays.beforeReconnectWait = func(id string) {
-			if id == sessionID {
-				once.Do(func() { locked <- sync.OnceFunc(locks.lock(sessionID)) })
-			}
-		}
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		first, firstSeq := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 1), first)
 		awaitAcked(t, rig.consumers, sessionID, firstSeq)
 
-		attempts, calls := injectRestartLosses(t, rig, sessionID, 2)
+		attempts, calls := injectRestartLosses(t, rig, sessionID, 1)
 
-		rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
-
-		testwait.Receive(t, "the relay's first injected loss", calls)
-		unlock := testwait.Receive(t, "the row to hold the session's lock before the relay restarts after its first loss", locked)
+		locks := &rig.deps.consumers.locks
+		unlock := sync.OnceFunc(locks.lock(sessionID))
 		t.Cleanup(unlock)
+
+		if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+			t.Fatalf("force reconnect on the session-consumer connection: %v", err)
+		}
 		awaitLockUsers(t, locks, sessionID, 2)
 
 		fake.Advance(2 * relayRetryFirst)
@@ -372,7 +359,7 @@ func TestARelayBacksOffAQuickSecondInjectedLoss(t *testing.T) {
 
 		testwait.Receive(t, "the relay's lock-delayed restart to hit its injected loss", calls)
 
-		backoff := awaitBackoff(t, fake, attempts, "lock-delayed second quick loss", relayRetryFirst, 2)
+		backoff := awaitBackoff(t, fake, attempts, "lock-delayed second quick loss", relayRetryFirst, 1)
 
 		fake.Set(backoff)
 		testwait.Receive(t, "the relay's recovery restart after the lock-delayed backoff", calls)

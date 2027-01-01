@@ -1929,7 +1929,7 @@ function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
-      rowsOf<unknown>(field(data, "items")).some((row) =>
+      rowsOf<unknown>(field(data, "priorities")).some((row) =>
         rowsOf<unknown>(field(row, "description_references")).some((member) =>
           names(field(member, "ref"))
         )

@@ -15,6 +15,8 @@ var ErrStaleFixFindingForTest = errStaleFixFinding
 
 const IntentPastBoundFormatForTest = intentPastBoundFormat
 
+var LeftUnsentForTest = SendOutcome.leftUnsent
+
 var LoadCommentDeliveryForTest = loadCommentDelivery
 
 const MaxCommentMentionsForTest = maxCommentMentions

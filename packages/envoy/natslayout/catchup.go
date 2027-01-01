@@ -37,7 +37,7 @@ func readsTransfers(call string) bool {
 }
 
 func declaredCaptures(in Inputs) map[string][]string {
-	captures := map[string][]string{bus.Stream: bus.StreamCapturableSubjects()}
+	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
 	for _, st := range stores() {
 		if bucket, ok := strings.CutPrefix(st.stream, kvStream); ok {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}

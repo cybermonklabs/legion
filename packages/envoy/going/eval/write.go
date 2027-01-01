@@ -391,11 +391,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err != nil {
 		return fmt.Errorf("render its markdown: %w", err)
 	}
-	ids, err := versions.StoredPlanTaskIDs(rendered)
-	if err != nil {
-		return fmt.Errorf("read its task run starts: %w", err)
-	}
-	starts, err := versions.TaskRunStartsForWrite(ctx, w.tx, id, 1, ids, nil)
+	starts, err := versions.TaskRunStartsForWrite(ctx, w.tx, id, 1, rendered, nil)
 	if err != nil {
 		return fmt.Errorf("read its task run starts: %w", err)
 	}

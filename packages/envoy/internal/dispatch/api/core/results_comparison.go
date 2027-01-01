@@ -40,7 +40,7 @@ func (s *Server) BranchWrite() *delivery.BranchWrite {
 
 type gitHubFacts struct {
 	defaults       map[string]defaultBranchAnswer
-	holdAnswers    map[[3]string]holdRead
+	holdAnswers    map[[3]string]delivery.HoldAnswer
 	commits        map[[3]string]comparedBranchCommit
 	exactCommits   map[[3]string]delivery.BranchAnswer
 	exactConfirmed map[[3]string]bool
@@ -55,7 +55,7 @@ type gitHubFacts struct {
 func newGitHubFacts() *gitHubFacts {
 	facts := &gitHubFacts{
 		defaults:       map[string]defaultBranchAnswer{},
-		holdAnswers:    map[[3]string]holdRead{},
+		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
 		commits:        map[[3]string]comparedBranchCommit{},
 		exactCommits:   map[[3]string]delivery.BranchAnswer{},
 		exactConfirmed: map[[3]string]bool{},
@@ -72,20 +72,10 @@ func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
 	return context.WithValue(ctx, gitHubFactsKey{}, facts)
 }
 
-// IssueGitHubFacts holds GitHub's answers to the check reads of each issue that one write closes. An
-// issue keeps its answers when a schema install repeats the write, so GitHub is asked nothing twice
-// for it. It takes none of another issue's, and a second read of it within one run of the write drops
-// its own: GitHub can answer otherwise by then.
-type IssueGitHubFacts map[string]*gitHubFacts
-
-// Under gives the check reads of issue under ctx that issue's answers.
-func (f IssueGitHubFacts) Under(ctx context.Context, issue string) context.Context {
-	facts, held := f[issue]
-	if !held {
-		facts = newGitHubFacts()
-		f[issue] = facts
-	}
-	return WithGitHubFacts(ctx, facts)
+// ShareGitHubFacts gives every check read under ctx one set of GitHub answers, so that a write
+// repeated after a schema install asks GitHub nothing twice.
+func ShareGitHubFacts(ctx context.Context) context.Context {
+	return WithGitHubFacts(ctx, newGitHubFacts())
 }
 
 type ComparisonReader struct {
@@ -398,8 +388,8 @@ func (c *ComparisonReader) branchBases(ctx context.Context, check displaymodel.C
 
 func (c *ComparisonReader) afterMergeBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	own := c.afterMergeIn(ctx, check.IssueKey, repo, false)
-	if own.failed {
-		return noBases(own.unread)
+	if own.storeFailed {
+		return noBases(model.ReasonReadFailed)
 	}
 	compared := own.comparison()
 	known, unread := own.merge.state == mergeHeld, own.unread
@@ -408,7 +398,7 @@ func (c *ComparisonReader) afterMergeBases(ctx context.Context, check displaymod
 		branch := c.linkedBranchBases(ctx, check, name)
 		known = known || branch.branchMerge.state == mergeHeld
 		compared.linked = append(compared.linked, branch.bases...)
-		if branch.reason == model.ReasonReadFailed || unread == "" && repositoryNotSeenReason(branch.reason) {
+		if branch.reason == model.ReasonReadFailed || unread == "" && branch.reason == model.ReasonRepositoryUnreadable {
 			unread = branch.reason
 		}
 	}
@@ -539,20 +529,10 @@ func branchReadReason(read delivery.RepositoryRead) string {
 	switch read {
 	case delivery.RepositoryUnseen:
 		return model.ReasonRepositoryUnreadable
-	case delivery.RepositoryNoReader:
-		return model.ReasonNoGitHubReader
 	case delivery.RepositoryReadFailed:
 		return model.ReasonReadFailed
 	}
 	return model.ReasonNoPullRequestOrBranch
-}
-
-func repositoryNotSeen(read delivery.RepositoryRead) bool {
-	return read == delivery.RepositoryUnseen || read == delivery.RepositoryNoReader
-}
-
-func repositoryNotSeenReason(reason string) bool {
-	return reason == model.ReasonRepositoryUnreadable || reason == model.ReasonNoGitHubReader
 }
 
 func (c *ComparisonReader) learn(ctx context.Context, checks []displaymodel.CheckBlock) {
@@ -764,10 +744,8 @@ func (c *ComparisonReader) commitStands(
 	if !valid {
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	}
-	var scopedLinked string
 	if scope != "" {
-		scopedLinked = c.rowRepository(ctx, check.IssueKey, result.CommitRepo)
-		repo := c.spelledOnce(scopedLinked)
+		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
 		if repo == "" {
 			own, answered := c.RepositoryOf(ctx, check.IssueKey)
 			if !answered {
@@ -790,13 +768,9 @@ func (c *ComparisonReader) commitStands(
 	if compared.unread == "" && compared.mergeUnread == "" {
 		switch compared.reason {
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: scopedLinked}
-		case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
-			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
-			if check.When != docs.CheckWhenBeforeMerge {
-				stands.Repo = scopedLinked
-			}
-			return stands
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
 		}
 	}
 	if c.at != NoCommitNamed {
@@ -804,8 +778,8 @@ func (c *ComparisonReader) commitStands(
 	}
 	if check.When == docs.CheckWhenBeforeMerge || compared.mergeUnread != "" {
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
-		if owner.linked != "" && repositoryNotSeen(owner.read) {
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: branchReadReason(owner.read), Repo: owner.named}
+		if owner.linked != "" && owner.read == delivery.RepositoryUnseen {
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: owner.named}
 		}
 		if unread := cmp.Or(compared.mergeUnread, compared.unread); unread != "" {
 			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: unread}
@@ -905,9 +879,9 @@ func (c *ComparisonReader) onNamedBranch(
 	} else {
 		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
 	}
-	if check.When == CheckWhenAfterMerge && repositoryNotSeen(read) &&
+	if check.When == CheckWhenAfterMerge && read == delivery.RepositoryUnseen &&
 		answer == delivery.BranchUnknown && merge.state != mergeUnknown {
-		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: branchReadReason(read), Repo: named}
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: named}
 	}
 	if answer == delivery.BranchCarries {
 		switch merge.state {
@@ -930,8 +904,8 @@ func (c *ComparisonReader) onNamedBranch(
 	}
 	if answer == delivery.BranchUnknown || answer == delivery.BranchUnseen || defaultBranch == noDefaultBranchNamed {
 		reason := model.ReasonReadFailed
-		if repositoryNotSeen(read) && answer != delivery.BranchUnknown {
-			reason = branchReadReason(read)
+		if read == delivery.RepositoryUnseen && answer != delivery.BranchUnknown {
+			reason = model.ReasonRepositoryUnreadable
 		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason, Repo: named}
 	}
@@ -948,7 +922,7 @@ func (c *ComparisonReader) readThroughHead(ctx context.Context, result displaymo
 	case delivery.RepositoryReadFailed:
 		c.discoveryFailed(issue, repo)
 		return true
-	case delivery.RepositoryUnseen, delivery.RepositoryNoReader:
+	case delivery.RepositoryUnseen:
 		return false
 	}
 	if c.server.ResultsReadingThrough != nil {

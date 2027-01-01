@@ -417,8 +417,8 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		}); err == nil {
 			t.Fatal("death whose relaunch failed returned nil, want refusal")
 		}
-		if got := machine.Claim().State; got != supervise.StateExhausted {
-			t.Fatalf("claim state after failed relaunch = %s, want exhausted", got)
+		if got := machine.Claim().State; got != supervise.StateFailed {
+			t.Fatalf("claim state after failed relaunch = %s, want failed", got)
 		}
 		r.drain()
 

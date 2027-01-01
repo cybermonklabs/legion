@@ -1598,7 +1598,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 	switch startup := startup.(type) {
 	case *pgproto3.StartupMessage:
-		if strings.HasPrefix(startup.Parameters["application_name"], "dispatch-health") {
+		if startup.Parameters["application_name"] == "dispatch-health" {
 			return postgresDelay
 		}
 		return postgresForward

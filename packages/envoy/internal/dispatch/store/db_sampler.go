@@ -96,9 +96,9 @@ type DBSampler struct {
 	clock    clock.Clock
 	latest   atomic.Pointer[dbSample]
 	receipts atomic.Pointer[ciReceiptsSample]
+	loaded   func()
 
 	ciReceipts func(context.Context, *Pool) (CIReceipts, error)
-	dbSamplerHooks
 }
 
 // NewDBSampler registers the sampler's seven series on registry and answers the sampler, which
@@ -179,7 +179,9 @@ func (s *DBSampler) sampleCIReceipts(ctx context.Context) error {
 
 func (s *DBSampler) current() *dbSample {
 	read := s.latest.Load()
-	s.afterLoad()
+	if s.loaded != nil {
+		s.loaded()
+	}
 	if read == nil || s.clock.Now().Sub(read.takenAt) > dbSampleStale {
 		return nil
 	}

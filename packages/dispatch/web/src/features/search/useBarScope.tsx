@@ -9,6 +9,7 @@ import {
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { documentRouteOf } from "../refs/page-routes";
+import type { Opening } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import {
   type BarScopeLevel,
@@ -16,10 +17,11 @@ import {
   barTargets,
   issueOfPage,
   projectOfPage,
+  readSelectedIssues,
+  scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
 } from "./bar-scope";
-import type { Opening } from "./opening";
 
 export interface BarScope {
   readonly handleKey: (event: KeyboardEvent<HTMLInputElement>) => boolean;
@@ -28,14 +30,16 @@ export interface BarScope {
   readonly context: { path: string; project: string; issue: string; block: string };
 }
 
-export function useBarScope(query: string, openedAt: Opening): BarScope {
-  const { pathname } = usePageAddress();
-  const { address: opened, block: cursor, selectedIssues } = openedAt;
+export function useBarScope(query: string, openedAt?: Opening): BarScope {
+  const address = usePageAddress();
+  const [opened] = useState(() => address);
   const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
   const pageProject = projectOfPage(opened.pathname, unknownToShell);
+  const [cursor] = useState(() => (openedAt === undefined ? scopeAtCursor() : openedAt.block));
   const blockScope = cursor?.label;
   const projectScope = scopeOfProject(opened.pathname, unknownToShell);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
+  const [selectedIssues] = useState(readSelectedIssues);
   const [documentRoute] = useState(() => documentRouteOf(opened.pathname, opened.search));
   const pageIssue = issueOfPage(opened.pathname, opened.search, unknownToShell);
   const documentName = useProjectArtifact(documentRoute).data?.name;
@@ -59,7 +63,7 @@ export function useBarScope(query: string, openedAt: Opening): BarScope {
     context: {
       block: targets.block === undefined ? "" : (cursor?.id ?? ""),
       issue: targets.issue ?? "",
-      path: pathname,
+      path: address.pathname,
       project: targets.project ?? "",
     },
     handleKey: (event) => {

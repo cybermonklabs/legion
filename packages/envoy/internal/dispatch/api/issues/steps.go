@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,35 +22,53 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type stepWriteInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.StepWrite
+type stepIdentityInput struct {
+	Actor      *model.Actor `json:"actor"`
+	Task       *string      `json:"task"`
+	Step       *int         `json:"step"`
+	Kind       *string      `json:"kind" enum:"step,retro,merge"`
+	Role       *string      `json:"role"`
+	Type       *string      `json:"type"`
+	Agent      *string      `json:"agent"`
+	Generation *int64       `json:"generation"`
 }
 
-type stepRatingInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.StepRatingWrite
-}
-
-type stepExperimentInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.StepExperimentWrite
-}
-
-type stepCommitsInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.StepCommitsWrite
-}
-
-func identityWrite(input report.StepIdentity) workflowstore.StepWrite {
+func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 	return workflowstore.StepWrite{
 		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
 		Generation: input.Generation, Place: input.Step,
 	}
 }
 
-func runWrite(input report.StepRun) workflowstore.StepWrite {
-	write := identityWrite(input.StepIdentity)
+type stepRecordInput struct {
+	stepIdentityInput
+	Session     *string            `json:"session"`
+	Model       *string            `json:"model"`
+	SetModel    *string            `json:"set_model"`
+	Profile     *string            `json:"profile"`
+	Answers     *[]stepAnswerInput `json:"answers"`
+	StartedAt   *time.Time         `json:"started_at"`
+	EndedAt     *time.Time         `json:"ended_at"`
+	Result      *string            `json:"result" enum:"passed,failed,stopped"`
+	ReturnedTo  *int               `json:"returned_to"`
+	Report      *string            `json:"report"`
+	Repo        *string            `json:"repo"`
+	PullRequest *int               `json:"pull_request"`
+}
+
+type stepWriteInput struct {
+	stepRecordInput
+	EndCommit    *string `json:"end_commit"`
+	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
+}
+
+type stepAnswerInput struct {
+	Model string `json:"model" required:"true"`
+	Calls int64  `json:"calls" required:"true"`
+}
+
+func (input stepRecordInput) write() workflowstore.StepWrite {
+	write := input.identityWrite()
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
 	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
@@ -72,6 +89,25 @@ func runWrite(input report.StepRun) workflowstore.StepWrite {
 	return write
 }
 
+type stepRatingInput struct {
+	stepRecordInput
+	Rating       *int    `json:"rating" required:"true"`
+	RatingReason *string `json:"rating_reason" required:"true"`
+}
+
+type stepExperimentInput struct {
+	stepRecordInput
+	Experiment *string `json:"experiment" required:"true"`
+	Variant    *string `json:"variant" required:"true"`
+}
+
+type stepCommitsInput struct {
+	stepIdentityInput
+	StartCommit *string `json:"start_commit"`
+	EndCommit   *string `json:"end_commit"`
+	FixCheck    *string `json:"fix_check"`
+}
+
 func (s *Server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 	var input stepWriteInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -86,7 +122,7 @@ func (s *Server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	write := runWrite(input.StepRun)
+	write := input.write()
 	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
@@ -114,7 +150,7 @@ func (s *Server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", contracts.PlanRatingLeast, contracts.PlanRatingMost))
 		return
 	}
-	write := runWrite(input.StepRun)
+	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
 		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
@@ -142,7 +178,7 @@ func (s *Server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 			"experiment and variant are required: the experiment route writes the experiment and the variant of the run's issue")
 		return
 	}
-	write := runWrite(input.StepRun)
+	write := input.write()
 	write.Experiment = &workflowstore.StepExperiment{}
 	if input.Experiment != nil {
 		write.Experiment.Experiment = *input.Experiment
@@ -166,7 +202,7 @@ func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if input.FixCheck != nil {
 		apiform.WarnLoneCR(r.Context(), "fix_check", *input.FixCheck)
 	}
-	write := identityWrite(input.StepIdentity)
+	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
 	unchanged := func(stored workflowstore.StepRead) bool {
 		return apiform.ChangesNothing(input, commitsHeld(input, stored), apiform.NoSetterRecorded, "")

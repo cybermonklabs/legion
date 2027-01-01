@@ -56,7 +56,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "usage: %s\n\nSay who holds each role, keep its messages, and pass a send or a question about any other role on to a listener.\nThe service reads only these settings:\n\n", name)
+	fmt.Fprintf(w, "usage: %s\n\nSay who holds each role, keep its messages, and pass a send for any other role on to a listener.\nThe service reads only these settings:\n\n", name)
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, row := range server.Settings() {
 		fmt.Fprintf(table, "  %s\t%s (default: %s; %s)\n", row.Name, row.Description, row.Default, row.RuleText)

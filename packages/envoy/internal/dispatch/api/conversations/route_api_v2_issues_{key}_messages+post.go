@@ -26,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Delegation: core.DelegationIssueMessageForAPI,
 		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
-		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
+		Replay:      core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
+		Refusals:    core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

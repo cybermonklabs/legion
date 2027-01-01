@@ -126,11 +126,10 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 			s.Options.Logger.WarnContext(ctx, "the first pass on a new connection was not whole", "error", err)
 		}
 	}
-	pass := NewPass(calls, s.Options.Logger, s.Sends)
-	own := Own{Engine: next.engine, Next: pass, Sends: s.Sends, Logger: s.Options.Logger}
+	own := Own{Engine: next.engine, Next: NewPass(calls, s.Options.Logger, s.Sends), Sends: s.Sends, Logger: s.Options.Logger}
 	if next.endpoint, err = Serve(calls, own, s.Trusted, s.Sends, s.Options.Logger); err == nil {
 		flush, done := context.WithTimeout(ctx, shiftOpen)
-		err = errors.Join(next.endpoint.AnswerCalls(next.engine, pass), calls.FlushWithContext(flush))
+		err = errors.Join(next.endpoint.AnswerCalls(next.engine), calls.FlushWithContext(flush))
 		done()
 	}
 	if err != nil {

@@ -654,11 +654,7 @@ export function DataTableCells<Row>({
         );
       })}
       {children === undefined ? null : (
-        <td
-          className={`border-b px-2 py-2 text-right any-pointer-coarse:has-[button]:h-11 ${borderDefault}`}
-        >
-          {children}
-        </td>
+        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{children}</td>
       )}
     </>
   );

@@ -240,7 +240,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-			PluginContract: 0, Locator: pluginTestLocator(stale), Pending: owedTask(stale)},
+			PluginContract: 0, Locator: pluginTestLocator(stale)},
 	)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})

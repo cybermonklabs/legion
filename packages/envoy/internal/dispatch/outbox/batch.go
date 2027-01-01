@@ -180,7 +180,7 @@ const (
 	// of the window's own (its stop, the hold's deadline, a connection it could not use, the reply
 	// path's fence) or the fast batch it was in ended before the bus handed it to NATS
 	// (bus.ErrUnsent), or, behind an unsent or lost send of its chain, its relay answered that it
-	// made no send, or that the role service made none (model.ErrRelayUnsent, relayIntentDestination).
+	// made no listener send (model.ErrRelayUnsent, relayIntentDestination).
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
@@ -219,9 +219,8 @@ const (
 // settles (sendChains): state, and the facts the batch reads back - fenced, the send refused for
 // the publisher hold's deadline (bus.ErrWindowDeadline), connection, the send failed for the
 // connection, lost to it (bus.ErrUnavailable) or not acknowledged on it (bus.ErrNotAcknowledged),
-// and handedOff, the send went or may have gone though its state does not say so: a fast batch of the
-// pass handed it to NATS, which the send's own answer from that batch says (busHandedOff), or its
-// relay, launched ahead of a chain that was then held back, answered so (answerSaysSent).
+// and handedOff, a fast batch of the pass handed the send to NATS, which the send's own answer from
+// that batch says (busHandedOff).
 type chainSend struct {
 	event              *batchEvent
 	dest               destination
@@ -311,15 +310,11 @@ func controllerFeedNeedsManifest(publisher Publisher, form subjectnames.SessionC
 // transaction at a time, and never while it waits for its turn.
 const chainRelayWindow = 4
 
-func answerSaysSent(err error) bool {
-	return busHandedOff(err) && !errors.Is(err, errIntentSettledUnsent) && !errors.Is(err, model.ErrRelayUnsent)
-}
-
 func (s *chainSend) sent() bool {
 	if s.handedOff {
 		return true
 	}
-	if !answerSaysSent(s.err) {
+	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) || errors.Is(s.err, model.ErrRelayUnsent) {
 		return false
 	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
@@ -911,14 +906,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// send, or it sends and settles, or ctx's end ends it. One the stop found still running was
 	// waited for there. Each is read here, so no relay launched ahead outlives the batch, and the
 	// owner whose early settle it held off (settleOwner, in publishBatch) is settled at the batch's
-	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, with whether
-	// it went (handedOff), and changes no state: its chain was held back, so the loop settles nothing
-	// from it.
+	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, and changes
+	// no state: its chain was held back, so the loop settles nothing from it.
 	for _, c := range chains {
 		for _, send := range c.sends {
 			if send.launchedAhead {
 				send.err = <-send.answer
-				send.handedOff = answerSaysSent(send.err)
 				send.launchedAhead = false
 			}
 		}
@@ -943,17 +936,11 @@ func forwardUnanswered(forward bool, err error) bool {
 }
 
 func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {
-	if subjectnames.OldForm(subject) == subject {
-		return sender.PublishAsync(item)
-	}
-	stored := storedCopy(subject, item)
-	return sender.PublishStoredAsync(stored.Subject, stored.Item, stored.MsgID, nil)
-}
-
-func storedCopy(subject string, item contracts.Envelope) bus.BatchItem {
 	old := item
-	old.Topic = subjectnames.OldForm(subject)
-	return bus.BatchItem{Subject: subject, Item: item, MsgID: bus.StoredMsgID(old)}
+	if old.Topic = subjectnames.OldForm(subject); old.Topic != subject {
+		return sender.PublishStoredAsync(subject, item, bus.StoredMsgID(old), nil)
+	}
+	return sender.PublishAsync(item)
 }
 
 func warnNoForm(eventID, subject string, err error) {

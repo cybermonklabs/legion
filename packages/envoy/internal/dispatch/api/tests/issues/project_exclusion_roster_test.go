@@ -73,10 +73,10 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 				}
 			})
 		}
-		for _, person := range []string{"group@example.org", "restricted@example.org"} {
+		for person, want := range map[string]refusal{"group@example.org": notReader, "restricted@example.org": notReader, "bystander@example.org": unlisted} {
 			got := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
-			if code, _ := testserver.RefusalOf(t, got); got.Code != notReader.status || code != notReader.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
-				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", person, visibility, got.Code, got.Body, notReader.status, notReader.code.Name())
+			if code, _ := testserver.RefusalOf(t, got); got.Code != want.status || code != want.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
+				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", person, visibility, got.Code, got.Body, want.status, want.code.Name())
 			}
 		}
 		caller := testserver.NewBrokerCaller(t)
@@ -93,11 +93,13 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 			},
 		} {
 			got, missing := read(target), read("/api/v2/projects/NONE/exclusion-roster")
-			if code, _ := testserver.RefusalOf(t, got); got.Code != unlisted.status || code != unlisted.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
+			code, text := testserver.RefusalOf(t, got)
+			missingCode, missingText := testserver.RefusalOf(t, missing)
+			if got.Code != unlisted.status || code != unlisted.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
 				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", who, visibility, got.Code, got.Body, unlisted.status, unlisted.code.Name())
 			}
-			if got.Code != missing.Code || got.Body.String() != missing.Body.String() || got.Header().Get("Content-Type") != missing.Header().Get("Content-Type") {
-				t.Errorf("%s reads the %s project's roster as %d %s, want what a missing project answers, %d %s", who, visibility, got.Code, got.Body, missing.Code, missing.Body)
+			if got.Code != missing.Code || code != missingCode || text != missingText {
+				t.Errorf("%s reads the %s project's roster as %d %s: %s, want what a missing project answers, %d %s: %s", who, visibility, got.Code, code, text, missing.Code, missingCode, missingText)
 			}
 		}
 	}

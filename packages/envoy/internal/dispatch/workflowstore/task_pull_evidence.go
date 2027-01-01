@@ -62,8 +62,7 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		       h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
-		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_repository_id, 0) end,
-		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_request_id, 0) end
+		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,

@@ -58,12 +58,11 @@ func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, wri
 
 func requireNoBatchUnderASharedInbox(t *testing.T, path *envoybustest.ReplyPath) {
 	t.Helper()
-	items := make([]envoybustest.BatchItem, 3)
+	items := make([]contracts.Envelope, 3)
 	for i := range items {
 		id := fmt.Sprintf("shared-inbox-%d", i)
-		item := contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
+		items[i] = contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
 			Topic: contracts.LegacyDispatchIssueSubject("T-2", "message.created"), Payload: `{}`}
-		items[i] = envoybustest.BatchItem{Subject: item.Topic, Item: item, MsgID: envoybustest.StoredMsgID(item)}
 	}
 	outcome := testwait.Receive(t, "a batch asked of a shared inbox", path.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	var stopped *envoybustest.BatchStopError
@@ -199,7 +198,12 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 	t.Parallel()
 	server, seed, _ := outboxInboxServer(t, "outbox-whole-start", false)
 	_, js := streamCheckBus(t, server.AdminURL)
-	provisionStreamsBesideNotifications(t, js)
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,

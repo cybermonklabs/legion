@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -216,7 +215,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changesGraph := len(blockers) > 0 || parentKey != "" || (s.Deps.ControllerFeedWrites && len(advances) > 0)
+	changesGraph := len(blockers) > 0 || parentKey != ""
 	if changesGraph {
 		MarkDependencyWrite(r.Context())
 	}
@@ -541,21 +540,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var feed ControllerFeed
-	if s.Deps.ControllerFeedWrites {
-		feed.created = &issue
-		feed.Add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
-		if len(advances) > 0 || parentKey != "" {
-			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
-				feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
-			}
-		}
-	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := IssueEdgeChanges(r.Context(), tx, UnsetIssue, issue, false)
@@ -626,10 +610,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
-	if err := s.queueControllerFeedAfter(ledger, event, issue.Project, &feed); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -644,7 +624,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if outageComment != nil {
 		s.Publish(r.Context(), *outageComment)
 	}
-	s.PublishControllerFeed(&feed)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
@@ -686,13 +665,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
-// of that issue and its assignee. A parent may be an issue of any project. caller is the
-// project that the request's credential is bound to. A parent that
+// of that issue and its assignee. A parent may be an issue of any project. caller is the one
+// project the request's credential names, empty for a credential that names none. A parent that
 // no issue holds answers parentNotFound. A credential that names one project is asked about the
 // parent again here, under the locks, as RefuseUnseenDependencies asked before them, and this read
 // is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, q Queryer, caller ProjectTie, parent string) (string, *string, error) {
+func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
 	defer AuthTimeOf(ctx).Span()()
 	var project string
 	var assignee *string
@@ -709,7 +688,7 @@ func readCreateParent(ctx context.Context, q Queryer, caller ProjectTie, parent 
 	if err != nil {
 		return "", nil, err
 	}
-	if caller.Tied() && !access.CredentialCovers(ListedCredential(ctx, caller), project, private) {
+	if caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), project, private) {
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil

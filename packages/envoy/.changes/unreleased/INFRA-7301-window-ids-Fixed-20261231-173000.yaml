@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A paragraph that a person deletes and types again no longer stays out of meaning search until the document's next version. The new paragraph gets its block ID later than its text, and nothing had the document's windows written again when the ID came. Now each write of a document that ends without a new version does, so the paragraph is back in meaning search after the next pass.
-time: 2026-12-31T17:30:00Z
-custom:
-  Issue: INFRA-7301

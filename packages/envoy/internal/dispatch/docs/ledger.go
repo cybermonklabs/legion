@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Ledger is what one transaction of a caller has written into documents and not published yet.
@@ -264,15 +263,11 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 	}
 }
 
-func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Stored, authors []model.Actor, summary *string) (model.Version, error) {
+func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
 	if err := l.writes.Refusal(); err != nil {
 		return model.Version{}, err
 	}
-	prepared, held := l.wholeTexts[artifactID]
-	if !held || prepared.markdown != stored.Markdown {
-		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
-	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns)
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 }
 
 type pendingRoom struct {
@@ -536,10 +531,10 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	l.announced = nil
 	return write(ctx, l.tx, func(b *store.WriteBatch) error {
 		b.Queue(writeRoomStateWhat+" of the documents the transaction appended to", announceAppendsStatement,
-			rooms, heads).Query(func(rows pgx.Rows) error {
+			rooms, heads, l.service.processID).Query(func(rows pgx.Rows) error {
 			var room string
 			var generation, head int64
-			_, err := pgx.ForEachRow(rows, []any{&room, &generation, &head}, func() error {
+			_, err := pgx.ForEachRow(rows, []any{nil, nil, &room, &generation, &head}, func() error {
 				l.signals = append(l.signals, headSignal(room, generation, head))
 				return nil
 			})
@@ -549,7 +544,7 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	})
 }
 
-const announceAppendsStatement = `
+var announceAppendsStatement = `
 	with announced as (
 		select room, head, position
 		from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
@@ -559,7 +554,7 @@ const announceAppendsStatement = `
 		on conflict (artifact_id) do update set head = excluded.head
 		returning artifact_id, generation, head
 	)
-	select announced.room, state.generation, state.head
+	select ` + announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation") + `, announced.room, state.generation, state.head
 	from announced join state on state.artifact_id = announced.room::uuid
 	order by announced.position`
 
@@ -1077,44 +1072,40 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
-type versionTaskRuns struct {
-	number int
-	starts map[string]int
-}
-
 type wholeText struct {
 	markdown      string
 	schemaVersion int
 	stamp         RenderStamp
 	repaired      bool
-	taskRuns      versionTaskRuns
 }
 
-func planTaskIDs(tree *pmdoc.Node) []string {
-	var ids []string
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id := node.ID(); node.Type == versions.PlanTaskBlockType && id != "" {
-			ids = append(ids, id)
-		}
-		return true
-	})
-	return ids
-}
-
-func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID string, written wholeText, tree *pmdoc.Node) error {
+func (l *Ledger) wroteWholeText(artifactID string, written wholeText) {
 	if l == nil {
-		return nil
-	}
-	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, planTaskIDs(tree))
-	if err != nil {
-		return err
+		return
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	written.taskRuns = runs
 	l.wholeTexts[artifactID] = written
-	return nil
+}
+
+func (l *Ledger) wholeTextOf(artifactID string) (wholeText, bool) {
+	if l == nil {
+		return wholeText{}, false
+	}
+	written, held := l.wholeTexts[artifactID]
+	return written, held
+}
+
+func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
+	if l == nil {
+		return 0
+	}
+	written, held := l.wholeTexts[artifactID]
+	if !held || written.markdown != markdown {
+		return 0
+	}
+	return written.schemaVersion
 }
 
 type uploadOrphans struct {

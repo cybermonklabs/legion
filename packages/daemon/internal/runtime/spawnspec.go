@@ -115,8 +115,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("Env name %q is not an environment variable name", name)
-		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable ||
-			name == CodexTagsCommandVariable:
+		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable:
 			return refuse("Env sets %s, which the runtime sets itself", name)
 		case HoldsSecretValue(name):
 			return refuse("Env carries %s, a credential-shaped name; a secret travels in Secrets, as a file", name)

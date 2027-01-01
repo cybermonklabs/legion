@@ -1130,8 +1130,8 @@ type Config struct {
 	EnvoyWakeTokenFile string
 	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
 	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
-	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
-	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	// that service neither on nor off. A URL that carries user info, a query or a fragment refuses
+	// the start. Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
@@ -1167,7 +1167,7 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
+	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
@@ -1220,9 +1220,8 @@ type Config struct {
 	// takes no machine id, requires * and uses the CONNECT user role-service
 	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
 	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
-	// and asks who holds one under its machine id (natsgrant.RoleDispatch), which two accounts of
-	// one Dispatch may both name. Each listener entry calls the role service under its machine id
-	// and the projects of its entry (natsgrant.RoleListener);
+	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
+	// name;
 	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
 	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
 	// its account may also hold the entry of the role service's other sign-in;

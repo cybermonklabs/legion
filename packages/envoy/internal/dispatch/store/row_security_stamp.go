@@ -31,11 +31,8 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var body strings.Builder
 	planCache := ""
-	switch {
-	case table.onePlan:
-		planCache = onePlanSettings
-	case table.GenericPlanStamp:
-		planCache = " " + planOnceSetting
+	if table.GenericPlanStamp {
+		planCache = " set plan_cache_mode = force_generic_plan"
 	}
 	unfilled := l.unfilledRow(name, "old")
 	replaced, err := l.replacedColumns(name)

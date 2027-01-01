@@ -88,9 +88,9 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 	lazy.hold.Store(&viewer)
 }
 
-func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
+func ListedCredential(ctx context.Context, caller string) access.Credential {
 	viewer, _ := ViewerFrom(ctx)
-	return caller.Credential(viewer.Restricted)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
 func ViewerHidesRows(ctx context.Context) bool {

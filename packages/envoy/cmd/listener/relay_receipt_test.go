@@ -19,7 +19,7 @@ import (
 
 func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error) *relayRig {
 	t.Helper()
-	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}

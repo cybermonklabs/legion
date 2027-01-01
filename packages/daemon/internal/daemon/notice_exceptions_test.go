@@ -194,7 +194,7 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 	}
 }
 
-func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
+func TestAStoppedTreesSpecDecisionGoesToTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -216,6 +216,16 @@ func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
 		}
 		return n
 	}
+	to := func(topic string) int {
+		_, delivered := publisher.snapshot()
+		n := 0
+		for _, published := range delivered {
+			if published.topic == topic {
+				n++
+			}
+		}
+		return n
+	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
 	id := noticeRowID(t, pool)
 	key := rowKey(t, pool, id)
@@ -225,27 +235,14 @@ func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
 	if got := queuedNotices(t, pool); len(got) != 0 || relayed(id) != 1 {
 		t.Fatalf("after the notice: queued %v, %d relays; want the notice finished and one relay", got, relayed(id))
 	}
-	if got := controllerNoticeRows(t, pool); got != 0 {
-		t.Fatalf("queued %d notices for the controller, want none", got)
-	}
-	if !strings.Contains(logged.String(), `msg="outbox parked decision kept for its tree's next start"`) {
-		t.Fatalf("log %q, want the approval kept for the tree's next start", logged.String())
-	}
 	earlierCopy{issue: "LEGION-1", sent: notice, key: key, of: id, due: time.Now()}.besideItsNotice(t, pool, records)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the copy queued before the close: %v", err)
+		t.Fatalf("run the copy queued before the close and the controller row: %v", err)
 	}
-	_, delivered := publisher.snapshot()
-	relays, queued := relayed(id), controllerNoticeRows(t, pool)
-	if relays != 1 || queued != 0 || len(delivered) != 0 ||
+	if relayed(id) != 1 || to(controllerRoleTopic) != 1 || to(architectTopic(t, "LEGION-1")) != 0 ||
 		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key="+record.OutboxKey(id)) {
-		t.Fatalf("%d relays, %d queued controller notices, published %+v, log %q; want one relay, no controller notices, no publishes, and the copy logged as handled before",
-			relays, queued, delivered, logged.String())
-	}
-	kept := keptDecisions(t, pool, records, "LEGION-1")
-	if len(kept) != 1 || kept[0].Decision != record.DecisionDesignApproved || kept[0].Ref != notice.Ref ||
-		kept[0].Actor != notice.Actor || kept[0].Version != notice.Version {
-		t.Fatalf("kept %+v, want the approval of %s version %d by %s once", kept, notice.Ref, notice.Version, notice.Actor)
+		t.Fatalf("%d relays, %d to the controller, %d to the architect, log %q; want one relay told to the controller once, none to the architect, and the copy logged as handled before",
+			relayed(id), to(controllerRoleTopic), to(architectTopic(t, "LEGION-1")), logged.String())
 	}
 }
 

@@ -536,14 +536,6 @@ func TestACommentThatStartsBesideTheParenthesisStaysThere(t *testing.T) {
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 6}})
 }
 
-func TestTheSkeletonKeepsADeclarationBesideTheCommentOfItsParenthesis(t *testing.T) {
-	const src = "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\tB                 = 2\n)\n"
-	splitsAndJoins(t, "- A\nb.go B\n", src, []record{
-		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n"},
-		{shared, "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\t//carry:part b.go\n)\n"},
-	}, []start{{"pkg/model/b.go", 5}})
-}
-
 func TestAnImportOfTwoFilesKeepsItsCommentsOnce(t *testing.T) {
 	const (
 		imports = "package model\n\nimport (\n\t\"fmt\"     /* Prints. */   // A is one.\n\t\"strings\" /* Trims it. */ // Keep is one.\n)\n\n" +
@@ -821,8 +813,6 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:7: a //go:embed directive that the split would write to another file than its variable"}},
 		{name: "a //go:embed line with no variable below it", src: "package model\n\n// A is a.\nvar A = 1\n\n//go:embed version.txt\n\n// F is f.\nfunc F() {}\n\n// B is b.\nvar B = 2\n", table: "a.go A\n- F",
 			says: []string{"pkg/model/model.go:6: a //go:embed directive with no variable right below it"}},
-		{name: "a //go:embed line at the end of a block", src: "package model\n\nvar (\n\tA = 1\n\t//go:embed version.txt\n)\n\n// B is b.\nvar B = 2\n", table: "- A\nb.go B",
-			says: []string{"pkg/model/model.go:5: a //go:embed directive with no variable right below it"}},
 		{name: "a declaration beside the comment of its block's parenthesis", src: "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\tC                 = 3\n\tB                 = 2\n)\n", table: "a.go A\nb.go B",
 			says: []string{"pkg/model/model.go:4: a declaration on the last line of the comment beside its block's parenthesis"}},
 		{name: "a carriage return in an import's comment", src: "package model\n\nimport (\n\t\"fmt\" /* Prints.\r */\n)\n\n// A is a.\nfunc A() { fmt.Println() }\n", table: "a.go A",

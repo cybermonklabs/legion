@@ -49,7 +49,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "working", claim: member(supervise.StateWorking), want: inBoth},
 		{name: "idle", claim: member(supervise.StateIdle), want: inBoth},
 		{name: "failed", claim: member(supervise.StateFailed), want: inNeither},
-		{name: "exhausted", claim: member(supervise.StateExhausted), want: inNeither},
 		{name: "queued after a launch, its session ended", claim: member(supervise.StateQueued, func(c *supervise.Claim) {
 			c.Generation = 1
 		}), want: inNeither},

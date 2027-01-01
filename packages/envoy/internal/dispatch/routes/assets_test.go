@@ -24,7 +24,6 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -635,8 +634,24 @@ func TestStaticHandlerAnswers503WhenTheFetchRunsOutOfTheSharedBound(t *testing.T
 	})
 }
 
+type neverWrittenResponseWriter struct {
+	t      *testing.T
+	header http.Header
+}
+
+func (w *neverWrittenResponseWriter) Header() http.Header { return w.header }
+
+func (w *neverWrittenResponseWriter) WriteHeader(status int) {
+	w.t.Fatalf("client gone while queued: WriteHeader(%d) called, want no response", status)
+}
+
+func (w *neverWrittenResponseWriter) Write(p []byte) (int, error) {
+	w.t.Fatalf("client gone while queued: Write(%q) called, want no response", p)
+	return 0, nil
+}
+
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestStaticHandlerRefusesWithNoWarningWhenTheClientCancelsWhileQueuedForTheMemoryCap(t *testing.T) {
+func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap(t *testing.T) {
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -648,9 +663,7 @@ func TestStaticHandlerRefusesWithNoWarningWhenTheClientCancelsWhileQueuedForTheM
 	appContext.AssetStore = &fakeAssetStore{}
 
 	req := httptest.NewRequest(http.MethodGet, "/assets/aborted.js", nil).WithContext(canceled)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
-	requireCodedRefusal(t, "client gone while queued", response, http.StatusServiceUnavailable, apicode.AssetStoreBusy.ServerName())
+	handler.ServeHTTP(&neverWrittenResponseWriter{t: t, header: http.Header{}}, req)
 
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		if line == "" {
@@ -666,7 +679,7 @@ func TestStaticHandlerRefusesWithNoWarningWhenTheClientCancelsWhileQueuedForTheM
 }
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestStaticHandlerRefusesWithNoErrorWhenTheClientCancelsWhileTheStoreReads(t *testing.T) {
+func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
@@ -681,7 +694,7 @@ func TestStaticHandlerRefusesWithNoErrorWhenTheClientCancelsWhileTheStoreReads(t
 		navigatedAway, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		answered := httptest.NewRecorder()
+		answered := &httptest.ResponseRecorder{Body: new(bytes.Buffer)}
 		served := make(chan struct{})
 		go func() {
 			defer close(served)
@@ -690,8 +703,8 @@ func TestStaticHandlerRefusesWithNoErrorWhenTheClientCancelsWhileTheStoreReads(t
 		testwait.Receive(t, "the store to begin reading the chunk", store.reading)
 		cancel()
 		testwait.Receive(t, "the canceled request to return while the store still reads", served)
-		if answered.Code != http.StatusBadGateway || !strings.Contains(answered.Body.String(), apicode.AssetStoreUnavailable.ServerName()) {
-			t.Fatalf("client gone while the store read: status %d and body %q, want 502 %s", answered.Code, answered.Body.String(), apicode.AssetStoreUnavailable.ServerName())
+		if answered.Code != 0 || answered.Body.Len() != 0 {
+			t.Fatalf("client gone while the store read: status %d and body %q written, want no response", answered.Code, answered.Body.String())
 		}
 
 		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {

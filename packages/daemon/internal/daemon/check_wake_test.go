@@ -91,7 +91,6 @@ type checkWakeRig struct {
 	pool        *store.Pool
 	logs        *syncBuffer
 	built       *built
-	hold        func(record.OutboxRow) bool
 }
 
 func newCheckWakeRig(t *testing.T) *checkWakeRig {
@@ -154,7 +153,7 @@ func (rig *checkWakeRig) boot(t *testing.T) {
 	go func() {
 		done <- run(ctx, rig.cfg, slog.New(slog.NewJSONHandler(rig.logs, nil)), bootEnviron(rig.cfg, overrides{
 			listen: heldListen, runtime: fakeRuntime(rig.rt, rig.built).runtime, clock: stillClock{},
-			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest, holdOutbox: rig.hold,
+			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest,
 		}))
 	}()
 	t.Cleanup(func() {

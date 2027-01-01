@@ -253,6 +253,7 @@ func TestEachCallerStatesItsOwnSourceAlone(t *testing.T) {
 		{"operator", newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), native.RoleRequestAuthority{Scope: &ofOperator}, "agent"},
 		{"dispatch", newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), native.RoleRequestAuthority{Scope: &ofDispatch}, "dispatch"},
 		{"listener for a session", speaker, delegating(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Scope: scope}), "agent"},
+		{"listener for a dispatch", speaker, delegating(native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: behind("dispatch:dispatch-a", scope)}), "dispatch"},
 	} {
 		for _, source := range []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"} {
 			request := sendOf(t, "publish.source", scope, map[string]any{"source": source, "source_session": nil})
@@ -352,21 +353,20 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
 	speaker := newCaller(t, url, native.RoleCallerListener, "listener-a", contextID)
 	for _, row := range []struct {
-		name         string
-		request      native.RoleSendRequest
-		code, reason string
+		name    string
+		request native.RoleSendRequest
+		want    answered
 	}{
-		{"a session's message", sendOf(t, "publish.session", ceiling, nil), "", native.RoleSendRefusalForbiddenCaller},
-		{"a later attempt of Dispatch's", attempt, "400", ""},
-		{"a message of Dispatch's", sendOf(t, "publish.dispatch", ceiling, map[string]any{"source": "dispatch", "source_session": nil}), "403", ""},
-		{"a person's message", sendOf(t, "publish.person", ceiling, map[string]any{"source": "human"}), "403", ""},
+		{"Dispatch", attempt, forbidden(attempt.PublicationID)},
+		{"a session", sendOf(t, "publish.session", ceiling, nil), forbidden("publish.session")},
+		{"nobody", sendOf(t, "publish.nobody", ceiling, map[string]any{"source": "human"}), answered{code: "403", text: "a dispatch states the source dispatch, not human"}},
 	} {
 		var delegated map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(encoded(t, row.request), &delegated))
 		delegated["authority"] = json.RawMessage(`"none"`)
 		answer, err := speaker.ask(t, raw(delegated))
 		require.NoError(t, err)
-		require.Equal(t, []string{row.code, row.reason}, []string{answer.code, answer.Reason}, "a listener with an unreadable authority sends %s: %+v", row.name, answer)
+		require.Equal(t, row.want, answer, "a listener may have sent it for %s", row.name)
 	}
 	require.Zero(t, listener.count.Load())
 }
@@ -403,7 +403,7 @@ func TestAnAnswerGoesOnlyToTheCallersOwnReplySubject(t *testing.T) {
 		{newCaller(t, url, native.RoleCallerDaemon, "infra", ""), of(native.RoleRequestAuthority{Scope: &ofDaemon})},
 		{newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), of(native.RoleRequestAuthority{Scope: &ofOperator})},
 	} {
-		inbox, _, found := strings.Cut(row.caller.replies, ".roles")
+		inbox, found := strings.CutSuffix(row.caller.replies, ".roles")
 		require.True(t, found, row.caller.replies)
 		for _, reply := range []string{fmt.Sprintf("elsewhere.%d", i), inbox + ".a"} {
 			answers, err := conn.SubscribeSync(reply)
@@ -469,25 +469,6 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, refusal.Status)
 			require.Contains(t, refusal.Message, "publication_id must equal the envelope's dedupe_key")
 		}
-	}
-}
-
-func TestAnEnvelopeStatesNoOtherRoleThanTheRequest(t *testing.T) {
-	t.Parallel()
-	const key = "publish.post-1"
-	for stated, takes := range map[string]bool{"INFRA.reviewer": true, "PRIV.reviewer": false, "INFRA.tester": false, "no role": false} {
-		request := sendOf(t, key, everyProject(), map[string]any{"source": "agent", "source_session": nil, "role": stated})
-		request.PublicationID = key
-		envelope, err := listenerwire.DecodeEnvelope(request.Envelope)
-		require.NoError(t, err)
-		refusal := checkMessage(native.RoleCallerDaemon, request, envelope)
-		if takes {
-			require.Nil(t, refusal, stated)
-			continue
-		}
-		require.NotNil(t, refusal, stated)
-		require.Equal(t, http.StatusBadRequest, refusal.Status)
-		require.Contains(t, refusal.Message, "the envelope's role is not role")
 	}
 }
 

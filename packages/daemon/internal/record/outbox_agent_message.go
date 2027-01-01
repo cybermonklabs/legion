@@ -6,7 +6,6 @@ type AgentMessage struct {
 	Role     claim.Role            `json:"role"`
 	Claim    claim.Token           `json:"claim,omitempty"`
 	Session  string                `json:"session"`
-	Start    bool                  `json:"start,omitempty"`
 	Text     string                `json:"text"`
 	Decision *AgentMessageDecision `json:"decision,omitempty"`
 }

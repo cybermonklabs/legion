@@ -138,12 +138,9 @@ describe("envoy OMP extension", () => {
   test(
     "a first NATS dial that fails once is dialed again, and the session_start pass registers with its relay",
     inRow(async () => {
-      let answered = 0;
-      globalThis.fetch = standInFetch(async (input, init) => {
-        const response = await responseWithRegistration(input, init, {});
-        if (new URL(input.toString()).pathname === "/v1/interests/subscribe") answered += 1;
-        return response;
-      });
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
       natsState.failConnects = 1;
       natsState.failError = () => new errors.AuthorizationError("Authentication Timeout");
       setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
@@ -158,28 +155,14 @@ describe("envoy OMP extension", () => {
         );
         const fixture = createPi();
         await envoyExtension(fixture.pi);
-        await onPassClock(async (clock) => {
-          let startEnded = false;
-          const start = Promise.resolve(fixture.handlers.get("session_start")?.({}, context));
-          start.then(
-            () => {
-              startEnded = true;
-            },
-            () => {
-              startEnded = true;
-            }
-          );
-          await clock.steppingUntil(
-            "the start, and the listener's answer to its pass's registration with its relay",
-            () =>
-              startEnded &&
-              natsState.subscriptions.has("notifications.envoy.deliver.ses_redial") &&
-              answered > 0,
+        await onPassClock((clock) =>
+          clock.stepping(
+            "the start",
+            fixture.handlers.get("session_start")?.({}, context),
             1_000,
             5
-          );
-          await start;
-        });
+          )
+        );
 
         expect(natsState.failConnects).toBe(0);
         expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_redial")).toBe(true);
@@ -197,7 +180,6 @@ describe("envoy OMP extension", () => {
     "a session resumed in a new pod, whose first dial the hub closes, is dialed again and registers with its relay in its session_start pass",
     inRow(async () => {
       const registrations: { readonly consumer: boolean }[] = [];
-      let answered = 0;
       globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         if (url.pathname === "/v1/interests/subscribe") {
@@ -206,9 +188,7 @@ describe("envoy OMP extension", () => {
           };
           registrations.push({ consumer: body.delivery?.consumer === true });
         }
-        const response = await responseWithRegistration(input, init, {});
-        if (url.pathname === "/v1/interests/subscribe") answered += 1;
-        return response;
+        return responseWithRegistration(input, init, {});
       });
       natsState.failConnects = 1;
       natsState.failError = () => new errors.AuthorizationError("Authentication Timeout");
@@ -237,28 +217,14 @@ describe("envoy OMP extension", () => {
         );
         const fixture = createPi();
         await envoyExtension(fixture.pi);
-        await onPassClock(async (clock) => {
-          let startEnded = false;
-          const start = Promise.resolve(fixture.handlers.get("session_start")?.({}, context));
-          start.then(
-            () => {
-              startEnded = true;
-            },
-            () => {
-              startEnded = true;
-            }
-          );
-          await clock.steppingUntil(
-            "the start, and the listener's answer to its pass's registration with its relay",
-            () =>
-              startEnded &&
-              natsState.subscriptions.has("notifications.envoy.deliver.ses_woken") &&
-              answered > 0,
+        await onPassClock((clock) =>
+          clock.stepping(
+            "the start",
+            fixture.handlers.get("session_start")?.({}, context),
             1_000,
             5
-          );
-          await start;
-        });
+          )
+        );
 
         expect(natsState.failConnects).toBe(0);
         expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_woken")).toBe(true);
@@ -268,166 +234,6 @@ describe("envoy OMP extension", () => {
           notifications.filter((message) => message.includes("inbound messages are unavailable"))
         ).toEqual([]);
         expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
-      } finally {
-        setNatsConnectForTests(natsStandIn);
-      }
-    })
-  );
-
-  test(
-    "a start whose first NATS dial is refused ends while the pass dials again, and the pass tells the session when it gives up",
-    inRow(async () => {
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, {})
-      );
-      natsState.failConnects = 99;
-      setNatsConnectForTests(natsStandIn, {
-        firstDelayMs: 250,
-        maxDelayMs: 4_000,
-        budgetMs: 5_000,
-      });
-      try {
-        const notifications: string[] = [];
-        const context: SessionContext = {
-          ...sessionContext("ses_start_refused"),
-          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
-        };
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?start-refused");
-        const fixture = createPi();
-        await envoyExtension(fixture.pi);
-        const notRegistered = () =>
-          notifications.filter((message) => message.includes("this session is not registered"));
-        await onPassClock(async (clock) => {
-          await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
-          expect(natsState.failConnects).toBe(98);
-          expect(notRegistered()).toEqual([]);
-          await clock.steppingUntil(
-            "the pass's notice that the session is not registered",
-            () => notRegistered().length > 0,
-            10_000,
-            250
-          );
-        });
-        expect(natsState.failConnects).toBeLessThan(97);
-        expect(notRegistered()).toHaveLength(1);
-        expect(notRegistered()[0]).toContain(
-          "because its relay subject could not be opened: connection refused"
-        );
-      } finally {
-        setNatsConnectForTests(natsStandIn);
-      }
-    })
-  );
-
-  test(
-    "a start whose first NATS dial opens waits for its pass, though another dial of the session is dialed again meanwhile",
-    inRow(async () => {
-      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-      const answer = Promise.withResolvers<void>();
-      let registrations = 0;
-      globalThis.fetch = standInFetch(async (input, init) => {
-        if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-          registrations += 1;
-          await answer.promise;
-        }
-        return responseWithRegistration(input, init, {});
-      });
-      setNatsConnectForTests(natsStandIn, {
-        firstDelayMs: 250,
-        maxDelayMs: 4_000,
-        budgetMs: 5_000,
-      });
-      try {
-        const context = sessionContext("ses_other_redial");
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?start-other-redial"
-        );
-        const fixture = createPi();
-        await envoyExtension(fixture.pi);
-        await onPassClock(async (clock) => {
-          let startEnded = false;
-          const start = Promise.resolve(
-            fixture.handlers.get("session_start")?.({}, context)
-          ).finally(() => {
-            startEnded = true;
-          });
-          await clock.steppingUntil("the start's registration", () => registrations > 0, 1_000, 10);
-          natsState.failConnects = 99;
-          await natsState.connections[0]?.close();
-          natsState.controls.get(deliverSubject("ses_other_redial"))?.end();
-          await clock.steppingUntil(
-            "the relay's own dial to be dialed again",
-            () => natsState.failConnects <= 97,
-            2_000,
-            10
-          );
-          expect(startEnded).toBe(false);
-          natsState.failConnects = 0;
-          answer.resolve();
-          await clock.stepping("the start", start, 5_000, 10);
-        });
-      } finally {
-        answer.resolve();
-        setNatsConnectForTests(natsStandIn);
-      }
-    })
-  );
-
-  test(
-    "a session left while its start's pass dials again gets no notice from that pass, and neither does the session it moved to",
-    inRow(async () => {
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, {})
-      );
-      natsState.failConnects = 99;
-      setNatsConnectForTests(natsStandIn, {
-        firstDelayMs: 250,
-        maxDelayMs: 4_000,
-        budgetMs: 5_000,
-      });
-      try {
-        const notifications: string[] = [];
-        const leftIntervals: (() => void)[] = [];
-        const ui = {
-          ...sessionContext().ui,
-          notify: (message: string) => notifications.push(message),
-        };
-        const left: SessionContext = {
-          ...sessionContext("ses_left_redialing"),
-          setInterval: (callback) => leftIntervals.push(callback),
-          ui,
-        };
-        const moved: SessionContext = { ...sessionContext("ses_moved_to"), ui };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?start-left-redialing"
-        );
-        const fixture = createPi();
-        await envoyExtension(fixture.pi);
-        await onPassClock(async (clock) => {
-          await clock.run("the start", fixture.handlers.get("session_start")?.({}, left));
-          natsState.failConnects = 0;
-          await clock.stepping(
-            "the move",
-            fixture.handlers.get("session_switch")?.({ reason: "resume" }, moved),
-            10_000,
-            10
-          );
-          await clock.steppingUntil(
-            "the relay of the session moved to",
-            () => natsState.subscriptions.has(deliverSubject("ses_moved_to")),
-            1_000,
-            10
-          );
-          await clock.turns(100, "the end of the left start's pass");
-          for (const tick of leftIntervals) tick();
-          await clock.turns(100, "the left start's retries");
-        });
-        expect(
-          notifications.filter((message) => message.includes("this session is registered"))
-        ).toEqual([]);
-        expect(
-          notifications.filter((message) => message.includes("this session is not registered"))
-        ).toEqual([]);
       } finally {
         setNatsConnectForTests(natsStandIn);
       }

@@ -38,11 +38,7 @@ type TestHooks struct {
 	// end-to-end run can hold a write open at that point and kill the process there, or end it in
 	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
 	// which takes the transaction too.
-	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
-	// ProcessID returns the process's serving registration ID, by which each process acknowledges
-	// the forget hook (HookForgetDatabase). nil acknowledges by the listener's backend PID, as the
-	// other hooks do (cmd/dispatch: processIDTestHook).
-	ProcessID              func() string
+	BeforeDeliveryCommit   func(ctx context.Context, postKind, postID string) error
 	ListenerRosterUncached bool
 }
 

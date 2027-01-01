@@ -1499,8 +1499,6 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		{"census-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"envoy.catchup.census"}}, []string{"ENVOY_MAILBOXES", "envoy.catchup.census"}},
 		{"census-wildcard-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, "envoy.catchup.>"}}, []string{"ENVOY_MAILBOXES", "envoy.catchup.>", "envoy.catchup.census"}},
 		{"capture-of-another-stream", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.agent.>"}}, []string{"ENVOY_MAILBOXES", "notifications.agent.>", "ENVOY_NOTIFICATIONS"}},
-		{"capture-of-a-lane-another-stream-can-take", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.notice.>"}}, []string{"ENVOY_MAILBOXES", "notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS"}},
-		{"capture-of-the-brokers-wake-lane", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.brokerwake.>"}}, []string{"ENVOY_MAILBOXES", "notifications.envoy.brokerwake.>", "ENVOY_NOTIFICATIONS"}},
 		{"capture-of-a-bucket", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, "$KV.envoy_transfers.k1"}}, []string{"ENVOY_MAILBOXES", "$KV.envoy_transfers.k1", "KV_envoy_transfers"}},
 		{"capture-of-an-object-store", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"$O.envoy_intake_bodies.C.x"}}, []string{"ENVOY_MAILBOXES", "$O.envoy_intake_bodies.C.x", "OBJ_envoy_intake_bodies"}},
 		{"capture-of-another-added", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.catchup.*"}}, []string{"notifications.envoy.catchup.*", "ENVOY_NOTIFICATIONS"}},

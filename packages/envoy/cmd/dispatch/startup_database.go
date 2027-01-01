@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -28,16 +27,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func migrationOptions(budget time.Duration) []store.OpenOption {
-	return []store.OpenOption{store.WithIndexBuildBudget(budget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
-}
-
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	return append(migrationOptions(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget)), boot.storeOptions()...)
+	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
+	if boot.LargeTableBytes > 0 {
+		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
+	}
+	if boot.ExtraMigrations != "" {
+		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
+	}
+	if len(boot.RetiredIndexes) > 0 {
+		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
+	}
+	return opts
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
@@ -49,7 +53,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
 	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()))...)
+		store.WithIdleSessionEnded(idleSessionEnded))...)
 	if err != nil {
 		return nil, err
 	}

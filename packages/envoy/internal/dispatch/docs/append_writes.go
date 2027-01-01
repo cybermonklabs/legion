@@ -111,16 +111,20 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	p.persistenceSeams.onHistoryHeld(room)
 }
 
-const appendUpdatesStatement = `
+var appendUpdatesStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $1::uuid, version, update, content_changed
-		from unnest($3::bigint[], $4::bytea[], $5::boolean[]) as appended(version, update, content_changed)
+		select $2::uuid, version, update, content_changed
+		from unnest($4::bigint[], $5::bytea[], $6::boolean[]) as appended(version, update, content_changed)
 	), owed as (
-		insert into doc_compaction_owed (artifact_id) select $1::uuid where $6 on conflict do nothing
+		insert into doc_compaction_owed (artifact_id) select $2::uuid where $7 on conflict do nothing
+	), state as (
+		insert into doc_room_state (artifact_id, head) values ($2::uuid, $3::bigint)
+		on conflict (artifact_id) do update set head = excluded.head
+		returning generation, head
 	)
-	insert into doc_room_state (artifact_id, head) values ($1::uuid, $2::bigint)
-	on conflict (artifact_id) do update set head = excluded.head`
+	select ` + announceDocumentHead("$1::text", "state.head", "$8::text", "state.generation") + `
+	from state`
 
 const appendUpdatesJoinedStatement = `
 	with appended as (
@@ -187,7 +191,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	folds := head > 0 || len(updates) > 1
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
-		args: []any{room, last, versions, contents, classes, folds},
+		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
 		what: writeRoomStateWhat + " and append the document's updates",
 	}
 	ledger := ledgerFrom(ctx)

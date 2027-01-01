@@ -3,14 +3,10 @@ package legionfacts
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -100,7 +96,7 @@ func (c *consumer) read(t *testing.T) pageRead {
 	if _, err := c.deps.Horizon.Await(t.Context()); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
-	horizon, err := safeHorizon(t.Context(), c.deps)
+	safe, err := safeHorizon(t.Context(), c.deps)
 	if err != nil {
 		t.Fatalf("read the event log's safe horizon: %v", err)
 	}
@@ -108,7 +104,7 @@ func (c *consumer) read(t *testing.T) pageRead {
 	if err != nil {
 		t.Fatalf("read the Legion facts' cursors: %v", err)
 	}
-	page, err := readPage(t.Context(), c.deps, c.sched, cursors, committed, horizon, c.sched.now(), true)
+	page, err := readPage(t.Context(), c.deps, c.sched, cursors, committed, safe, c.sched.now(), true)
 	if err != nil {
 		t.Fatalf("read a page of the feeds: %v", err)
 	}
@@ -260,109 +256,4 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 		t.Errorf("the write that waited out the reset left the cursors %v, want none: it wrote the old logs' positions after the reset", cursors)
 	}
 	run.requireNoCursorAboveItsLog(t, "after the write that waited out the reset,")
-}
-
-// passPageAcross reads the horizon as a pass does, calls reset, and makes the pass's first page.
-func (c *consumer) passPageAcross(t *testing.T, reset func()) (held bool, err error) {
-	t.Helper()
-	horizon, err := safeHorizon(t.Context(), c.deps)
-	if err != nil {
-		t.Fatalf("read the event log's safe horizon: %v", err)
-	}
-	reset()
-	_, next, err := passPage(t.Context(), c.deps, c.sched, horizon, c.at, true)
-	return next.held, err
-}
-
-// TestAPassUnderWhichTheEventLogIsResetPassesNoOpenEvent: the event log is reset after a pass has
-// read the old log's horizon. When the pass goes on, the new log has grown past that horizon while
-// its first event is still open, so no comparison of ids tells the two logs apart. The pass moves no
-// cursor to or past that event, and the pass after the event's commit writes the row it owes. The
-// new logs hold one observation, since a project with no observation, setting or stored row gets no
-// row (legionProjectsQuery). It is of the other issue, so the open event alone names its own.
-func TestAPassUnderWhichTheEventLogIsResetPassesNoOpenEvent(t *testing.T) {
-	for _, window := range []struct {
-		name string
-		pass func(t *testing.T, run *consumer, empty, grow func()) (held bool, err error)
-	}{
-		{"before the pass reads the log's newest event", func(t *testing.T, run *consumer, empty, grow func()) (bool, error) {
-			gate := storetest.NewStatementGate()
-			gate.Arm(func(data pgx.TraceQueryStartData) bool {
-				return strings.Contains(data.SQL, "max(id)") && strings.Contains(data.SQL, "from events")
-			}, func(context.Context, *pgx.Conn) {
-				empty()
-				grow()
-			})
-			run.usePool(storetest.Traced(t, run.database.Pool, gate, nil))
-			_, held, err := pass(t.Context(), run.deps, run.sched)
-			return held, err
-		}},
-		{"before the pass writes the first cursor", func(t *testing.T, run *consumer, empty, grow func()) (bool, error) {
-			return run.passPageAcross(t, func() {
-				empty()
-				grow()
-			})
-		}},
-		{"before the pass reads the cursors another process wrote in the new log", func(t *testing.T, run *consumer, empty, grow func()) (bool, error) {
-			return run.passPageAcross(t, func() {
-				empty()
-				startConsumer(run.history, testBuild, run.at).pass(t)
-				grow()
-			})
-		}},
-	} {
-		t.Run(window.name, func(t *testing.T) {
-			run := newConsumer(t, 2)
-			run.at = run.at.Add(10 * time.Minute)
-			held, other := run.fixture.Open[0], run.fixture.Open[1]
-			old, err := run.deps.Horizon.Await(t.Context())
-			if err != nil {
-				t.Fatalf("prove the old log's horizon: %v", err)
-			}
-			var open pgx.Tx
-			var low int64
-			empty := func() {
-				for _, statement := range resetStatements {
-					run.exec(t, "reset the logs as e2e/reset.ts does: "+statement, statement)
-				}
-			}
-			grow := func() {
-				open, low = run.openLowerWrite(t, held, "implementer", run.at.Add(-2*time.Minute))
-				for range old {
-					run.writeEvent(t, other, "implementer", "comment.created", `{}`, run.at.Add(-time.Minute))
-				}
-				run.observe(t, other, legion.FieldPhase, legion.PhaseTesting, run.at.Add(-time.Minute))
-				if newest := run.feedHeads(t)[eventsCursor]; low > old || newest <= old {
-					t.Fatalf("the new log's open event is %d and its newest %d, want the open one at or below the old log's horizon %d and the newest above it", low, newest, old)
-				}
-			}
-
-			heldBack, err := window.pass(t, run, empty, grow)
-			if err != nil {
-				t.Fatalf("the pass the reset fell in failed: %v", err)
-			}
-			if !heldBack {
-				t.Errorf("the pass the reset fell in says it held no input back, so the loop asks for no pass soon")
-			}
-			if at := run.cursors(t)[eventsCursor].position; at >= low {
-				t.Errorf("the pass the reset fell in leaves the events cursor at %d, at or above the new log's open event %d", at, low)
-			}
-
-			if err := open.Commit(t.Context()); err != nil {
-				t.Fatalf("commit the write that stayed open: %v", err)
-			}
-			run.at = run.at.Add(time.Minute)
-			run.pass(t)
-			got := run.rows(t)[held]
-			run.exec(t, "forget what was computed", `delete from issue_facts; delete from issue_facts_computed`)
-			run.pass(t)
-			want, has := run.rows(t)[held]
-			if !has {
-				t.Fatalf("a whole read of the new log answers no row for %s, whose event was open, so this test examined nothing", held)
-			}
-			if !sameRow(got, want) {
-				t.Errorf("after the open event's commit %s's row is\n\tgot  %s\n\twant %s", held, show(got), show(want))
-			}
-		})
-	}
 }

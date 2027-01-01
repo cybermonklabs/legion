@@ -113,7 +113,7 @@ func readHoldersCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, hol
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
 	}
 	stored.Time = cfg.takeoverFaults.frameStoredAt(subject, seq, stored.Time)
-	return held, stored, refuseForgedCopy(cfg, stored)
+	return held, stored, nil
 }
 
 func sequenceGone(ctx context.Context, client *bus.Client, seq uint64) bool {
@@ -235,15 +235,5 @@ func readForwardedFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		err = fmt.Errorf("%w: the stream no longer holds sequence %d of %s", errStoredCopyRefused, seq, subject)
 	}
-	if err == nil {
-		err = refuseForgedCopy(cfg, stored)
-	}
 	return frame, stored, err
-}
-
-func refuseForgedCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage) error {
-	if judged := judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data); judged.reason != "" {
-		return fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, stored.Sequence, stored.Subject, judged.reason)
-	}
-	return nil
 }

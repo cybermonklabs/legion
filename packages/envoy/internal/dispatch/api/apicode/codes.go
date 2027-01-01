@@ -85,7 +85,9 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
+	// InternalError avoids a selector named Internal: the leak guard's private-host rule
+	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method
+	// call as a host under the internal domain and refuses the push.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go

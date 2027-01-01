@@ -870,10 +870,7 @@ func (s *microVMStage) startShimInPod(role string, generation uint64, argv, env 
 
 const leftoverScript = `name=$1 stays=$2
 trap 'echo TERM >>"/tmp/$name.terms"; [ "$stays" = yes ] || exit 0' TERM
-/bin/sleep 600 &
-until [ /proc/$!/exe -ef /bin/sleep ]; do :; done
 echo $$ >"/tmp/$name.pid.new" && mv "/tmp/$name.pid.new" "/tmp/$name.pid"
-wait $!
 while :; do /bin/sleep 600 & wait $!; done`
 
 func leaveRoleProcesses(plan microVMAgentPlan) (map[string]int, error) {
@@ -1057,11 +1054,7 @@ func roleThatLeavesAProcess(t *testing.T, roleInit string) *leftRole {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	_ = started.Close()
-	if err := ready.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := ready.Read(make([]byte, 1)); err != nil {
 		t.Fatalf("read that role-init's stand-in is up: %v", err)
 	}
@@ -1119,7 +1112,7 @@ func TestAStopWhoseLookForWhatTheRoleLeftFailsIsNotAnsweredOK(t *testing.T) {
 func TestAStopIsAnsweredOKWhereRoleInitEndedItsRoleAndTheLauncherCannotLook(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	role := roleThatLeavesAProcess(t, "trap 'kill -KILL $!; exit 0' TERM; /bin/sleep 600 & echo up; wait")
+	role := roleThatLeavesAProcess(t, "trap 'kill $!; exit 0' TERM; /bin/sleep 600 & echo up; wait")
 	if answer := role.stop(waitBound(t)); !answer.OK {
 		t.Fatalf("the stop answered %+v, want OK: role-init exited 0, which it does only once nothing of its role is left", answer)
 	}

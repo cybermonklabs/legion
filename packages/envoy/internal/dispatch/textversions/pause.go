@@ -2,7 +2,6 @@ package textversions
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -23,9 +22,7 @@ type PauseLines struct {
 }
 
 // NewPause returns the wait a fill makes before each batch: it returns once signal reads fewer than
-// bound busy clients, and reads signal at most once a second. A read that fails counts as load. A wait
-// that the deadline of its context cuts goes on at the next call, so the pause writes each of its
-// lines once however often a caller cuts it, and paused_ms leaves out the time between the calls.
+// bound busy clients, and reads signal at most once a second. A read that fails counts as load.
 func NewPause(signal LoadSignal, bound int, c clock.Clock, logger *slog.Logger, lines PauseLines) func(context.Context) error {
 	p := &pauser{signal: signal, bound: bound, clock: c, logger: logger, lines: lines}
 	return p.waitUntilBelowBound
@@ -40,23 +37,10 @@ type pauser struct {
 
 	nextRead time.Time
 	backends int
-	pausedAt time.Time
-	cutAt    time.Time
 }
 
 func (p *pauser) waitUntilBelowBound(ctx context.Context) error {
-	if !p.pausedAt.IsZero() {
-		p.pausedAt = p.pausedAt.Add(p.clock.Now().Sub(p.cutAt))
-	}
-	err := p.wait(ctx)
-	p.cutAt = p.clock.Now()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		p.pausedAt = time.Time{}
-	}
-	return err
-}
-
-func (p *pauser) wait(ctx context.Context) error {
+	var pausedAt time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -76,15 +60,15 @@ func (p *pauser) wait(ctx context.Context) error {
 			p.backends = backends
 		}
 		if p.backends < p.bound {
-			if !p.pausedAt.IsZero() {
+			if !pausedAt.IsZero() {
 				p.logger.LogAttrs(ctx, slog.LevelInfo, p.lines.Continues,
 					slog.Int("backends", p.backends), slog.Int("bound", p.bound),
-					slog.Int64("paused_ms", p.clock.Now().Sub(p.pausedAt).Milliseconds()))
+					slog.Int64("paused_ms", p.clock.Now().Sub(pausedAt).Milliseconds()))
 			}
 			return nil
 		}
-		if p.pausedAt.IsZero() {
-			p.pausedAt = p.clock.Now()
+		if pausedAt.IsZero() {
+			pausedAt = p.clock.Now()
 			p.logger.LogAttrs(ctx, slog.LevelInfo, p.lines.Paused,
 				slog.Int("backends", p.backends), slog.Int("bound", p.bound))
 		}

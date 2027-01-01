@@ -38,8 +38,8 @@ import (
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
 		"github.(*Server).githubAccount", "asks.(*Reads).beside", "core.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "core.(*Server).IssueCoverage", "issues.(*Server).IssueEventBasis",
-		"core.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
-		"issues.(*Server).ReadIssueParts", "core.(*Server).readIssueKey", "core.(*Server).ReadPersonNodes", "core.readStoredEvents", "core.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
+		"core.(*Server).readDuplicateCandidates", "core.(*Server).readEventPage", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
+		"issues.(*Server).ReadIssueParts", "core.(*Server).readIssueKey", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "core.DocumentAtAddress", "core.LockReasoningOwners", "core.NodeOf", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
@@ -472,7 +472,7 @@ func resultsTokenGateRows(t *testing.T, gates *testserver.GateReads) []apitest.G
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Metrics: metrics.New(), Tracer: gates, Serve: gates.Serve})
 	token := rig.Token(nil)
 	return []apitest.GateRow{
-		{What: "a job's result for the project of its repository", Gate: "checks.(*Server).recordSpecCheckResultAs", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+		{What: "a job's result for the project of its repository", Gate: "checks.(*Server).RecordSpecCheckResult", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
 			return rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck))
 		}},
 	}

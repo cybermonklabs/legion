@@ -32,10 +32,10 @@ const (
 
 // The most bytes of an encoding of each of fan-out's stored values.
 const (
-	FanoutRowMaxBytes    = 6453
+	FanoutRowMaxBytes    = 6403
 	FanoutPlaceMaxBytes  = 740
 	FanoutOwnerMaxBytes  = 526
-	FanoutBehindMaxBytes = 82746
+	FanoutBehindMaxBytes = 82715
 	FanoutSignMaxBytes   = 365
 	FanoutLossMaxBytes   = 220
 )
@@ -199,29 +199,20 @@ type FanoutRow struct {
 	MailboxID string
 	// Its Envoy-Message-Id.
 	MessageID string
-	// The log identity under which log_seq, from_list_log_seq and removal_seq count. list and
-	// previous_list each name their own, ready_owed is compared by its write id, and
-	// subagent_before_list counts by standing here.
+	// The log identity under which every log number of the row counts.
 	LogID string
-	// The log number that the row goes by: the newest copy's Envoy-Log-Seq, or the last_lost_log_seq
-	// of a later gap that names a higher one. Any other gap of the same stay and log leaves it and its
-	// time as they are.
+	// The log number of the newest copy's message (Envoy-Log-Seq); for a gap, its last_lost_log_seq
+	// where that number is present and applies under log_id, and absent otherwise.
 	LogSeq uint64
-	// When the log stored the message at log_seq, in nanoseconds since 1970 (Envoy-Log-Time), where a
-	// copy gave that number.
+	// When the log stored the newest copy's message, in nanoseconds since 1970 (Envoy-Log-Time); a gap
+	// names no source time.
 	LogTime int64
-	// When the mailbox stored the gap that gave log_seq, in nanoseconds since 1970. log_seq covers no
-	// message that the log stored later.
-	GapAt int64
 	// The change by which the session came to its path, as the newest copy or gap names it
 	// (Envoy-Change).
 	Change uint64
 	// The move-start note: the came_by of the move whose from fan-out took, written before that move's
 	// first copy.
 	FromChange uint64
-	// The note's list: the own log number of the list entry whose start fan-out took. The note is void
-	// where a restored log ended before that number.
-	FromListLogSeq uint64
 	// The newest list entry at or below the slice's place.
 	List *FanoutListEntry
 	// The list entry before it.
@@ -238,7 +229,7 @@ type FanoutRow struct {
 }
 
 func readFanoutRow(r *recordReader) *FanoutRow {
-	r.keys([]string{"copy", "log_id"}, "gap", "stored_at", "mailbox_id", "message_id", "log_seq", "log_time", "gap_at", "change", "from_change", "from_list_log_seq", "list", "previous_list", "removal_seq", "steps", "subagent_before_list", "ready_owed")
+	r.keys([]string{"copy", "log_id"}, "gap", "stored_at", "mailbox_id", "message_id", "log_seq", "log_time", "change", "from_change", "list", "previous_list", "removal_seq", "steps", "subagent_before_list", "ready_owed")
 	v := new(FanoutRow)
 	v.Copy = r.uintText("copy", 0)
 	if r.has("gap") {
@@ -284,23 +275,14 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		}
 		v.LogSeq = r.uintText("log_seq", 1)
 	}
-	if v.LogSeq > 0 && !v.Gap {
+	if v.Copy > 0 && !v.Gap {
 		r.required("log_time")
 	}
 	if r.has("log_time") {
-		if !(v.LogSeq > 0) {
+		if !(v.Copy > 0 && !v.Gap) {
 			r.fail("%s is not held here", "log_time")
 		}
 		v.LogTime = r.timeText("log_time", 1)
-	}
-	if v.LogSeq > 0 && v.LogTime == 0 {
-		r.required("gap_at")
-	}
-	if r.has("gap_at") {
-		if !(v.LogSeq > 0 && v.LogTime == 0) {
-			r.fail("%s is not held here", "gap_at")
-		}
-		v.GapAt = r.timeText("gap_at", 1)
 	}
 	if v.Copy > 0 {
 		r.required("change")
@@ -313,15 +295,6 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 	}
 	if r.has("from_change") {
 		v.FromChange = r.uintText("from_change", 1)
-	}
-	if v.FromChange > 0 {
-		r.required("from_list_log_seq")
-	}
-	if r.has("from_list_log_seq") {
-		if !(v.FromChange > 0) {
-			r.fail("%s is not held here", "from_list_log_seq")
-		}
-		v.FromListLogSeq = r.uintText("from_list_log_seq", 1)
 	}
 	if r.has("list") {
 		v.List = readFanoutListEntry(r.object("list", r.fields["list"]))
@@ -369,20 +342,14 @@ func writeFanoutRow(v *FanoutRow) []byte {
 	if (v.Copy > 0 && !v.Gap) || v.LogSeq != 0 {
 		o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	}
-	if (v.LogSeq > 0 && !v.Gap) || v.LogTime != 0 {
+	if (v.Copy > 0 && !v.Gap) || v.LogTime != 0 {
 		o.text("log_time", strconv.FormatInt(v.LogTime, 10))
-	}
-	if (v.LogSeq > 0 && v.LogTime == 0) || v.GapAt != 0 {
-		o.text("gap_at", strconv.FormatInt(v.GapAt, 10))
 	}
 	if v.Copy > 0 || v.Change != 0 {
 		o.text("change", strconv.FormatUint(v.Change, 10))
 	}
 	if v.FromChange != 0 {
 		o.text("from_change", strconv.FormatUint(v.FromChange, 10))
-	}
-	if v.FromChange > 0 || v.FromListLogSeq != 0 {
-		o.text("from_list_log_seq", strconv.FormatUint(v.FromListLogSeq, 10))
 	}
 	if v.List != nil {
 		o.raw("list", writeFanoutListEntry(v.List))
@@ -678,9 +645,6 @@ type FanoutBehind struct {
 	LogID string
 	// The session's own place in the log.
 	LogSeq uint64
-	// When the log stored the message at log_seq, in nanoseconds since 1970, where the owner has read
-	// it.
-	LogAt int64
 	// The list entry in force at that place: one JSON object.
 	List json.RawMessage
 	// That list entry's own number in the log.
@@ -700,16 +664,10 @@ type FanoutBehind struct {
 }
 
 func readFanoutBehind(r *recordReader) *FanoutBehind {
-	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "log_at", "new_session")
+	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "new_session")
 	v := new(FanoutBehind)
 	v.LogID = r.storeID("log_id")
 	v.LogSeq = r.uintText("log_seq", 0)
-	if r.has("log_at") {
-		if !(v.LogSeq > 0) {
-			r.fail("%s is not held here", "log_at")
-		}
-		v.LogAt = r.timeText("log_at", 1)
-	}
 	v.List = r.listObject("list", 81920)
 	v.ListLogSeq = r.uintText("list_log_seq", 1)
 	v.ListLogID = r.storeID("list_log_id")
@@ -727,9 +685,6 @@ func writeFanoutBehind(v *FanoutBehind) []byte {
 	o := newMarkObject()
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
-	if v.LogAt != 0 {
-		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
-	}
 	o.raw("list", v.List)
 	o.text("list_log_seq", strconv.FormatUint(v.ListLogSeq, 10))
 	o.text("list_log_id", v.ListLogID)

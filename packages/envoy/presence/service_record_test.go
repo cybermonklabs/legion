@@ -23,7 +23,7 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 	read := func(t *testing.T) (record presence.ServiceRecord, err error) {
 		t.Helper()
 		err = granted(t, errs, "the read of the service's record", func(ctx context.Context) error {
-			record, err = presence.ReadServiceRecord(ctx, reader, native.ReadServiceKey)
+			record, err = presence.ReadServiceRecord(ctx, reader)
 			return err
 		})
 		return record, err
@@ -88,23 +88,6 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, record.StoredAt.Equal(next) && record.Since.Equal(stored), "%+v, stored at %s after %s", record, next, stored)
 		require.False(t, record.AbsenceKnown(next), "an absence is known right after the clock went back")
-	})
-
-	t.Run("the listeners' record is one of its own", func(t *testing.T) {
-		before, err := read(t)
-		require.NoError(t, err)
-		at, err := r.kv.Put(testnats.Context(t), native.ListenersKey, encoded(t, native.ReadServiceRecord{Since: since, Previous: time.Now()}))
-		require.NoError(t, err)
-		r.settle(t)
-		listeners, err := presence.ReadServiceRecord(testnats.Context(t), reader, native.ListenersKey)
-		require.NoError(t, err)
-		require.True(t, listeners.Since.Equal(since) && listeners.Revision == at, "%+v, stored at %d with since %s", listeners, at, since)
-		after, err := read(t)
-		require.NoError(t, err)
-		require.Equal(t, before, after, "the listeners' write changed the read service's record")
-		session, err := readGranted(t, reader, errs, native.ListenersKey)
-		require.NoError(t, err)
-		require.False(t, session.Present)
 	})
 
 	t.Run("no session's read meets the record", func(t *testing.T) {

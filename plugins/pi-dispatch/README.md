@@ -40,8 +40,7 @@ To publish the first version:
      .github/scripts/release-create.sh pi-dispatch-v<version> <release-notes.md> <tarball>
    ```
 
-   Run it from a clone whose `origin` is this repository.
-   It refuses a tag that is missing from `origin` or names another commit.
+   Run it on Linux x64, from a clone whose `origin` is this repository: it refuses a tag that is missing from origin or names another commit, and scans the notes and the tarball with `.github/private-names.toml` before it writes.
    A release run counts the changes since the newest public `pi-dispatch-v*` release in its commit's history, and plans past npm's latest version (`.github/scripts/release-plan.sh`).
    Without this release, the next run counts the first version's changes again and publishes the same contents as the next patch, with the first version's notes.
    Do steps 2 to 4 one right after another.

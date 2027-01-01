@@ -15,9 +15,9 @@ import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { ShellSearch } from "../shell/ShellDialogs";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 
 beforeAll(async () => {
@@ -110,7 +110,7 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <ShellSearch onClose={() => {}} open />
+          <SearchPalette onClose={() => {}} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

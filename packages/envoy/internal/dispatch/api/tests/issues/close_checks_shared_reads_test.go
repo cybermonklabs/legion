@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,33 +60,22 @@ type mergedFamily struct {
 	childRepo string
 }
 
-func childInRepository(t *testing.T, handler http.Handler, parent, repo, title string) string {
-	t.Helper()
-	project, _, _ := strings.Cut(parent, "-")
-	response := apitest.CreateIssueRequest(t, handler, map[string]any{
-		"project": project, "title": title, "spec": "A spec.\n", "parent": parent, "repo": repo, "force": true,
-	})
-	apitest.RequireTaken(t, "create a child", response, http.StatusCreated)
-	return apitest.DecodeBody[model.Issue](t, response).Key
-}
-
-func newMergedFamily(t *testing.T, passes string) *mergedFamily {
+func newMergedFamily(t *testing.T) *mergedFamily {
 	t.Helper()
 	family := &mergedFamily{
 		confirms: &branchCommitConfirmations{}, childRepo: apitest.CloseCheckRepo + "-second", checks: []string{"k7", "k8", "k9"},
 	}
-	holds := map[string]bool{}
+	merges := map[string]string{}
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true, family.childRepo: true}, nil, "main",
 		func(base, head string) (int, string) {
-			if base == "main" || holds[base+head] {
+			if base == "main" || merges[base] == head {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
 		})
-	merges := []string{strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)}
-	for index, letter := range passes {
-		pass := strings.Repeat(string(letter), 40)
-		holds[pass+merges[index]] = true
+	for index := range 3 {
+		pass := strings.Repeat(string(rune('a'+index)), 40)
+		merges[pass] = strings.Repeat(string(rune('1'+index)), 40)
 		family.passes = append(family.passes, pass)
 	}
 	options.Tracer = family.confirms
@@ -96,7 +84,12 @@ func newMergedFamily(t *testing.T, passes string) *mergedFamily {
 	parent := testserver.IssueInRepository(t, family.handler, "CLOSE", apitest.CloseCheckRepo, "The parent of two merged children").Key
 	family.issues = []string{parent}
 	for index, repo := range []string{apitest.CloseCheckRepo, family.childRepo} {
-		family.issues = append(family.issues, childInRepository(t, family.handler, parent, repo, []string{"The first child", "The second child"}[index]))
+		response := apitest.CreateIssueRequest(t, family.handler, map[string]any{
+			"project": "CLOSE", "title": []string{"The first child", "The second child"}[index],
+			"spec": "A spec.\n", "parent": parent, "repo": repo, "force": true,
+		})
+		apitest.RequireTaken(t, "create a child", response, http.StatusCreated)
+		family.issues = append(family.issues, apitest.DecodeBody[model.Issue](t, response).Key)
 	}
 	for index, issue := range family.issues {
 		repo := apitest.CloseCheckRepo
@@ -105,7 +98,7 @@ func newMergedFamily(t *testing.T, passes string) *mergedFamily {
 		}
 		check, pass := family.checks[index], family.passes[index]
 		apitest.CloseCheckDocument(t, family.handler, issue, apitest.CiCheckBlock(check, `when="after_merge"`))
-		apitest.WriteKnownMergeOnBase(t, family.database, repo, 12+index, merges[index], issue, "main", merges[index])
+		apitest.WriteKnownMergeOnBase(t, family.database, repo, 12+index, merges[pass], issue, "main", merges[pass])
 		testserver.RecordAfterMerge(t, family.handler, issue, check, "tester", "pass", pass)
 		if stands := apitest.ReadAfterMerge(t, family.handler, issue)[check].PassStands; stands.Answer != "yes" {
 			t.Fatalf("before the close the check of %s stands %+v, want yes", issue, stands)
@@ -114,9 +107,9 @@ func newMergedFamily(t *testing.T, passes string) *mergedFamily {
 	return family
 }
 
-func (f *mergedFamily) read(t *testing.T, issue string) *core.CloseCheckRead {
+func (f *mergedFamily) read(t *testing.T, ctx context.Context, issue string) *core.CloseCheckRead {
 	t.Helper()
-	read, err := f.served.ReadCloseChecks(t.Context(), issue, nil, false)
+	read, err := f.served.ReadCloseChecks(ctx, issue, nil, false)
 	if err != nil {
 		t.Fatalf("read the checks of %s: %v", issue, err)
 	}
@@ -134,24 +127,13 @@ func (f *mergedFamily) confirm(t *testing.T, issue string, read *core.CloseCheck
 	return err
 }
 
-func (f *mergedFamily) takeOffBranch(t *testing.T, commit string) {
-	t.Helper()
-	apitest.SeedExec(t, f.database, "a passed commit off the branch",
-		`update branch_commits set on_branch = false, checked_at = now() where sha = $1`, commit)
-}
-
-func (f *mergedFamily) forgetDefaultBranch(t *testing.T, repo string) {
-	t.Helper()
-	f.served.Branches.DefaultBranchOf(t.Context(), nil, nil, repo, time.Now().Add(delivery.BranchCommitStaleAfter))
-}
-
 func TestAStateWriteConfirmsEachClosedIssuesOwnCommitsOnce(t *testing.T) {
 	t.Parallel()
-	f := newMergedFamily(t, "abc")
+	f := newMergedFamily(t)
 	f.confirms.take()
 	var want []string
 	for index, issue := range f.issues {
-		if err := f.confirm(t, issue, f.read(t, issue)); err != nil {
+		if err := f.confirm(t, issue, f.read(t, t.Context(), issue)); err != nil {
 			t.Fatalf("confirm the checks of %s alone: %v", issue, err)
 		}
 		own := f.confirms.take()
@@ -179,15 +161,21 @@ func TestAChangedBranchAnswerStalesOnlyTheIssueThatReadIt(t *testing.T) {
 		name   string
 		change func(*testing.T, *mergedFamily)
 	}{
-		{"a commit left the branch", func(t *testing.T, f *mergedFamily) { f.takeOffBranch(t, f.passes[2]) }},
-		{"a repository's default branch is not read any more", func(t *testing.T, f *mergedFamily) { f.forgetDefaultBranch(t, f.childRepo) }},
+		{"a commit left the branch", func(t *testing.T, f *mergedFamily) {
+			apitest.SeedExec(t, f.database, "the second child's commit off the branch",
+				`update branch_commits set on_branch = false, checked_at = now() where sha = $1`, f.passes[2])
+		}},
+		{"a repository's default branch is not read any more", func(t *testing.T, f *mergedFamily) {
+			f.served.Branches.DefaultBranchOf(t.Context(), nil, nil, f.childRepo, time.Now().Add(delivery.BranchCommitStaleAfter))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newMergedFamily(t, "abc")
+			f := newMergedFamily(t)
+			ctx := core.ShareGitHubFacts(t.Context())
 			reads := map[string]*core.CloseCheckRead{}
 			for _, issue := range f.issues[1:] {
-				reads[issue] = f.read(t, issue)
+				reads[issue] = f.read(t, ctx, issue)
 			}
 			tc.change(t, f)
 			if err := f.confirm(t, f.issues[1], reads[f.issues[1]]); err != nil {
@@ -198,157 +186,4 @@ func TestAChangedBranchAnswerStalesOnlyTheIssueThatReadIt(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestABranchAnswerThatTwoIssuesReadIsConfirmedForEach(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		change func(*testing.T, *mergedFamily)
-	}{
-		{"their commit left the branch", func(t *testing.T, f *mergedFamily) { f.takeOffBranch(t, f.passes[0]) }},
-		{"their repository's default branch is not read any more", func(t *testing.T, f *mergedFamily) { f.forgetDefaultBranch(t, apitest.CloseCheckRepo) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newMergedFamily(t, "aac")
-			parent, child := f.read(t, f.issues[0]), f.read(t, f.issues[1])
-			if err := f.confirm(t, f.issues[0], parent); err != nil {
-				t.Fatalf("the parent, before the answer changes: %v", err)
-			}
-			tc.change(t, f)
-			if err := f.confirm(t, f.issues[1], child); !errors.Is(err, core.ErrStaleCloseChecks) {
-				t.Errorf("the child, whose answer changed after the parent confirmed it: %v, want %v", err, core.ErrStaleCloseChecks)
-			}
-		})
-	}
-}
-
-func requireTheStateWriteRefused(t *testing.T, handler http.Handler, database *store.Store, issues []string, check string) {
-	t.Helper()
-	const stateEvents = `select count(*) from events where issue_key = any($1) and type like 'issue.%'`
-	before := apitest.CountRows(t, database, stateEvents, issues)
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issues[0]),
-		map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice")
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, check)
-	for _, issue := range issues {
-		apitest.CloseCheckStatus(t, database, issue, "triage", false)
-	}
-	if after := apitest.CountRows(t, database, stateEvents, issues); after != before {
-		t.Errorf("the refused write stored %d issue events, want none", after-before)
-	}
-	if messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = any($1)`, issues); messages != 0 {
-		t.Errorf("the refused write stored %d messages, want none", messages)
-	}
-}
-
-func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
-	t.Parallel()
-	t.Run("a branch loses the commit after the first issue's read", func(t *testing.T) {
-		t.Parallel()
-		const passed, tip, moved = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d", "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b"
-		const repo = "acme/widgets"
-		rig := testserver.NewAfterMergeRig(t)
-		parent := testserver.IssueInRepository(t, rig.Handler, apitest.AfterMergeProject, repo, "The parent").Key
-		issues := []string{parent, childInRepository(t, rig.Handler, parent, repo, "The child")}
-		checks := []string{"k8", "k9"}
-		rig.Github.Carry("main", passed, tip)
-		rig.Github.Hold(passed, tip)
-		for index, issue := range issues {
-			number := 31 + index
-			head := strings.Repeat(string(rune('a'+index)), 40)
-			apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock(checks[index], `when="after_merge"`))
-			rig.Github.SetPull(number, apitest.AfterMergePull(issue, number, head, "legion/"+issue, "main", passed, "2026-11-20T12:00:00Z"), 0)
-			apitest.WriteKnownMergeOnBase(t, rig.Database, repo, number, head, issue, "main", passed)
-			fail := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob",
-				apitest.ResultBody(checks[index], "fail", passed, map[string]any{"failed": 1, "run_branch": "main"}))
-			pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob",
-				apitest.ResultBody(checks[index], "pass", passed, map[string]any{"run_branch": "main"}))
-			apitest.RequireTaken(t, "say that the pass supersedes the fail", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-				"/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The gateway was repaired."), "alice"), http.StatusOK)
-			if stands := apitest.ReadAfterMerge(t, rig.Handler, issue)[checks[index]].PassStands; stands.Answer != "yes" {
-				t.Fatalf("before the close the check of %s stands %+v, want yes", issue, stands)
-			}
-		}
-		asked := 0
-		rig.Github.Mu.Lock()
-		rig.Github.BeforeExactBranch = func() {
-			rig.Github.Mu.Lock()
-			defer rig.Github.Mu.Unlock()
-			asked++
-			rig.Github.Heads["main"], rig.Github.Carries["main"] = moved, []string{moved}
-		}
-		rig.Github.Mu.Unlock()
-
-		requireTheStateWriteRefused(t, rig.Handler, rig.Database, issues, checks[0])
-		rig.Github.Mu.Lock()
-		defer rig.Github.Mu.Unlock()
-		if asked != len(issues) {
-			t.Errorf("the write asked GitHub for the branch %d times, want once for each issue", asked)
-		}
-	})
-	t.Run("a run of the head turns red after the first issue's read", func(t *testing.T) {
-		t.Parallel()
-		github := apitest.NewCheckRunsFake()
-		head := strings.Repeat("c", 40)
-		var writing atomic.Bool
-		handler, database, served := closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
-			github.Serve(w, r)
-			if writing.Load() {
-				github.Set(head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
-			}
-		}, nil)
-		issues := mergedAtOneHead(t, handler, database, head)
-		github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
-		testserver.AwaitBackgroundWrites(t, served)
-		testserver.AwaitSettledDocuments(t, database)
-		before := github.Reads(head)
-		writing.Store(true)
-		requireTheStateWriteRefused(t, handler, database, issues, "k1")
-		if reads := github.Reads(head) - before; reads != len(issues) {
-			t.Errorf("the write listed the head's runs %d times, want once for each issue", reads)
-		}
-	})
-	t.Run("a run of the head turns red and the document changes after the issue's read", func(t *testing.T) {
-		t.Parallel()
-		github := apitest.NewCheckRunsFake()
-		head := strings.Repeat("c", 40)
-		var handler http.Handler
-		var issue string
-		var writing atomic.Bool
-		handler, database, served := closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
-			github.Serve(w, r)
-			if !writing.CompareAndSwap(true, false) {
-				return
-			}
-			github.Set(head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
-			changed := apitest.CiCheckBlock("k1", apitest.CiCheckKept) + "\nA note beside the check, changed.\n"
-			if response := apitest.UploadVerification(t, handler, issue, changed); response.Code >= http.StatusMultipleChoices {
-				t.Errorf("change the document during the close: %d %s", response.Code, response.Body.String())
-			}
-		}, nil)
-		issue = testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Read twice by one write").Key
-		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept)+"\nA note beside the check.\n")
-		apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12, head, "merged", issue, "main")
-		github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
-		testserver.AwaitBackgroundWrites(t, served)
-		testserver.AwaitSettledDocuments(t, database)
-		before := github.Reads(head)
-		writing.Store(true)
-		requireTheStateWriteRefused(t, handler, database, []string{issue}, "k1")
-		if reads := github.Reads(head) - before; reads != 2 {
-			t.Errorf("the write listed the head's runs %d times, want again for its second read of the issue", reads)
-		}
-	})
-}
-
-func mergedAtOneHead(t *testing.T, handler http.Handler, database *store.Store, head string) []string {
-	t.Helper()
-	parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The parent").Key
-	issues := []string{parent, childInRepository(t, handler, parent, apitest.CloseCheckRepo, "The child")}
-	for index, issue := range issues {
-		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
-		apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12+index, head, "merged", issue, "main")
-	}
-	return issues
 }

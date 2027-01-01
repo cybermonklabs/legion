@@ -278,8 +278,8 @@ func WithRefusedSubscriptions() DialOption {
 // try that failed and of each connection that ended. nats.go's first round reports the error of its last
 // address alone, once it has tried them all. So a Dial under WithConnectInBackground gives nats.go its
 // first address as the last one and dials at most that one in that round, as PrepareDial says: changed
-// hears each address's own error, in the order of the list. Under After of a StartTries the order begins at
-// the server that first is on. It then also leaves out each address that a server advertises.
+// hears each address's own error, in the order of the list. It then also leaves out each address that a
+// server advertises.
 func WithConnectionChanges(changed func(up bool, err error)) DialOption {
 	return func(o *connectOpts) { o.connectionChanged = changed }
 }
@@ -343,6 +343,7 @@ type subscriptionTransport uint8
 const (
 	jetStreamSubscription subscriptionTransport = iota
 	coreSubscription
+	subscriptionCount
 )
 
 type clientStopMode uint8
@@ -366,7 +367,6 @@ type recoverableSubscription struct {
 	binding                   chan struct{}
 	refused                   bool
 	sentOn                    *nats.Conn
-	queues                    []string
 	sentReconnects            uint64
 	pendingMsgs, pendingBytes int
 }
@@ -376,7 +376,7 @@ type Client struct {
 
 	Conn                        *nats.Conn
 	severable                   atomic.Pointer[severableConnection]
-	js                          servedJetStream
+	js                          nats.JetStreamContext
 	controllerDeliveryAtomic    bool
 	urls                        []string
 	name                        string
@@ -416,12 +416,9 @@ type Client struct {
 	streamNamesRefusalLogged   atomic.Bool
 	installing                 *nats.Conn
 
-	subscriptionsMu    sync.Mutex
-	streamSubscription recoverableSubscription
-	coreSubscriptions  map[string]*recoverableSubscription
-	stopMode           clientStopMode
-	coreAnswers        map[*nats.Conn]error
-	coreAnswerChanged  chan struct{}
+	subscriptionsMu sync.Mutex
+	subscriptions   [subscriptionCount]recoverableSubscription
+	stopMode        clientStopMode
 
 	reconnectHooksMu   sync.Mutex
 	reconnectHooks     []*reconnectHook
@@ -465,6 +462,7 @@ type Client struct {
 	streamReadOverlapClock  clock.Clock
 	slowConsumers           atomic.Uint64
 	marker                  atomic.Pointer[markerGate]
+	coreQueues              []string
 	queueSubscriptions      []*QueueSubscriptions
 	streamMessageReads      bool
 	maxPayloadCap           int64
@@ -547,7 +545,7 @@ func DialContext(ctx context.Context, name string, urls []string, environment fu
 // dial that is left, which opens no connection before the caller runs it. Under
 // WithConnectInBackground that dial still tries each server once before it returns, or the first alone
 // under WithConnectionChanges, and a server that takes the connection and says nothing holds it for
-// the connect timeout, its dial included. Each server whose try has not begun once firstRoundBound has passed is left to
+// the connect timeout. Each server whose try has not begun once firstRoundBound has passed is left to
 // the background. StartTries says how the connections of one start share that bound. A caller that
 // cannot wait for that runs it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
@@ -745,7 +743,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
-	c.connectionSettings = allOf(c.connectionSettings, recordRefusals)
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
@@ -799,7 +796,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	return c, stepInstall, nil
 }
 
-func (c *Client) jetStreamOn(nc *nats.Conn) (servedJetStream, error) {
+func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0
@@ -829,15 +826,14 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		ctx, cancel := c.untilStopped()
 		err := c.ensureStreamReported(ctx, ctx, nc, unwatchedJetStream(js), atStart)
 		cancel()
+		c.mu.Lock()
+		c.installing = nil
+		c.mu.Unlock()
 		if err != nil {
-			c.mu.Lock()
-			c.installing = nil
-			c.mu.Unlock()
 			return err
 		}
 	}
 	c.mu.Lock()
-	c.installing = nil
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
 	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
@@ -862,7 +858,7 @@ const streamSubjectsRead = 10 * time.Second
 
 const streamSubjectsRereadGap = 250 * time.Millisecond
 
-func (c *Client) ensureStream(ctx context.Context, js servedJetStream, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
+func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
 	ensureCtx := c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
 	var subjects []string
@@ -894,7 +890,7 @@ func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(
 }
 
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := jetStreamOn(conn, 0, nats.MaxWait(c.jetStreamWait()))
+	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, unwatchedJetStream(js)), atReconnect)
 	}
@@ -904,7 +900,7 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
-func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js servedJetStream, at streamEnsure) error {
+func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
 		return err
@@ -952,7 +948,7 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
+	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
 		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
@@ -1046,10 +1042,6 @@ func (c *Client) awaitingFirstConnection() bool {
 }
 
 func (c *Client) JS() nats.JetStreamContext {
-	return c.servedJS()
-}
-
-func (c *Client) servedJS() servedJetStream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.js
@@ -1338,9 +1330,9 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	return sub, err
 }
 
-func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js servedJetStream) (*nats.Subscription, error) {
+func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	c.subscriptionsMu.Lock()
-	subscription := c.slotLocked(next.transport, next.subject)
+	subscription := &c.subscriptions[next.transport]
 	c.awaitBindLocked(subscription)
 	if c.stopped() {
 		c.subscriptionsMu.Unlock()
@@ -1366,26 +1358,10 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	return sub, nil
 }
 
-func (c *Client) slotLocked(transport subscriptionTransport, subject string) *recoverableSubscription {
-	if transport == jetStreamSubscription {
-		return &c.streamSubscription
-	}
-	slot := c.coreSubscriptions[subject]
-	if slot == nil {
-		slot = &recoverableSubscription{transport: coreSubscription}
-		if c.coreSubscriptions == nil {
-			c.coreSubscriptions = make(map[string]*recoverableSubscription)
-		}
-		c.coreSubscriptions[subject] = slot
-	}
-	return slot
-}
-
 // DrainSubscription retires the registration for which Subscribe or SubscribeCore returned sub, so
 // that no recovery binds it again, and stops the subscription the registration holds, which a
 // recovery may have bound in place of sub. It waits for a bind of the registration in flight, and
-// leaves a later registration that replaced it, and the registration of every other subject, as
-// they are.
+// leaves a later registration that replaced it as it is.
 //
 // It returns the subscription that is draining, for the caller to wait on, or nil where none is. A
 // JetStream subscription that loses its connection is unsubscribed, since JetStream delivers its
@@ -1424,16 +1400,11 @@ func (c *Client) retire(sub *nats.Subscription) (*nats.Subscription, subscriptio
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	var subscription *recoverableSubscription
-	for registered := range c.subscriptions {
-		if registered.subscribed == sub {
-			subscription = registered
-			break
-		}
-	}
-	if subscription == nil {
+	index := slices.IndexFunc(c.subscriptions[:], func(s recoverableSubscription) bool { return s.subscribed == sub })
+	if index < 0 {
 		return nil, 0
 	}
+	subscription := &c.subscriptions[index]
 	c.awaitBindLocked(subscription)
 	if subscription.subscribed != sub {
 		return nil, 0
@@ -1479,7 +1450,7 @@ func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscri
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
 	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
-	subscription := c.slotLocked(transport, subject)
+	subscription := &c.subscriptions[transport]
 	c.awaitBindLocked(subscription)
 	if subscription.handler == nil || subscription.subject != subject || subscription.subscribed != nil {
 		c.subscriptionsMu.Unlock()
@@ -1509,7 +1480,7 @@ func describeSubscription(subject, queue string) string {
 	return fmt.Sprintf("%q in queue group %q", subject, queue)
 }
 
-func bind(registration recoverableSubscription, conn *nats.Conn, js servedJetStream) (*nats.Subscription, error) {
+func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
 		address, err := deliveryAddress(registration.consumer, js)
 		if err != nil {
@@ -1561,89 +1532,17 @@ func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscr
 	return nil
 }
 
-func (c *Client) CoreSubOK(subject string) bool {
-	connOK := c.connOpen()
-	c.subscriptionsMu.Lock()
-	subOK := subscriptionOK(c.coreSubscriptions[subject])
-	c.subscriptionsMu.Unlock()
-	return connOK && subOK
-}
-
-// CoreRefusal confirms subject alone on conn, within ctx, after the asynchronous refusal callbacks
-// for the connection's subscriptions have run. The caller supplies the whole confirmation's bound.
-func (c *Client) CoreRefusal(ctx context.Context, conn *nats.Conn, subject string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if conn == nil {
-		return nats.ErrConnectionClosed
-	}
-	reconnects := reconnectsOf(conn)
-	if err := conn.FlushWithContext(ctx); err != nil {
-		return err
-	}
-	for {
-		c.subscriptionsMu.Lock()
-		if c.coreAnswerChanged == nil {
-			c.coreAnswerChanged = make(chan struct{})
-		}
-		changed := c.coreAnswerChanged
-		seen, heard := c.coreAnswers[conn]
-		c.subscriptionsMu.Unlock()
-		last := conn.LastError()
-		if last == nil || heard && SameError(seen, last) {
-			break
-		}
-		select {
-		case <-changed:
-		case <-c.stopCh:
-			return errStopped
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	c.mu.Lock()
-	current := c.Conn == conn
-	c.mu.Unlock()
-	if !current || conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
-		return errSendSuperseded
-	}
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	if subscriptionOK(c.coreSubscriptions[subject]) {
-		return nil
-	}
-	return fmt.Errorf("bus: core subscription to %q is not active: %w", subject, nats.ErrPermissionViolation)
+func (c *Client) CoreSubOK() bool {
+	return c.subscriptionOK(coreSubscription)
 }
 
 func (c *Client) ResendRefusedCore() error {
-	c.mu.Lock()
-	connected := c.Conn != nil && c.Conn.Status() == nats.CONNECTED
-	c.mu.Unlock()
-	if !connected {
-		return nil
-	}
-	c.subscriptionsMu.Lock()
-	subscriptions := make([]*recoverableSubscription, 0, len(c.coreSubscriptions))
-	for _, subscription := range c.coreSubscriptions {
-		subscriptions = append(subscriptions, subscription)
-	}
-	c.subscriptionsMu.Unlock()
-	var errs []error
-	for _, subscription := range subscriptions {
-		if err := c.resendRefusedCore(subscription); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	connected := conn != nil && conn.Status() == nats.CONNECTED
 	reconnects := reconnectsOf(conn)
 	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
 	refused := subscription.active
 	send := !c.stopped() && connected && subscription.refused &&
 		subscription.binding == nil && refused != nil && refused.IsValid() &&
@@ -1662,7 +1561,7 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 	c.subscriptionsMu.Unlock()
 	c.mu.Unlock()
 
-	queues := registration.queues
+	queues := c.coreQueues
 	if len(queues) == 0 {
 		queues = []string{registration.queue}
 	}
@@ -1723,7 +1622,7 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js servedJetStream, reconnects uint64) (*nats.Subscription, bool, error) {
+func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		return nil, false, errSendSuperseded
 	}
@@ -1767,19 +1666,13 @@ func reconnectsOf(conn *nats.Conn) uint64 {
 	return conn.Stats().Reconnects
 }
 
-func subscriptionOK(subscription *recoverableSubscription) bool {
-	return subscription != nil && subscription.active != nil && subscription.active.IsValid() && !subscription.refused
-}
-
-func (c *Client) subscriptions(yield func(*recoverableSubscription) bool) {
-	if !yield(&c.streamSubscription) {
-		return
-	}
-	for _, subscription := range c.coreSubscriptions {
-		if !yield(subscription) {
-			return
-		}
-	}
+func (c *Client) subscriptionOK(transport subscriptionTransport) bool {
+	connOK := c.connOpen()
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[transport]
+	subOK := subscription.active != nil && subscription.active.IsValid() && !subscription.refused
+	c.subscriptionsMu.Unlock()
+	return connOK && subOK
 }
 
 func (c *Client) connOpen() bool {
@@ -1790,7 +1683,6 @@ func (c *Client) connOpen() bool {
 var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*")(?: using queue ("(?:[^"\\]|\\.)*"))?(?: \(sid ("(?:[^"\\]|\\.)*")\))?`)
 
 func (c *Client) onAsyncError(nc *nats.Conn, err error) {
-	defer c.noteCoreAnswer(nc, err)
 	if errors.Is(err, nats.ErrSlowConsumer) {
 		c.slowConsumers.Add(1)
 		return
@@ -1815,25 +1707,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	core := c.coreSubscriptions[refusal.subject]
-	if core != nil && core.handler != nil && (refusal.revoked || core.queue == refusal.queue) {
+	core := &c.subscriptions[coreSubscription]
+	if core.handler != nil && core.subject == refusal.subject && (refusal.revoked || core.queue == refusal.queue) {
 		core.refused = true
-	}
-}
-
-func (c *Client) noteCoreAnswer(conn *nats.Conn, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	maps.DeleteFunc(c.coreAnswers, func(heard *nats.Conn, _ error) bool { return heard != c.Conn && heard != c.installing })
-	if c.coreAnswers == nil {
-		c.coreAnswers = make(map[*nats.Conn]error)
-	}
-	c.coreAnswers[conn] = err
-	if c.coreAnswerChanged != nil {
-		close(c.coreAnswerChanged)
-		c.coreAnswerChanged = nil
 	}
 }
 
@@ -1987,7 +1863,7 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	var delivering []*nats.Subscription
-	for subscription := range c.subscriptions {
+	for _, subscription := range c.subscriptions {
 		if subscription.active != nil && subscription.active.IsValid() {
 			delivering = append(delivering, subscription.active)
 		}
@@ -2482,9 +2358,8 @@ func sendUnanswered(err error) bool {
 
 // PublishUnanswered reports whether err leaves a publish without the stream's verdict: the stream
 // did not answer, an earlier publish under the same message id is still in process, or nothing was
-// sent because the connection was down, the client was stopped or the caller had ended. A repeat
-// under that id can still succeed. Every other error counts as a refusal, though a repeat is not
-// always refused too: a full stream can take one later.
+// sent because the connection was down. A repeat under that id can still succeed. Every other error
+// refuses the message, and a repeat is refused too.
 func PublishUnanswered(err error) bool {
 	return errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrDuplicateInProcess) || isNoStreamResponse(err) ||
 		errors.Is(err, ErrReconnecting) || errors.Is(err, errStopped) || RequestUnsent(err) || writeFailed(err) || sendUnanswered(err)
@@ -2521,8 +2396,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
 				if room > 0 {
-					limit, known := c.payloadLimitOf(handleConn)
-					if !known || limit <= 0 {
+					limit, answered := c.payloadLimitOf(handleConn)
+					if !answered || limit <= 0 {
 						return nil, c.lostOrClosed(ErrReconnecting, true)
 					}
 					if err := tooLargeLeaving(room, int64(MessageBytes(out)), limit); err != nil {
@@ -2886,14 +2761,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}
 	bounded, stop := f.watch.bound(deadlineCtx)
 	defer stop()
-	replyCtx, stopHearing := endedByRefusal(bounded, f.watch.conn, f.unconfirmed)
-	defer stopHearing()
 	for {
-		response, err := f.replies.NextMsgWithContext(replyCtx)
+		response, err := f.replies.NextMsgWithContext(bounded)
 		if err != nil {
-			if refused := refusalThatEnded(replyCtx); refused != nil {
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
-			}
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
 					return StoredAck{}, named

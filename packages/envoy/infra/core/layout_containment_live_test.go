@@ -88,13 +88,12 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	require.True(t, outbox.Connected(), "the outbox's connection is not confirmed: %+v", outbox.Status())
 	window := outbox.WindowUntil(nil)
 
-	items := make([]bus.BatchItem, events)
+	items := make([]contracts.Envelope, events)
 	for i := range items {
 		id := fmt.Sprintf("containment-%03d", i)
-		item := contracts.Envelope{
+		items[i] = contracts.Envelope{
 			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`,
 		}
-		items[i] = bus.BatchItem{Subject: topic, Item: item, MsgID: bus.StoredMsgID(item)}
 	}
 	outcome := testwait.Receive(t, "the batch's outcome", window.PublishBatchAsync(rigContext(t), items).Outcome)
 	require.NoError(t, outcome.Err)
@@ -126,6 +125,10 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	_, err = outbox.StreamID(ctx)
 	require.ErrorIs(t, err, bus.ErrNoStreamID, "the rig's stream carries no identity")
 	arrives("the stream identity read's answer", names(bus.Stream))
+	stored, err := outbox.NextStoredMessage(ctx, topic, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stored.Sequence)
+	arrives("the kept-lane read's answer", names(topic))
 	cursor := bus.KeptRoleCursorSubject("reviewer")
 	written := storeOn(t, r.sides[bus.Stream].Conn, cursor, `{}`)
 	read, err := outbox.ReadKeptRoleCursor(ctx, "reviewer")
@@ -138,11 +141,6 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	storeOn(t, side.Conn, otherLane, `{"event_id":"other"}`)
 	removed := storeOn(t, side.Conn, lane, `{"event_id":"removed"}`)
 	storeOn(t, side.Conn, otherLane, `{"event_id":"other"}`)
-	next, _, err := outbox.NextKeptMessage(ctx, lane, kept, bus.KeptSearch{})
-	require.NoError(t, err)
-	require.Equal(t, removed, next.Sequence)
-	arrives("the kept-lane search's read of the other lane's copy that it crosses", names(otherLane))
-	arrives("the kept-lane search's answer", names(lane))
 	stream, err := rigJetStream(t, side.Conn).Stream(ctx, bus.Stream)
 	require.NoError(t, err)
 	require.NoError(t, stream.DeleteMsg(ctx, removed))

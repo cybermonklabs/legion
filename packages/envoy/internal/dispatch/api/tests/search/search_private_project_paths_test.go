@@ -379,9 +379,8 @@ func refusalWithout(t *testing.T, response *httptest.ResponseRecorder, search st
 // her agent whose token names OPEN and VAULT searches over every project. While VAULT is public,
 // bob, a full member, his agent, and alice's agent, whose token names OPEN alone, search over every
 // project, and bob and his agent open VAULT-1 at its rank in their own search; then VAULT is private
-// again. At v1 and v2, an opened hit of alice's search of every project, which bob, his agent and
-// her OPEN agent may not list, is refused in the words of a search id no record has, and one of her
-// search of OPEN alone as another caller's; VAULT-1 sent at
+// again. At v1 and v2, an opened hit of alice's search sent by bob, his agent or her OPEN agent is
+// refused as another caller's, in the words a search of OPEN alone is refused with; VAULT-1 sent at
 // its rank, by bob and his agent in their own search and by the OPEN agent in the search of the
 // agent that names VAULT too, is refused as a wrong guess at that rank is, as no hit they may see
 // now. The agent that names VAULT then opens VAULT-1 at its rank, each outsider opens a hit of OPEN
@@ -434,17 +433,14 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 
 	t.Run("opened hits", func(t *testing.T) {
 		for _, version := range searchRecordVersions {
-			missing := uuid.NewString()
 			for _, reader := range privateProjectOutsiders {
 				hidden := openHitAs(t, f, version, reader, every, "issue", "VAULT-1", ranks["alice"])
-				requireOpenedHitRefused(t, version+" "+reader+"'s hit of alice's search over every project", hidden, apicode.SearchRecordNotFound)
-				none := openHitAs(t, f, version, reader, missing, "issue", "VAULT-1", ranks["alice"])
-				if refusalWithout(t, hidden, every) != refusalWithout(t, none, missing) {
-					t.Errorf("%s %s's hit of alice's search over every project is refused %s; of a search id no record has %s",
-						version, reader, hidden.Body.String(), none.Body.String())
-				}
+				requireOpenedHitRefused(t, version+" "+reader+"'s hit of alice's search over every project", hidden, apicode.SearchRecordNotYours)
 				public := openHitAs(t, f, version, reader, open, "issue", "OPEN-1", 1)
-				requireOpenedHitRefused(t, version+" "+reader+"'s hit of alice's search of OPEN alone", public, apicode.SearchRecordNotYours)
+				if refusalWithout(t, hidden, every) != refusalWithout(t, public, open) {
+					t.Errorf("%s %s's hit of alice's search over every project is refused %s; of her search of OPEN alone %s",
+						version, reader, hidden.Body.String(), public.Body.String())
+				}
 			}
 			for _, reader := range seers {
 				hidden := openHitAs(t, f, version, reader, own[reader], "issue", "VAULT-1", ranks[reader])

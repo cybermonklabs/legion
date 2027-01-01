@@ -45,7 +45,6 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/fanout-numbers.json",
     "fixtures/envoy-native/lane-message-id.json",
     "fixtures/envoy-native/marks.json",
-    "fixtures/envoy-native/role-pass.json",
     "fixtures/envoy-native/role-push.json",
     "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
@@ -257,7 +256,6 @@ filegroup(
     srcs = glob([
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
-        "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
@@ -581,7 +579,6 @@ exports_files(
         "fixtures/envoy-native/role-calls.json",
         "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/role-lease-read.json",
-        "fixtures/envoy-native/role-pass.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
@@ -817,7 +814,6 @@ exports_files(
         "schemas/daemon-state/state.schema.json",
     ],
     visibility = [
-        "//packages/daemon/internal/api:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
     ],
 )

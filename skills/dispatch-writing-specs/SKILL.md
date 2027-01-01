@@ -10,9 +10,6 @@ metadata:
 Agree on the design in Dispatch.
 Brainstorming covers the design.
 
-A **conversation spec** is the spec of an issue with no parent where a person has written in its conversation tree and no document holds a `:::requirement` or `:::check` block.
-For one, follow `skill://dispatch-writing-specs/references/conversation-tree.md`.
-
 **Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 
 ## The conversation
@@ -53,6 +50,9 @@ Part | Content
 
 - Dispatch requires a `negative_control` on a `ci_check` block and on a recorded pass. It says what the reading shows.
 
+- When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
+  Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.
+
 - **Keep `ci_check` job-specific.**
   Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run`.
   Define no check for a whole suite or all of CI.
@@ -78,6 +78,7 @@ Part | Content
 
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
+  After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
   A new issue is only for work a person must see or decide separately.
   Resolve circular release conditions with a recorded decision.
   If a release condition follows from a person's decision, get that person's decision before changing it.

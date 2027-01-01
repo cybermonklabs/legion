@@ -151,15 +151,6 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
 };
 
 const USAGES: Readonly<Record<string, readonly string[]>> = {
-  dispatch_doc_read: [
-    "Usage: dispatch doc-read <reference> [flags]",
-    "       dispatch doc-read --ref <reference> [flags]",
-  ],
-  dispatch_read: [
-    "Usage: dispatch read <issue key or reference> [flags]",
-    "       dispatch read --issue <key> [flags]",
-    "       dispatch read --ref <reference> [flags]",
-  ],
   dispatch_search: [
     "Usage: dispatch search <words> [flags]",
     "       dispatch search --query <text> [flags]",
@@ -639,32 +630,23 @@ export function parseCommand(
         }
         continue;
       }
-      const bare = BARE_FIRST_ARGUMENTS.find(
-        ({ field, shape, tools }) =>
-          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
-      );
-      if (bare !== undefined) {
-        const { field, noun } = bare;
-        const flag = `--${field}`;
+      if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
         if (index === 0) {
-          if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
+          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+          if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
         } else {
-          const earlier = setBy.get(field);
-          const current = shellQuote(String(args[field]));
-          let reason = `a bare ${noun} is the ${flag} only as the first argument; otherwise write ${flag} ${shellQuote(token)}`;
-          if (earlier === flag) reason = `${flag} is already ${current}`;
+          const earlier = setBy.get("issue");
+          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+          const current = shellQuote(String(args["issue"]));
+          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
+          if (earlier === "--issue") reason = `--issue is already ${current}`;
           else if (earlier?.startsWith("--"))
-            reason = `${earlier} already set ${flag} to ${current}`;
+            reason = `${earlier} already set --issue to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      const flagged = `-${token.split("=", 1)[0]}`;
-      const reason =
-        words.length > 0 && index === 1 && surface.flags.has(flagged)
-          ? `write ${flagged} for the flag, or --query ${shellQuote([...words, token].join(" "))} to exclude the word`
-          : "every value follows its flag";
-      problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
+      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
@@ -829,20 +811,7 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-const BARE_FIRST_ARGUMENTS: readonly {
-  readonly field: string;
-  readonly noun: string;
-  readonly shape: RegExp;
-  readonly tools?: readonly string[];
-}[] = [
-  { field: "issue", noun: "issue key", shape: /^[A-Z][A-Z0-9]*-\d+$/ },
-  {
-    field: "ref",
-    noun: "reference",
-    shape: /^(?:dispatch|https?):\/\//i,
-    tools: ["dispatch_read", "dispatch_doc_read"],
-  },
-];
+const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 const IDENTIFIER_FIELDS: readonly {
   readonly field: string;

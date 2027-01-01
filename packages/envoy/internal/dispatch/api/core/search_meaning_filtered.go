@@ -52,7 +52,6 @@ const (
 	meaningFilteredWalk
 	meaningFilteredFallback
 	meaningFilteredFirstSearch
-	meaningFilteredKept
 )
 
 type meaningFilteredOutcome int
@@ -112,7 +111,7 @@ type meaningFilteredSlice struct {
 }
 
 func (q *meaningQueue) filteredSearch() bool {
-	return q.cutItems == nil && q.parameters.filtered()
+	return q.cutItems == nil && q.parameters.filtered() && slices.ContainsFunc(q.arms, meaningFilteredArm)
 }
 
 func meaningFilteredArm(arm *meaningVectorArmKind) bool {
@@ -146,8 +145,6 @@ func (item *meaningItem) filteredPath() meaningFilteredPath {
 	switch {
 	case item.kind == meaningPassItem:
 		return meaningFilteredPass
-	case item.kind == meaningKeptItem:
-		return meaningFilteredKept
 	case item.filtered != nil:
 		return item.filtered.path
 	}
@@ -202,10 +199,6 @@ func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) 
 	defer q.mu.Unlock()
 	now := q.clock.Now()
 	share := q.shareLocked(now)
-	if item.kind == meaningKeptItem {
-		timeout := share / meaningKeptOrWalked
-		return timeout, timeout > 0
-	}
 	var deadline *time.Time
 	if pass := item.pass; pass != nil {
 		deadline = &pass.deadline
@@ -233,11 +226,7 @@ func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) 
 	return timeout, timeout > 0
 }
 
-func (q *meaningQueue) filteredTimedOut(item *meaningItem, elapsed time.Duration) {
-	if item.kind == meaningKeptItem {
-		q.endKept(item, meaningFilteredTimedOut, elapsed)
-		return
-	}
+func (q *meaningQueue) filteredTimedOut(item *meaningItem) {
 	if item.pass == nil {
 		q.causes = append(q.causes, SearchCauseFilterBudget)
 		return
@@ -291,7 +280,7 @@ func (q *meaningQueue) queueFilteredWalk(arm *meaningVectorArmKind, project stri
 	}
 }
 
-const meaningScanTuples = 20000
+const meaningScanTuplesRestored = "20000"
 
 type meaningFilters uint8
 
@@ -339,11 +328,8 @@ func meaningFilteredSQL(arm *meaningVectorArmKind, kind meaningItemKind, window 
 	}
 	a := meaningItemArmOf(arm, window, projects)
 	statement := a.codeStatement()
-	switch kind {
-	case meaningPassItem:
+	if kind == meaningPassItem {
 		statement = a.passStatement(filters)
-	case meaningKeptItem:
-		statement = a.keptStatement(filters)
 	}
 	built, _ := meaningFilteredForms.LoadOrStore(key, statement)
 	return built.(meaningItemStatement)
@@ -359,7 +345,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	gate := "(select current from " + name + "_gate)"
 	itemKind := SearchIndexedKinds[k.search]
 
-	written := func() string {
+	written := func(lead bool) string {
 		var tests []string
 		if filters&meaningFilterSince != 0 {
 			tests = append(tests, "s.written_at >= q.updated_since")
@@ -369,13 +355,22 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 		}
 		out := ""
 		for _, test := range tests {
-			out += "\n     and " + meaningVectorTestNeutral(test)
+			if !lead {
+				test = meaningVectorTestNeutral(test)
+			}
+			out += "\n     and " + test
 		}
 		return out
 	}
-	author := ""
-	if filters&meaningFilterAuthor != 0 {
-		author = "\n     and " + meaningVectorTestNeutral(meaningItemsAuthorTest)
+	author := func(lead bool) string {
+		if filters&meaningFilterAuthor == 0 {
+			return ""
+		}
+		test := "(s." + store.FilteredPassAuthorIDSQL + ") = q.author_filter"
+		if !lead {
+			test = meaningVectorTestNeutral(test)
+		}
+		return "\n     and " + test
 	}
 
 	body := name + `_gate as materialized (
@@ -385,13 +380,13 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	counted := "select count(*) as n from " + name + "_items"
 	if filters&meaningFilterStatus != 0 {
 		body += name + `_issues as materialized (
-  select i.*
+  select i.project_key, i.key
     from unnest(` + projects + `) as p(project_key)
     cross join lateral (
-      select i.project_key, i.key, ` + meaningListedIssueFromHeap + `
+      select i.project_key, i.key
         from issues i, q
        where ` + gate + ` and i.project_key = p.project_key and i.project_key = any(` + projects + `) and i.status = q.status_filter
-       limit ` + rows + ` + 1
+      offset 0
     ) i
    limit ` + rows + ` + 1
 ),
@@ -401,7 +396,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
     cross join lateral (
       select s.project_key, s.id
         from search_items s` + k.itemLive + `, q
-       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author + written() + `
+       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written(false) + `
       offset 0
     ) s
    limit ` + rows + ` + 1 - (select count(*) from ` + name + `_issues)
@@ -409,9 +404,9 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 `
 		counted = "select (select count(*) from " + name + "_issues) + (select count(*) from " + name + "_items) as n"
 	} else {
-		tests := meaningItemsWritten(filters, "p.project_key", "'"+itemKind+"'") + "\n       order by " + meaningItemsWrittenOrder
-		if filters&meaningFilterAuthor != 0 {
-			tests = meaningItemsOfAuthor("p.project_key", "'"+itemKind+"'") + written()
+		order := ""
+		if filters&meaningFilterAuthor == 0 {
+			order = "\n       order by s.written_at"
 		}
 		body += name + `_items as materialized (
   select s.project_key, s.id
@@ -419,8 +414,8 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
     cross join lateral (
       select s.project_key, s.id
         from search_items s` + k.itemLive + `, q
-       where ` + gate + ` and ` + tests + `
-       limit ` + rows + ` + 1
+       where ` + gate + ` and s.project_key = p.project_key and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + order + `
+      offset 0
     ) s
    limit ` + rows + ` + 1
 ),

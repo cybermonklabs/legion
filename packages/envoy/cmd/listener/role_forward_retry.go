@@ -173,23 +173,26 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
-	withdrawn := false
 	if faults.lateCopyPublish != nil {
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrameUnless(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time), func(kept uint64) (stands bool, err error) {
-			readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
-			defer cancelRead()
-			withdrawn, stands, err = lateMarkAt(readCtx, cfg, role, kept)
-			return stands, err
-		})
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
-	if withdrawn && role != requestedRole {
-		return false, errLateFrameKeyConflict
+	withdrawn := false
+	if ack.Duplicate {
+		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
+		defer cancelRead()
+		withdrawn, err = lateMarkAt(readCtx, cfg, role, ack.Sequence)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
+		}
+		if withdrawn && role != requestedRole {
+			return false, errLateFrameKeyConflict
+		}
 	}
 	if !withdrawn {
 		startHandover(cfg, role, runKeptRoleDrain)

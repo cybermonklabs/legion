@@ -1,13 +1,13 @@
-//go:build testhooks
-
 package store
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -110,6 +110,27 @@ func holdKey(t *testing.T, store *Store, key int64, shared bool) (free func()) {
 	}
 }
 
+func lockTable(t *testing.T, store *Store, table, mode string) (commit func() error) {
+	t.Helper()
+	ctx := context.Background()
+	holder := connectForTest(t, ctx, store)
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	var committed error
+	commit = func() error {
+		once.Do(func() { committed = tx.Commit(context.Background()) })
+		return committed
+	}
+	t.Cleanup(func() { _ = commit() })
+	if _, err := tx.Exec(ctx, "lock table "+table+" in "+mode+" mode"); err != nil {
+		t.Fatalf("lock %s in %s mode: %v", table, mode, err)
+	}
+	return commit
+}
+
 func leaveInvalidIndex(t *testing.T, store *Store, name, table, column string) uint32 {
 	t.Helper()
 	_, err := store.Pool.Exec(context.Background(), "create unique index concurrently "+name+" on "+table+" (("+column+" * 0))")
@@ -131,6 +152,18 @@ func invalidOn(t *testing.T, store *Store, name, table string) bool {
 		t.Fatalf("read whether an INVALID %s stands on %s: %v", name, table, err)
 	}
 	return invalid
+}
+
+func waitForBuild(t *testing.T, store *Store, table, phase string) int32 {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("a build of %s in the phase %q", table, phase), func() (int32, bool) {
+		var pid int32
+		err := store.Pool.QueryRow(context.Background(), `select pid from pg_stat_progress_create_index
+			where relid = to_regclass($1) and starts_with(phase, $2)
+			  and datid = (select oid from pg_database where datname = current_database())
+			order by pid limit 1`, table, phase).Scan(&pid)
+		return pid, err == nil
+	})
 }
 
 func buildsOf(t *testing.T, store *Store, table string) []int32 {
@@ -162,6 +195,40 @@ func jobSessions(t *testing.T, store *Store) []int32 {
 	return pids
 }
 
+func fillScanned(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), "create table scanned (id integer); insert into scanned select generate_series(1, 60000)"); err != nil {
+		t.Fatalf("make scanned: %v", err)
+	}
+}
+
+func startPartialScan(t *testing.T, store *Store, table, column string) (pid uint32, end func()) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := store.Pool.Exec(ctx, `create or replace function ib_sleep_row(i integer) returns boolean
+		language plpgsql immutable as $$ begin perform pg_sleep(0.005); return true; end $$`); err != nil {
+		t.Fatalf("make ib_sleep_row: %v", err)
+	}
+	conn := connectForTest(t, ctx, store)
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("lift the role's statement_timeout from the partial build of %s: %v", table, err)
+	}
+	pid = conn.PgConn().PID()
+	done := startStatement(t, conn, store, "create index concurrently "+table+"_scan on "+table+" ("+column+") where ib_sleep_row("+column+")")
+	if scanning := waitForBuild(t, store, table, "building index: scanning table"); scanning != int32(pid) {
+		t.Fatalf("pid %d scans %s, want the partial build's pid %d", scanning, table, pid)
+	}
+	return pid, func() {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, "select pg_cancel_backend($1)", pid); err != nil {
+			t.Fatalf("cancel the partial build of pid %d: %v", pid, err)
+		}
+		if err := testwait.Receive(t, "the cancelled partial build to return", done); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("the cancelled partial build of pid %d returned %v, want SQLSTATE 57014", pid, err)
+		}
+	}
+}
+
 type buildAnswer struct {
 	built []IndexName
 	err   error
@@ -186,7 +253,7 @@ func queueTheJobsBuild(t *testing.T, ctx context.Context, database *Store) (comm
 		t.Fatal(err)
 	}
 	database.migrations = set
-	database.largeTableBytes = -1
+	database.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the extra set, recording ib_t_k owed: %v", err)
 	}

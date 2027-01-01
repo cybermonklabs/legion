@@ -164,6 +164,19 @@ func sectionedPlan(sections ...string) string {
 	return "# Plan\n\n" + strings.Join(sections, "\n")
 }
 
+// A section lifted from last to first is the only section named: the three it passed keep their
+// order, so none of them moved, though each stands one place lower.
+func TestTheChangeSetNamesASectionLiftedToTheTopAsTheOnlyOneMoved(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	artifactID := uploadDocumentVersions(t, handler, "plan.md",
+		sectionedPlan(goalSection, scopeSection, risksSection, rolloutSection),
+		sectionedPlan(rolloutSection, goalSection, scopeSection, risksSection))
+
+	apitest.RequireChanges(t, readChanges(t, handler, artifactID, 1, 2),
+		[]apitest.ServedSection{{Heading: "Rollout", Occurrence: 0, Change: "moved"}}, []apitest.ServedBlockRef{})
+}
+
 // A section that moved and whose text changed is named changed, once, and never moved: its text
 // is what a reader must read again. Two pairs of sections swap here, and the one moved of the
 // first pair is the one whose words changed, while the one moved of the second kept its words and

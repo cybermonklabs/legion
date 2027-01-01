@@ -127,12 +127,11 @@ const (
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
 	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
-	// RoleGroupKeys, of which RoleGroupsCopyBucket holds a second copy. Only the role service opens
-	// them; the account layout places the first two each in an account of its own (natslayout).
+	// RoleGroupKeys. Only the role service opens them; the account layout places the first two each in
+	// an account of its own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
 	RoleGroupsBucket     = "envoy_role_groups"
-	RoleGroupsCopyBucket = "envoy_role_groups_copy"
 	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
 	RoleOutcomesBucket = "envoy_role_outcomes"
 )
@@ -148,10 +147,10 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleGroupsBucket and RoleGroupsCopyBucket of the two records that say who serves a role,
-// the listener or the role service (internal/roles, Group). RoleGroupKeys is the subject filter of
-// both. A missing record counts as one that says moving. Without RoleGroupSmall no role at all is
-// served, since only its list says which group a role is in.
+// The keys in RoleGroupsBucket of the two records that say who serves a role, the listener or the role
+// service (internal/roles, Group). RoleGroupKeys is the subject filter of both. A missing record counts
+// as one that says moving. Without RoleGroupSmall no role at all is served, since only its list says
+// which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
@@ -623,7 +622,7 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no filter
 // built from the stream's subjects does (StreamSubjects), and the listener's durable, whose filter
 // takes every subject the stream stores, acknowledges a record under it undelivered
-// (cmd/listener's jetStreamDeliveryHandler). A reader of one of its notice families reads that family
+// (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
@@ -970,13 +969,6 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCapturableSubjects reports every subject the stream captures or can take: what
-// StreamCarriedSubjects reports and the two envoy lanes (streamFilterLanes). A caller that judges
-// what a deployed stream can hold takes it.
-func StreamCapturableSubjects() []string {
-	return slices.Concat(streamCarriedSubjects, streamFilterLanes)
-}
-
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
 // compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
 // (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
@@ -1284,17 +1276,17 @@ const (
 	atReconnect
 )
 
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJetStream, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
-	readStream := func() (*nats.StreamInfo, error) {
-		info, err := readAgain(ctx, logger, read, limits, streamInfo)
+	streamInfo := func() (servedStream, error) { return readServedStream(js, Stream) }
+	readStream := func() (servedStream, error) {
+		served, err := readAgain(ctx, logger, read, limits, streamInfo)
 		eventline.APIError("ensureStreamWithConfig", "STREAM.INFO", err)
-		return info, err
+		return served, err
 	}
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
@@ -1308,7 +1300,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		}
 		return nil
 	}
-	info, err := readStream()
+	served, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1334,7 +1326,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		info, err = awaitApplied(ctx, logger, "the stream",
+		served, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
@@ -1343,6 +1335,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	if err != nil {
 		return nil, err
 	}
+	info := served.info
 	if err := checkMessageTTL(info, false); err != nil {
 		return nil, err
 	}
@@ -1385,7 +1378,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
 		return reconciled, true
 	}
-	update, err := updateStream(ctx, logger, js, info, reconcile, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, reconcile, func(again *nats.StreamInfo) bool {
 		reconciled, write := reconcile(again)
 		return write && reflect.DeepEqual(reconciled, again.Config)
 	})
@@ -1412,7 +1405,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	}
 	_, reconciliation = reconciledStream(update.from, cfg, defaultsAnUnsetCap)
 	reconciliation.log(logger)
-	if update.sent.Replicas > update.fewestCopies {
+	if update.sent.Replicas > info.Config.Replicas {
 		if err := awaitStreamLeader(ctx, logger, js, afterRaise, Stream); err != nil {
 			return nil, err
 		}
@@ -1422,7 +1415,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		if err != nil {
 			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
 		}
-		if err := checkMessageTTL(applied, true); err != nil {
+		if err := checkMessageTTL(applied.info, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1677,44 +1670,31 @@ func keptSubjects(deployed, own []string) []string {
 }
 
 type streamUpdate struct {
-	from         *nats.StreamInfo
-	sent         nats.StreamConfig
-	fewestCopies int
-	declined     bool
+	from     *nats.StreamInfo
+	sent     nats.StreamConfig
+	declined bool
 }
 
-func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+// updateStream keeps the settings the legacy configuration drops (servedSettings) only on Stream:
+// a bucket's stream holds none of them, so its update and read stay nats.go's calls.
+func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
-	request, limit := name+" STREAM.INFO", readLimitOf(ctx)
 	keeps := name == Stream
-	var settings servedSettings
 	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
 		if keeps {
-			return js.updateStreamServed(update, settings)
+			return updateServedStream(js, update, settings)
 		}
 		return js.UpdateStream(update)
 	}
 	read := func() (servedStream, error) {
-		served, err := readAgain(ctx, logger, request, limit, func() (servedStream, error) {
-			if keeps {
-				return js.streamInfoServed(name)
-			}
-			again, err := js.StreamInfo(name)
-			return servedStream{info: again}, err
-		})
-		eventline.APIError("updateStream", "STREAM.INFO", err)
-		return served, err
-	}
-	result := streamUpdate{from: info, sent: info.Config, fewestCopies: info.Config.Replicas}
-	if keeps {
-		served, err := read()
-		if err != nil {
-			return result, namedRequest(request, err)
+		if keeps {
+			return readServedStream(js, name)
 		}
-		result.from, settings = served.info, served.settings
+		again, err := js.StreamInfo(name)
+		return servedStream{info: again}, err
 	}
+	result := streamUpdate{from: info}
 	for overlaps := 0; ; {
-		result.fewestCopies = min(result.fewestCopies, result.from.Config.Replicas)
 		update, write := change(result.from)
 		if !write {
 			result.declined = true
@@ -1731,8 +1711,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		case !unanswered(err):
 			return result, err
 		}
+		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, nil, err)
-		again, readErr := read()
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
+		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {
 		case readErr == nil && holds(again.info):
 			return result, nil

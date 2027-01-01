@@ -48,9 +48,6 @@ const RECORDS_PLACE = "Oh My Pi's session journal";
 
 type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
 
-const timesIn = (position: ConsumerDeliverySnapshot): string =>
-  JSON.stringify({ ...position, resume: undefined });
-
 const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
   JSON.stringify([stream_id, sequence]);
 
@@ -110,7 +107,6 @@ export interface RecordRuntime {
   readonly claimRemoval: FollowWriter["claim"];
   saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
-  timesSaving(): Promise<void> | undefined;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
   close(): void;
@@ -257,8 +253,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
   let position: ConsumerDeliverySnapshot | undefined;
   let savedTimes = "";
-  let givenTimes = "";
-  let timesSaving: Promise<void> | undefined;
   const follows = createFollowWriter({
     binding,
     now: Date.now,
@@ -356,32 +350,24 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {
       position = next;
-      const saving: Promise<void> = inOrder(async () => {
+      inOrder(async () => {
         const newest = position;
         if (newest === undefined) return;
         position = undefined;
-        const times = timesIn(newest);
+        const { resume, ...times } = newest;
+        const serialized = JSON.stringify(times);
         const { consumer, sequence, ...rest } = relayPosition(newest);
-        const unchanged = newest.resume !== undefined && times === savedTimes;
+        const unchanged = resume !== undefined && serialized === savedTimes;
         await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
-        savedTimes = times;
-      })
-        .catch((error: unknown) => {
-          if (signal.aborted) return;
-          log("envoy: the relay position was not saved", {
-            error: messageFor(error),
-            sessionID: binding.sessionId,
-          });
-        })
-        .then(() => {
-          if (timesSaving === saving) timesSaving = undefined;
+        savedTimes = serialized;
+      }).catch((error: unknown) => {
+        if (signal.aborted) return;
+        log("envoy: the relay position was not saved", {
+          error: messageFor(error),
+          sessionID: binding.sessionId,
         });
-      const times = timesIn(next);
-      if (times === givenTimes) return;
-      givenTimes = times;
-      timesSaving = saving;
+      });
     },
-    timesSaving: () => timesSaving,
     async confirmLateRows() {
       for (const saved of (await view()).completions) {
         if (saved.outcome.kind !== "stop-not-known" || saved.displayEffect !== undefined) continue;

@@ -294,7 +294,7 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 		want SubjectRead
 	}{
 		{"never", SubjectRead{}},
-		{"value", SubjectRead{Listed: true, Seq: value, Value: "v1"}},
+		{"value", SubjectRead{Listed: true, Seq: value}},
 		{"deleted", SubjectRead{Listed: true, Seq: deleted, Marker: true}},
 		{"purged", SubjectRead{Listed: true, Seq: purged, Marker: true}},
 	} {

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,61 +137,6 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	now = start.Add(interval)
 	publish(3)
 	check(now, 2)
-}
-
-func TestASessionStoppedAgainWithinOneIntervalIsWokenOnceMore(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	const sessionID = "ses_stopped_twice"
-	conn, sessionClock := rig.harness.client.Conn, rig.harness.sessionClock
-	known := openKnownSessionsOn(t, conn, sessionClock.Now)
-	rig.deps.known = known
-	cfg := rig.harness.config
-	cfg.known = known
-	now := time.Now().Truncate(followedWakeInterval)
-	cfg.now = func() time.Time { return now }
-	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
-	reports := subscribeWakes(t, conn)
-	runAndStop := func(process string) {
-		t.Helper()
-		registerFollowedSession(t, rig, sessionID, process, contracts.LegacyAgentSubject(sessionID), followedTeamTopic)
-		awaitSessionConsumerStored(t, conn, sessionID)
-		sessionClock.Advance(time.Millisecond)
-		rig.deregister(t, sessionID, "")
-		rig.awaitNoConsumer(t, sessionID)
-		testwait.Eventually(t, "the stopped session to be gone", func() bool {
-			_, state := rig.harness.sessions.Lookup(sessionID)
-			return state == session.Gone
-		})
-		reapFollowedSession(t, rig, sessionID)
-	}
-	wakesOf := func(message string, needed bool, woken ...string) []followedWakeOnWire {
-		t.Helper()
-		item := listenerTestEnvelope(followedTeamTopic, message)
-		ack, err := rig.harness.client.JS().Publish(item.Topic, marshalListenerEnvelope(t, item))
-		if err != nil {
-			t.Fatalf("store %s: %v", message, err)
-		}
-		if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, ack.Sequence, false); (verdict == durableDeliver) != needed {
-			t.Errorf("the durable needs %s: %t, want %t", message, !needed, needed)
-		}
-		handFollowedMessage(t, rig.harness.client, handler, ack.Sequence)
-		heard := heardFollowedWakes(t, conn, reports)
-		requireFollowedWakes(t, heard, followedTeamTopic, woken...)
-		return heard
-	}
-
-	runAndStop("process-1")
-	first := wakesOf("the message after the first stop", true, sessionID)
-	runAndStop("process-2")
-	second := wakesOf("the message after the second stop", true, sessionID)
-	if first[0].Key == second[0].Key {
-		t.Errorf("the wakes of two stops share the key %q", first[0].Key)
-	}
-	wakesOf("a later message with no stop before it", false)
-	if got := storedWakeCount(t, rig.harness.client); got != 2 {
-		t.Errorf("the stream holds %d wakes after two stops, want one for each", got)
-	}
 }
 
 func startListenerWithoutItsWakeGrant(t *testing.T) (*testnats.Server, string, listenerDeliveryHarness) {

@@ -45,7 +45,6 @@ export async function refuseLabelSave(
     });
   const indicator = pendingWrites(page);
   await expect(indicator).toContainText(`Not saved: Labels of ${issue.key}`);
-  const item = indicator.getByRole("listitem").filter({ hasText: `Labels of ${issue.key}` });
-  await expect(item.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+  await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
   return { refusedKey, refusedName, saves };
 }

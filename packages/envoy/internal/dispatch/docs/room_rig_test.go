@@ -32,7 +32,7 @@ func takeFromAnyOwner(versioned *PgVersioned) *PgVersioned {
 }
 
 func newTakingProcess(database *store.Store) *PgVersioned {
-	return takeFromAnyOwner(storeOfAnotherProcess(database))
+	return takeFromAnyOwner(NewPgVersioned(database))
 }
 
 func inFlightVersions(cursor *roomCursor) []int64 {

@@ -438,9 +438,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 		{Token: token("LEGION-220", claim.RoleImplementer), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
-			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor,
-			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.owed220, 10), Task: populatedTask, Phase: phase.Implementing,
-				QueuedAt: at(22, 9, 17, 21), Generation: 1, Entry: 1}},
+			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor},
 		{Token: token("LEGION-212", claim.RoleTester), Project: "legion", Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateQueued, Session: "ses_tester_212"},
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
@@ -482,8 +480,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 const populatedTask = "Implement the plan's default task."
 
 type populatedRows struct {
-	started211, running208, owed220 int64
-	runningLease                    string
+	started211, running208 int64
+	runningLease           string
 }
 
 func populatedOutbox(s *seeding) populatedRows {
@@ -521,13 +519,7 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)
 	})
-	owed := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 9, 17, 20))
-	sent := s.lease(owed, at(22, 9, 17, 21), time.Minute)
-	s.in("the finish of LEGION-220's implementer start", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.FinishOutbox(ctx, tx, sent.ID, sent.LeaseToken)
-	})
-	return populatedRows{started211: started, running208: running, owed220: owed, runningLease: lease.LeaseToken}
+	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
 }
 
 func populatedDeployment(s *seeding) composition {
@@ -656,32 +648,32 @@ func populatedPodHolds(s *seeding) {
 func populatedIntake(s *seeding) {
 	publish := func(given record.IntakeFailure, at time.Time) {
 		s.t.Helper()
-		if given.NoticeID == 0 || given.Dropped {
-			s.t.Fatalf("seed the give-up of %s's message %d: no notice told its issue's architect of it (dropped %v)", given.Consumer, given.StreamSeq, given.Dropped)
+		if given.NoticeID == 0 {
+			s.t.Fatalf("seed the give-up of %s's message %d: no notice counted it, though a controller is registered", given.Consumer, given.StreamSeq)
 		}
 		row := s.lease(given.NoticeID, at, time.Minute)
-		s.in("the publish of the give-up notice", func(ctx context.Context, tx pgx.Tx) error {
+		s.in("the publish of the intake-gave-up notice", func(ctx context.Context, tx pgx.Tx) error {
 			return s.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 		})
 	}
 
 	bound := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
-		Subject: "notifications.dispatch.issue.LEGION-209.issue.updated", StreamSeq: 6044801, StoredAt: at(22, 6, 30, 0),
-		Payload: []byte(`{"source":"dispatch","event_id":"dispatch-6044801","key":"LEGION-209"}`), EventSource: "dispatch", EventID: "dispatch-6044801"}
-	const boundError = "apply the issue event: read LEGION-209 from Dispatch: context deadline exceeded"
-	s.in("the first failed delivery of LEGION-209's event", func(ctx context.Context, tx pgx.Tx) error {
+		Subject: "notifications.dispatch.issue.LEGION-213.issue.updated", StreamSeq: 6044801, StoredAt: at(22, 6, 30, 0),
+		Payload: []byte(`{"source":"dispatch","event_id":"dispatch-6044801","key":"LEGION-213"}`), EventSource: "dispatch", EventID: "dispatch-6044801"}
+	const boundError = "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
+	s.in("the first failed delivery of LEGION-213's event", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := s.records.NoteFailure(ctx, tx, bound, 1, boundError, at(22, 6, 30, 4))
 		return err
 	})
 	var boundGiven record.IntakeFailure
-	s.in("the give-up of LEGION-209's event at its bound", func(ctx context.Context, tx pgx.Tx) error {
+	s.in("the give-up of LEGION-213's event at its bound", func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := s.records.NoteFailure(ctx, tx, bound, 21, boundError, at(22, 7, 31, 4))
 		if err != nil {
 			return err
 		}
 		given, gaveUp, err := s.records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, record.GiveUpBound, boundError, at(22, 7, 31, 4))
 		if err == nil && !gaveUp {
-			s.t.Fatalf("seed the give-up of LEGION-209's event: record %d was no open failure", failure.ID)
+			s.t.Fatalf("seed the give-up of LEGION-213's event: record %d was no open failure", failure.ID)
 		}
 		boundGiven = given
 		return err
@@ -716,9 +708,10 @@ func populatedIntake(s *seeding) {
 		swept, err = s.records.SweepPassedFailures(ctx, tx, "LEGION", []int64{listed[0].ID}, at(22, 7, 50, 0), at(22, 7, 55, 0))
 		return err
 	})
-	if len(swept) != 1 || swept[0].NoticeID != 0 || swept[0].Dropped {
-		s.t.Fatalf("seed the sweep of the GitHub consumer: it gave up %+v, want the one failure it listed, kept for an operator with no notice", swept)
+	if len(swept) != 1 {
+		s.t.Fatalf("seed the sweep of the GitHub consumer: it gave up %+v, want the one failure it listed", swept)
 	}
+	publish(swept[0], at(22, 7, 56, 1))
 
 	undecodable := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
 		Subject: "notifications.dispatch.issue.LEGION-214.issue.updated", StreamSeq: 6044896, StoredAt: at(22, 8, 40, 12),

@@ -3,7 +3,7 @@
 # must fail: TestLoginLengthDrawsFromTimeLeft/almost-two-minutes
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -108,6 +108,3 @@
+@@ -875,6 +875,3 @@
  func ShortestCalloutLife(left time.Duration) time.Duration {
 -	if left < ShortestDrawnToken {
 -		return left

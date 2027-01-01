@@ -14,7 +14,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Read the caller's run, including its latest plan when it has one. A missing run and another person's run both return 404. While a project is private, so does a run for everybody but its person at their own sign-in and the personal token that asked it, and for each of the two unless they see every project that the run, or a run that it continues, names. Its other routes and `continues` follow the same rule.",
 		Handler:     (&Server{Server: s}).getGoingRun, Resource: "going-runs", Kind: core.KindItemForAPI, Key: "{id}",
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
-		IDs:      &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		IDs:         &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

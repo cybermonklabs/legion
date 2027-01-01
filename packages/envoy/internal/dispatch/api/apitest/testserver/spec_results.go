@@ -31,7 +31,11 @@ func NewSpecResultsRig(t *testing.T) *SpecResultsRig {
 
 func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions, adjust ...func(*apitest.SpecGitHub)) *SpecResultsRig {
 	t.Helper()
-	github := apitest.NewSpecGitHub()
+	github := &apitest.SpecGitHub{
+		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
+		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
+		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
+	}
 	for _, change := range adjust {
 		change(github)
 	}

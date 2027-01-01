@@ -634,7 +634,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}
 	if err = h.wait(ctx, "the freeze backend queued behind wraparound autovacuum", func() (bool, error) {
 		var queued bool
-		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and split_part(a.application_name, ' ', 1)=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
+		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
 		return queued, err
 	}); err != nil {
 		return err
@@ -733,7 +733,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	if err = h.wait(ctx, "one vacuum queued on the fixture lock", func() (bool, error) {
 		var count int
 		err := h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity a join pg_locks l on l.pid=a.pid
-			where a.datname=current_database() and split_part(a.application_name, ' ', 1)=$1
+			where a.datname=current_database() and a.application_name=$1
 			and l.relation='freeze_proof.first'::regclass and not l.granted`, hnswfreeze.ApplicationName).Scan(&count)
 		return count == 1, err
 	}); err != nil {
@@ -753,7 +753,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	}
 	var count int
 	if err = h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database()
-		and split_part(application_name, ' ', 1)=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
+		and application_name=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
 		return err
 	}
 	if count != 1 {

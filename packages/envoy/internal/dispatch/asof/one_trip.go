@@ -4,8 +4,6 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (d decorator) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -66,7 +64,7 @@ func (r *ownReadResults) Close() error {
 	err := r.BatchResults.Close()
 	if !r.ended {
 		r.ended = true
-		store.RollbackDetached(r.ctx, r.tx)
+		endRead(r.ctx, r.tx)
 	}
 	return err
 }

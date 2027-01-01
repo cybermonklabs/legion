@@ -87,7 +87,7 @@ func TestAVersionRestoringTheApprovedTextCarriesTheApproval(t *testing.T) {
 		t.Fatalf("artifact.approved seq %d, artifact.version seq %d, want both for version 3 with the approval first", approvedSeq, versionSeq)
 	}
 
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusOK || !strings.Contains(requested.Body.String(), `"ask":null`) || !strings.Contains(requested.Body.String(), `"state":"approved"`) {
 		t.Fatalf("request after the undo: status=%d body=%s, want the approval at version 3 and no ask", requested.Code, requested.Body.String())
 	}
@@ -120,7 +120,7 @@ func TestANamedVersionThatChangesNothingKeepsTheApprovalCurrent(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Name an unchanged version", apitest.RestoreSpec)
 	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]string{"summary": "nothing changed"}, "alice")
 	if named.Code != http.StatusCreated {
 		t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
@@ -134,7 +134,7 @@ func TestAnUploadOfTheApprovedTextCarriesTheApproval(t *testing.T) {
 	handler := testserver.ApprovalCarryHandler(t)
 	document := approveThenChange(t, handler, "Upload the approved text again", "", nil)
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+document.issueKey+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": testserver.VersionMarkdown(t, handler, document.artifactID, 1),
 		"precondition": apitest.UploadBase(t, handler, document.artifactID),
 	})
@@ -172,7 +172,7 @@ func TestAnUploadOfAnApprovedTextAnotherRendererVersionStoredCarriesTheApproval(
 
 	upload := func(number int, content string) {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 			"actor": apitest.SessionActor(), "name": "spec.md", "content": content,
 			"precondition": apitest.UploadBase(t, handler, artifactID),
 		})
@@ -218,7 +218,7 @@ func TestANamedVersionKeepsCurrentAnApprovalOfATextAnotherRendererVersionStored(
 				t.Fatalf("review = %#v, want an approval of version 1", review)
 			}
 
-			named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/versions",
+			named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions",
 				map[string]string{"summary": "nothing changed"}, "alice")
 			if named.Code != http.StatusCreated {
 				t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
@@ -240,14 +240,13 @@ func approveThenOthersAnswer(t *testing.T, handler http.Handler, database *store
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "bob", []string{"Two"}, "", nil)
 	testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
 	requireCarriedByTheAttributeCase(t, handler, issue.PrimaryArtifactID, "alice", 1, 2)
-	deleteWave := map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "delete", "block": "wave"}},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID)}
-	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteWave); refused.Code != http.StatusConflict ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.Name() {
-		t.Fatalf("the agent deletes the block bob answered: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.Name())
+	deleteWave := map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "delete", "block": "wave"}}}
+	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteWave); refused.Code != http.StatusConflict ||
+		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.V1Name() {
+		t.Fatalf("the agent deletes the block bob answered: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
 	}
 	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 2)
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteWave, "bob"); deleted.Code != http.StatusOK {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteWave, "bob"); deleted.Code != http.StatusOK {
 		t.Fatalf("bob deletes the block he answered: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
@@ -289,7 +288,7 @@ func TestAnUploadOfTheApprovedTextOverABlockDecidedSinceCarriesTheApproval(t *te
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	document := approveThenOthersAnswer(t, handler, database, "Uploaded approved text over a decided block")
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+document.issueKey+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": testserver.VersionMarkdown(t, handler, document.artifactID, 1),
 		"precondition": apitest.UploadBase(t, handler, document.artifactID),
 	})

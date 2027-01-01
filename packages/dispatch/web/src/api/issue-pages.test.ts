@@ -46,9 +46,9 @@ test.each([
   [0, 1],
   [1, 1],
   [249, 1],
-  [250, 2],
+  [250, 1],
   [251, 2],
-  [499, 3],
+  [499, 2],
   [5655, 23],
 ])("a list of %i issues comes back whole and in order from %i pages", async (count, pages) => {
   const list = issueList(count);

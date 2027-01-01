@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// TestAHostReachesNoAddressOfARecordOfAMove: the server's answers to a listener, to Dispatch, to the listener beside it
-// and to an edge listener about a record reach no subscription that a host may make. The read that asks on the ordinary inbox shows what a host hears there.
+// TestAHostReachesNoAddressOfARecordOfAMove: the server's answers to a listener, to Dispatch and to an edge listener about
+// a record reach no subscription that a host may make. The read that asks on the ordinary inbox shows what a host hears there.
 // Control: give listenerGrant the subscription to bus.TransferReplyPrefix.
 func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	t.Parallel()
@@ -32,8 +32,7 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	seeds := map[string]string{}
 	var users []testnats.GrantedUser
 	for name, grant := range map[string]natsgrant.Permissions{
-		"host": natsgrant.Host(machine), "listener": natsgrant.Listener(machine, storeWords), "dispatch": natsgrant.Dispatch(machine, storeWords),
-		"dispatch-listener": natsgrant.DispatchListener(machine, storeWords), "edge": edgeGrant,
+		"host": natsgrant.Host(machine), "listener": natsgrant.Listener(machine, storeWords), "dispatch": natsgrant.Dispatch(machine, storeWords), "edge": edgeGrant,
 	} {
 		seed, public := testnats.User(t)
 		seeds[name] = seed
@@ -74,7 +73,6 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	}{
 		{"listener", known, 0},
 		{"dispatch", known, 0},
-		{"dispatch-listener", known, 0},
 		{"edge", natsgrant.EdgeInboxPrefix(machine) + ".known", 0},
 		{"listener", "_INBOX.known", len(reads)},
 	} {

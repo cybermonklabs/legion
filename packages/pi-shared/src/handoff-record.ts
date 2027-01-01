@@ -270,7 +270,7 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
 /** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
- * for either object format (COMMIT_ID_PATTERN). */
+ * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
 const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
 function reportHead(report: string): string | undefined {

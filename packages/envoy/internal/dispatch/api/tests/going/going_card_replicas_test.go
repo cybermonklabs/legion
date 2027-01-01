@@ -60,7 +60,7 @@ type personSlotTries struct {
 }
 
 func (p *personSlotTries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "insert into duty_holds ") && slices.Contains(data.Args, any("short-card:"+p.person)) {
+	if strings.HasPrefix(data.SQL, "insert into duty_holds") && slices.Contains(data.Args, any("short-card:"+p.person)) {
 		p.card.Store(goroutinetest.ID())
 		p.sent.Add(1)
 	}

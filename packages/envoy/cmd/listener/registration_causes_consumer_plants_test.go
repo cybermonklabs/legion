@@ -241,7 +241,10 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 	answering.Store(false)
 	missed, unanswered := c.a.storeEvent(t, agent)
 	standIn.receive(t, 1)
-	relayClock.Set(expireReceiptWaitIntoPause(t, relayClock, relayPauseFirst))
+	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
+	relayClock.Advance(relayReceiptWait)
+	relayClock.AwaitArmedAt(t, "the paused relay's probe deadline", relayClock.Now().Add(relayPauseFirst))
+	relayClock.Advance(relayPauseFirst)
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, missed)
 	answering.Store(true)

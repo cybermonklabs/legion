@@ -38,6 +38,8 @@ func (*testHooks) countAwarenessChange(string, uint64, awarenessChange) {}
 
 func (*testHooks) countSettlementResumption([]string, time.Time) {}
 
+func (*testHooks) releaseFlushHold(string) {}
+
 func (*testHooks) awaitPersistenceHold(context.Context, string) {}
 
 func (*testHooks) parkBeforeLock(*slog.Logger, string) {}

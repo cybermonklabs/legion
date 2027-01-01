@@ -56,7 +56,6 @@ func samples() map[string][]Event {
 		"SignOffMarked":         {SignOffMarked{}},
 		"PodSessionTaken":       {PodSessionTaken{}},
 		"SessionConflict":       {SessionConflict{}},
-		"NewTriesSpent":         {NewTriesSpent{}},
 	}
 	for _, kind := range tableTimers() {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -279,8 +278,6 @@ func fenced(ev Event, c Claim) Event {
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
 	case SessionConflict:
 		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
-	case NewTriesSpent:
-		return NewTriesSpent{Claim: c.Token, Generation: c.Generation, Turn: "turn-1", Detail: "API Error: 529 Overloaded"}
 	case ProjectReleaseCleared:
 		return ProjectReleaseCleared{Claim: c.Token}
 	}

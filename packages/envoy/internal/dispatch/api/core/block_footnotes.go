@@ -24,14 +24,14 @@ import (
 
 type BlockTreeSource struct {
 	Labels []string `json:"-" dispatch:"private"`
-	Piece  bool     `json:"-" dispatch:"private"`
+	piece  bool
 }
 
 func RegisterBlockTree(trees *texttrees.Reader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source BlockTreeSource) {
 	if trees == nil || markdown == "" {
 		return
 	}
-	if source.Piece {
+	if source.piece {
 		markdown = pmdoc.PieceMarkdown(markdown)
 	}
 	if len(source.Labels) == 0 {
@@ -116,7 +116,7 @@ func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, tex
 	ranged := map[string][]K{}
 	for _, key := range keys {
 		text := texts[key]
-		calls, parsed := strings.Contains(text.Text, "[^"), text.Ambiguous || text.Unplaced
+		calls, parsed := strings.Contains(text.Text, "[^"), text.ambiguous || text.unplaced
 		if !calls && !parsed {
 			continue
 		}
@@ -140,7 +140,7 @@ func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, tex
 		if budget.read == FootnoteDocumentsMax {
 			budget.unread++
 			for _, key := range ranged[artifactID] {
-				if texts[key].Unplaced {
+				if texts[key].unplaced {
 					budget.unplacedUnread++
 				} else {
 					budget.ambiguousUnread++
@@ -196,10 +196,9 @@ func (s *Server) DocumentVersionAt(ctx context.Context, artifactID string, versi
 }
 
 type DrawnText struct {
-	Block     refs.DocumentBlock `json:"-" dispatch:"private"`
-	Text      string             `json:"-" dispatch:"private"`
-	Ambiguous bool               `json:"-" dispatch:"private"`
-	Unplaced  bool               `json:"-" dispatch:"private"`
+	Block               refs.DocumentBlock `json:"-" dispatch:"private"`
+	Text                string             `json:"-" dispatch:"private"`
+	ambiguous, unplaced bool
 }
 
 func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]BlockTreeSource {

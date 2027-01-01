@@ -31,38 +31,26 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, closeRigOptions(t))
+	return newCloseRig(t, project, nil)
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	options := closeRigOptions(t)
-	options.ParentStatusRuleProjects = []string{project}
-	return newCloseRig(t, project, options)
+	return newCloseRig(t, project, []string{project})
 }
 
-func closeRigOptions(t *testing.T) TestServerOptions {
+func newCloseRig(t *testing.T, project string, ruled []string) CloseRig {
 	t.Helper()
-	return ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	broker := ciphertokentest.NewStubBroker(t)
+	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
 	})
-}
-
-// NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
-// App key nor a broker-backed repository reader.
-func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
-	t.Helper()
-	return newCloseRig(t, project, TestServerOptions{})
-}
-
-func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseRig {
-	t.Helper()
-	broker := ciphertokentest.NewStubBroker(t)
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
+	options.ParentStatusRuleProjects = ruled
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
 	issue := IssueInRepository(t, handler, project, apitest.CloseRepo, "A verified close")

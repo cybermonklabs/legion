@@ -76,7 +76,7 @@ func TestEveryCutRootIsAnIssueWhoseParentIsInAnotherProject(t *testing.T) {
 // reader may read under a parent it may not. A statement that tests a row's project with
 // project_key = any(<the reader's projects>) fails it: the planner reads every issue of those
 // projects from issues_project_list_order, since it cannot count the projects an InitPlan's array
-// holds. It is a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
+// holds. It is a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests);
 // TestTheCutRootsReadTheCrossParentsIndex holds the same two readers to the same answer and index
 // on AccessTree's corpus, with sequential and bitmap scans off, as its relations are small enough

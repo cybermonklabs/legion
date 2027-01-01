@@ -316,16 +316,15 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 	for _, shape := range []struct {
 		name, on string
 		stacked  bool
-		picks    []int
 	}{
-		{"stacked", rig.Requirement, true, []int{0, 59}},
-		{"flat", rig.Paragraph, false, []int{29}},
+		{"stacked", rig.Requirement, true},
+		{"flat", rig.Paragraph, false},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			chain := rig.InvokeChain(shape.on, 60, shape.stacked)
 			want := invokedAddresses(chain)
 
-			for _, pick := range shape.picks {
+			for _, pick := range []int{0, 29, 59} {
 				read := rig.LensesV2(url.Values{"chain": {chain[pick].Address}}, "alice")
 				if read.Lens == nil || read.Lens.Address != chain[pick].Address {
 					t.Fatalf("pick %d: lens = %+v, want %s", pick, read.Lens, chain[pick].Address)
@@ -354,25 +353,27 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 				requireEveryLensOn(t, shape.name+" whole chain", read)
 			}
 
-			if shape.stacked {
-				spy := &lensReadQueryer{inner: rig.Database.Pool}
-				whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
-				if err != nil {
-					t.Fatalf("readLenses whole chain: %v", err)
-				}
-				if len(whole.Chains) != 1 || len(whole.Chains[0].Lenses) != 60 || whole.Chains[0].StoppedAt != nil {
-					t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
-				}
-				if len(spy.overBound) > 0 {
-					t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
-				}
+			spy := &lensReadQueryer{inner: rig.Database.Pool}
+			whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
+			if err != nil {
+				t.Fatalf("readLenses whole chain: %v", err)
+			}
+			if len(whole.Chains) != 1 || len(whole.Chains[0].Lenses) != 60 || whole.Chains[0].StoppedAt != nil {
+				t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
+			}
+			if len(spy.overBound) > 0 {
+				t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
 			}
 
-			read := rig.LensesV2(url.Values{"on": {shape.on}}, "alice")
-			if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
-				read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
-				t.Errorf("read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
-					len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
+			for version, read := range map[string]graph.NodeLensesForTest{
+				"v1": rig.Lenses(shape.on, "alice"),
+				"v2": rig.LensesV2(url.Values{"on": {shape.on}}, "alice"),
+			} {
+				if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
+					read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
+					t.Errorf("%s read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
+						version, len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
+				}
 			}
 		})
 	}

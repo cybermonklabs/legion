@@ -109,7 +109,7 @@ func (s *timedStore) comeBack() {
 
 func (s *timedStore) record(t *testing.T) presence.ServiceRecord {
 	t.Helper()
-	record, err := presence.LastServiceRecord(testnats.Context(t), s.admin, native.ReadServiceKey)
+	record, err := presence.LastServiceRecord(testnats.Context(t), s.admin)
 	require.NoError(t, err)
 	return record
 }
@@ -344,7 +344,7 @@ func TestTheRecordCountsOnAcrossTheRestartOfTheServerThatBothReplicasAreOn(t *te
 		ctx, cancel := context.WithTimeout(testnats.Context(t), storeTimeout)
 		defer cancel()
 		var err error
-		if next, err = presence.ReadServiceRecord(ctx, h.js, native.ReadServiceKey); err == nil && next.Revision > first.Revision {
+		if next, err = presence.ReadServiceRecord(ctx, h.js); err == nil && next.Revision > first.Revision {
 			return nil, true
 		}
 		letPass(t, recordAgain, replicas...)

@@ -21,9 +21,8 @@ var (
 // document's ownership or append to it between the compaction's read and its write.
 type CompactionPausePoint string
 
-// CompactionPauseAfterFold parks a compaction that has read and folded its rows, before its write
-// transaction takes the document's lock. The process owns the document by then. A compaction whose
-// rows cannot be folded parks there too: it does not take the document, and it writes nothing.
+// CompactionPauseAfterFold parks a compaction that owns the document and has folded its rows, before
+// its write transaction takes the document's lock.
 const CompactionPauseAfterFold CompactionPausePoint = "after-fold"
 
 // CompactionPauseLimit is the longest that a compaction stays parked. A process that is stopping

@@ -504,8 +504,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Close             issueCloseDisposition      `json:"close"`
 			CancelledCloseSeq int64                      `json:"cancelled_close_seq"`
 			StatusRole        string                     `json:"status_role"`
-			StatusRights      *bool                      `json:"status_rights"`
-			LegionLabelChange string                     `json:"legion_label_change"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -572,7 +570,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			StatusChanged: moved, StatusMoveSeq: moveSeq, VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
 			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter, ControllerStatusMove: controllerMove,
-			ManagingParentPark: managingPark, ExplicitStop: explicitStop(event.Type, issue.Changed, issue.Status, issue.StatusRights, issue.LegionLabelChange)}, nil
+			ManagingParentPark: managingPark}, nil
 	}
 	switch event.Type {
 	case StopReachedEventType:

@@ -138,18 +138,18 @@ function conditions(
   standing: Standing,
   side: "read" | "write"
 ): { readonly allowed: string; readonly required: string } {
-  const { field, gate, unless, optionalWith, absentWith, onlyWith } = standing;
+  const { field, gate, unless, optionalWith, absentWith } = standing;
   const open = gate === undefined ? [] : [`v.${gate.go} > 0`];
   const unblocked: string[] = [];
   if (unless !== undefined) unblocked.push(isZero(forms, unless));
-  const holds = (word: FormField, holding: string, not: boolean): string =>
-    side === "read"
-      ? `${not ? "!" : ""}r.holds(${JSON.stringify(word.name)}, ${JSON.stringify(holding)})`
-      : `v.${word.go} ${not ? "!=" : "=="} ${JSON.stringify(holding)}`;
-  if (absentWith !== undefined)
-    unblocked.push(...absentWith[1].map((word) => holds(absentWith[0], word, true)));
-  if (onlyWith !== undefined)
-    unblocked.push(...onlyWith[1].map((word) => holds(onlyWith[0], word, false)));
+  if (absentWith !== undefined) {
+    const [word, holding] = absentWith;
+    unblocked.push(
+      side === "read"
+        ? `!r.holds(${JSON.stringify(word.name)}, ${JSON.stringify(holding)})`
+        : `v.${word.go} != ${JSON.stringify(holding)}`
+    );
+  }
   return {
     allowed: all([...(field.kept ? [] : open), ...unblocked]),
     required: field.optional

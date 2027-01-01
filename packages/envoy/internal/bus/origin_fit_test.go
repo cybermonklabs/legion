@@ -31,15 +31,6 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	agentSubject := contracts.AgentSubject("ACME", "ses_"+strings.Repeat("s", 400))
 	const mergeState = native.GithubMergeStatePrefix + "ses_fit_previous._._.7"
 	const keeps, loses, refuses, fails = "keeps its origin", "loses its origin", "is refused for its origin", "is too large either way"
-	long200 := strings.Repeat("r", 200)
-	github, slack := contracts.GithubTopicPrefix+"acme.widgets.pr."+long200, "notifications.slack.t1.c1."+long200
-	team, meeting := "notifications.team."+long200, contracts.GhostWisprTopicPrefix+long200+".ready"
-	githubOfNone := contracts.GithubTopicPrefix + "_._.push." + long200
-	onAgent := marked(contracts.LegacyAgentSubject("ses_fit"), "")
-	instruction, err := native.AgentInputSubject("acme", "ses_fit_previous", native.AgentInputInstruction)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, row := range []struct {
 		name, origin string
 		item         contracts.Envelope
@@ -61,15 +52,6 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		{"a copy whose role mark has a dot too many, so no reader finds its project there", roleSubject(long), marked(roleSubject("fit"), "ACME.fit.x"), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose role topic has a dot too many", roleSubject(long), marked(roleSubject("ACME.fit.x"), ""), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose agent topic names its project, which the private-project rule does not read", agentSubject, marked(agentSubject, "fit"), stored(agentSubject) + 1, refuses},
-		{"a copy whose origin alone shows that it is GitHub's", githubOfNone, onAgent, stored(githubOfNone) + 1, refuses},
-		{"a copy whose topic shows that it is GitHub's too", github, marked(contracts.GithubTopicPrefix+"acme.widgets.push", ""), stored(github) + 1, loses},
-		{"a copy of GitHub's whose topic is a Slack channel's", githubOfNone, marked(slack, ""), stored(githubOfNone) + 1, refuses},
-		{"a copy whose origin alone shows that it is a Slack channel's", slack, onAgent, stored(slack) + 1, refuses},
-		{"a copy whose origin alone shows that it is a team's", team, onAgent, stored(team) + 1, refuses},
-		{"a copy whose origin alone shows that it is a meeting's", meeting, onAgent, stored(meeting) + 1, refuses},
-		{"a copy of a Slack channel's whose topic is a team's", slack, marked(team, ""), stored(slack) + 1, refuses},
-		{"a copy of a team's whose topic is a meeting's, which a reader judges alike", team, marked(meeting, ""), stored(team) + 1, loses},
-		{"a copy of the daemon's input to a session, whose topic says so too", instruction, marked(instruction, ""), stored(instruction) + 1, refuses},
 	} {
 		judge := func(t *testing.T, header nats.Header) nats.Header {
 			t.Helper()

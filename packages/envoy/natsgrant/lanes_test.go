@@ -108,7 +108,6 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.WebhookListener(id, storeWords), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id, storeWords), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
 			"Dispatch":            {natsgrant.Dispatch(id, storeWords), []string{"notifications.envoy.resume.>"}, nil},
-			"DispatchListener":    {natsgrant.DispatchListener(id, storeWords), append(slices.Clone(listenerDeny), "notifications.envoy.resume.>"), ci},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)

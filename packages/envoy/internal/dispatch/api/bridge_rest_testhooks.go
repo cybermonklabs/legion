@@ -103,6 +103,8 @@ func LayerJudgementUnreadableForTest(v *layerJudgement) bool { return v.unreadab
 
 var LiveSocketPathForTest = liveSocketPath
 
+var LockNewIssueSettingsForTest = apiissues.LockNewIssueSettings
+
 func NewAskKitForTest(f AskKitFieldsForTest) *core.AskKit {
 	return &core.AskKit{Server: f.Server.Server}
 }
@@ -158,10 +160,7 @@ var ServerCallerPrincipalForTest = func(apiMoveServer *server, arg0 *apiMoveHttp
 }
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return func(r *http.Request) (string, bool, error) {
-		tie, err := v.CallerProject(r)
-		return tie.Key(), tie.Tied(), err
-	}
+	return v.CallerProject
 }
 
 func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bool, error) {

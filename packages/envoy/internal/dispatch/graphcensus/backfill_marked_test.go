@@ -2,7 +2,6 @@ package graphcensus
 
 import (
 	"context"
-	"errors"
 	"io"
 	"maps"
 	"slices"
@@ -369,61 +368,6 @@ func TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon(t *testing.T) {
 	}
 	if own := horizonOfRule(t, database, lower); own < appended {
 		t.Errorf("the backfill of marking rule %d recorded the horizon %d, below the event %d written before it began", lower, own, appended)
-	}
-}
-
-type rewriteAfterTheFirstMark struct {
-	rewrite func()
-	limit   int
-	stop    context.CancelCauseFunc
-	batches int
-}
-
-func (r *rewriteAfterTheFirstMark) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (r *rewriteAfterTheFirstMark) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *rewriteAfterTheFirstMark) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (r *rewriteAfterTheFirstMark) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
-}
-
-func (r *rewriteAfterTheFirstMark) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
-	switch r.batches++; r.batches {
-	case 1:
-		r.rewrite()
-	case r.limit:
-		r.stop(errors.New("the backfill still waits for the log it marked first"))
-	}
-}
-
-func TestABackfillWaitsForTheWritersOfALogRewrittenUnderIt(t *testing.T) {
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("seed project CORE: %v", err)
-	}
-	newest := appendHorizonEvent(t, database)
-	ctx, stop := context.WithCancelCause(t.Context())
-	defer stop(nil)
-	tracer := &rewriteAfterTheFirstMark{limit: 8, stop: stop, rewrite: func() {
-		if _, err := database.Pool.Exec(t.Context(), `vacuum full events`); err != nil {
-			t.Errorf("rewrite the event log: %v", err)
-		}
-	}}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
-	if got, err := recordBackfillHorizon(ctx, traced, refs.BlockIndexMarkingRule); err != nil || got != newest {
-		t.Fatalf("the backfill recorded the horizon %d, %v (%v); want %d", got, err, context.Cause(ctx), newest)
-	}
-	if got := horizonOfRule(t, database, refs.BlockIndexMarkingRule); got != newest {
-		t.Errorf("the recorded horizon is %d, want %d", got, newest)
 	}
 }
 

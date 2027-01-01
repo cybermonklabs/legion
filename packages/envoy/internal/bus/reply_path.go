@@ -18,19 +18,17 @@ import (
 
 const outboxInboxCheckEvery = 2 * time.Second
 
-const firstProbeWait = 5 * time.Second
+const firstProbeWait = connectTimeout + coreSendAnswerWait
 
 // ReplyPathState is the state of the reply path's subscription in the current life of its
-// connection: ReplyNotSubscribed with no life, or with a subscription not yet sent; ReplyPending once
-// it is sent; ReplyConfirmed once the server's grant admitted the whole inbox; ReplyRefused, which
-// only a new life ends.
+// connection.
 type ReplyPathState uint8
 
 const (
-	ReplyNotSubscribed ReplyPathState = iota
-	ReplyPending
-	ReplyConfirmed
-	ReplyRefused
+	ReplyNotSubscribed ReplyPathState = iota // no connection life, or one whose subscription is not yet sent
+	ReplyPending                             // sent, not yet confirmed by the server
+	ReplyConfirmed                           // confirmed by the server: its grant admits the whole inbox
+	ReplyRefused                             // refused by the server; only a new life ends it
 )
 
 // ReplyOutcome is a settled outcome of the subscription: nil while none has settled,
@@ -41,21 +39,18 @@ type ReplyOutcome interface{ replyOutcome() }
 type ConfirmedOutcome struct{}
 
 // RefusedOutcome is the server's refusal of a subscription under the inbox.
-type RefusedOutcome struct{ Reason string }
+type RefusedOutcome struct{ Reason string } // the server's refusal
 
 func (ConfirmedOutcome) replyOutcome() {}
 
 func (RefusedOutcome) replyOutcome() {}
 
-// ReplyPathStatus is the reply path's state as the probes read it. Up says that a life of the current
-// connection has begun and not ended, and State is that life's. Settled is the last settled outcome
-// across lives and connections. EverConfirmed stays true for the process's life once any life was
-// confirmed.
+// ReplyPathStatus is the reply path's state as the probes read it.
 type ReplyPathStatus struct {
-	Up            bool
-	State         ReplyPathState
-	Settled       ReplyOutcome
-	EverConfirmed bool
+	Up            bool           // a life of the current connection has begun and not ended (health's outbox_nats)
+	State         ReplyPathState // the current life's
+	Settled       ReplyOutcome   // the last settled outcome across lives and connections
+	EverConfirmed bool           // some life was confirmed; it stays true for the process's life
 }
 
 // Ready is the gating probes' answer. Once a life was confirmed it is ready for good: a grant
@@ -71,12 +66,14 @@ func (s ReplyPathStatus) Ready() bool {
 }
 
 // ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production
-// passes none. ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the
-// dial's first and each retry and resend included. RefusalsHeld, while open, keeps each refusal
-// callback in a buffer, applied in order once it closes; the goroutine keeps running meanwhile.
+// passes none.
 type ReplyPathHooks struct {
+	// ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the dial's
+	// first and each retry and resend included; a test arms its own use.
 	ConfirmationStarts func()
-	RefusalsHeld       <-chan struct{}
+	// RefusalsHeld, while open, keeps each refusal callback in a buffer of the reply path's own,
+	// applied in order once it closes; the reply path's goroutine keeps running meanwhile.
+	RefusalsHeld <-chan struct{}
 }
 
 // WithReplyPathHooks gives DialReplyPath its test hooks. Every other dial ignores them.
@@ -106,10 +103,7 @@ func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
 // after its send. A life whose probe settled nothing is probed again every
 // outboxInboxCheckEvery. A refusal ends only with a new life: in a refused life the probe runs
 // again every outboxInboxCheckEvery, and once the grant admits it the reply path reconnects, since
-// the server also dropped nats.go's own reply subscriptions, which only a new life sends again. It
-// also reconnects each time a life has been refused for about refusedRepliesReopenEvery, since a
-// server that signs clients in through a callout fixes their rights at the sign-in: no probe of that
-// life shows a grant that came after it.
+// the server also dropped nats.go's own reply subscriptions, which only a new life sends again.
 //
 // The lives come from the client's own record of its installed connection and of that
 // connection's callbacks, in nats.go's queue order: a refusal counts in the life whose callbacks
@@ -127,8 +121,6 @@ type ReplyPath struct {
 	wake       chan struct{}
 	probed     chan struct{}
 	probedOnce sync.Once
-	tryFailed  chan struct{}
-	failedOnce sync.Once
 	running    sync.WaitGroup
 
 	mu      sync.Mutex
@@ -143,7 +135,6 @@ type connectionObserver struct {
 	began     func(nc *nats.Conn)
 	ended     func(nc *nats.Conn)
 	refused   func(nc *nats.Conn, subject, reason string)
-	tryFailed func()
 }
 
 type replyConn interface {
@@ -180,11 +171,9 @@ func SharedInbox() string { return nats.NewInbox() }
 // not hold, whose refusal would never reach the probe's own record.
 //
 // When the dial's first attempt connected, DialReplyPath returns once the first life's first probe
-// has run, at most firstProbeWait after the dial, so a caller never reads a state from before that
-// probe; a probe that has not settled by then leaves ReplyPending, which is not ready. With NATS down
-// it returns once nats.go has reported its first failed try, ReplyNotSubscribed with nothing settled.
-// It asks nats.go for no state of the connection, since each try in the background holds nats.go's lock
-// until the try ends.
+// has run, at most connectTimeout and coreSendAnswerWait after the dial, so a caller never reads a
+// state from before that probe; a probe that has not settled by then leaves ReplyPending, which is
+// not ready. With NATS down it returns at once, ReplyNotSubscribed with nothing settled.
 func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opts ...ConnectOption) (*ReplyPath, error) {
 	if inbox == "" || strings.HasPrefix(nats.InboxPrefix, inbox) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
@@ -205,7 +194,9 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 	client.ObserveAcknowledgedSends(observe)
 	rp.client = client
 	rp.start(clientReplyConn{client: client})
-	rp.awaitFirstProbe()
+	if client.Connection().Status() == nats.CONNECTED {
+		rp.awaitFirstProbe()
+	}
 	return rp, nil
 }
 
@@ -228,24 +219,22 @@ func newReplyPath(conn replyConn, inbox string, clk clock.Clock, logger *slog.Lo
 func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks ReplyPathHooks) *ReplyPath {
 	ctx, cancel := context.WithCancel(context.Background())
 	rp := &ReplyPath{
-		inbox:     inbox,
-		clk:       clk,
-		lines:     newCallbackLines(logger, "dispatch-outbox"),
-		hooks:     hooks,
-		ctx:       ctx,
-		cancel:    cancel,
-		wake:      make(chan struct{}, 1),
-		probed:    make(chan struct{}),
-		tryFailed: make(chan struct{}),
-		changed:   make(chan struct{}),
-		holding:   hooks.RefusalsHeld != nil,
+		inbox:   inbox,
+		clk:     clk,
+		lines:   newCallbackLines(logger, "dispatch-outbox"),
+		hooks:   hooks,
+		ctx:     ctx,
+		cancel:  cancel,
+		wake:    make(chan struct{}, 1),
+		probed:  make(chan struct{}),
+		changed: make(chan struct{}),
+		holding: hooks.RefusalsHeld != nil,
 	}
 	rp.observer = &connectionObserver{
 		installed: func(nc *nats.Conn, up bool) { rp.handle(replyEvent{kind: lifeInstalled, conn: nc, up: up}) },
 		began:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeBegan, conn: nc}) },
 		ended:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeEnded, conn: nc}) },
 		refused:   rp.refused,
-		tryFailed: func() { rp.failedOnce.Do(func() { close(rp.tryFailed) }) },
 	}
 	return rp
 }
@@ -263,7 +252,6 @@ func (rp *ReplyPath) awaitFirstProbe() {
 	defer bound.Stop()
 	select {
 	case <-rp.probed:
-	case <-rp.tryFailed:
 	case <-bound.C():
 	}
 }
@@ -584,7 +572,6 @@ type replyRecord struct {
 	pinDue       bool
 	probeDue     bool
 	reconnectDue bool
-	refusedTicks int
 }
 
 func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
@@ -612,12 +599,6 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
 		}
 	case checkTicked:
 		if r.up {
-			if r.state == ReplyRefused {
-				r.refusedTicks++
-			}
-			if time.Duration(r.refusedTicks)*outboxInboxCheckEvery >= refusedRepliesReopenEvery {
-				r.refusedTicks, r.reconnectDue = 0, true
-			}
 			r.pinDue = r.pinDue || r.pin == nil
 			r.probeDue = r.probeDue || (r.pin != nil && r.state != ReplyConfirmed)
 		}
@@ -652,14 +633,14 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
 func (r replyRecord) began() replyRecord {
 	r.life++
 	r.up, r.state, r.pin = true, ReplyNotSubscribed, nil
-	r.pinDue, r.probeDue, r.reconnectDue, r.refusedTicks = true, false, false, 0
+	r.pinDue, r.probeDue, r.reconnectDue = true, false, false
 	r.barrier = r.seq
 	return r
 }
 
 func (r replyRecord) ended() replyRecord {
 	r.up, r.state, r.pin = false, ReplyNotSubscribed, nil
-	r.pinDue, r.probeDue, r.reconnectDue, r.refusedTicks = false, false, false, 0
+	r.pinDue, r.probeDue, r.reconnectDue = false, false, false
 	return r
 }
 
@@ -702,7 +683,7 @@ func (r replyRecord) take() (replyRecord, replyJob) {
 	case replyPin:
 		r.pinDue = false
 	case replyReconnect:
-		r.probeDue, r.reconnectDue = false, false
+		r.reconnectDue = false
 	case replyConfirm, replyResend:
 		r.probeDue = false
 	}

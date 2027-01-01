@@ -1,10 +1,6 @@
 package contracts
 
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
-)
+import "github.com/sjawhar/envoy/listenerwire/native"
 
 // The per-session forms are listenerwire/native's, named here as well.
 type (
@@ -56,20 +52,4 @@ func DispatchSessionCopyNames(project, session string) (subject, topic string, e
 		return agent, agent, err
 	}
 	return form, AgentSubject(project, session), nil
-}
-
-// SubjectSession returns the session that an agent subject or a per-session form names, and "" for every
-// other subject.
-func SubjectSession(subject string) string {
-	if form, ok := PerSessionFormOf(subject); ok {
-		return form.Session
-	}
-	rest, agent := strings.CutPrefix(subject, AgentTopicPrefix)
-	if !agent {
-		return ""
-	}
-	if _, target, scoped := strings.Cut(rest, "."); scoped {
-		return target
-	}
-	return rest
 }

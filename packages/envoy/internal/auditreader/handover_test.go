@@ -849,7 +849,7 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	})
 	t.Run("a request received within a second of the dial leaves the whole margin", func(t *testing.T) {
 		d := renewing(t, "0.9s", "4s", "840.5s", token("841s"))
-		drawn := natscred.ShortestCalloutLife(840500*time.Millisecond - 1900*time.Millisecond)
+		drawn := natsgrant.ShortestCalloutLife(840500*time.Millisecond - 1900*time.Millisecond)
 		end := at("0s").Add((drawn + time.Second - 1).Truncate(time.Second))
 		require.Equal(t, at("588s"), end, "the hub asks at 0.9s and the auth service receives that at 1.9s")
 		require.True(t, d.renewsAt(t, "287.1s"))

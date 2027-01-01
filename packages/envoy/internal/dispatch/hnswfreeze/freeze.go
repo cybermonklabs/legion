@@ -78,7 +78,7 @@ func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
 	config := w.Pool.ConfigNamed("HNSW freeze").ConnConfig
-	config.RuntimeParams["application_name"] = w.Pool.SessionName(ApplicationName)
+	config.RuntimeParams["application_name"] = ApplicationName
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message

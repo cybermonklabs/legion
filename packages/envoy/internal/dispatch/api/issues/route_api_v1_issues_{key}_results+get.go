@@ -40,11 +40,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
-		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable, no_github_reader or read_failed instead. " +
+		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
 		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
-		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (Dispatch's GitHub reader cannot read the repository: GitHub refused it, or a broker-backed reader serves another repository), no_github_reader (Dispatch holds no GitHub reader: no GitHub App key and no broker-backed reader), read_failed and not_merged. " +
+		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
 		"A pass stands when its result matches a basis, keeps the check's words, and has no retraction. " +
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
@@ -63,10 +63,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
 		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +
 		"roles never includes an empty role. An unknown answer takes the reason pass_and_fail when a subject holds a pass and a fail. " +
-		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable, no_github_reader or read_failed). " +
+		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable or read_failed). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
-		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo, also for a check whose ci_repo names that repository. " +
-		"Where Dispatch holds no GitHub reader, it makes no discovery read, so no discovery fails, and a linked repository it could not read gives no_github_reader in place of repository_unreadable. " +
+		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
 		"check_words_moved is false when the result's check_sha256 or check_version still matches the check's digest or version. " +
 		"If both differ, Dispatch compares the current block with the block recorded at the result's check_version, ignoring only the branches attribute. If the recorded block is missing, the words count as moved. A database read error fails the request. " +
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
@@ -150,13 +149,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"only a linked repository holds.\n\n" +
 		"GitHub can return 404 if asked to compare a commit that the requested repository does not hold.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
-		"basis to compare. repository_unreadable means Dispatch's GitHub reader cannot read the repository (GitHub " +
-		"refused it, or a broker-backed reader serves another repository) and Dispatch has no usable branch " +
-		"basis. no_github_reader means Dispatch holds no GitHub reader at all, neither a GitHub " +
-		"App key nor a broker-backed reader, so it made no read of the repository. read_failed means a " +
-		"Dispatch read failed. With merged work but no cached default branch name, Dispatch must learn the " +
-		"branch from GitHub before it can select an after_merge basis. Without a GitHub reader this stays " +
-		"no_github_reader or read_failed. not_merged means the issue's work has not merged into a default branch.\n\n" +
+		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
+		"usable branch basis. read_failed means a Dispatch read failed. With merged work but no cached " +
+		"default branch name, Dispatch must learn the branch from GitHub before it can select an after_merge " +
+		"basis. Without a GitHub reader this stays repository_unreadable or read_failed. not_merged means " +
+		"the issue's work has not merged into a default branch.\n\n" +
 		"For a branch basis, the commit must be on the branch and meet its merge requirement. A commit holds " +
 		"a merge if that merge is an ancestor or the same commit. Equality needs no GitHub read. Branch " +
 		"membership alone does not place a result if a required merge is unknown or absent.\n\n" +

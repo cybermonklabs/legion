@@ -18,13 +18,13 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +47,10 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		return err
 	}
 
-	registerProcess(t, service.store, service.buildCommit+"-next")
+	gone := registerProcess(t, service.store, service.buildCommit+"-next")
+	refused("a live process of another build", upload(func() {}), roomOtherBuild, uploadAfterDeploy)
+	gone()
+
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
 
@@ -99,7 +102,26 @@ func TestAnUploadsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	}
 }
 
-func TestAnUploadsRebuildIgnoresDuplicateListenerConnections(t *testing.T) {
+func TestAnUploadsRebuildIgnoresASilentLegacyListener(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.roomQueries.wait = roomQueryWait
+	seedServiceText(t, service, artifactID, "Text.\n")
+	runRoomSync(t, newRoomSync(service))
+	history := historyCountOf(t, service, artifactID)
+	silentMember(t, service)
+
+	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
+	if err != nil {
+		t.Fatalf("rebuild beside a silent legacy listener: %v", err)
+	}
+	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
+}
+
+func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -150,7 +172,7 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 	room := createDocument(t, database, "Text.\n")
 	ctx := testwait.Context(t)
 	service.settle = time.Hour
-	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
+	service.roomQueries.wait = roomQueryWait
 	seedServiceText(t, service, room, "Text.\n")
 	first, second := uuid.NewString(), uuid.NewString()
 	if _, err := service.store.Pool.Exec(ctx, `
@@ -371,9 +393,14 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	}
 }
 
+func silentMember(t *testing.T, service *Service) func() {
+	t.Helper()
+	return listenerConnection(t, service, uuid.NewString())
+}
+
 func listenerConnection(t *testing.T, service *Service, id string) func() {
 	t.Helper()
-	conn, err := service.store.Pool.Dedicated(context.Background(), store.ListenerApplicationPrefix+id)
+	conn, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+id)
 	if err != nil {
 		t.Fatalf("connect as process %s's listener: %v", id, err)
 	}

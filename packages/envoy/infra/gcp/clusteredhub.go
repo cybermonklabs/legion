@@ -78,16 +78,6 @@ func clusteredHubSelector(release string) map[string]string {
 // credential, and the providers take that kubeconfig plain, also where the CA certificate came as a
 // secret, so a preview can read the namespace of each object through its provider.
 //
-// Give GkeCluster as an object of three values, each of which may be an output of another resource.
-// GkeCluster as one output of another resource fails before the hub builds anything, with "expected
-// destination type to implement pulumi.Input", as the hub's other object inputs do. A move from
-// Kubeconfig to GkeCluster replaces no object of the hub only where the old kubeconfig's current
-// cluster entry equals the one GkeCluster renders after parsing: the same server, the same decoded
-// CA certificate bytes, and the same value for every other field, such as proxy-url or
-// disable-compression, since the Kubernetes provider compares that whole parsed entry. Where it
-// differs, or a GkeCluster value is unknown in the preview, the provider plans to replace every
-// object of the hub; read the preview first.
-//
 // StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
 // renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
 // and makes none, and beside AuthCallout it narrows the static users

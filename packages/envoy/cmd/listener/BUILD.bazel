@@ -102,40 +102,18 @@ _FANOUT_VISIBILITY = [
 # keep
 _KEPT_COPY_CHAINS = [
     "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
-    "TestEachMessageUnderAMintedKeyArrivesOnce",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopy",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopies",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopy",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopies",
+    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
     "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
 ]
 
 # keep
-_FORGOTTEN_KEPT_COPY_CHAINS = [
-    "TestEachMessageUnderAMintedKeyArrivesOnceWithItsRecordsForgotten",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten",
-]
+_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten"]
 
 # keep
-_KEYED_KEPT_COPY_CHAINS = [
-    "TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKey",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey",
-]
+_KEYED_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey"]
 
 # keep
-_KEYED_FORGOTTEN_KEPT_COPY_CHAINS = [
-    "TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKeyAndItsRecordsForgotten",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten",
-    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten",
-    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten",
-]
+_KEYED_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten"]
 
 # keep
 _ROLE_PASS_LIFETIME = [
@@ -306,7 +284,6 @@ go_library(
         "role_lane_refusal.go",
         "role_pass.go",
         "role_pass_send.go",
-        "role_question.go",
         "role_takeover.go",
         "send_role.go",
         "send_target.go",
@@ -376,7 +353,6 @@ go_library(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
-        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
@@ -491,12 +467,6 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
-    "held_session_waits": [
-        ("main.sessionAckWaitBuild", "2h0m0s"),
-        ("main.sessionPullStallBuild", "2h0m0s"),
-        ("main.relayReceiptWaitBuild", "2h0m0s"),
-        ("main.storeRequestWaitBuild", "2h0m0s"),
-    ],
     "held_bounds": _PROMPT_DEFS + [
         ("main.storeRequestWaitBuild", "2h0m0s"),
         ("main.sendRequestBudgetBuild", "2h0m0s"),
@@ -668,13 +638,6 @@ listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
-)
-
-# keep
-listener_variant(
-    name = "listener_test_held_session_waits",
-    program = ":listener_test_plain",
-    x_defs = {key: value for key, value in _LISTENER_DEFS["held_session_waits"]},
 )
 
 # keep
@@ -935,7 +898,6 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_held_exits",
     ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
-    ":listener_test_held_session_waits",
     ":listener_test_held_windows",
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
@@ -1444,11 +1406,8 @@ go_test(
         "relay_scope_header_test.go",
         "relay_scope_subject_test.go",
         "relay_socket_caller_test.go",
-        "relay_socket_cause_test.go",
-        "relay_socket_control_writes_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
-        "relay_socket_join_test.go",
         "relay_socket_live_control_test.go",
         "relay_socket_live_driver_fixture_test.go",
         "relay_socket_live_driver_test.go",
@@ -1458,7 +1417,6 @@ go_test(
         "relay_socket_reconnect_test.go",
         "relay_socket_scope_test.go",
         "relay_socket_test.go",
-        "relay_socket_transport_test.go",
         "relay_stored_subject_test.go",
         "relay_too_large_fixture_test.go",
         "relay_too_large_notice_test.go",
@@ -1483,7 +1441,6 @@ go_test(
         "role_claim_access_test.go",
         "role_claim_copy_behind_test.go",
         "role_claim_handback_test.go",
-        "role_claim_name_test.go",
         "role_claim_pod_test.go",
         "role_claim_process_test.go",
         "role_claim_race_test.go",
@@ -1558,7 +1515,6 @@ go_test(
         "role_pass_classless_test.go",
         "role_pass_dispatch_test.go",
         "role_pass_install_test.go",
-        "role_pass_lifecycle_test.go",
         "role_pass_lifetime_test.go",
         "role_pass_mail_test.go",
         "role_pass_repeat_test.go",
@@ -1567,9 +1523,6 @@ go_test(
         "role_pass_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
-        "role_question_process_test.go",
-        "role_question_start_test.go",
-        "role_question_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
         "role_stale_episode_decisions_test.go",
@@ -1691,7 +1644,6 @@ go_test(
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
         "source_rule_destinations_test.go",
-        "source_rule_hand_over_test.go",
         "source_rule_json_test.go",
         "source_rule_kept_test.go",
         "source_rule_routes_test.go",
@@ -1860,7 +1812,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
-        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
@@ -2275,47 +2226,63 @@ go_test_part(
 )
 
 # keep
-listener_test_parts(
+go_test_part(
     name = "listener_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    cases = _KEPT_COPY_CHAINS,
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_COPY_CHAINS),
+    ],
     deadline = 60,
-    parts = len(_KEPT_COPY_CHAINS),
     services = [],
+    shared = True,
 )
 
 # keep
-listener_test_parts(
+go_test_part(
     name = "listener_forgotten_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    cases = _FORGOTTEN_KEPT_COPY_CHAINS,
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_FORGOTTEN_KEPT_COPY_CHAINS),
+    ],
     deadline = 60,
-    parts = len(_FORGOTTEN_KEPT_COPY_CHAINS),
     services = [],
+    shared = True,
 )
 
 # keep
-listener_test_parts(
+go_test_part(
     name = "listener_keyed_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    cases = _KEYED_KEPT_COPY_CHAINS,
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEYED_KEPT_COPY_CHAINS),
+    ],
     deadline = 60,
-    parts = len(_KEYED_KEPT_COPY_CHAINS),
     services = [],
+    shared = True,
 )
 
 # keep
-listener_test_parts(
+go_test_part(
     name = "listener_keyed_forgotten_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    cases = _KEYED_FORGOTTEN_KEPT_COPY_CHAINS,
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+    ],
     deadline = 60,
-    parts = len(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     services = [],
+    shared = True,
 )
 
 # keep

@@ -117,6 +117,11 @@ if $provider; then
 fi
 read_tag
 [ -n "$commit" ] || refuse "Tag $tag is missing from origin. Publication needs the tag reserved before the build."
+script_dir=$(dirname -- "${BASH_SOURCE[0]}")
+
+scan() {
+  env -u GH_TOKEN -u GITHUB_TOKEN "$script_dir/release-push.sh" scan-release "$tag" "$notes" "$@"
+}
 
 write_sums() {
   local asset sum
@@ -163,6 +168,7 @@ if release=$(gh api "repos/$repo/releases/tags/$tag" 2>"$work/github-error"); th
         sums=("$work/SHA256SUMS")
       fi
       if [ "${#missing[@]}" -gt 0 ] || [ "${#sums[@]}" -gt 0 ]; then
+        scan "${missing[@]}" "${sums[@]}"
         if [ "${#missing[@]}" -gt 0 ]; then
           gh release upload --repo "$repo" "$tag" "${missing[@]}"
         fi
@@ -188,4 +194,5 @@ if $provider; then
   write_sums "$@"
   set -- "$@" "$work/SHA256SUMS"
 fi
+scan "$@"
 gh release create "$tag" --repo "$repo" --verify-tag --title "$tag" --notes-file "$notes" "$@"

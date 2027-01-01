@@ -197,7 +197,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -294,14 +293,17 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
 		slog.Error("dispatch delivery: record reconcile success", "error", err)
 	}
+	if _, err := PruneChanges(ctx, r.pool); err != nil {
+		slog.Error("dispatch: delivery prune changes failed", "error", err)
+	}
 }
 
 func (r *Reconcile) pruneDeliveries(ctx context.Context, now time.Time) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if err := r.expireOwedDeliveries(ctx, now.Add(-owedEnvelopeLifetime)); err != nil {
-		r.logger().Error("dispatch delivery: expire owed deliveries", "error", err)
+	if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
+		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
 }
 
@@ -311,18 +313,11 @@ func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
 	}
 }
 
-func (r *Reconcile) pruneChangeLog(ctx context.Context) {
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch delivery: prune the change log", "error", err)
-	}
-}
-
 func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	ctx = githubrate.WithCaller(ctx, string(githubreads.DeliveryReconcile))
 	r.pruneDeliveries(ctx, now)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	settings, err := GetSettings(ctx, r.pool)
 	switch {

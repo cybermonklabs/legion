@@ -147,7 +147,7 @@ func rankAcrossWaiter(t *testing.T, ctx context.Context, database *store.Store, 
 		default:
 		}
 		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and `+lockwaittest.WaitingOn("advisory"), currentWriters)
+			where datname = current_database() and application_name = any($1) and `+lockwaittest.WaitingOn("advisory"), currentWriters)
 		if err != nil {
 			t.Fatal(err)
 		}

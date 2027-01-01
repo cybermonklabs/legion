@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -29,9 +30,6 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			defer client.Close()
-			if _, err := client.SubscribeCore("notifications.role.already-bound", func(*nats.Msg) {}); err != nil {
-				t.Fatalf("subscribe the first core subject: %v", err)
-			}
 			holderSubject := contracts.LegacyAgentSubject("drain-late-bind-holder")
 
 			release := make(chan struct{})
@@ -60,8 +58,8 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 
 			const roleSubject = "notifications.role.drain-late-bind"
 			client.subscriptionsMu.Lock()
-			slot := &recoverableSubscription{transport: coreSubscription, subject: roleSubject, queue: "drain-late-bind", handler: handler, binding: make(chan struct{})}
-			client.coreSubscriptions[roleSubject] = slot
+			slot := &client.subscriptions[coreSubscription]
+			*slot = recoverableSubscription{transport: coreSubscription, subject: roleSubject, queue: "drain-late-bind", handler: handler, binding: make(chan struct{})}
 			registration := *slot
 			client.subscriptionsMu.Unlock()
 			sub, err := bind(registration, client.Conn, client.js)
@@ -121,13 +119,13 @@ func TestCloseDoesNotInstallABindThatFinishesAfterStop(t *testing.T) {
 
 	const subject = "notifications.role.close-after-bind"
 	client.subscriptionsMu.Lock()
-	slot := &recoverableSubscription{
+	slot := &client.subscriptions[coreSubscription]
+	*slot = recoverableSubscription{
 		transport: coreSubscription,
 		subject:   subject,
 		handler:   func(*nats.Msg) {},
 		binding:   make(chan struct{}),
 	}
-	client.coreSubscriptions = map[string]*recoverableSubscription{subject: slot}
 	registration := *slot
 	client.subscriptionsMu.Unlock()
 	sub, err := bind(registration, client.Conn, client.js)

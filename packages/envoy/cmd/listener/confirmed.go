@@ -212,9 +212,6 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
 	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
 	if err == nil {
-		err = refuseForgedCopy(*s.d.delivery, stored)
-	}
-	if err == nil {
 		return held, stored, true
 	}
 	if s.unanswered {
@@ -276,7 +273,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		})
 		return
 	}
-	keepable := s.keep && roleKeepable(s.role, result)
+	keepable := s.keep && roleKeepable(result)
 	tellsNobody := keepable && s.keepTellsNobody()
 	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
 	if s.handoffAsked != nil {
@@ -352,7 +349,7 @@ func (s *roleSend) admitKeep() bool {
 		return false
 	}
 	if keepsNothing(*s.d.delivery, s.role) == nil {
-		if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
+		if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention)); err != nil {
 			s.record.charge.keepFailed(err)
 			s.refused(err)
 			return false
@@ -684,11 +681,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	}
 	checked := send.holder
 	resolved := first
-	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
+	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
 	if vouched != nil {
 		past.keep.Since = arrived
 	}
-	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())
+	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, item.Topic)
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {

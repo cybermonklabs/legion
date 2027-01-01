@@ -7,7 +7,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
-  Keep GitHub Actions skip directives such as `[skip ci]` out of the title so the squash commit triggers CI on `main`.
   Merge through a pull request.
   `ci` is the required check for `main`.
 
@@ -38,13 +37,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Remove a label from `KNOWN_FAILURES` with its repair.
   That change's own run still omits the label, because the comparison base's list holds it, so run that test by hand, for example `bazel test <label>`, and give the result in the pull request.
   When one of the checks that the selector adds to every pull request fails on `main`, take it out in a change that only adds its label to `KNOWN_FAILURES` and changes nothing else: for such a change, the selector also reads that list from the tested merge, so the change passes without the check.
-  While `KNOWN_FAILURES` lists such a check, a change that removes or renames it, or turns it into a rule that is not a test, fails the check: first merge a selector that no longer adds it to every pull request.
+  While `KNOWN_FAILURES` lists such a check, a change that removes or renames it fails the check: first merge a selector that no longer adds it to every pull request.
 
-- A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
-  Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
-  A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
-
-- On a pull request from a fork or from Dependabot, which gets no build service secret, `prepare-packages` divides some large selections among `package-part` jobs.
+- For some large selections, `prepare-packages` divides that work among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.
@@ -208,20 +203,15 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
-- When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
-  If Alpine has removed a pinned APK, supply an HTTPS `archive_url` for a gzip tar archive with the original APK bytes at `files/<sha256>`.
-  The publisher verifies each APK against the lock and tags a manifest that retains every digest.
-  Check the mirror with `python3 .github/scripts/alpine-tools-mirror.py check` before merging the lock.
-
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
-  Leave `publish` off to build and validate the archives without creating a release.
+  Leave `publish` off to build and scan the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
   Set the download prefix in `bazel/dispatch_release_archives.bzl` to `https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-<commit>/`, including the trailing slash.
   Use the published asset checksums, not the build artifact names.
   Bazel downloads a matching Linux input and fails the fetch if its SHA-256 checksum does not match.
   An input outside the bundle still builds from source.
-  The workflow checks that the archive set matches the pinned Dispatch commits and install variants for Linux AMD64 and ARM64.
-  It validates each archive's structure, including its source and install tarballs and Go module ZIPs.
+  The scan checks named terms in binary and text files, including the public dependencies.
+  It applies the hostname and proper-noun heuristics only to this repository's source.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 

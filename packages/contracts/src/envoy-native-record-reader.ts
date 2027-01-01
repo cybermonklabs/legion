@@ -47,8 +47,7 @@ export function readBody(
 export class RecordReader {
   private constructor(
     readonly what: string,
-    private readonly fields: Fields,
-    private readonly ignoreUnknown: boolean
+    private readonly fields: Fields
   ) {}
 
   static parse(
@@ -60,11 +59,11 @@ export class RecordReader {
     return RecordReader.of(what, readBody(what, body, maxBytes, sources));
   }
 
-  static of(what: string, value: unknown, ignoreUnknown = false): RecordReader {
+  static of(what: string, value: unknown): RecordReader {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       throw new Error(`${what}: not a JSON object`);
     }
-    return new RecordReader(what, value as Fields, ignoreUnknown);
+    return new RecordReader(what, value as Fields);
   }
 
   fail(reason: string): never {
@@ -77,7 +76,7 @@ export class RecordReader {
       if (required.includes(key) || optional.includes(key)) continue;
       if (unknown === undefined || compareUtf8(key, unknown) < 0) unknown = key;
     }
-    if (unknown !== undefined && !this.ignoreUnknown) this.fail(`unknown field ${unknown}`);
+    if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
     return this.required(required);
   }
 
@@ -182,7 +181,7 @@ export class RecordReader {
   }
 
   object(key: string): RecordReader {
-    return RecordReader.of(`${this.what} ${key}`, this.fields[key], this.ignoreUnknown);
+    return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
   }
 }
 

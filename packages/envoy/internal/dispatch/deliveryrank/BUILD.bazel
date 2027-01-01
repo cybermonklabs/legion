@@ -21,7 +21,6 @@ go_library(
 go_test(
     name = "deliveryrank_test",
     srcs = [
-        "client_left_test.go",
         "explain_test.go",
         "load_test.go",
         "rank_test.go",
@@ -33,10 +32,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

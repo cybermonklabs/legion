@@ -391,9 +391,8 @@ The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker 
 public API routes.
 
 Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
-and on the bot's pushes to `automation/merge-bot/**`. On a pull request from a fork or from
-Dependabot, `prepare-packages` can divide the tests among `package-part` jobs; on any other pull
-request, both helpers skip. On a staging push, both helpers must be skipped.
+and on the bot's pushes to `automation/merge-bot/**`. On a pull request, `prepare-packages`
+can divide the tests among `package-part` jobs. On a staging push, both helpers must be skipped.
 Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
@@ -610,8 +609,8 @@ its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
-or `cancelled` is a test failure except for a setup-only job, `ci-ok` unless it timed out,
-and a job that failed with no steps or no failed step (a lost runner). In particular, setup plus
+or `cancelled` is a test failure, but for four kinds of job: a setup-only one, `ci-ok` unless it timed out, the run's
+`private-names` job, and one that failed with no steps or no failed step (a lost runner). In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.
 A `cancelled` job becomes `timed_out` only when an annotation matches GitHub's full
 `The job running on runner ... has exceeded the maximum execution time of N minutes.`
@@ -946,14 +945,11 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 
 ## Stored records and reports
 
-`merge_bot_groups` records changed proposals and their omissions.
-`merge_bot_marks` fences each repository's accepted judgement and stores separate outcome and staging claim rows.
-`merge_bot_outcomes` describes heads that left the queue.
+`merge_bot_groups` records changed proposals and their omissions. `merge_bot_judgements` fences
+each repository's accepted judgement. `merge_bot_outcomes` describes heads that left the queue.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
 Its `base_runs` records the base run and attempt numbers used in the comparison.
-`merge_bot_queue_reads` stores exact queue membership and ordered entries, including each entry's state and held-verdict flag.
-The newest read with entries is the repository's current queue.
-Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
+`merge_bot_queue_reads` stores exact queue membership.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.
@@ -1249,6 +1245,7 @@ retains the collected evidence, including an unsuccessful check.
 - `goal` checks group timing, cancellations and new failures on exact landed trees. It reads a
   target that failed to build for a fault of the build service as unread, since the landed record
   holds no member change to show that no member reaches it.
+- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

@@ -373,7 +373,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	}
 	answered := w.onLine.AwaitLock()
 	defer func() {
-		if !errors.Is(err, errTurnBusy) || inLine {
+		if !errors.Is(err, errTurnBusy) {
 			answered(granted)
 		}
 	}()

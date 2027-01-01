@@ -21,19 +21,19 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		listed, err := s.CallerProject(r)
+		listed, scoped, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if listed.Tied() {
+		if scoped {
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
 			if resolved {
-				apiaccess.HoldListedProject(r.Context(), viewer, listed.Key())
+				apiaccess.HoldListedProject(r.Context(), viewer, listed)
 			}
 			next(w, r)
 			return

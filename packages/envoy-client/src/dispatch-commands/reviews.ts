@@ -27,12 +27,11 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
     throw refusalWithCode(error);
   }
   const issue = resolved.issue?.key;
-  const owner = resolved.owner.kind === "project" ? { project: resolved.owner.project } : { issue };
   const answered =
     review.ask_id === null
       ? []
       : [
-          `It also answered the open approval request (ask ${review.ask_id}), so Dispatch recorded the same verdict on every document that request named, each at the version the request named for it. Dispatch answered with the review of ${artifact.name} alone, so no other document's review is shown here; ${commandLine("dispatch_doc_read", owner)} --artifact <document> prints the approval each of them now reads.`,
+          `It also answered the open approval request (ask ${review.ask_id}), so Dispatch recorded the same verdict on every document that request named, each at the version the request named for it. Dispatch answered with the review of ${artifact.name} alone, so no other document's review is shown here; ${commandLine("dispatch_doc_read", { issue })} --artifact <document> prints the approval each of them now reads.`,
         ];
   return withWriteRecipients(
     {
@@ -42,7 +41,7 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
         ...answered,
       ].join("\n"),
       details: {
-        ...owner,
+        issue,
         artifact: artifact.id,
         version: review.version,
         state: review.state,

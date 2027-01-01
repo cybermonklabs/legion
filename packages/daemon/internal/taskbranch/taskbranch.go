@@ -18,9 +18,8 @@ import (
 )
 
 // Launch is what the daemon recorded of one launch of a task of the issue. Branch is nil until a
-// brief names one and empty where the brief named the head branch of a pull request. A launch that
-// takes over the process of a lost session has the branch of the launch before it from the start.
-// RanBefore says that the launch ran before the daemon named branches, so its agent chose its branch.
+// brief names one and empty where the brief named the head branch of a pull request. RanBefore
+// says that the launch ran before the daemon named branches, so its agent chose its branch.
 type Launch struct {
 	TaskKey   string
 	Attempt   string

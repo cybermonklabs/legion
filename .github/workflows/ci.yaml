@@ -23,28 +23,15 @@ concurrency:
 
 jobs:
   prepare-packages:
-    # A pull request from a branch of this repository, other than Dependabot's, signs in to the build service,
-    # so ci runs all of its required tests itself and waits for a runner once. The plan and its parts serve the others.
     if: >-
-      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') &&
-      (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')
+      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
-    # The plan decides once whether this run uses the build service, and the package workers and ci select
-    # their tests with that decision: a job reads the secret when it starts, so a secret set or deleted during
-    # the run would give the jobs different test lists. This job runs the pull request's ci-merge.py, so it
-    # gets no OIDC token.
-    permissions:
-      contents: read
-    environment:
-      name: build-service
-      deployment: false
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
       attempt: ${{ steps.plan.outputs.attempt }}
       merge: ${{ steps.merge.outputs.merge }}
       base: ${{ steps.merge.outputs.base }}
-      build-service: ${{ secrets.BUILD_SERVICE != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: &planner-checkout
@@ -109,9 +96,6 @@ jobs:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
-      LEGION_RUN_BUILD_SERVICE: ${{ needs.prepare-packages.outputs.build-service }}
-      # True exactly where prepare-packages' `if` leaves out a ready pull request's required tests.
-      LEGION_ONE_JOB: ${{ github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
@@ -133,21 +117,12 @@ jobs:
               echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
               exit 1
             fi
-          else
-            expected=skipped plan=success
-            if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
-            if [[ ${LEGION_ONE_JOB:-} == true && -z ${LEGION_PACKAGE_PARTS:-} ]]; then plan=skipped; fi
-            if [[ ${LEGION_PLAN_RESULT:-} != "$plan" || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
-              echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
-              exit 1
-            fi
+            exit 0
           fi
-          # The jobs of this run select their tests with the plan's build-service switch. GitHub drops a job
-          # output that a mask would change, and without the switch a job would read its own secret.
-          # One job runs no plan, so it is the run's only job that selects tests, and it reads its own secret.
-          if [[ ${LEGION_ONE_JOB:-} == true && -z ${LEGION_PACKAGE_PARTS:-} ]]; then exit 0; fi
-          if [[ ${LEGION_RUN_BUILD_SERVICE:-} != true && ${LEGION_RUN_BUILD_SERVICE:-} != false ]]; then
-            echo '::error::The plan gave no build-service switch. To retry, re-run all jobs.'
+          expected=skipped
+          if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
+          if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
+            echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
             exit 1
           fi
 
@@ -213,12 +188,12 @@ jobs:
           persist-credentials: false
 
       - name: Reserve the merge checkout directory
-        if: &pull-request github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         working-directory: .
         run: mkdir .worktrees
 
       - name: Check out the pull request merge commit
-        if: *pull-request
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
         with:
@@ -300,7 +275,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Verify CI helper paths
-        if: *pull-request
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
@@ -353,18 +328,6 @@ jobs:
             fi
           done
 
-      - name: Check whether the comparison base can sign in
-        if: github.event_name == 'pull_request'
-        run: |
-          if ! grep -qF 'dir/resolver' "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" 2> /dev/null; then
-            echo "::notice::Build service: the comparison base's build-service.sh cannot sign in through the private network, so Build and test runs on this runner."
-            printf 'LEGION_BASE_SIGNS_IN=false\n' >> "$GITHUB_ENV"
-          fi
-
-      - name: Verify the Alpine tools mirror
-        if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
-
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
@@ -373,7 +336,7 @@ jobs:
           restore-repository-cache: 'false'
 
       - name: Use the pull request build toolchain
-        if: *pull-request
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
@@ -439,8 +402,8 @@ jobs:
         id: inventory
         timeout-minutes: 6
         env:
-          # The build service's switch: true when this run holds the build service's secret and its comparison base can sign in.
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' && env.LEGION_BASE_SIGNS_IN != 'false' }}
+          # The build service's switch: true when this run holds the build service's secret.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -649,8 +612,7 @@ jobs:
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         env:
-          # The plan's decision when this run has one, so every job of the run selects the same tests.
-          LEGION_BUILD_SERVICE: ${{ (env.LEGION_RUN_BUILD_SERVICE == 'true' || (env.LEGION_RUN_BUILD_SERVICE == '' && secrets.BUILD_SERVICE != '')) && env.LEGION_BASE_SIGNS_IN != 'false' }}
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
 
       - name: Release the comparison Bazel server
@@ -671,7 +633,7 @@ jobs:
           fi
 
       - name: Install the proposed Go release for the build
-        if: &proposed-go >-
+        if: >-
           github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -680,7 +642,9 @@ jobs:
           cache: false
 
       - name: Export the Go release used by the build
-        if: *proposed-go
+        if: >-
+          github.event_name == 'pull_request'
+          && env.LEGION_BUILD_GO_VERSION != ''
         run: |
           set -euo pipefail
           unset GOROOT
@@ -716,13 +680,13 @@ jobs:
         if: github.job == 'ci' && env.LEGION_PACKAGE_PARTS != '' && env.LEGION_PART_RESULT == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: ci-report-part-${{ github.run_attempt }}-*
+          pattern: bazel-bep-part-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/package-results
 
       - name: Read the build service's private network
         id: tailnet
         env:
-          BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE || '' }}
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
           BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
         run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
 
@@ -743,7 +707,7 @@ jobs:
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
         env:
-          BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE || '' }}
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
@@ -891,7 +855,7 @@ jobs:
             if [[ -n $collect_parts ]]; then
               test -s "$RUNNER_TEMP/checked-parts"
               while read -r folder; do
-                check_results "$RUNNER_TEMP/$folder.txt" "$RUNNER_TEMP/package-results/$folder/bep.json" "${folder#ci-report-part-"$GITHUB_RUN_ATTEMPT"-}"
+                check_results "$RUNNER_TEMP/$folder.txt" "$RUNNER_TEMP/package-results/$folder/bep.json" "${folder#bazel-bep-part-"$GITHUB_RUN_ATTEMPT"-}"
               done < "$RUNNER_TEMP/checked-parts"
             else
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
@@ -902,7 +866,7 @@ jobs:
       - wait: inventory-beside-build
 
       - name: Release report disk reserve
-        if: &report always() && steps.package-check.outcome != 'failure'
+        if: always() && steps.package-check.outcome != 'failure'
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
@@ -928,7 +892,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1031,7 +995,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -1065,7 +1029,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -1077,19 +1041,8 @@ jobs:
             exit 1
           fi
 
-      - name: Write the package report
-        if: github.job == 'package-part'
-        run: python3 -I .github/scripts/ci-package-results.py report "$BEP_DIR" "$RUNNER_TEMP/ci-report"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.job == 'package-part'
-        with:
-          name: ci-report${{ env.LEGION_REPORT_SUFFIX }}
-          path: ${{ runner.temp }}/ci-report/
-          retention-days: 14
-
       - name: Record failed targets and how Bazel ended
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1102,7 +1055,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         with:
           name: bazel-bep${{ env.LEGION_REPORT_SUFFIX }}
           path: ${{ runner.temp }}/bazel-bep/
@@ -1127,7 +1080,6 @@ jobs:
       LEGION_PACKAGE_TESTS: required
       LEGION_PLAN_ATTEMPT: ${{ needs.prepare-packages.outputs.attempt }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
-      LEGION_RUN_BUILD_SERVICE: ${{ needs.prepare-packages.outputs.build-service }}
       LEGION_PACKAGE_PART: ${{ matrix.part }}
       LEGION_REPORT_SUFFIX: -part-${{ github.run_attempt }}-${{ matrix.part }}
       BAZELISK_SKIP_WRAPPER: '1'

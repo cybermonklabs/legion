@@ -14,9 +14,9 @@ func reviewedHead(row Row, entry Run, r Report) Row {
 	return row
 }
 
-// isHead says whether commit is a whole commit id as GitHub names a head, in a SHA-1 or a SHA-256
-// repository. It is envoy's commitid.Valid, which this package does not import;
-// TestIsHeadIsTheCommitIDRule holds the two to one answer.
+// isHead says whether commit is a whole commit id as GitHub names a head: 40 lower-case hex digits
+// in a SHA-1 repository, 64 in a SHA-256 one. It is envoy's commitid.Valid, which this package does
+// not import; TestIsHeadIsTheCommitIDRule holds the two to one answer.
 func isHead(commit string) bool {
 	if len(commit) != 40 && len(commit) != 64 {
 		return false

@@ -711,38 +711,6 @@ func TestAnImportedStartGetsItsTaskOnceItsLaunchRecordsItsSession(t *testing.T) 
 	p.told(worker)
 }
 
-func TestAPassLeavesATaskToItsWaitAfterAProviderError(t *testing.T) {
-	t.Parallel()
-	for _, resultFirst := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the turn ends, then its result", true: "the result comes first"}[resultFirst], func(t *testing.T) {
-			t.Parallel()
-			p := newImportedStart(t)
-			p.deliverSettled()
-			worker := p.readyWorker()
-			p.deliverSettled()
-			p.told(worker)
-			machine := p.machine()
-			ends := []supervise.Event{
-				supervise.StreamTurnEnd{Claim: p.worker},
-				supervise.StreamPromptResult{Claim: p.worker, DeliveryID: p.queued.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
-			}
-			if resultFirst {
-				slices.Reverse(ends)
-			}
-			for _, end := range ends {
-				if err := machine.Handle(p.ctx, end); err != nil {
-					t.Fatal(err)
-				}
-			}
-			p.deliverSettled()
-			machine.Wait()
-			if c, prompts := p.stored(), p.conn.Prompts(); len(prompts) != 1 || c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
-				t.Fatalf("the pass after the provider error sent %d prompts in all and left the claim %s holding %+v, want the one, and the task kept for its wait", len(prompts), c.State, c.Pending)
-			}
-		})
-	}
-}
-
 func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	p := newImportedStart(t)

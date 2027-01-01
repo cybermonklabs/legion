@@ -84,18 +84,12 @@ type BranchCarry struct {
 	known map[string]cachedBranch
 }
 
-// RepositoryRead is what the last read of a repository's metadata learned. RepositoryUnseen means
-// GitHub, or a reader scoped to other repositories, refused the reader the repository
-// (RepositoryUnreadable); as the zero value it is also CachedDefaultBranch's answer for a
-// repository this process has not read. RepositoryNoReader means no read was made, since the
-// caller held no GitHub reader or its reader had no App key (githubapp.ErrNoAppKey).
 type RepositoryRead int
 
 const (
 	RepositoryUnseen RepositoryRead = iota
 	RepositoryReadable
 	RepositoryReadFailed
-	RepositoryNoReader
 )
 
 func (r RepositoryRead) String() string {
@@ -104,8 +98,6 @@ func (r RepositoryRead) String() string {
 		return "readable"
 	case RepositoryReadFailed:
 		return "read failed"
-	case RepositoryNoReader:
-		return "no reader"
 	default:
 		return "unseen"
 	}
@@ -297,7 +289,7 @@ func (c *Branches) branchOf(
 		return held.branch, held.read
 	}
 	var answer githubapp.RepositoryAnswer
-	read := RepositoryNoReader
+	read := RepositoryUnseen
 	if client != nil {
 		readAt := time.Now()
 		named, err := readRepository(ctx, client, repoFull)
@@ -310,11 +302,7 @@ func (c *Branches) branchOf(
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 			}
-		case errors.Is(err, githubapp.ErrNoAppKey):
-			read = RepositoryNoReader
-		case RepositoryUnreadable(err):
-			read = RepositoryUnseen
-		default:
+		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 			read = RepositoryReadFailed
 		}

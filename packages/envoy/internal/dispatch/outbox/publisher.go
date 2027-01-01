@@ -80,11 +80,8 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store       *store.Store
-	UnsentReads *store.Pool
-	// Instance is the identity that the process's database sessions carry (store.WithIdentity), which
-	// the publisher hold's row then names, so that a process that replaces it can find them.
-	Instance        uuid.UUID
+	Store           *store.Store
+	UnsentReads     *store.Pool
 	Publisher       Publisher
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
@@ -203,7 +200,6 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
-	late    *lateCopies
 	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
@@ -518,8 +514,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
-		var updated []int64
-		defer func() { deps.late.keep(settled, done.holds, updated) }()
 		for _, event := range owned {
 			rowVersion := ""
 			if deps.ControllerDeliveryGate && event.event.Notify && event.event.IssueKey != nil {
@@ -558,7 +552,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
 		}
 		reached := deliveredGraph(settled, inARole, time.Now())
-		done.holds, updated, done.published, err = recordBatchClosures(record, deps, outcomes, holder, reached)
+		done.holds, done.published, err = recordBatchClosures(record, deps, outcomes, holder, reached)
 		return done, err
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has
@@ -1169,8 +1163,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 }
 
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
-// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did,
-// and the ids of the events that it updated: one that another record published first is not of them.
+// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did.
 // The statement compares the take and not only holder, since the database can run a record late,
 // after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
 // and leaves its events as they were read. What is true whoever holds the hold is written
@@ -1208,16 +1201,14 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
 // role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
-func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, updated []int64, err error) {
-	holds, updated, _, err = recordBatchClosures(ctx, deps, outcomes, holder, reached)
-	return holds, updated, err
+func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
+	holds, _, err := recordBatchClosures(ctx, deps, outcomes, holder, reached)
+	return holds, err
 }
 
-func recordBatchClosures(
-	ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite,
-) (holds bool, updated []int64, published int, err error) {
+func recordBatchClosures(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, int, error) {
 	if len(outcomes) == 0 {
-		return true, nil, 0, nil
+		return true, 0, nil
 	}
 	ids := make([]int64, 0, len(outcomes))
 	states := make([]string, 0, len(outcomes))
@@ -1289,12 +1280,13 @@ func recordBatchClosures(
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
-		return false, nil, 0, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, 0, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
 	}
 	args = append(args, stored...)
+	var holds bool
 	var recordedWarnings []int64
 	var closed []int64
 	if err := deps.lanes.statement(func() error {
@@ -1380,12 +1372,11 @@ func recordBatchClosures(
 			on conflict (event_id) do nothing
 		)`+arms+`
 		select mine, (select array_agg(id) from recorded where closed),
-			(select array_agg(warning_id) from recorded where warning_id is not null),
-			(select array_agg(id) from recorded)
+			(select array_agg(warning_id) from recorded where warning_id is not null)
 		from event_record_hold
-	`, args...).Scan(&holds, &closed, &recordedWarnings, &updated)
+	`, args...).Scan(&holds, &closed, &recordedWarnings)
 	}); err != nil {
-		return false, nil, 0, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, 0, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	for _, id := range closed {
 		deps.prior.recorded(id)
@@ -1394,7 +1385,7 @@ func recordBatchClosures(
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
-	return holds, updated, len(closed), nil
+	return holds, len(closed), nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope

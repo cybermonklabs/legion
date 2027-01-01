@@ -2,14 +2,14 @@
 # package: ./internal/cipher/natscallout/
 # must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/webhook-listener
 # must fail: TestAWebhookListenerTakesAHandOverAndStoresItsRoleMessage/as-answered
---- a/packages/envoy/natsgrant/role.go
-+++ b/packages/envoy/natsgrant/role.go
-@@ -206,7 +206,7 @@
- 	default:
- 		return Permissions{}, fmt.Errorf("natsgrant: no listener signs in under an entry of kind %q", kind)
- 	}
--	if allProjects && (kind == KindListener || kind == KindWebhookListener) {
-+	if allProjects && kind == KindListener {
- 		pass = RolePassListener()
- 	}
- 	calls := entryRoleCalls(kind, machineID, allProjects, projects)
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -148,7 +148,7 @@
+ 	case config.NATSListener:
+ 		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID, natslayout.StoreAccountWords()))
+ 	case config.NATSWebhookListener:
+-		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()))
++		return withPublish(natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsRead())
+ 	case config.NATSIntakeReceiver:
+ 		return natsgrant.IntakeReceiver()
+ 	case config.NATSRoleService:

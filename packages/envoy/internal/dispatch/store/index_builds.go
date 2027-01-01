@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -24,7 +26,7 @@ import (
 // table of this size does seconds of work (the ten builds of the search indexes took 6.3 s on a
 // synthetic search_items of 63 MB), so at or below it a build's time is almost all its waits, which
 // the step's budget bounds (SmallIndexBuildBudget). A store reads it through its own
-// LargeTableBytes.
+// LargeTableBytes, which a test setting replaces (WithLargeTableBytes).
 const LargeTableBytes int64 = 64 << 20
 
 // SmallIndexBuildBudget is the one budget a migration run gives all its marked builds of tables at
@@ -50,10 +52,35 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 
+// WithLargeTableBytes replaces LargeTableBytes as the store's bound (Store.LargeTableBytes), so a
+// test's table of a few rows reads as large. cmd/dispatch passes it only from a setting of
+// dispatchd-test, the build with -tags testhooks. A bound that is not positive is refused.
+func WithLargeTableBytes(bytes int64) OpenOption {
+	return func(options *openOptions) {
+		options.largeTableBytes = bytes
+		options.hasLargeTableBytes = true
+	}
+}
+
+// WithExtraMigrations joins the forward migrations and rollback scripts at the root of fsys, named
+// as the embedded set's files are (<version>_<name>.up.sql and <version>_<name>.down.sql), to the
+// embedded set, so a test process applies, and owes, marked builds of its own beside the release's.
+// Open loads the joined set once for the store (extendedMigrations), and Migrate and MigrateThrough
+// apply it; it refuses what pgmigrate.LoadBuilt refuses of fsys, and a file of a version an embedded
+// file carries, a file of an embedded file's name among them. cmd/dispatch passes it only from a
+// setting of dispatchd-test, the build with -tags testhooks.
+func WithExtraMigrations(fsys fs.FS) OpenOption {
+	return func(options *openOptions) {
+		options.extraMigrations = fsys
+	}
+}
+
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
-// SmallIndexBuildBudget; every other open, and a Store literal, builds each such build in the step
-// with no budget. A budget that is not positive is refused.
+// SmallIndexBuildBudget, and dispatchd-test, the build with -tags testhooks, a shorter one from a
+// setting of its own, so its stalled small build spends it in seconds; every other open, and a
+// Store literal, builds each such build in the step with no budget. A budget that is not positive
+// is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
@@ -61,10 +88,39 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	}
 }
 
-// LargeTableBytes is the store's bound, the largest table on which it builds an index in the
-// release path.
+// WithRetiredIndexes retires the named indexes beside RetiredIndexes, each written
+// schema.table.index: the store's owed set and its declarations (DeclaredIndexes) leave them out,
+// and RetireIndexes deletes their declarations and drops each by its name, as it does a listed
+// index. It is a test's own retirement of a marked build of its extra migrations.
+func WithRetiredIndexes(indexes ...string) OpenOption {
+	return func(options *openOptions) {
+		options.retired = append(options.retired, indexes...)
+	}
+}
+
+// CheckRetiredIndexes refuses an entry that is not written schema.table.index, as WithRetiredIndexes'
+// Open does.
+func CheckRetiredIndexes(entries ...string) error {
+	_, err := parseRetiredIndexes(entries)
+	return err
+}
+
+func parseRetiredIndexes(entries []string) ([]retiredIndex, error) {
+	var retired []retiredIndex
+	for _, entry := range entries {
+		parts := strings.Split(entry, ".")
+		if len(parts) != 3 || slices.Contains(parts, "") {
+			return nil, fmt.Errorf("store.WithRetiredIndexes(%q): a retired index is written schema.table.index", entry)
+		}
+		retired = append(retired, retiredIndex{schema: parts[0], table: parts[1], name: parts[2]})
+	}
+	return retired, nil
+}
+
+// LargeTableBytes is the store's bound: the one WithLargeTableBytes gave Open, or LargeTableBytes,
+// as in a store opened without it and in a Store literal.
 func (s *Store) LargeTableBytes() int64 {
-	return s.largeTable(LargeTableBytes)
+	return cmp.Or(s.largeTableBytes, LargeTableBytes)
 }
 
 // IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
@@ -135,8 +191,9 @@ func (o OwableIndex) elsewhereRefusal(elsewhere string) error {
 }
 
 // OwableIndexes is each marked build of the store's set that the set owes (OwableIndex), in
-// version order: the marked builds of the set Migrate applies, less those whose index
-// RetiredIndexes retires. Nothing else takes an index out of the owed set,
+// version order: the marked builds of the set Migrate applies, the embedded set or, in a test
+// process, the embedded set joined by WithExtraMigrations' files, less those whose index
+// RetiredIndexes or WithRetiredIndexes retires. Nothing else takes an index out of the owed set,
 // and the store reads no later migration's SQL to find a drop. It reads once per store
 // and answers a copy of that reading. A run of MigrateSet over a set of its own declares that
 // set's builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
@@ -262,6 +319,11 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if kind == "p" {
 		return false, partitionedBuildRefusal(migration, index)
 	}
+	if s.markedBuildBytes != nil {
+		if bytes, err = s.markedBuildBytes(ctx, conn, index.statementTable); err != nil {
+			return false, stepReadError(locking, migration, err)
+		}
+	}
 	if limit := s.LargeTableBytes(); bytes > limit {
 		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build on a large table as owed; the background job builds it",
 			"table_bytes", bytes, "limit_bytes", limit)
@@ -304,9 +366,11 @@ const builtInTheStepLine = "dispatch: built an index in the step"
 
 func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, build markedBuild) (bool, error) {
 	started := s.clk().Now()
-	err := locking.ExecNonTransactional(ctx, conn, build.migration, s.Pool.Config().BeforeConnect)
+	if err := locking.ExecNonTransactional(ctx, conn, build.migration, s.Pool.Config().BeforeConnect); err != nil {
+		return false, err
+	}
 	took := s.clk().Now().Sub(started)
-	if err := s.afterStatement(ctx, conn, err); err != nil {
+	if err := s.afterStatement(ctx, conn); err != nil {
 		return false, err
 	}
 	return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
@@ -344,6 +408,9 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	var timedOut *pgmigrate.LockTimeoutError
 	switch {
 	case err == nil:
+		if err := s.afterStatement(ctx, conn); err != nil {
+			return false, err
+		}
 		return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
 	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.DeadlockDetected):
 		step.spent = step.budget

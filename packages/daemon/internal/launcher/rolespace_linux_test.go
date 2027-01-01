@@ -233,17 +233,6 @@ func TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails(t *testing.T) {
 	if !awaitPath(goes, nil, time.Now().Add(waitBound(t))) {
 		t.Fatal("the command does not run, so this test shows nothing")
 	}
-	r.m.mu.Lock()
-	heldBefore := 0
-	for space := range r.m.spaces {
-		if space.user != nil {
-			heldBefore++
-		}
-	}
-	r.m.mu.Unlock()
-	if heldBefore != 2 {
-		t.Fatalf("the launcher holds %d namespaces before lowering the file limit, want the agent's and the command's", heldBefore)
-	}
 	var files syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
 		t.Fatal(err)

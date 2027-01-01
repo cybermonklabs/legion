@@ -442,14 +442,14 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	}
 
 	cache := NewQuestionBlocksCache()
-	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil, 0)
+	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
 	if err != nil {
 		t.Fatalf("read the version's blocks: %v", err)
 	}
 	if !reflect.DeepEqual(answered, parsed) {
 		t.Fatalf("the read answered %#v, want the parse's %#v", answered, parsed)
 	}
-	_, _, held, _ := cache.snapshot("doc", pmdoc.ServedSchema())
+	_, _, held := cache.snapshot("doc", pmdoc.ServedSchema())
 	kept, ok := held[1]
 	if !ok || kept.stamp != 1 {
 		t.Fatalf("the cache holds %#v for the version, want its blocks at stamp 1", held)
@@ -463,66 +463,5 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 				t.Errorf("the cache keeps %q of block %s inside the markdown it was parsed from", value, block.ID)
 			}
 		}
-	}
-}
-
-// A question-map read that began before Clear (the forget hook's) keeps none of the blocks it
-// parses after it: after a restore, the same version and stamp of a document can come again with
-// other markdown. A queued read begins when QueueQuestionMap makes its statement, and it parses the
-// markdown when its batch is sent. A read begun after Clear keeps its blocks, which shows that the
-// first read had blocks to keep.
-func TestAQuestionMapReadBegunBeforeClearKeepsNoBlocks(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	pool := database.Pool
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('CLEAR', 'Clear project', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('CLEAR-1', 'CLEAR', 1, 'Clear issue', '{"kind":"user","id":"alice"}', 'U')`,
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("exec %q: %v", statement, err)
-		}
-	}
-	var doc string
-	if err := pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CLEAR-1', 'CLEAR', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
-		returning id::text`).Scan(&doc); err != nil {
-		t.Fatalf("insert the document: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)`,
-		doc, ":::ask{#q1}\nWhich region goes first?\n:::\n"); err != nil {
-		t.Fatalf("insert version 1: %v", err)
-	}
-
-	cache := NewQuestionBlocksCache()
-	read := func(clearBetween bool) (parsed uint64) {
-		t.Helper()
-		var meta QuestionMapMeta
-		batch := &pgx.Batch{}
-		QueueQuestionMap(ctx, batch, alice, doc, cache, &meta)
-		if clearBetween {
-			cache.Clear()
-		}
-		before := cache.MarkdownReads()
-		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
-			t.Fatalf("send the question-map read: %v", err)
-		}
-		if !meta.Stored || !meta.Visible {
-			t.Fatalf("control: the read saw the document as stored %t, visible %t, want both", meta.Stored, meta.Visible)
-		}
-		return cache.MarkdownReads() - before
-	}
-	if parsed := read(true); parsed != 1 {
-		t.Fatalf("control: the read begun before Clear parsed %d markdown texts of version 1, want 1", parsed)
-	}
-	if entries, _ := cache.Stats(); entries != 0 {
-		t.Errorf("after Clear, the read begun before it kept %d versions' blocks, want 0", entries)
-	}
-	read(false)
-	if entries, _ := cache.Stats(); entries != 1 {
-		t.Errorf("control: a read begun after Clear kept %d versions' blocks, want 1", entries)
 	}
 }

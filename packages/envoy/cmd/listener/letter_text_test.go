@@ -114,7 +114,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			if row.daemon {
 				item.SourceSession = daemonSession
 			}
-			stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: sequence, Time: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), MsgID: bus.KeptMsgID(item.DedupeKey, role),
+			stored := bus.StoredMessage{Sequence: sequence, Time: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), MsgID: bus.KeptMsgID(item.DedupeKey, role),
 				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role, For: row.keepFor, Receipts: row.daemon}}
 			if row.taken {
 				stored.MsgID, stored.Keep.Origin = bus.TakenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
@@ -330,7 +330,7 @@ func withAndWithoutAMessageIDKey(t *testing.T, test func(t *testing.T, options .
 	t.Helper()
 	t.Run("without a message-id key", func(t *testing.T) {
 		t.Parallel()
-		test(t, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+		test(t)
 	})
 	t.Run("with a message-id key", func(t *testing.T) {
 		t.Parallel()
@@ -342,32 +342,31 @@ func TestTheLetterOfAMessagesFirstHandOverNamesTheSessionItWasSentTo(t *testing.
 	t.Parallel()
 	withAndWithoutAMessageIDKey(t, func(t *testing.T, options ...bus.ConnectOption) {
 		const role, sender, addressed, successor = "letter-first", "ses_first_sender", "ses_first_addressed", "ses_first_successor"
-		for _, row := range []struct{ name, key, clear, keyed string }{
-			{"a send to the session", contracts.AgentSendDedupeKey(addressed, id.New()), "to session " + addressed + ":", "to session " + addressed + ":"},
-			{"a publish to its topic", bus.PublishDedupePrefix + id.New(), "to session " + addressed + ":", "to a session:"},
+		for _, row := range []struct{ name, key, summary string }{
+			{"a send to the session", contracts.AgentSendDedupeKey(addressed, id.New()), "to session " + addressed + ":"},
+			{"a publish to its topic", bus.PublishDedupePrefix + id.New(), "to session " + addressed + ":"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newAdmittedSizedRig(t, options...)
-				keyed, summary := rig.harness.client.UsesKeyedMessageIDs(), row.clear
-				if keyed {
-					summary = row.keyed
-				}
 				subject := contracts.LegacyAgentSubject(addressed)
 				item := listenerTestEnvelope(subject, row.key)
 				item.SourceSession, item.Payload = sender, "the first copy is too large"
-				if stored := rig.store(t, subject, item, bus.StoredMsgID(item), ""); bus.KeyedMessageID(stored.MsgID) != keyed {
+				if stored := rig.store(t, subject, item, bus.StoredMsgID(item), ""); bus.KeyedMessageID(stored.MsgID) != rig.harness.client.UsesKeyedMessageIDs() {
 					t.Fatalf("UNKNOWN: the message is stored under %q, so the row tests the other form", stored.MsgID)
 				}
 				refuseCopiesOf(&rig.cfg, subject, item.Payload)
 				rig.handOver(t, role, addressed, successor)
 
+				if strings.HasPrefix(row.key, bus.PublishDedupePrefix) && rig.harness.client.UsesKeyedMessageIDs() {
+					row.summary = "to a session:"
+				}
 				letters := sentTo(t, rig.harness.client, sender)
 				if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
 					t.Fatalf("the sender has the letters %+v, want one of %s", letters, item.EventID)
 				}
-				if said := letters[0].PayloadSummary; !strings.Contains(said, summary) {
-					t.Errorf("the letter's summary is %q, want %q in it", said, summary)
+				if said := letters[0].PayloadSummary; !strings.Contains(said, row.summary) {
+					t.Errorf("the letter's summary is %q, want %q in it", said, row.summary)
 				}
 			})
 		}

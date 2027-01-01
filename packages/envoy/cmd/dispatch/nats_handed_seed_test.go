@@ -161,7 +161,12 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		provisionStreamsBesideNotifications(t, js)
+		if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+			t.Fatal(err)
+		}
 		github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte("[]"))

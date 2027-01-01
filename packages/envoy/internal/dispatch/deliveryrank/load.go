@@ -417,9 +417,7 @@ const readableProjects = `readable_projects as (
 	)`
 
 func readFailure(ctx context.Context, operation string, cause error) error {
-	if !store.EndedByClient(ctx, cause) {
-		slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
-	}
+	slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

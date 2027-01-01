@@ -18,8 +18,8 @@ import (
 
 const listenerRefusedMode = "capability"
 
-// Pass has one listener serve what the role service does not, each over one NATS request. It is the Sender
-// that hands a send over and answers what the listener answered, and it asks who holds a role.
+// Pass is the Sender that hands each send to one listener over one NATS request and answers what
+// the listener answered.
 type Pass struct {
 	conn   *nats.Conn
 	logger *slog.Logger
@@ -103,14 +103,16 @@ func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleS
 	if int64(len(body)) > p.conn.MaxPayload() {
 		return refused(request, native.RoleSendRefusalTooLarge)
 	}
-	reply, fault := p.request(ctx, native.RolePassSubject, body)
-	switch fault {
-	case noListener:
+	ctx, cancel := context.WithTimeout(ctx, p.wait)
+	defer cancel()
+	reply, err := p.conn.RequestWithContext(ctx, native.RolePassSubject, body)
+	switch {
+	case errors.Is(err, nats.ErrNoResponders):
 		return unavailable(request, "", noListener)
-	case noAnswer:
+	case err != nil:
 		return unavailable(request, native.RoleUnavailableMaybeStored, noAnswer)
 	}
-	passed, err := native.DecodeRolePassAnswer(reply)
+	passed, err := native.DecodeRolePassAnswer(reply.Data)
 	if err != nil {
 		return unavailable(request, native.RoleUnavailableMaybeStored, unreadableAnswer)
 	}
@@ -122,52 +124,6 @@ func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleS
 	}
 	end.listenerStatus = passed.Status
 	return end
-}
-
-func (p *Pass) request(ctx context.Context, subject string, body []byte) (reply []byte, fault string) {
-	ctx, cancel := context.WithTimeout(ctx, p.wait)
-	defer cancel()
-	message, err := p.conn.RequestWithContext(ctx, subject, body)
-	switch {
-	case errors.Is(err, nats.ErrNoResponders):
-		return nil, noListener
-	case err != nil:
-		return nil, noAnswer
-	}
-	return message.Data, ""
-}
-
-// Read asks one listener who holds a role that a listener serves, and answers what it says. It is unavailable
-// without an answer that can be read, since then nobody knows whether the role has a holder.
-func (p *Pass) Read(ctx context.Context, caller Caller, ask native.RoleLeaseReadRequest) native.RoleLeaseRead {
-	answer, fault, err := p.holder(ctx, native.RolePassRead{Role: ask.Role, Project: ask.Project, Caller: caller.Verified})
-	if fault == "" {
-		return answer
-	}
-	attrs := append(callerAttrs(caller), slog.String("role", ask.Role), slog.String("project", ask.Project), slog.String("reason", fault))
-	if err != nil {
-		attrs = append(attrs, slog.String("error", err.Error()))
-	}
-	p.logger.LogAttrs(ctx, slog.LevelWarn, "no listener said who holds a role", attrs...)
-	return unreadHolder(laterMs)
-}
-
-func (p *Pass) holder(ctx context.Context, question native.RolePassRead) (answer native.RoleLeaseRead, fault string, err error) {
-	body, err := native.EncodeRolePassRead(question)
-	if err != nil {
-		return answer, invalidRequest, err
-	}
-	if !p.conn.IsConnected() {
-		return answer, noConnection, nil
-	}
-	reply, fault := p.request(ctx, native.RolePassReadSubject, body)
-	if fault != "" {
-		return answer, fault, nil
-	}
-	if answer, err = native.DecodeRoleLeaseRead(reply); err != nil {
-		return answer, unreadableAnswer, err
-	}
-	return answer, "", nil
 }
 
 func refused(request native.RoleSendRequest, reason string) ended {

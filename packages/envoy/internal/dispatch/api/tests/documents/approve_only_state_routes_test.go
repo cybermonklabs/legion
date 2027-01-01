@@ -35,7 +35,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
 	apitest.CreateReferenceAPIProject(t, rig.Handler, "KEP")
 	issue := apitest.CreateSpecIssue(t, rig.Handler, "KEP", "A spec to decide about.\n")
-	uploaded := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "choices.md", "actor": apitest.SessionActor(),
 		"content": ":::decision{#keep-v1}\nKeep the v1 decision, for the first reason.\n:::\n\n" +
 			":::decision{#keep-v2}\nKeep the v2 decision, for the second reason.\n:::\n",

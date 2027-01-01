@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,6 +28,7 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	var listeners = map[string]string{
 		"dispatch-listener test": "listener: hub",
+		"dispatch-sender test":   "listener: room-sync sender",
 		"dispatch-event-relay":   "listener: event relay",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
 	}
@@ -51,8 +51,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 21 {
-		t.Errorf("pool inventory has %d rows, want 21", len(rows))
+	if len(rows) != 22 {
+		t.Errorf("pool inventory has %d rows, want 22", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -94,13 +94,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 77, 0},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 140, 50},
-		{roles.Of(roles.API, roles.Rooms), 77, 0},
-		{roles.Of(roles.API, roles.Worker), 141, 50},
-		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
-		{roles.All, 141, 50},
+		{roles.Of(roles.API), 78, 0},
+		{roles.Of(roles.Rooms), 71, 0},
+		{roles.Of(roles.Worker), 141, 50},
+		{roles.Of(roles.API, roles.Rooms), 78, 0},
+		{roles.Of(roles.API, roles.Worker), 142, 50},
+		{roles.Of(roles.Rooms, roles.Worker), 141, 50},
+		{roles.All, 142, 50},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -151,8 +151,8 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process that sets 16
-// opens 108 connections. The control is a rule that keeps a set size as set, under which that
-// process opens the six beside it, 114.
+// opens 109 connections. The control is a rule that keeps a set size as set, under which that
+// process opens the six beside it, 115.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -179,8 +179,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 108 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 108", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 109 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 109", got)
 	}
 }
 
@@ -509,16 +509,12 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 		t.Fatal("the test database URL does not parse")
 	}
 	t.Setenv("PGAPPNAME", "")
-	for _, row := range []struct {
-		name, base string
-		identity   uuid.UUID
-	}{
-		{name: "bare"},
-		{name: "prefixed", base: "x"},
-		{name: "of a server process", base: "a-büro-deployment", identity: uuid.New()},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			base := row.base
+	for _, base := range []string{"", "x"} {
+		name := "bare"
+		if base != "" {
+			name = "prefixed"
+		}
+		t.Run(name, func(t *testing.T) {
 			q := dsn.Query()
 			q.Del("application_name")
 			q.Set("pool_min_conns", "2")
@@ -528,15 +524,15 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}
 			configured := *dsn
 			configured.RawQuery = q.Encode()
-			p := openRolePoolStore(t, configured.String(), WithIdentity(row.identity)).Pool
+			p := openRolePoolStore(t, configured.String()).Pool
 			prefixed := func(name string) string {
-				if base != "" {
-					name = base + "/" + name
+				if base == "" {
+					return name
 				}
-				return SessionName(name, row.identity)
+				return base + "/" + name
 			}
 			for _, pc := range roleTestPools(p) {
-				want := SessionName(base, row.identity)
+				want := base
 				if pc.kind != sharedPool {
 					want = prefixed(pc.applicationName)
 				}
@@ -558,8 +554,9 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}{
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
-				{"custom test", SessionName("custom test", row.identity)},
+				{"dispatch-listener test", "dispatch-listener test"},
+				{"dispatch-sender test", "dispatch-sender test"},
+				{"custom test", "custom test"},
 			} {
 				t.Run(listener.name, func(t *testing.T) {
 					conn, err := p.Dedicated(t.Context(), listener.name)
@@ -571,25 +568,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-func TestASessionNameEndsWithTheWholeIdentity(t *testing.T) {
-	t.Parallel()
-	const id = "0b9f6a1c-2d3e-4f50-8a61-7b8c9d0e1f23"
-	for _, row := range []struct{ name, want string }{
-		{"", id},
-		{"dispatch-health", "dispatch-health " + id},
-		{"büro/dispatch-health", "b??ro/dispatch-health " + id},
-		{"dispatch-listener " + id, "dispatch-listener " + id},
-		{"a-long-deployment-name/dispatch-rooms", "oyment-name/dispatch-rooms " + id},
-	} {
-		if got := SessionName(row.name, uuid.MustParse(id)); got != row.want {
-			t.Errorf("SessionName(%q) = %q, want %q", row.name, got, row.want)
-		}
-		if got := SessionName(row.name, uuid.Nil); got != row.name {
-			t.Errorf("SessionName(%q) with no identity = %q, want the name as it is", row.name, got)
-		}
 	}
 }
 

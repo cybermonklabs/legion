@@ -10,7 +10,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
@@ -76,9 +75,7 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := r.ctx.People.Record(req.Context(), email); err != nil {
-		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: dev sign-in could not record the person", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
-		}
+		slog.Error("dispatch: dev sign-in could not record the person", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record person")
 		return
 	}

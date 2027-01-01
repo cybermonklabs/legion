@@ -18,8 +18,6 @@ type TaskDependentNotice struct {
 	Receipt          string
 	Change           string
 	Check            string
-	// Fix is the CI fix attempt that a failed CI job of the input started, when the change is one.
-	Fix string
 }
 
 type taskNoticeAttempt struct {
@@ -51,7 +49,6 @@ type taskNoticeChange struct {
 	receipt string
 	change  string
 	check   string
-	fix     string
 }
 
 type TaskNoticeBasis struct {
@@ -146,7 +143,7 @@ func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentN
 				notices = append(notices, TaskDependentNotice{
 					Session: launch.Session, DependentTask: a.Task, DependentAttempt: a.ID,
 					InputTask: change.input.Task, InputAttempt: change.input.ID, Revision: change.commit,
-					Receipt: change.receipt, Change: change.change, Check: change.check, Fix: change.fix,
+					Receipt: change.receipt, Change: change.change, Check: change.check,
 				})
 			}
 		}
@@ -182,7 +179,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 			continue
 		}
 		failed[input.ID] = true
-		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: failure.Fix})
+		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check})
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]

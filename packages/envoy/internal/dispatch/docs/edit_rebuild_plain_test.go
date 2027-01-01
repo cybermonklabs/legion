@@ -67,7 +67,11 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	saved := savedVersionsOf(t, service, artifactID)
 
-	registerProcess(t, service.store, service.buildCommit+"-next")
+	leave := registerProcess(t, service.store, service.buildCommit+"-next")
+	_, err = applyEditPastDecodeCap(service, artifactID, precondition)
+	leave()
+	rebuildRefused(t, service, artifactID, "the edit beside another build", err, roomOtherBuild, editAfterDeploy, history)
+
 	edit, err := applyEditPastDecodeCap(service, artifactID, precondition)
 	if err != nil || !edit.Changed || edit.Applied != 1 {
 		t.Fatalf("edit past the decode cap: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
@@ -116,6 +120,26 @@ func TestAnEditsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	let()
 	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
 		t.Fatalf("load task B's room: %v", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds a history of a million items.
+func TestAnEditsRebuildIgnoresASilentLegacyListener(t *testing.T) {
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	appendEditHistory(t, service, artifactID)
+	runRoomSync(t, newRoomSync(service))
+	history := historyCountOf(t, service, artifactID)
+	silentMember(t, service)
+
+	_, err := applyEditPastDecodeCap(service, artifactID, nil)
+	if err != nil {
+		t.Fatalf("edit beside a silent legacy listener: %v", err)
+	}
+	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
 	}
 }
 

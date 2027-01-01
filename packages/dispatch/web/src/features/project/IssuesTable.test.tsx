@@ -2931,30 +2931,6 @@ test("a row's Start next stays held until the list read again takes it away, and
   expect(screen.getByTestId("issues-table-scroll")).not.toHaveFocus();
 });
 
-test("a row's Start next says it is busy while its write is out", async () => {
-  const user = userEvent.setup();
-  const write = Promise.withResolvers<Issue>();
-  const send = spyOn(api, "send").mockImplementation(() => write.promise as never);
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["legion"], rank: "B" }),
-      issue("CORE-2", { labels: ["legion"], rank: "C" }),
-    ],
-    "",
-    { inMain: true }
-  );
-  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
-  const startNext = within(row).getByRole("button", { name: "Start next" });
-  expect(startNext).not.toHaveAttribute("aria-busy");
-  await user.click(startNext);
-  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-  expect(startNext).toHaveAttribute("aria-busy", "true");
-  expect(startNext).toHaveAttribute("aria-disabled", "true");
-  await act(async () => write.resolve(savedIssue("CORE-2")));
-  await afterFrameAndTasks();
-});
-
 test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
   const send = spyOn(api, "send")
     .mockImplementationOnce((request, bounds) => {
@@ -3429,7 +3405,7 @@ test.each(sortedPicks)(
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
-      if (picked === "Unset") await user.keyboard("{Enter}");
+      await user.keyboard("{Enter}");
       const level = picked === "Unset" ? null : 3;
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
       rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
@@ -3457,71 +3433,6 @@ test.each(sortedPicks)(
     }
   }
 );
-
-async function longSortedList(own = 1, others: readonly number[] = [2]) {
-  const rows = [
-    issue("CORE-1", { priority: own }),
-    ...others.flatMap((priority, level) =>
-      Array.from({ length: 40 }, (_, index) =>
-        issue(`CORE-${level * 40 + index + 2}`, { priority })
-      )
-    ),
-  ];
-  const { client } = table(rows, "?sort=priority,key&size=100", { inMain: true });
-  await tick(100);
-  const box = tableBox();
-  if (box === null) throw new Error("The List drew no box for its rows");
-  Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
-  const scrolledTo: number[] = [];
-  const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
-    (options?: ScrollToOptions | number, y?: number) => {
-      const top = typeof options === "number" ? y : options?.top;
-      if (top !== undefined) scrolledTo.push(top);
-    }
-  );
-  restores.push(() => scrollToSpy.mockRestore());
-  const priority = () =>
-    within(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).getByRole("button", {
-      name: pickNamed("Priority of CORE-1"),
-    });
-  return { box, client, end: rows.length * 64 - 600, priority, rows, scrolledTo };
-}
-
-test("in the List sorted by priority, a pick that Dispatch refuses with the list closed takes the focus back with its row, and another person's change after it does not", async () => {
-  sizeVirtualRows();
-  jest.useFakeTimers();
-  try {
-    const save = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-    restores.push(() => patchIssue.mockRestore());
-    const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
-    const user = userOnFakeClock();
-    act(() => priority().focus());
-    await user.keyboard("{Enter}3");
-    await tick(100);
-    scrollListBoxTo(box, end);
-    await tick(100);
-    const picked = priority();
-    expect(document.activeElement === picked, `Focus was ${focusedName()}`).toBe(true);
-    scrolledTo.length = 0;
-    await act(async () => {
-      save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
-    });
-    await tick(1_000);
-    expect(picked).not.toBeInTheDocument();
-    expect(scrolledTo.at(-1), "Where the List scrolled to").toBe(0);
-    scrollListBoxTo(box, 0);
-    await tick(100);
-    expect(document.activeElement === priority(), `Focus was ${focusedName()}`).toBe(true);
-    scrolledTo.length = 0;
-    rows[0] = issue("CORE-1", { priority: 3 });
-    await act(() => client.invalidateQueries());
-    await tick(1_000);
-    expect(scrolledTo, "Where the List scrolled to").toEqual([]);
-  } finally {
-    realClock();
-  }
-});
 
 // If this test fails because it is brittle, delete it.
 test("a scoped table lists the issues the server answers for the priority, over every project, its first page while its whole read is out", async () => {

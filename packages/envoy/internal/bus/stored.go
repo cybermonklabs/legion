@@ -1200,13 +1200,7 @@ func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, m
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
-		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
-		refused := refusalThatEnded(replyCtx)
-		stopHearing()
-		if waitErr != nil && refused != nil {
-			return nil, refused
-		}
+		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
 				continue
@@ -1297,15 +1291,10 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	c.replyWaitBeginsForTest()
-	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
-	defer stopHearing()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-replyCtx.Done():
-		if refused := refusalThatEnded(replyCtx); refused != nil {
-			return nil, refused
-		}
+	case <-requestCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}

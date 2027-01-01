@@ -2152,6 +2152,7 @@ test("a priority pick that moves the row under the reader's hand out of a band i
     const trigger = within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") });
     await user.click(trigger);
     await user.keyboard("p0");
+    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
@@ -2275,7 +2276,7 @@ test("Priority hands the focus on at its press", async () => {
 async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<void> {
   act(() => priority.focus());
   await user.keyboard("{Enter}");
-  await user.keyboard("{ArrowDown}");
+  await user.keyboard("P2");
   await user.keyboard("{Enter}");
 }
 

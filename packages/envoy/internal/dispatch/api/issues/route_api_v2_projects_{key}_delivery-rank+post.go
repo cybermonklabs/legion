@@ -72,7 +72,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	caller, err := s.CallerProject(r)
+	caller, scoped, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -105,7 +105,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var named []string
-	if caller.Tied() && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
+	if scoped && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
 		named = []string{key}
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

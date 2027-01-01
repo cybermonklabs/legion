@@ -1,6 +1,6 @@
 --- a/packages/envoy/listenerwire/native/fanout_generated.go
 +++ b/packages/envoy/listenerwire/native/fanout_generated.go
-@@ -509,7 +509,7 @@
+@@ -477,7 +477,7 @@
  		}
  		v.LogAt = r.timeText("log_at", 1)
  	}

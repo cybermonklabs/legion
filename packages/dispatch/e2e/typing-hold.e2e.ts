@@ -1800,7 +1800,9 @@ test("Tab stays in a priority's description, and Control+M and then Tab leads ou
   await page.keyboard.press("Tab");
   await expect(description).not.toBeFocused();
   await expect
-    .poll(async () => (await listPriorities()).find((row) => row.id === id)?.description)
+    .poll(
+      async () => (await listPriorities()).priorities?.find((row) => row.id === id)?.description
+    )
     .toContain(`Some words.${WORDS}`);
 });
 

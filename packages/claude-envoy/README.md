@@ -268,16 +268,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   decided on the standing claim: the listener grants it to the process that claim names, grants
   it once nobody renewed that claim inside its live window, and otherwise refuses it naming this
   very session, which keeps the role and the record here and asks again on the next heartbeat.
-  Only where another session holds the role does a refusal end it here and remove the record. The
-  agent is told once which session that is, or only that another one has the role where the refusal
-  names no holder. After a refusal that names another session, this process looks the role up and
-  goes by the holder it finds, since the role can have moved in between. Where the listener names
-  this process's client instance id with the holder, or at a start that of the process that wrote
-  the record, the holder is this session's id from before a `/clear`. This process then claims the
-  role once more, with that id as the predecessor. The role moves here where no other process has
-  that id registered, and this process ends the registration that is left under it. Where another
-  terminal has resumed that session, the role stays there, and this session loses it as it would to
-  any other. Every claim
+  Only a refusal naming a different session ends the role and removes the record. Every claim
   that lands, the tool's, a restore's, a heartbeat's or a Legion pane's, writes each warning the
   listener answers it with to stderr, naming the role and the session, such as that it handed over
   no message of the replaced session and why; `envoy_role_set` also returns them beside the
@@ -289,22 +280,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   built before a release stated its process can hand this session's role lane back without
   freeing the claim, which the listener marks rather than frees, so the mark is read as a role
   this process does not hold and the next heartbeat claims it back, its grant a fresh record
-  with no mark. This process hands a role lane back only when the session has taken another role,
-  and names the process that held the older one. Shutdown (stdin end, SIGTERM, SIGINT, or the SIGHUP
-  a closing pane sends the whole process group) drains NATS and deregisters the session, naming
+  with no mark. This process hands no lane back itself. Shutdown (stdin end, SIGTERM, SIGINT, or the SIGHUP a
+  closing pane sends the whole process group) drains NATS and deregisters the session, naming
   this process's client instance id, so the listener removes the registry entry only while it
-  still carries that id or none, and every other topic hand-back names it too, so a release frees
-  only the role claims of the process it names; a release the holder's own renewal beat under each of the
+  still carries that id or none, and every topic hand-back names it too, so a release frees only
+  the role claims this process holds; a release the holder's own renewal beat under each of the
   route's three conditional deletes fails rather than reporting one it did not make.
-- A session holds one role. Once the listener confirms the role that `envoy_role_set` asks for, this
-  process gives the older role back, and the answer names it in `released`. A role that is not free
-  yet waits in `${CLAUDE_PLUGIN_DATA}/roles/<session-id>.left.json`, and each heartbeat and the next
-  process of the session try again. A role whose request got no answer waits there too, and is given
-  back for five minutes, in case the listener granted it. Roles asked for at once are taken one after
-  the other. If the session id changes or Legion gives a role before the answer comes, or the new
-  role cannot be saved, `envoy_role_set` fails, the session keeps the role it has, and this process
-  gives the new one back. In an agent to which Legion gave a role, `envoy_role_set` refuses another
-  one and sends nothing.
 - The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
   `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
   session ids alone, one JSON object per line for each start that says something new: which Envoy
@@ -1103,8 +1084,11 @@ every third-party package they inline, written from Bun's metafile by
   checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
-  release on main. The `//packages/claude-envoy:pack` target checks that the Claude Code tarball
-  carries the build and daemon API version and that the Codex tarball carries its skills.
+  release on main. The `//packages/claude-envoy:pack` target (`tests/pack-check.sh`) runs the
+  private-name check of the build public-only, over
+  `dist/` and `legion/` of the tarball that target packs, less the community packages' skills; the release runs it with the deployment's term list in
+  the `claude_names` step of `worker-image.yaml`'s `publish` job, after the pack, since no job that
+  runs dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

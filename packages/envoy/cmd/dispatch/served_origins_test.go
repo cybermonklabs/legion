@@ -202,7 +202,7 @@ func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 	}
 	if err := bootRefusal(t, bootEnvironment(map[string]string{
 		"DISPATCH_SERVER_URL":     canonical,
-		"DISPATCH_PROOF_ORIGINS":  "https://b.example.test,https://[fe80::1%25eth0]",
+		"DISPATCH_PROOF_ORIGINS":  "https://b.example.test",
 		"DISPATCH_SERVED_ORIGINS": "https://b.example.test,http://c.example.test:8080",
 		"DISPATCH_FORMER_ORIGINS": "https://old.example.test,https://older.example.test",
 	})); err != nil {

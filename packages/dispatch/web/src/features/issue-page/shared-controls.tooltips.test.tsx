@@ -8,14 +8,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  Artifact,
-  ArtifactReview,
-  Ask,
-  PrioritiesV2,
-  Subscriber,
-} from "../../api/types";
+import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
@@ -1208,7 +1201,7 @@ const priorityLineAtCap: Mount = {
 const priorityLineLoading: Mount = {
   name: "IssuePriorityLine, adding while its priorities are still read",
   node: () => {
-    stubs.listPriorities.mockReturnValue(new Promise<PrioritiesV2>(() => undefined));
+    stubs.listPriorities.mockReturnValue(new Promise<Priorities>(() => undefined));
     return (
       <IssuePriorityLine
         disabled={false}

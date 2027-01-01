@@ -35,7 +35,7 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 		t.Helper()
 		answers := map[string]deletedReadAnswer{}
 		for _, reader := range []testserver.LensReader{{Login: "alice", As: settle.AsAlice, Lens: ld}, {Login: "the second agent", As: settle.AsSecond, Lens: lh}} {
-			for _, route := range []string{"/api/v2/lenses?on=", "/api/v1/references?to="} {
+			for _, route := range []string{"/api/v1/lenses?on=", "/api/v1/references?to="} {
 				answers[reader.Login+"'s GET "+route+reader.Lens.Address] = deletedAnswerOf(reader.As(http.MethodGet, route+url.QueryEscape(reader.Lens.Address), nil))
 			}
 		}

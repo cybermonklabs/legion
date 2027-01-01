@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +42,8 @@ type lanePreflight struct {
 	refusals []error
 }
 
+// laneRecordingPublisher records each batch with its outcome, since a stored message keeps no
+// batch header, and each one-at-a-time send, around a real client's windows.
 type laneRecordingPublisher struct {
 	Publisher
 	mu                   sync.Mutex
@@ -56,13 +57,16 @@ type laneRecordingPublisher struct {
 	plainPeak            int
 	batchActive          int
 	beforeAutomaticBatch func(context.Context)
-	firstGate            chan struct{}
-	gated                []int
-	release              sync.Once
-	batchRefusal         func(contracts.Envelope) error
-	neverWritten         func(contracts.Envelope) bool
-	stopped              chan struct{}
-	stopOnce             sync.Once
+	// firstGate holds the outcome and answers of the batches at the indexes gated, the first by
+	// default, back from the outbox, so the test reads the stream before the lane sends again.
+	firstGate    chan struct{}
+	gated        []int
+	release      sync.Once
+	batchRefusal func(contracts.Envelope) error
+	// neverWritten picks the sends the client refuses before their write, for a cause of its own.
+	neverWritten func(contracts.Envelope) bool
+	stopped      chan struct{}
+	stopOnce     sync.Once
 }
 
 func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
@@ -104,10 +108,9 @@ func (s laneRecordingSender) Stop() {
 	})
 }
 
-func (s laneRecordingSender) BatchRefusals(items []envoybustest.BatchItem) ([]error, error) {
+func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
-	stored := storedEnvelopes(items)
-	for index, item := range stored {
+	for index, item := range items {
 		if window == nil && s.publisher.refusesToWrite(item) {
 			refusals[index] = errNeverWritten
 		}
@@ -117,13 +120,13 @@ func (s laneRecordingSender) BatchRefusals(items []envoybustest.BatchItem) ([]er
 	}
 	s.publisher.mu.Lock()
 	s.publisher.preflightOverlap = s.publisher.preflightOverlap || s.publisher.batchActive != 0
-	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: stored, refusals: slices.Clone(refusals)})
+	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: slices.Clone(items), refusals: slices.Clone(refusals)})
 	s.publisher.mu.Unlock()
 	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
-	return s.publisher.recordBatch(ctx, storedEnvelopes(items), false, func() envoybustest.BatchSends {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+	return s.publisher.recordBatch(ctx, items, false, func() envoybustest.BatchSends {
 		return s.Sender.PublishBatchAsync(ctx, items)
 	})
 }
@@ -132,7 +135,6 @@ func (s laneRecordingSender) PublishAutomaticBatch(ctx context.Context, batch []
 	items := make([]contracts.Envelope, len(batch))
 	for i, send := range batch {
 		items[i] = send.Envelope
-		items[i].Topic = cmp.Or(send.Subject, send.Envelope.Topic)
 	}
 	return s.publisher.recordBatch(ctx, items, true, func() envoybustest.BatchSends {
 		if hook := s.publisher.beforeAutomaticBatch; hook != nil {
@@ -287,28 +289,6 @@ type laneScene struct {
 func newLaneScene(t *testing.T, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
 	_, url := testnats.Start(t)
-	return newLaneSceneAt(t, url, options...)
-}
-
-func newLaneSceneKeyed(t *testing.T, keyed bool, options ...envoybustest.ConnectOption) *laneScene {
-	t.Helper()
-	if keyed {
-		options = append(options, withMessageIDKey(t))
-	}
-	return newLaneScene(t, options...)
-}
-
-func (s *laneScene) requireStorageIDs(t *testing.T, keyed bool) {
-	t.Helper()
-	for _, message := range streamMessages(t, s.conn) {
-		if id := message.Header.Get(natsgo.MsgIdHdr); envoybustest.KeyedMessageID(id) != keyed {
-			t.Fatalf("message %d on %s is stored under %q, want an id derived under the message-id key: %t", message.Sequence, message.Subject, id, keyed)
-		}
-	}
-}
-
-func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOption) *laneScene {
-	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -431,7 +411,7 @@ func TestAGuardedBatchSuppressesControllerCopiesAndKeepsOrdinaryCopiesInOrder(t 
 	controlWindow := scene.client.WindowUntil(nil)
 	defer controlWindow.Stop()
 	otherControl := addressed(written[0], laneReader)
-	controls := controlWindow.PublishBatchAsync(t.Context(), []envoybustest.BatchItem{storedCopy(control.Topic, control), storedCopy(otherControl.Topic, otherControl)})
+	controls := controlWindow.PublishBatchAsync(t.Context(), []contracts.Envelope{control, otherControl})
 	for _, answer := range controls.Answers {
 		if err := testwait.Receive(t, "the unreserved control copy's answer", answer); err != nil {
 			t.Fatal(err)
@@ -677,19 +657,17 @@ type laneScan struct {
 	end  scanEnd
 }
 
+// scan runs one pass with no Run around it, so nothing but the pass itself can send the lane's
+// rest before the test reads the stream.
 func (s *laneScene) scan(t *testing.T) *laneScan {
 	t.Helper()
 	return s.scanUntil(t.Context())
 }
 
 func (s *laneScene) scanUntil(ctx context.Context) *laneScan {
-	return s.scanUnder(ctx, unfenced{})
-}
-
-func (s *laneScene) scanUnder(ctx context.Context, hold fence) *laneScan {
 	run := &laneScan{done: make(chan struct{})}
 	go func() {
-		run.end = s.outbox.scan(ctx, hold)
+		run.end = s.outbox.scan(ctx, unfenced{})
 		close(run.done)
 	}()
 	return run

@@ -1,12 +1,13 @@
 package claudecode_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,11 +98,13 @@ func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
 func TestOpenAsksForTheConversation(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		known  bool
-		method string
+		known   bool
+		history bool
+		method  string
 	}{
-		"a new one":  {method: acp.AgentMethodSessionNew},
-		"an old one": {known: true, method: acp.AgentMethodSessionLoad},
+		"a new one":                  {method: acp.AgentMethodSessionNew},
+		"an old one":                 {known: true, method: acp.AgentMethodSessionResume},
+		"an old one and its history": {known: true, history: true, method: acp.AgentMethodSessionLoad},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -112,7 +115,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				id = conversation
 				agent.Put(id, "an old message")
 			}
-			session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id)
+			session, err := claude.Open(t.Context(), connect(t, agent), id, tc.history)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,7 +184,7 @@ func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
 				if id != "" {
 					agent.Put(id, "an old message")
 				}
-				if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id); err != nil {
+				if _, err := claude.Open(t.Context(), connect(t, agent), id, false); err != nil {
 					t.Fatal(err)
 				}
 				var opened struct {
@@ -207,11 +210,47 @@ func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
 
 func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	t.Parallel()
-	claude, settings := prepare(t)
-	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
-	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), conversation); !errors.Is(err, agentrun.ErrConversationGone) {
-		t.Errorf("got %v, want ErrConversationGone", err)
+	for _, history := range []bool{false, true} {
+		claude, settings := prepare(t)
+		agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+		if _, err := claude.Open(t.Context(), connect(t, agent), conversation, history); !errors.Is(err, agentrun.ErrConversationGone) {
+			t.Errorf("with the history %t, got %v, want ErrConversationGone", history, err)
+		}
 	}
+}
+
+type deaf struct{}
+
+func (deaf) Update(acpclient.Update) {}
+
+func (deaf) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{}, errors.New("nobody answers here")
+}
+
+func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
+	return nil, acp.NewMethodNotFound(method)
+}
+
+func connect(t *testing.T, agent *agentruntest.Agent) *acpclient.Conn {
+	t.Helper()
+	client, served := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = agent.Serve(served)
+	}()
+	conn, err := acpclient.Connect(t.Context(), client, acpclient.Options{
+		Client: acp.Implementation{Name: "test", Version: "1"}, Handler: deaf{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = served.Close()
+		<-done
+	})
+	return conn
 }
 
 func TestMessagesOfClaudeCode(t *testing.T) {
@@ -228,7 +267,7 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
 	} {
 		claude, _ := prepare(t)
-		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
+		if got := raw(claude, message); got != want {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
 	}
@@ -325,36 +364,11 @@ func asJSON(t *testing.T, value any) string {
 	return string(data)
 }
 
-func TestTheQuestionSaysWhenClaudeCodeHasEnded(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		answer *acp.RequestError
-		gone   bool
-	}{
-		"it has ended":      {agentruntest.Gone(), true},
-		"another refusal":   {acp.NewInvalidParams(map[string]string{"error": "Invalid Mode"}), false},
-		"it takes the mode": {nil, false},
-	} {
-		claude, settings := prepare(t)
-		agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
-		conn := agentruntest.Connect(t, agent)
-		session, err := claude.Open(t.Context(), conn, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		agent.Answer = func() *acp.RequestError { return tc.answer }
-		err = claude.Ask(t.Context(), conn, session)
-		if gone := errors.Is(err, agentrun.ErrNoFurtherTurn); gone != tc.gone || (err == nil) != (tc.answer == nil) {
-			t.Errorf("%s: the question gave %v, want that the program can run no further turn: %t", name, err, tc.gone)
-		}
-	}
-}
-
 func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	t.Parallel()
 	claude, settings := prepare(t)
 	keep(t, settings, `{"type":"cost-state","totalCostUSD":1.5}`)
-	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation); err != nil {
+	if _, err := claude.Open(t.Context(), connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation, false); err != nil {
 		t.Fatal(err)
 	}
 	claude.Update(acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})
@@ -527,25 +541,6 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 		if got := claude.Takes(tc.block); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
-	}
-}
-
-func TestTheQuestionSetsTheModeThatClaudeCodeHas(t *testing.T) {
-	t.Parallel()
-	claude, settings := prepare(t)
-	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
-	conn := agentruntest.Connect(t, agent)
-	session, err := claude.Open(t.Context(), conn, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	opened := agent.Requests()
-	if err := claude.Ask(t.Context(), conn, session); err != nil {
-		t.Fatal(err)
-	}
-	asked := agent.Requests()[len(opened):]
-	if last := opened[len(opened)-1]; len(asked) != 1 || asked[0].Method != acp.AgentMethodSessionSetConfigOption || string(asked[0].Params) != string(last.Params) {
-		t.Fatalf("the program got %s, want only its mode again, as at the start: %s", asked, last)
 	}
 }
 

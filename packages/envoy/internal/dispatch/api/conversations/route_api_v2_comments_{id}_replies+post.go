@@ -47,6 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
 		},
-		Delegation: core.DelegationCommentReplyForAPI,
+		RefusalForm: core.RefusalProblem,
+		Delegation:  core.DelegationCommentReplyForAPI,
 	}
 })

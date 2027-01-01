@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -308,7 +307,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		daemon, session frameAction
 	}{
 		{"a notice across two public projects", known, []string{"INFRA", "PUB"}, framePass, frameDrop},
-		{"a notice across two public projects, no list", blind, []string{"INFRA", "PUB"}, frameGiveBack, frameGiveBack},
+		{"a notice across two public projects, no list", blind, []string{"INFRA", "PUB"}, frameGiveBack, frameDrop},
 		{"a notice of an event of PRIV", known, []string{"INFRA", "PRIV"}, frameDrop, frameDrop},
 		{"a notice that names no projects", known, nil, frameDrop, frameDrop},
 		{"a notice that names no projects, no list", blind, nil, frameGiveBack, frameGiveBack},
@@ -317,7 +316,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		if got := row.copied.handOffVerdict(scope); got.action != row.daemon {
 			t.Errorf("a Legion daemon, %s: action %d (%q), want %d", row.name, got.action, got.reason, row.daemon)
 		}
-		if got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, row.copied.visibilityList(), scope); got.action != row.session {
+		if got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, row.copied.current, row.copied.present, scope); got.action != row.session {
 			t.Errorf("a session of INFRA, %s: action %d (%q), want %d", row.name, got.action, got.reason, row.session)
 		}
 	}
@@ -396,89 +395,6 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	}
 }
 
-func TestPrivateVisibilityList(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
-	for _, row := range []struct {
-		name     string
-		view     *privateProjectsView
-		state    visible.ListState
-		projects []string
-	}{
-		{"unread", nil, visible.ListUnread, nil},
-		{"unknown", &privateProjectsView{readAt: at}, visible.ListUnread, nil},
-		{"stale", &privateProjectsView{known: true, readAt: at.Add(-privateProjectsStale - time.Second), projects: []string{"PRIV"}}, visible.ListUnread, nil},
-		{"whole", &privateProjectsView{known: true, readAt: at, projects: []string{"PRIV"}}, visible.ListWhole, []string{"PRIV"}},
-		{"never-written", &privateProjectsView{known: true, readAt: at, absent: true}, visible.ListAbsent, nil},
-		{"never-written-stale", &privateProjectsView{known: true, readAt: at.Add(-privateProjectsStale - time.Second), absent: true}, visible.ListUnread, nil},
-		{"empty-whole", &privateProjectsView{known: true, readAt: at}, visible.ListWhole, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			private := newPrivateProjects(nil, nil)
-			private.now = func() time.Time { return at }
-			private.view.Store(row.view)
-			got := private.visibilityList()
-			if got.State != row.state || !slices.Equal(got.Projects, row.projects) {
-				t.Fatalf("list %+v, want state %d, projects %v", got, row.state, row.projects)
-			}
-		})
-	}
-}
-
-func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
-	t.Parallel()
-	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
-	rules := newRulesBothWays(t, payloadSession)
-	if err := rules.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		name       string
-		payload    string
-		outer      bool
-		list       visible.ListState
-		relay      visible.Answer
-		readReason string
-	}{
-		{"full-unconditional", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.ListWhole, visible.Whole, withheldAmbiguousKey},
-		{"full-unconditional-list-unread", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.ListUnread, visible.NotNow, withheldAmbiguousKey},
-		{"full-conditional", `{"blocked_by":["PUB-3","INFRA-2"]}`, true, visible.ListWhole, visible.Whole, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			data := routed(t, issueEvent("INFRA", "issue.updated", json.RawMessage(row.payload)), subject, "")
-			if row.outer {
-				data = []byte(strings.TrimSuffix(string(data), "}") + `,"x":1,"X":2}`)
-			}
-			relays := &sessionRelays{sessions: rules.sessions, private: newPrivateProjects(nil, nil)}
-			if row.list == visible.ListWhole {
-				relays.private.view.Store(&privateProjectsView{known: true, readAt: relays.private.now()})
-			}
-			facts := relays.expiryCheckedAccessFacts(payloadSession, subject, checkedStoredFrame(t, subject, data))
-			if !slices.Contains(facts.Projects, "INFRA") || facts.Unread != "" || facts.ReferencesUnread != row.readReason {
-				t.Fatalf("recorded facts %+v, want INFRA, readable project facts and projection reason %q", facts, row.readReason)
-			}
-			if row.outer && !slices.Contains(facts.Referenced, "PUB") {
-				t.Fatalf("recorded facts %+v, want the PUB mention", facts)
-			}
-			reader := visible.Reader{Session: payloadSession, Projects: []string{"INFRA"}, RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true}
-			private := relays.private.visibilityList()
-			live := visible.Judge(reader, private, copyScopeOf(payloadSession, subject, subject, data).copied)
-			if live.Answer != row.relay {
-				t.Fatalf("relay answer %d, error %v, want %d", live.Answer, live.Err, row.relay)
-			}
-			want := framePasses()
-			if row.list == visible.ListUnread {
-				want = frameDrops(withheldAmbiguousKey)
-			}
-			if verdict := relays.expiryVerdict(payloadSession, facts); verdict != want {
-				t.Fatalf("expiry verdict %+v, want %+v for the live answer %d, error %v", verdict, want, live.Answer, live.Err)
-			}
-		})
-	}
-}
-
 func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -511,25 +427,6 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 		if verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: infraEvent}); verdict.action != framePass {
 			t.Errorf("%s: a public frame without a private reference has action %d (%q), want a pass", sessionID, verdict.action, verdict.reason)
 		}
-	}
-
-	replied := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
-	quoting := routed(t, issueEvent("INFRA", "comment.created", map[string]any{
-		"id": commentID, "author": payloadPerson, "body": "This reply stays visible.",
-		"reply_block": model.ReplyBlock{Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2", Text: "A quoted secret."},
-	}), replied, "")
-	reply := bus.SessionMessage{Subject: replied, Data: quoting}
-	if verdict := relays.privateWithholds("ses_unrecorded", reply); verdict != frameGivesBack() {
-		t.Errorf("without the session's rights, a reply in a public project: action %d, reason %q, want it given back", verdict.action, verdict.reason)
-	}
-	relays.private = newPrivateProjects(nil, nil)
-	if verdict := relays.privateWithholds("ses_without", reply); verdict != frameGivesBack() {
-		t.Errorf("without the list, a reply in the session's own project: action %d, reason %q, want it given back", verdict.action, verdict.reason)
-	}
-
-	uncuttable := []byte(strings.Replace(string(quoting), "{", `{"x":1,"X":2,`, 1))
-	if verdict := relays.privateWithholds("ses_without", bus.SessionMessage{Subject: replied, Data: uncuttable}); verdict != frameDrops(withheldAmbiguousKey) {
-		t.Errorf("without the list, a reply whose quote cannot be cut out: action %d, reason %q, want a drop for %q", verdict.action, verdict.reason, withheldAmbiguousKey)
 	}
 }
 
@@ -1229,8 +1126,8 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				genuine := listenerCopy(role, sender, "for the holder of PRIV's role")
 				genuine.Topic = contracts.RoleTopicPrefix + row.subject
 				scope := messageScope(privIntruder, bus.SessionMessage{Subject: genuine.Topic, Data: marshalListenerEnvelope(t, genuine)})
-				verdict := privateFrameVerdict(sessionScope{known: true, projects: row.projects}.mail(),
-					visible.PrivateList{State: visible.ListWhole, Projects: []string{"PRIV"}}, scope)
+				verdict := privateFrameVerdict(mailAccess{known: true, receives: row.projects},
+					func() ([]string, bool) { return []string{"PRIV"}, true }, func() bool { return true }, scope)
 				want := framePass
 				if row.withheld {
 					want = frameDrop

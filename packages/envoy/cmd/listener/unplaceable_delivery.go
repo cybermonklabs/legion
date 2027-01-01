@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const unplaceableDeferralCap = consumerMaxAckPending / 4
@@ -157,8 +156,9 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			}
 		}
 	}
-	scope, verdict := message.scope(sessionID), framePasses()
-	if cfg.private != nil || visible.HasPrivateName(scope.subject, scope.origin) {
+	scope := message.scope(sessionID)
+	verdict, _ := privateRecordVerdict(scope, nil)
+	if cfg.private != nil {
 		verdict = cfg.private.handOffVerdict(scope)
 	}
 	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {

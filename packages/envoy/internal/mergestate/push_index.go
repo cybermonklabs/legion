@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -206,7 +205,6 @@ func (i *pushIndex) pullsAt(ctx context.Context, read, applied uint64, state bus
 			return nil, false
 		}
 		after, err := kv.ReadStreamState(ctx)
-		eventline.APIError("pushIndex.pullsAt", "STREAM.INFO", err)
 		if err != nil || !after.FromLeader || !after.OneMessagePerKey || !state.Unchanged(after) {
 			return nil, false
 		}

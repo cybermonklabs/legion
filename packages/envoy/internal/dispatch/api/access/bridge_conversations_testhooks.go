@@ -15,8 +15,6 @@ var AgentFrameWirePrepareForTest = (*agentFrameWire).prepare
 
 const AgentLastActivityQueryForTest = agentLastActivityQuery
 
-var AgentOpenAsksQueryForTest = agentOpenAsksQuery
-
 const AgentStreamBufferBytesForTest = agentStreamBufferBytes
 
 func AgentStreamReplayStateForTest(v *AgentStreamReplay) replayAnswer { return v.state }

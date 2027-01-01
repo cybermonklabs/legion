@@ -71,7 +71,7 @@ type keySetRead struct {
 // and its estimates grow with the issues, so that plan is the one the server's statement gets over
 // Tenfold's issues. Both run the plan made for their arguments alone.
 //
-// It is a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
+// It is a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree
 // holds the same reads and readers to the same rule on AccessTree's corpus, at the same cut
 // of work_mem and no lower than Postgres's 64 kB, but for the reads of priority=none alone: every

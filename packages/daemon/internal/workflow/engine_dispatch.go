@@ -97,8 +97,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent, fact.Key)
 	}
-	// A root's own todo older than the record (listedTodoTaken) keeps the links the newer record took.
-	if fact.LinksKnown && !(fact.Seq > 0 && fact.Seq < issue.LastDispatchSeq) {
+	if fact.LinksKnown {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links)
 		if err != nil || moved {
 			return intake.Result{}, err
@@ -382,18 +381,10 @@ func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.StatusChanged && authorizedStoppedTodo(issue, fact)
 }
 
-// listedTodoTaken says the workflow takes an event the record already passed as the issue's own
-// authorized move back to todo, which a listing recorded while a stop held the issue: the custody
-// write of this fact cleared the stop on it, and no handler applied an event at or after it before.
-// For a root it also takes a todo older than the record: a first listing that proves no move records
-// the root's todo at the listing's own sequence, past the todo whose event has not arrived yet, and
-// that todo still resumes the root once (INFRA-3570 R36). Admission then keeps what the listing
-// recorded after the todo.
 func listedTodoTaken(ctx context.Context, issue record.Issue, fact intake.DispatchIssue) bool {
 	move := fact
 	move.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
-	listed := fact.Seq == issue.LastDispatchSeq || fact.Seq > 0 && fact.Seq < issue.LastDispatchSeq && claim.IsTreeRoot(issue.Key, issue.Tree)
-	return !fact.Listed && listed && issue.DispatchStatus == fact.Status &&
+	return !fact.Listed && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
 		issue.StoppedBy == "" && record.StopResumedInFact(ctx, fact.Key) &&
 		TodoMoveClearsStop(issue, move) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 }

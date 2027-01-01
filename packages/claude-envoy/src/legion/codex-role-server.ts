@@ -33,12 +33,7 @@ import { z } from "zod"
 import pkg from "../../package.json" with { type: "json" }
 import { writeAtomicStateFile } from "../session-state"
 import { markVersionedUpdateAnswered } from "../update-answered-marker"
-import {
-  codexEnvoyPublisher,
-  REMIND_COMMAND,
-  runCodexPhaseLifecycle,
-  sendCodexReminder,
-} from "./codex-phase-lifecycle"
+import { codexEnvoyPublisher, runCodexPhaseLifecycle } from "./codex-phase-lifecycle"
 import {
   confirmCodexWait,
   JOURNAL_PAUSE_MS,
@@ -393,32 +388,25 @@ async function serveRole(config: RoleConfig): Promise<void> {
   }
 }
 
-async function runCommand(command: readonly string[]): Promise<void> {
-  const [name, threadId, clientId, text] = command
-  if (name === REMIND_COMMAND && threadId && clientId && text) {
-    return sendCodexReminder(threadId, clientId, text)
-  }
-  const config = roleConfig()
-  if (command.length === 0) await serveRole(config)
-  else if (command.length === 1 && command[0] === "register") await registerRole(config)
-  else if (command.length === 2 && command[0] === "lifecycle") {
-    const marker = await readCodexThreadMarker(config.markerFile)
-    const claim = await authorizedClaim(config, marker.threadId)
-    const home = await privateRoleDirectory(config.home, "CODEX_HOME")
-    await runCodexPhaseLifecycle({
-      entry: import.meta.path,
-      daemon: config.daemon,
-      claim,
-      home,
-      stateFile: join(home, `phase-${claim.sessionID}.json`),
-      updateDirectory: config.updateDirectory,
-    })
-  } else throw new Error("usage: codex-role-server [register | lifecycle <Codex executable>]")
-}
-
 if (import.meta.main) {
   try {
-    await runCommand(process.argv.slice(2))
+    const command = process.argv.slice(2)
+    const config = roleConfig()
+    if (command.length === 0) await serveRole(config)
+    else if (command.length === 1 && command[0] === "register") await registerRole(config)
+    else if (command.length === 2 && command[0] === "lifecycle" && command[1] !== undefined) {
+      const marker = await readCodexThreadMarker(config.markerFile)
+      const claim = await authorizedClaim(config, marker.threadId)
+      const home = await privateRoleDirectory(config.home, "CODEX_HOME")
+      await runCodexPhaseLifecycle({
+        daemon: config.daemon,
+        claim,
+        executable: command[1],
+        home,
+        stateFile: join(home, `phase-${claim.sessionID}.json`),
+        updateDirectory: config.updateDirectory,
+      })
+    } else throw new Error("usage: codex-role-server [register | lifecycle <Codex executable>]")
   } catch (error) {
     process.stderr.write(
       `legion: ${error instanceof Error ? error.message : "Codex role failed"}\n`,

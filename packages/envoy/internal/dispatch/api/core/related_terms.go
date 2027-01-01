@@ -13,27 +13,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	relatedTermLimit     = 25
-	relatedMatchBudget   = 3000
-	relatedCommonFloor   = 10
-	relatedCommonShare   = 10
-	relatedItemsCountMax = relatedCommonShare*relatedMatchBudget + 1
-	relatedCountBound    = 500 * time.Millisecond
+	relatedTermLimit   = 25
+	relatedMatchBudget = 3000
+	relatedCommonFloor = 10
 )
-
-type relatedTermReader interface {
-	Queryer
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
 
 const SearchTermStatsInterval = 10 * time.Minute
 
@@ -267,7 +260,6 @@ type relatedTerms struct {
 	Items       int
 	NoLexemes   bool
 	TextLexemes int
-	Cut         bool
 }
 
 const relatedTermsSQL = `
@@ -295,6 +287,9 @@ select l.lexeme, l.tf, quote_literal(l.lexeme), coalesce(sf.word, '')
   from text_lexemes l
   left join surfaces sf on sf.lexeme = l.lexeme`
 
+var relatedTermRowReadable = searchBM25OwnerFilter(searchOneProject, "$6") + `
+       and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
+
 var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
          or ($4::uuid is not null and (
                (s.kind = 'document' and s.id = $4::uuid::text)
@@ -304,22 +299,26 @@ var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
                                            where k.id = ` + store.CastableUUID("s.id") + `
                                              and coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)))))`
 
-const relatedTermRowWorded = `pg_column_size(s.search) > pg_column_size(''::tsvector)`
+const relatedTermRowWorded = `length(s.search) > 0`
 
 var relatedTermCountsSQL = `
-select l.lexeme, case when l.lexeme is null then (
-  select count(*)::int from (
-    select 1 from search_items s
-     where s.project_key = $2 and ` + relatedTermRowWorded + `
-     limit ` + strconv.Itoa(relatedItemsCountMax) + `) held)
-  else (
+with total as materialized (
+  select count(*)::int as items
+    from search_items s
+   where s.project_key = $2 and ` + relatedTermRowWorded + `
+     and ` + relatedTermRowReadable + `
+)
+select null::text, t.items from total t
+union all
+select l.lexeme, (
   select count(*)::int from (
     select 1 from search_items s
      where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
+       and ` + relatedTermRowReadable + `
        and not ` + relatedTermRowOwn + `
-     limit ` + strconv.Itoa(relatedMatchBudget+1) + `) held)
-  end
-  from unnest(array_append($1::text[], null)) l(lexeme)`
+     limit (select least(greatest(` + strconv.Itoa(relatedCommonFloor) + `, t.items / 10), ` +
+	strconv.Itoa(relatedMatchBudget) + `) + 1 from total t)) held)
+  from unnest($1::text[]) l(lexeme)`
 
 var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
@@ -381,26 +380,8 @@ func relatedNoise(lexeme string) bool {
 
 type relatedCandidate struct {
 	relatedTerm
-	tf        int
-	quoted    string
-	uncounted bool
-}
-
-func compareRelatedCountOrder(a, b relatedCandidate) int {
-	afterTitle := func(candidate relatedCandidate) int {
-		if candidate.Surface == "" {
-			return 1
-		}
-		return 0
-	}
-	return cmp.Or(cmp.Compare(afterTitle(a), afterTitle(b)),
-		cmp.Compare(len(b.Lexeme), len(a.Lexeme)), strings.Compare(a.Lexeme, b.Lexeme))
-}
-
-type relatedTermCounts struct {
-	items int
-	df    map[string]int
-	cut   bool
+	tf     int
+	quoted string
 }
 
 const (
@@ -409,8 +390,8 @@ const (
 )
 
 func (s *Server) PickRelatedTerms(
-	ctx context.Context, q relatedTermReader, project, text, title string, exclude relatedExclusion,
-	viewer model.Viewer, drop bool,
+	ctx context.Context, q Queryer, project, text, title string, exclude relatedExclusion,
+	who model.Actor, viewer model.Viewer, drop bool,
 ) (relatedTerms, error) {
 	rows, err := q.Query(ctx, relatedTermsSQL, text, title)
 	if err != nil {
@@ -437,72 +418,39 @@ func (s *Server) PickRelatedTerms(
 	if len(candidates) == 0 {
 		return chooseRelatedTerms(candidates, 0, drop), nil
 	}
-	slices.SortFunc(candidates, compareRelatedCountOrder)
 	lexemes := make([]string, len(candidates))
 	for index, candidate := range candidates {
 		lexemes[index] = candidate.Lexeme
 	}
-	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	items, df, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer)
 	if err != nil {
 		return relatedTerms{}, err
 	}
 	for index := range candidates {
-		count, counted := counts.df[candidates[index].Lexeme]
-		candidates[index].DF, candidates[index].uncounted = count, counts.cut && !counted
+		candidates[index].DF = df[candidates[index].Lexeme]
 	}
-	picked := chooseRelatedTerms(candidates, counts.items, drop)
-	picked.Cut = counts.cut
-	return picked, nil
+	return chooseRelatedTerms(candidates, items, drop), nil
 }
 
 func readRelatedTermCounts(
-	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
-	viewer model.Viewer,
-) (relatedTermCounts, error) {
+	ctx context.Context, q Queryer, project string, lexemes []string, exclude relatedExclusion,
+	who model.Actor, viewer model.Viewer,
+) (int, map[string]int, error) {
 	if !viewer.Reads(project) {
-		return relatedTermCounts{}, nil
+		return 0, nil, nil
 	}
-	arguments := []any{pgx.QueryExecModeCacheDescribe, lexemes, project, exclude.issueKey, exclude.artifact()}
-	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, arguments...)
-	switch {
-	case err != nil:
-		return relatedTermCounts{}, err
-	case items == nil:
-		return countRelatedTerms(ctx, q, arguments)
-	}
-	return relatedTermCounts{items: *items, df: df}, nil
-}
-
-func countRelatedTerms(ctx context.Context, q relatedTermReader, arguments []any) (relatedTermCounts, error) {
-	var items *int
-	var df map[string]int
-	cut, err := readWithin(ctx, q, relatedCountBound, func(tx pgx.Tx) (err error) {
-		items, df, err = queryRelatedTermCounts(ctx, tx, relatedTermCountsSQL, arguments...)
-		return err
-	})
-	switch {
-	case err != nil:
-		return relatedTermCounts{}, err
-	case cut:
-		return relatedTermCounts{items: relatedItemsCountMax, df: df, cut: true}, nil
-	}
-	return relatedTermCounts{items: *items, df: df}, nil
-}
-
-func readWithin(ctx context.Context, q relatedTermReader, limit time.Duration, read func(tx pgx.Tx) error) (cut bool, err error) {
-	tx, err := q.Begin(ctx)
+	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}
+	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
 	if err != nil {
-		return false, err
+		return 0, nil, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limit)); err != nil {
-		return false, err
+	if items == nil {
+		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, refs.VisibilityArg(who), access.VisibilityArgument(viewer))...)
+		if err != nil {
+			return 0, nil, err
+		}
 	}
-	err = read(tx)
-	if ctx.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		return true, nil
-	}
-	return false, err
+	return *items, df, nil
 }
 
 func queryRelatedTermCounts(ctx context.Context, q Queryer, statement string, arguments ...any) (*int, map[string]int, error) {
@@ -530,14 +478,6 @@ func queryRelatedTermCounts(ctx context.Context, q Queryer, statement string, ar
 
 func chooseRelatedTerms(candidates []relatedCandidate, items int, drop bool) relatedTerms {
 	picked := relatedTerms{Items: items, TextLexemes: len(candidates)}
-	var uncounted []relatedCandidate
-	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {
-		if candidate.uncounted {
-			candidate.DF = relatedMatchBudget + 1
-			uncounted = append(uncounted, candidate)
-		}
-		return candidate.uncounted
-	})
 	if !drop {
 		rarest := 0
 		for _, candidate := range candidates {
@@ -555,12 +495,16 @@ func chooseRelatedTerms(candidates []relatedCandidate, items int, drop bool) rel
 		}
 	}
 
-	commonAbove := max(float64(relatedCommonFloor), float64(items)/relatedCommonShare)
+	commonAbove := max(float64(relatedCommonFloor), float64(items)/10)
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {
 		return candidate.DF == 0 || float64(candidate.DF) > commonAbove
 	})
 	for index := range candidates {
-		candidates[index].weigh(items)
+		candidate := &candidates[index]
+		n := float64(max(items, candidate.DF))
+		df := float64(candidate.DF)
+		candidate.IDF = math.Log(1 + (n-df+0.5)/(df+0.5))
+		candidate.Score = float64(candidate.tf) * candidate.IDF
 	}
 	slices.SortFunc(candidates, func(a, b relatedCandidate) int {
 		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.DF, b.DF), strings.Compare(a.Lexeme, b.Lexeme))
@@ -579,24 +523,6 @@ func chooseRelatedTerms(candidates []relatedCandidate, items int, drop bool) rel
 		picked.Terms = append(picked.Terms, candidate.relatedTerm)
 		quoted = append(quoted, candidate.quoted)
 	}
-	room := relatedTermLimit - len(picked.Terms)
-	if drop {
-		room = 0
-		if len(picked.Terms) == 0 {
-			room = relatedSearchQueryTerms
-		}
-	}
-	for _, candidate := range uncounted[:min(len(uncounted), room)] {
-		candidate.weigh(items)
-		picked.Terms = append(picked.Terms, candidate.relatedTerm)
-		quoted = append(quoted, candidate.quoted)
-	}
 	picked.TSQuery = strings.Join(quoted, " | ")
 	return picked
-}
-
-func (c *relatedCandidate) weigh(items int) {
-	n, df := float64(max(items, c.DF)), float64(c.DF)
-	c.IDF = math.Log(1 + (n-df+0.5)/(df+0.5))
-	c.Score = float64(c.tf) * c.IDF
 }

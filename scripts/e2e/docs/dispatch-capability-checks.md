@@ -2,15 +2,16 @@
 
 - `dispatch-capability-checks.sh`
 
-  Dispatch's `POST /api/v2/me/capability-checks` answers every credential class with the verdict of the call it judges.
+  Dispatch's `POST /api/v2/me/capability-checks` answers every credential class with the verdict of the call it judges, and the base build serves no such route.
+  The proof starts both builds and runs through this script.
 
 ```sh
 LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
   bash scripts/e2e/dispatch-capability-checks.sh
 ```
 
-`TestCapabilityChecksLive` starts a real Dispatch process on a database of its own in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
-The server lists no project repository reader, so it serves a service-account token on every route.
+`TestCapabilityChecksLive` starts real Dispatch processes on separate databases in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
+The head's server lists no project repository reader, so it serves a service-account token on every route.
 The test signs a person in through `dev-oidc-issuer` and makes two issues of one project with the same status and priority.
 Its `verdicts` subtest takes the browser sign-in, the person's broker token, a service's broker token with no person, the box sign-in's token with approve, the results-only token, the approve-only token, the read-only broker token, the token with a cut, the read-only and the writing personal tokens, the shared agent token and the service-account token.
 It takes four broker tokens beside them: a person's broker token held to that project, a token the broker minted for a person's pod, a delegated token, whose subject is the session it proves and whose act is that project's Legion daemon, and a deploys-only token that proves its recorder service and session.
@@ -24,11 +25,15 @@ The delegated token must be denied `DELEGATION_ONLY_TOKEN`, since a title change
 Its `no-credential` subtest sends the check with no credential and wants `401` with no verdict.
 Its `read-only-message` subtest sends the read-only broker and personal tokens to `POST /api/v2/issues`, `POST /api/v1/issues` and `GET /ws/live`.
 Each answer must be `403 READ_ONLY_TOKEN` with one message, which names the GET routes Dispatch classes as reads and `POST /api/v2/me/capability-checks`.
+Its `base` subtest logs the path and SHA-256 of both builds' programs and fails where the two are one program.
+It wants `404 NO_ROUTE` for the check from the base build, and a read-only refusal there that names no `POST /api/v2/me/capability-checks`.
 
 The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s.
 The script builds the checkout's `envoy-dispatch` unless `DISPATCH_BIN` supplies it, and the test builds the checkout's `dev-oidc-issuer`.
-It needs Go, Python 3 and libpq.
+By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
+Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
+It needs Go, Python 3 and libpq; building the base also needs Git and tar.
 
-A pass has `--- PASS: TestCapabilityChecksLive` and its three named subtest pass lines in its output, followed by `dispatch capability checks e2e: PASS in <n>s: TestCapabilityChecksLive passed`.
+A pass has `--- PASS: TestCapabilityChecksLive` and its four named subtest pass lines in its output, followed by `dispatch capability checks e2e: PASS in <n>s: TestCapabilityChecksLive passed`.
 A failing local run names the failing step and prints the directory that holds its logs.
-For the negative control, set `DISPATCH_BIN` to an executable that predates the route: the `verdicts`, `no-credential` and `read-only-message` subtests fail, since the check answers `404 NO_ROUTE` and the read-only message names no `POST /api/v2/me/capability-checks`.
+For the negative control, set `DISPATCH_BIN` to a base executable that predates the route: its `verdicts`, `no-credential` and `read-only-message` subtests fail, since the check answers `404 NO_ROUTE` and the read-only message names no `POST /api/v2/me/capability-checks`.

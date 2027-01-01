@@ -60,7 +60,7 @@ func TestStatedRightsWithAnotherWordDoNotFitTheSubject(t *testing.T) {
 				t.Parallel()
 				authority, err := native.DecodeRoleRequestAuthority([]byte(`{"scope":` + stated.text + `}`))
 				require.NoError(t, err)
-				verified, _, err := native.ValidateRoleAuthority(sessionUnder(granted.contextID), authority, nil)
+				verified, err := native.ValidateRoleAuthority(sessionUnder(granted.contextID), authority, nil)
 				if stated.name != granted.name {
 					require.Error(t, err)
 					return
@@ -95,7 +95,7 @@ func TestAListenersRightsWithTheWordAreRefused(t *testing.T) {
 			t.Parallel()
 			var authority native.RoleRequestAuthority
 			require.NoError(t, json.Unmarshal([]byte(row.text), &authority))
-			_, _, err := native.ValidateRoleAuthority(listener, authority, nil)
+			_, err := native.ValidateRoleAuthority(listener, authority, nil)
 			require.Equal(t, row.taken, err == nil, "%v", err)
 			_, err = native.DecodeRoleRequestAuthority([]byte(row.text))
 			require.Equal(t, row.taken, err == nil, "%v", err)
@@ -113,7 +113,7 @@ func TestATrustedServiceStatesTheWordOfItsConfiguredRights(t *testing.T) {
 			t.Parallel()
 			authority, err := native.DecodeRoleRequestAuthority([]byte(`{"scope":` + stated.text + `}`))
 			require.NoError(t, err)
-			_, _, err = native.ValidateRoleAuthority(caller, authority, &configured)
+			_, err = native.ValidateRoleAuthority(caller, authority, &configured)
 			require.Equal(t, stated.text == limitedRights, err == nil, "%v", err)
 		})
 	}
@@ -126,7 +126,7 @@ func TestAPassTakesASessionWhoseRightsHaveTheWord(t *testing.T) {
 			t.Parallel()
 			authority, err := native.DecodeRoleRequestAuthority([]byte(`{"scope":` + row.text + `}`))
 			require.NoError(t, err)
-			caller, _, err := native.ValidateRoleAuthority(sessionUnder(row.contextID), authority, nil)
+			caller, err := native.ValidateRoleAuthority(sessionUnder(row.contextID), authority, nil)
 			require.NoError(t, err)
 			request := native.RolePassRequest{
 				PublicationID: "publish.publication-a",

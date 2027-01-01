@@ -117,7 +117,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		if titled != c.titled {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
-		ranked := rankedTitleScansAlone(t, text, parameters, "issue")
+		ranked := rankedTitleScansAlone(t, text, parameters)
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
@@ -152,22 +152,17 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest, kinds ...string) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest) string {
 	t.Helper()
 	window := core.SearchSinceForTest
 	if (*core.SearchParametersUntilForTest(&parameters)) != nil {
 		window = core.SearchUntilForTest
 	}
-	p := core.SearchBM25ReadParamsForTest(window)
-	names := map[string]string{"issue": core.SearchBM25NameQueryForTest(p), "document": core.SearchBM25DocumentNameQueryForTest(p)}
-	for _, kind := range kinds {
-		few, ranked := core.SearchBM25TitleTestsForTest(names[kind])
-		if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
-			t.Fatalf("the read's text does not hold both tests of its %s title scans:\n%s", kind, read)
-		}
-		read = strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
+	few, ranked := core.SearchBM25TitleTestsForTest(core.SearchBM25NameQueryForTest(core.SearchBM25ReadParamsForTest(window)))
+	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
+		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
 	}
-	return read
+	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 }
 
 func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path core.SearchBM25PathForTest, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {

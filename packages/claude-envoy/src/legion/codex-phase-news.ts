@@ -3,7 +3,6 @@ import { createHash } from "node:crypto"
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   fsyncSync,
   openSync,
@@ -31,17 +30,6 @@ export function codexPhaseNewsDirectory(home: string, threadId: string): string 
     throw new Error("Codex phase news requires the native parent thread and home")
   }
   return join(home, ".legion-phase-news", threadId)
-}
-
-const reminderFile = (home: string, threadId: string, clientId: string): string =>
-  join(codexPhaseNewsDirectory(home, threadId), `reminder-${clientId}.json`)
-
-export function recordCodexReminder(home: string, threadId: string, clientId: string): void {
-  writeFileSync(reminderFile(home, threadId, clientId), "{}", { mode: 0o600 })
-}
-
-export function isCodexReminder(home: string, threadId: string, clientId: string): boolean {
-  return existsSync(reminderFile(home, threadId, clientId))
 }
 
 export interface PhaseSource {

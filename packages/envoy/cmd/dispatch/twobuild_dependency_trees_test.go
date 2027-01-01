@@ -44,7 +44,7 @@ func installWritePauses(t *testing.T, database *store.Store) {
 		create function dispatch_test_pause_write() returns trigger language plpgsql as $$
 		begin
 			perform pg_advisory_xact_lock_shared(hashtext('dispatch-test-pause-write'),
-				hashtext((select split_part(reset_val, ' ', 1) from pg_catalog.pg_settings where name = 'application_name')));
+				hashtext((select reset_val from pg_catalog.pg_settings where name = 'application_name')));
 			return new;
 		end $$`)
 	apitest.SeedExec(t, database, "the pause before a graph write's event", fmt.Sprintf(`
@@ -145,7 +145,7 @@ func readSecondWrite(t *testing.T, database *store.Store, first uint32, writers 
 		), locks as (
 			select l.*, dependency.name, writer.query from pg_locks l join pg_stat_activity writer on writer.pid = l.pid
 			left join dependency on l.locktype = 'advisory' and l.objsubid = 2 and l.classid = dependency.classid
-			where l.pid <> $1 and writer.datname = current_database() and split_part(writer.application_name, ' ', 1) = any($2)
+			where l.pid <> $1 and writer.datname = current_database() and writer.application_name = any($2)
 		)
 		select coalesce((select waiting.name from locks waiting
 				join pg_locks held on held.locktype = waiting.locktype and held.database = waiting.database

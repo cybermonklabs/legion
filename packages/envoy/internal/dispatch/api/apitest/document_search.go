@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const DocumentSearchWord = "zebra"
+
 const (
 	DocumentSearchTitle     = "Zebra census plan"
 	DocumentSearchSpec      = "The herd crosses the plateau in spring."

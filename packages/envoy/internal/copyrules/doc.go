@@ -2,9 +2,7 @@
 // listener judges by the cut of a private project's text out of a body (Cut), the lane rule
 // (LaneMessageRefusal), the measure of a message as its finished body in JSON (FinishedBody), and
 // the door that reads a stored message and says which role it is for (ReadStoredFrame), which on a
-// subject a session or program publishes itself the stored subject alone names (StoredRole). What a
-// session may see of a message is decided in internal/visible, which takes only a message that the
-// door read and cuts its text with Cut.
+// subject a session or program publishes itself the stored subject alone names (StoredRole).
 //
 // The check of a message's stated source against the subject it was first published on
 // (SourceRefusal) is for Envoy's fan-out service, which will judge by the other rules too, so that

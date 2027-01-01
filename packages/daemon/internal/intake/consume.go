@@ -77,7 +77,6 @@ type ConsumerSpec struct {
 
 	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
-	ReplayIssue  func(context.Context, IssueHint, func() error, func(error)) bool
 	OutsideIssue func(string) bool
 
 	HandlerLimit time.Duration

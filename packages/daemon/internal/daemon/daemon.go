@@ -265,7 +265,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
-	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now, nil)
+	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now)
 	if cfg.DispatchURL == "" {
 		if err := store.Transact(boot, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return publication.records.DisableSelectedClaims(ctx, tx)
@@ -346,7 +346,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
-		plan.currentRepository = workflow.currentRepository
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
@@ -551,9 +550,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
-		if o.outboxNow != nil {
-			workflow.outbox.now = o.outboxNow
-		}
 		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err

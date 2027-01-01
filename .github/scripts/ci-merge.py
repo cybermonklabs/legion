@@ -1,4 +1,3 @@
-import contextlib
 import os
 import re
 import subprocess
@@ -99,11 +98,6 @@ def checkout():
     merge, base = os.environ.get("CI_MERGE", ""), os.environ.get("CI_MERGE_BASE", "")
     fetch(head, *([base] if merge not in ("", head) else []))
     first = parents(head, f"Expected the pull request head as the second parent of the GitHub merge commit; {conflict}")
-    # With no prepare-packages job, ci chooses as it would: a later attempt tests the current base.
-    # Its notes go to stderr: the step reads the tested pair from stdout.
-    if merge == "" and os.environ.get("LEGION_ONE_JOB") == "true" and os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
-        with contextlib.redirect_stdout(sys.stderr):
-            merge, base = current(head, first)
     if merge in ("", head):
         print(head, first)
         return

@@ -251,7 +251,6 @@ type RouteRow struct {
 	DelegationRead          bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
-	ResultsScope            bool
 	DeploysScope            bool
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
@@ -303,6 +302,7 @@ type ApiRoute struct {
 	RouteRow      `dispatch:"private"`
 	Version       ApiVersion
 	Successor     Successor
+	ResultsScope  bool
 	TestHook      TestHookMark
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
@@ -361,7 +361,7 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	if declaration.Describe != nil {
@@ -390,7 +390,7 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
 	}
 	return ApiRoute{
-		RouteRow: row, Version: ApiV1, Successor: declaration.Successor,
+		RouteRow: row, Version: ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
 		HandlerKey: declaration.HandlerKey,
 	}
 }

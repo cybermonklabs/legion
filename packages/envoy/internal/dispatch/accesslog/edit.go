@@ -10,11 +10,10 @@ import (
 // names, after the fields a stream reports, what the edit reached and leaves out what it did not:
 // a 0 is a measured 0, and a refused edit's line shows how far it came. The load and the wait for
 // another server are also in edit_lock_held_ms where the edit makes them under its lock, so the
-// fields do not add up to elapsed_ms. An edit that takes a step again, such as one that runs again in
-// a second transaction, shows the sum of that step's times. What the document service does once the
-// edit's commit is through runs on a context of its own and shows in elapsed_ms alone. Each time is
-// read on the clock the request is timed on (HandlerOn). The zero Edit, which a context that carries
-// no edit gets, records nothing.
+// fields do not add up to elapsed_ms. What the document service does once the edit's commit is
+// through runs on a context of its own and shows in elapsed_ms alone. Each time is read on the clock
+// the request is timed on (HandlerOn). The zero Edit, which a context that carries no edit gets,
+// records nothing.
 type Edit struct{ rec *recorder }
 
 type editFacts struct {
@@ -61,11 +60,11 @@ func (e Edit) AwaitTurn() (answered func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.queueWait })
 }
 
-// AwaitLock records that the edit starts to open a transaction now, for edit_lock_wait_ms. The
+// AwaitLock records that the edit starts to open its transaction now, for edit_lock_wait_ms. The
 // caller calls answered once the transaction has the lock of the document's owner and passed its first
-// checks, or ended before that, with which of the two. The caller leaves out the answer of a try that
-// found the lock busy at once, after which the edit waits for its turn again. Waits for other locks
-// after it are part of edit_lock_held_ms.
+// checks, or ended before that, with which of the two. A caller that tries again leaves out the
+// answer of the try that failed, since only the first answer counts. Waits for other locks after it
+// are part of edit_lock_held_ms.
 func (e Edit) AwaitLock() (answered func(granted bool)) {
 	if e.rec == nil {
 		return func(bool) {}
@@ -75,16 +74,20 @@ func (e Edit) AwaitLock() (answered func(granted bool)) {
 		now := e.rec.clock.Now()
 		e.rec.mu.Lock()
 		defer e.rec.mu.Unlock()
-		add(&e.rec.edit.lockWait, now.Sub(asked))
+		facts := &e.rec.edit
+		if facts.lockWait != nil {
+			return
+		}
+		facts.lockWait = new(now.Sub(asked))
 		if granted {
-			e.rec.edit.locked = &now
+			facts.locked = &now
 		}
 	}
 }
 
 // ReleaseLock records edit_lock_held_ms through the return of the edit's commit or rollback.
 // PostgreSQL can release the lock earlier if it aborts the transaction. Only the first call after
-// each grant counts, so a rollback deferred past a commit changes nothing.
+// a grant counts, so a rollback deferred past a commit changes nothing.
 func (e Edit) ReleaseLock() {
 	if e.rec == nil {
 		return
@@ -93,11 +96,9 @@ func (e Edit) ReleaseLock() {
 	e.rec.mu.Lock()
 	defer e.rec.mu.Unlock()
 	facts := &e.rec.edit
-	if facts.locked == nil {
-		return
+	if facts.locked != nil && facts.lockHeld == nil {
+		facts.lockHeld = new(now.Sub(*facts.locked))
 	}
-	add(&facts.lockHeld, now.Sub(*facts.locked))
-	facts.locked = nil
 }
 
 // Load records edit_load_ms through the store read, decoding and fork construction, including
@@ -123,15 +124,12 @@ func (e Edit) timed(part func(*editFacts) **time.Duration) (done func()) {
 		spent := e.rec.clock.Now().Sub(started)
 		e.rec.mu.Lock()
 		defer e.rec.mu.Unlock()
-		add(part(&e.rec.edit), spent)
+		total := part(&e.rec.edit)
+		if *total != nil {
+			spent += **total
+		}
+		*total = &spent
 	}
-}
-
-func add(total **time.Duration, spent time.Duration) {
-	if *total != nil {
-		spent += **total
-	}
-	*total = &spent
 }
 
 // FoundDocument records whether this process had the edit's document open at its first read,

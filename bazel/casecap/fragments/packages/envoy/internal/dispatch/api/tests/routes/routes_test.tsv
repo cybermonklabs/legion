@@ -192,6 +192,7 @@
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
+["TestEveryRowAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestEveryRowThatDoesNotAnswerAsOfRefusesIt"]	300
 ["TestEveryV2CreateStoresItsNode"]	300
 ["TestExternalIssueCreationReusesPullRequestLink"]	300

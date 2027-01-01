@@ -28,8 +28,8 @@ from quality_gate import DRY_RECORD, GATE_RECORD
 from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
 from quality_judge_test import IN_PROCESS_RESAMPLES
 from quality_outcome import date_exclusions
-from quality_run import (MISSING_RECORD, MODES, NOT_EVERY_PROJECT, SavedRun, _kept_record, mark_state, parse_mark,
-                         read_saved_run, write_saved_run)
+from quality_run import (MISSING_RECORD, MODES, SavedRun, _kept_record, mark_state, parse_mark, read_saved_run,
+                         write_saved_run)
 from quality_set_test import ISSUE, ITEM, agent, held_out
 from score_set import main
 from stand_in_dispatch import file_path, problem, refusal
@@ -98,8 +98,6 @@ class Site:
         self.proxy_fault = None
         self.failed = 0
         self.coverage_total = True
-        self.sees_every_project = True
-        self.coverage_refusal = None
         self.records = []
         self.searches = []
         self.reads = []
@@ -123,9 +121,7 @@ class Site:
                 self.commit = AFTER
             return 200, {"ok": True, "db": True, "commit": self.commit}
         if path == COVERAGE:
-            if self.coverage_refusal:
-                return self.coverage_refusal
-            return (200, self.coverage()) if self.sees_every_project else (404, problem(404, "NOT_FOUND"))
+            return 200, self.coverage()
         if path == RECORDS:
             return 200, self.page(query)
         if path != RESULTS:
@@ -432,28 +428,6 @@ class PairedRunTest(SidesTest):
         self.assertRegex(err, self.missing_record(len(self.ids)))
         self.assertFalse((self.root / "plain-full.gz").exists())
 
-    def test_a_credential_that_does_not_see_every_project_is_refused_before_the_first_search(self):
-        """Dispatch answers the search coverage only to a credential that sees every project. Once a
-        project is private, it lists the record of a search that names no project only to such a
-        credential or to the session that made it, so another one is found out before any search."""
-        self.site.sees_every_project = False
-        environment = self.proxy()
-        for extras, bearer in (((), True), (self.paired(), True), ((), False)):
-            with self.subTest(extras=extras, bearer=bearer), environment:
-                _, err = self.run_command(*extras, bearer=bearer, status=1)
-                self.assertEqual(err, f"run: {NOT_EVERY_PROJECT}\n")
-                self.assertEqual(self.site.searches, [])
-                self.assertFalse((self.root / "plain-full.gz").exists())
-        self.site.sees_every_project = True
-        self.run_command(*self.paired())
-        self.assertEqual(len(self.site.searches), 2 * len(self.ids))
-
-    def test_a_coverage_read_that_finds_no_route_is_refused_before_the_first_search(self):
-        self.site.coverage_refusal = (404, problem(404, "NO_ROUTE"))
-        _, err = self.run_command(status=1)
-        self.assertIn("run: cannot read the search coverage\n", err)
-        self.assertEqual(self.site.searches, [])
-
     def test_a_release_while_the_run_waits_for_the_records_does_not_refuse_it(self):
         def release():
             if len(self.site.searches) == len(self.ids):
@@ -485,13 +459,11 @@ class PairedRunTest(SidesTest):
         self.assertFalse((self.root / "plain-full.gz").exists())
 
     def test_an_item_lacking_a_vector_since_before_the_first_search_is_refused(self):
-        for before in (timedelta(seconds=1), timedelta(seconds=0.5)):
-            with self.subTest(before=before):
-                self.site.lacking_since = self.clock.wall() - before
-                self.site.failed = 3
-                _, err = self.run_command(status=1)
-                self.assertIn("run: an item may have lacked a current vector since before the first search", err)
-                self.assertFalse((self.root / "plain-full.gz").exists())
+        self.site.lacking_since = ORIGIN - timedelta(seconds=1)
+        self.site.failed = 3
+        _, err = self.run_command(status=1)
+        self.assertIn("run: an item has lacked a current vector since before the first search", err)
+        self.assertFalse((self.root / "plain-full.gz").exists())
 
     def test_an_item_that_began_to_lack_a_vector_during_the_run_and_failed_items_are_only_printed(self):
         def lack():
@@ -959,8 +931,7 @@ class GoneTest(unittest.TestCase):
                 "/api/v2/messages/m1": {"id": "m0", "replies": []},
                 "/api/v2/issues/ACME-2": (403, None), "/api/v2/issues/ACME-3": (404, "ISSUE_NOT_FOUND"),
                 "/api/v2/issues/ACME-4": (410, "ARTIFACT_DELETED"), "/api/v2/issues/ACME-5": (404, "NO_ROUTE"),
-                "/api/v2/issues/ACME-6": (500, "INTERNAL"), "/api/v2/issues/ACME-7": (410, "PAGE_TOKEN_EXPIRED"),
-                "/api/v2/issues/ACME-8": (410, None),
+                "/api/v2/issues/ACME-6": (500, "INTERNAL"),
             }
 
             def get(self, path):
@@ -976,13 +947,9 @@ class GoneTest(unittest.TestCase):
                     "issue:ACME-2": None, "issue:ACME-3": "not found", "issue:ACME-4": "deleted"}
         self.assertEqual({key: items.gone(key) for key in expected}, expected)
         self.assertEqual(items.metadata("message:m1").created_at, None)
-        for key in ("issue:ACME-5", "issue:ACME-6", "issue:ACME-7", "issue:ACME-8"):
+        for key in ("issue:ACME-5", "issue:ACME-6"):
             with self.subTest(key=key), self.assertRaises(DispatchRefused):
                 items.gone(key)
-        for key in ("issue:ACME-7", "issue:ACME-8"):
-            for read in (items.metadata, items.text):
-                with self.subTest(key=key, read=read.__name__), self.assertRaises(DispatchRefused):
-                    read(key)
 
     def test_prefetch_reads_each_item_once_and_leaves_a_failed_read_to_its_caller(self):
         class Client:

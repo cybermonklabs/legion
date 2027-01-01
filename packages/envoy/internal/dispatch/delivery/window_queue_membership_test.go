@@ -118,12 +118,6 @@ func TestAQueueReadDeletesItsRepositorysQueueReadsOlderThan30Days(t *testing.T) 
 	if strings.Join(kept, ", ") != strings.Join(want, ", ") {
 		t.Fatalf("the queue reads after a read are %v (repository, older than 28 days); want %v: the 30-day-old read of acme/widgets deleted, its 29-day-old read and acme/gadgets' kept, and the new read", kept, want)
 	}
-	var newest bool
-	if err := r.pool.QueryRow(t.Context(), `
-		select read_at = (select max(read_at) from merge_bot_queue_reads where repo = q.repo)
-		from merge_window_queues q where repo = 'acme/widgets'`).Scan(&newest); err != nil || !newest {
-		t.Errorf("merge_window_queues holds the newest read of acme/widgets = %t (%v), want true", newest, err)
-	}
 }
 
 func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {

@@ -692,7 +692,7 @@ function openBeforeVerification(capture: Capture): void {
   );
 }
 
-function noGitHubReader(capture: Capture): string {
+function repositoryUnreadable(capture: Capture): string {
   const { adopted } = capture.run;
   openBeforeVerification(capture);
   const state = daemonIssues(capture, "end")[adopted];
@@ -740,10 +740,11 @@ function noGitHubReader(capture: Capture): string {
   requireEvidence(
     unread.startsWith(
       `the read has a check whose basis does not count for recorded merge commit ${merge}.`
-    ) && checkIds.every((check) => unread.split("\n").includes(`- ${check}: no_github_reader`)),
+    ) &&
+      checkIds.every((check) => unread.split("\n").includes(`- ${check}: repository_unreadable`)),
     `${adopted} does not wait on repository reads for its fixture checks at ${merge}`
   );
-  return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports no_github_reader, so neither issue can close here`;
+  return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports repository_unreadable, so neither issue can close here`;
 }
 
 function observedRefusal(check: () => unknown, expected: string): string {
@@ -921,7 +922,7 @@ function checksFor(
     ...(operation === "subset"
       ? [["source-open", (capture: Capture) => sourceOpen(capture, false)] as const]
       : []),
-    ["no-github-reader", noGitHubReader],
+    ["repository-unreadable", repositoryUnreadable],
   ];
 }
 

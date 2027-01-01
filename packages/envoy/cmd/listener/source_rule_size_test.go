@@ -1,9 +1,6 @@
 package main
 
 import (
-	"errors"
-	"fmt"
-	"math"
 	"testing"
 	"time"
 
@@ -146,50 +143,6 @@ func TestSourceRuleTakeoverKeepsPublisherOriginOrEndsTheCopy(t *testing.T) {
 					t.Errorf("rule off: oversized copy retains origin %q", got)
 				}
 				requireSourceRuleCount(t, harness, "forged_source", "dispatch", 0)
-			})
-		}
-	}
-}
-
-func TestSourceRuleKeepsAPublishersOriginInTheRoomThatAKeyedAdmissionReserves(t *testing.T) {
-	t.Parallel()
-	url, withKey := testnats.URL(t), keyedProofEnvironment(t)
-	const role = "source-admission"
-	item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
-	item.Source, item.SourceSession, item.KeptAt = "dispatch", "", new(int64(1_800_000_000_000))
-	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-	keep := bus.Keep{Origin: item.Topic, For: bus.KeptRoleWindowMax - time.Minute, Key: item.DedupeKey}
-	widest := buildTakenRoleCopy(role, item, math.MaxUint64, keep)
-	writer := setupPublishTestClientOn(t, url, bus.WithEnvironment(withKey))
-	ack, err := writer.PublishStoredAckKeptFor(sourceRuleContext(t), widest.subject, widest.item, widest.keep.WriterCopy.LogicalID(), widest.keep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := writer.JS().GetMsg(bus.Stream, ack.Sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	size := int64(len(raw.Data) + bus.MessageBytes(&natsgo.Msg{Header: raw.Header}))
-	for _, keyed := range []bool{false, true} {
-		for _, on := range []bool{false, true} {
-			t.Run(fmt.Sprintf("key=%t/rule=%t", keyed, on), func(t *testing.T) {
-				t.Parallel()
-				environment := func(string) (string, bool) { return "", false }
-				if keyed {
-					environment = withKey
-				}
-				admit := func(limit int64) error {
-					client := sourceRuleClient(t, url, on, bus.WithEnvironment(environment), bus.WithMaxPayloadCap(limit))
-					return roleCopyAdmissionTooLarge(client, role, item, keep)
-				}
-				if err := admit(size); err != nil {
-					t.Errorf("a message whose later copy fits whole is refused: %v", err)
-				}
-				err := admit(size - 1)
-				var tooLarge *bus.OriginTooLargeError
-				if refused := errors.As(err, &tooLarge); refused != (keyed && on) || err != nil && !refused {
-					t.Errorf("a message whose later copy fits only without its origin is answered %v, want it refused %t", err, keyed && on)
-				}
 			})
 		}
 	}

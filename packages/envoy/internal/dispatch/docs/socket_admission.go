@@ -262,14 +262,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	defer connection.page.leave()
-	r = r.WithContext(ctx)
-	config, admitted := s.authorize(r)
-	if !admitted {
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	connection.config = config
-	s.srv.ServeHTTP(writer, r)
+	s.srv.ServeHTTP(writer, r.WithContext(ctx))
 }
 
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
@@ -443,14 +436,6 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 			preload.release()
 		}
 	}
-}
-
-func admittedConfig(r *http.Request) (websocket.ConnectionConfig, bool) {
-	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
-	if connection == nil {
-		return websocket.ConnectionConfig{}, false
-	}
-	return connection.config, true
 }
 
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {

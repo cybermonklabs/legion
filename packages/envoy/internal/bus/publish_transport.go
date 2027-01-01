@@ -133,7 +133,7 @@ func (c *Client) HoldsWithin(ctx context.Context, item contracts.Envelope, since
 		if stored.Time.After(until) {
 			return false, nil
 		}
-		if stored.Subject != item.Topic || stored.MsgID != msgID && !KeyedMessageID(stored.MsgID) {
+		if stored.Subject != item.Topic || stored.MsgID != msgID && !canonicalStorageID(stored.MsgID) {
 			continue
 		}
 		var held contracts.Envelope

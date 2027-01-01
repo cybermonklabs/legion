@@ -116,7 +116,7 @@ func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 
 func (h *hub) record(t *testing.T) presence.ServiceRecord {
 	t.Helper()
-	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js, native.ReadServiceKey)
+	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js)
 	require.NoError(t, err)
 	return record
 }

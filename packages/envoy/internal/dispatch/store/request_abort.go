@@ -392,22 +392,15 @@ func noteCommitStored(ctx context.Context, data pgx.TraceQueryEndData) {
 	}
 }
 
-// Rollback rolls tx back on ctx, and once ctx has ended canceled, as RollbackDetached does. It
-// answers pgx's error. A deferred rollback of a transaction a request opens outside Pool.Begin
-// takes it.
+// Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with
+// ctx's values, bounded by AbortedStatementBound: pgx closes a connection whose rollback fails, as
+// one on an ended context does, and a rollback the database answers keeps it. It answers pgx's
+// error. A deferred rollback of a transaction a request opens outside Pool.Begin takes it; that of a
+// ReadSnapshot sets the same bound itself.
 func Rollback(ctx context.Context, tx pgx.Tx) error {
 	if ctx.Err() != context.Canceled {
 		return tx.Rollback(ctx)
 	}
-	return RollbackDetached(ctx, tx)
-}
-
-// RollbackDetached rolls tx back on a context of its own with ctx's values, bounded by
-// AbortedStatementBound, whether ctx has ended or not: pgx closes a connection whose rollback
-// fails, as one on an ended context does, and a rollback the database answers keeps it. A
-// transaction whose own context has a deadline takes it, so that the deadline does not end the
-// rollback too. It answers pgx's error.
-func RollbackDetached(ctx context.Context, tx pgx.Tx) error {
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortedStatementBound)
 	defer cancel()
 	return tx.Rollback(detached)

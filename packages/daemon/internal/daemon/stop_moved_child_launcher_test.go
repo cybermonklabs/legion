@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -118,8 +119,12 @@ func (r *smlRig) cancel() []int64 {
 	t := r.t
 	t.Helper()
 	r.board.setStatus(smlCancelled, record.DoneStatus)
+	engine, ok := r.queue.lifecycleHandlers[0].(*workflow.Engine)
+	if !ok {
+		t.Fatalf("premise: the issue worker's lifecycle handler is %T, want the workflow engine", r.queue.lifecycleHandlers[0])
+	}
 	applyFact(t, r.pool, "dispatch", "cancelled-close-"+smlCancelled, intake.DispatchIssue{Key: smlCancelled, Seq: 2, Type: "issue.closed",
-		Status: record.DoneStatus, Title: smlCancelled, Parent: gcParent, Rank: "V1", CancelledCloseSeq: 2, StatusChanged: true}, r.engine)
+		Status: record.DoneStatus, Title: smlCancelled, Parent: gcParent, Rank: "V1", CancelledCloseSeq: 2, StatusChanged: true}, engine)
 	return r.endRows(smlCancelled)
 }
 

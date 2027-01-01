@@ -51,8 +51,8 @@ func TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay(t *testing.
 		t.Fatalf("the implementer's pod is evicted: %v", err)
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseDied || failed.PodEnd != evicted {
-		t.Fatalf("the evicted implementer is %s with cause %q and pod end %q, want exhausted for its death with the eviction kept",
+	if failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied || failed.PodEnd != evicted {
+		t.Fatalf("the evicted implementer is %s with cause %q and pod end %q, want failed for its death with the eviction kept",
 			failed.State, failed.FailureCause, failed.PodEnd)
 	}
 

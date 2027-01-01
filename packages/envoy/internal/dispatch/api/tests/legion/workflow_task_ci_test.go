@@ -5,7 +5,6 @@ package legion_test
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -74,53 +73,5 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		report.Facts{Summary: "Changes requested", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
 	if after := rig.Snapshot(t); len(after.Rounds) != 1 || len(after.Attempts) != 3 {
 		t.Fatalf("the review started a second fix or closed the live round: %+v", after)
-	}
-}
-
-// TestCheckersOfAFailedJobLearnWhichCIFixIsActive fails the required job at the head work reported
-// while test and review of work run, and replays the failure. Each running checker gets one notice
-// that names the failed check and the CI fix attempt that the failure started, and says that only
-// the fix's agent pushes to work's branch until the fix reports.
-func TestCheckersOfAFailedJobLearnWhichCIFixIsActive(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "work", "role": "implementer", "merges": true},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-	work := f.Take(t, "work", f.Team)
-	implementer := f.Worker(t, "session-fix-notice-implementer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
-		report.Facts{Summary: "Implemented the change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	checkers := map[string]testserver.TourCaller{}
-	for _, check := range []string{"test", "review"} {
-		attempt := f.Take(t, check, f.Team)
-		checkers[check] = f.Worker(t, "session-fix-notice-"+check)
-		f.ConfirmAt(t, attempt, checkers[check], apitest.TaskWorkflowHead)
-	}
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Fix == "" {
-		t.Fatalf("UNKNOWN: the failed job did not start one fix of %s: %+v", work, view.CIFailures)
-	}
-	fix := view.CIFailures[0].Fix
-	for check, checker := range checkers {
-		rows, err := f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
-			f.Issue.Key, "session:"+checker.Token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var bodies []string
-		for rows.Next() {
-			var body string
-			if err := rows.Scan(&body); err != nil {
-				t.Fatal(err)
-			}
-			bodies = append(bodies, body)
-		}
-		rows.Close()
-		if len(bodies) != 1 || !strings.Contains(bodies[0], "on check `build`") || !strings.Contains(bodies[0], "attempt `"+fix+"`") ||
-			!strings.Contains(bodies[0], "only its agent pushes to the input's branch until it reports") {
-			t.Errorf("the running %s was not told once which CI fix of work is active (attempt %s): %q", check, fix, bodies)
-		}
 	}
 }

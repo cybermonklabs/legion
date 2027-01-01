@@ -211,7 +211,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	}, func() string {
 		return "the holder did not handle a message published once the standby's timer had fired: " + consumerState(publisher)
 	})
-	t.Logf("the standby's first read found the hold live with %s left (%s to %s on the database's clock) and armed its lapse timer there; its poll %s later failed its read and left the timer armed; the holder's renewal, %s before the lapse, affected its row and moved its loss deadline from %s to %s; at the lapse the timer's read found %s left (%s to %s on the database's clock), and the standby stood by and armed its timer again, sending %d writes, none of which affected a row",
+	t.Logf("the standby's first read found the hold live with %s left (%s to %s on the database's clock) and armed its lapse timer there; its poll %s later failed its read and left the timer armed; the holder's renewal, %s before the lapse, affected its row and moved its loss deadline from %s to %s; at the lapse the timer's read found %s left (%s to %s on the database's clock), and the standby stood by and armed its timer again, sending %d statements through Exec, none of which affected a row",
 		armedLeft, leftAfter, leftBefore, renewsPoll, renewalLead, beforeRenewal, delivering.hold.Deadline(), fired.left, leftPost, leftPre-renewalLead, len(execs))
 }
 

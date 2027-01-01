@@ -87,12 +87,7 @@ import {
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
 import { cameBy } from "./came-by-move"
-import {
-  CHANNEL_INBOX_LIMIT,
-  type ChannelInboxEntry,
-  channelInboxEntry,
-  payloadShownAsTextLine,
-} from "./channel-inbox"
+import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
 import { awaitsRow } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
@@ -946,7 +941,9 @@ export function createClaudeRecordDelivery(
     if (inbox.some(({ held }) => repeats(held, identity, now))) return
     const entry = channelInboxEntry(envelope)
     if (rendered.payloadShownAsText !== undefined) {
-      input.stderr(payloadShownAsTextLine(entry.event_id, rendered.payloadShownAsText))
+      input.stderr(
+        `envoy-channel: message ${entry.event_id}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
+      )
     }
     inbox.unshift({ held: heldAs(identity, now), entry })
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()

@@ -522,7 +522,9 @@ func TestTheRelaysPauseProbeResendsAFormCopyWithItsScopeSubject(t *testing.T) {
 	rig.relays.setOwned(true)
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
-	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the pause on the unanswered frame", backoff)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	fake.Set(backoff)
 	resend := standIn.receive(t, 1)[0]

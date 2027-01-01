@@ -137,10 +137,6 @@ test("a row written between two others is still between them after a reload and 
   }
 });
 
-function rowWith(page: Page, words: string): Locator {
-  return treeOf(page).locator("[data-tree-row]").filter({ hasText: words });
-}
-
 async function openRowAfter(page: Page, id: string): Promise<void> {
   await rowOf(page, id).focus();
   await page.keyboard.press("Enter");
@@ -171,7 +167,6 @@ test("tree-line-person: a row whose save got no answer and a draft never sent ar
     await openRowAfter(page, top);
     await page.keyboard.type(ALICES);
     await page.keyboard.press("Escape");
-    await expect(rowWith(page, ALICES), "the row that was left takes the focus").toBeFocused();
     await expect.poll(() => logins.length).toBeGreaterThan(0);
     await openRowAfter(page, top);
     await page.keyboard.type(DRAFT);
@@ -275,60 +270,6 @@ test("tree-line-two-tabs: a row finished in the tab it was begun in is saved onc
   }
 });
 
-// SLOW(>=2s): two tabs of one browser on one issue, each a page load, and a held answer.
-test("tree-line-two-tabs-typing: a new row opened again before its save is answered keeps its field and every letter typed on, while a second tab shows the same tree", async ({
-  browser,
-}) => {
-  await createProject({ key: "PLACE", name: "A log in order" });
-  const key = (await createIssue({ project: "PLACE", title: "Two tabs, one new row" })).key;
-  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
-  const [begun, more, rest] = ["A new row", ", opened again", " and read by everyone."];
-  const written = async () =>
-    (await readNodes(key)).map((node) => node.text).filter((text) => text?.startsWith(begun));
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    const held = Promise.withResolvers<void>();
-    await page.route(`**/api/v2/issues/${key}/comments`, async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      const answer = await route.fetch();
-      await held.promise;
-      await route.fulfill({ response: answer });
-    });
-    await page.goto(`/issues/${key}/conversation?conversation=tree`);
-    const other = await context.newPage();
-    await other.goto(`/issues/${key}/conversation?conversation=tree`);
-    await expect(rowOf(other, top)).toBeVisible();
-    await page.bringToFront();
-    await openRowAfter(page, top);
-    await page.keyboard.type(begun);
-    await page.keyboard.press("Escape");
-    await expect(rowWith(page, begun)).toBeFocused();
-    await expect.poll(written).toEqual([begun]);
-    await page.keyboard.press("Enter");
-    const field = treeOf(page).getByRole("textbox");
-    await expect(field).toBeFocused();
-    const edits: (string | null)[] = [];
-    page.on("request", (request) => {
-      if (request.method() === "PATCH") edits.push(request.postData());
-    });
-    await page.keyboard.type(more, { delay: 40 });
-    held.resolve();
-    await page.keyboard.type(rest, { delay: 40 });
-    await page.waitForTimeout(500);
-    await expect(field, "each letter stays").toHaveValue(`${begun}${more}${rest}`);
-    await expect(field).toBeFocused();
-    expect(edits, "half of the words went out while they were typed").toEqual([]);
-    await page.keyboard.press("Escape");
-    await expect.poll(written).toEqual([`${begun}${more}${rest}`]);
-    expect(edits).toHaveLength(1);
-    await expect(rowWith(page, begun)).not.toContainText("not saved");
-    await expect(treeOf(other)).toContainText(`${begun}${more}${rest}`);
-  } finally {
-    await context.close();
-  }
-});
-
 test("tree-line-refused-edit: an edit of a saved row that the server refuses is sent once, and the row says so", async ({
   page,
 }) => {
@@ -354,7 +295,7 @@ test("tree-line-refused-edit: an edit of a saved row that the server refuses is 
     .toBe(true);
   await page.keyboard.type(", then changed");
   await page.clock.runFor(POST_PAUSE_MS);
-  await expect(treeOf(page)).toContainText("This row takes no edit; yours stay here, not saved.");
+  await expect(treeOf(page)).toContainText("This row takes no edit.");
   await page.clock.runFor(1_000);
   expect(edits).toBe(1);
 });

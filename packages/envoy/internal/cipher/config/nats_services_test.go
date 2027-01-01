@@ -223,7 +223,7 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 
 func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"
-	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSDispatchListener: "*", NATSEdgeListener: "PRIV"} {
+	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV"} {
 		t.Run(string(kind), func(t *testing.T) {
 			services, err := ParseNATSServices(string(kind)+"/"+machineID+"/"+scope+"="+listenerAccount, noIssuers)
 			require.NoError(t, err)

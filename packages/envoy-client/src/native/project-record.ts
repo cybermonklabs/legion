@@ -14,9 +14,7 @@ export interface ProjectLosses {
   readonly [field: string]: unknown;
 }
 
-type Fields = Partial<Record<"since" | "project" | "until" | "losses", unknown>>;
-
-function isObject(value: unknown): value is Fields {
+function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 

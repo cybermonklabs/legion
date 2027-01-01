@@ -324,12 +324,6 @@ func (cfg listenerDeliveryHandlerConfig) retryFailed(message deliveryMessage, it
 
 type durableHandler func(ctx context.Context, msg *nats.Msg)
 
-func durableEndsUnread(client *bus.Client, subject string) bool {
-	return isLegionHandoffSubject(subject) || strings.HasPrefix(subject, contracts.PrivatePrefix) ||
-		bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) ||
-		client.SourceCheckEnabled() && senderUnjudged(subject)
-}
-
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
 	if cfg.undecided == nil {
 		panic("listener durable handler built without its undecided-message count (undecided)")
@@ -343,14 +337,14 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if durableEndsUnread(cfg.client, msg.Subject) {
+		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
 			message.finalize(false)
 			return
 		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		if sourceDeliveryRefused(cfg, message) {
+		if sourceDeliveryRefused(cfg, message, msg) {
 			return
 		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -385,7 +379,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject, msg: msg}) {
+		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
 			return
 		}
 		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -704,7 +698,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(role, resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
+		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -766,7 +760,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		return
 	}
 	if item.DispatchDeliveryClass() == contracts.ControllerDeliveryDeliberate {
-		_, err := listenerwire.DecodeDeliveryEnvelope(message.frame.Data())
+		_, err := listenerwire.DecodeDeliveryEnvelope(message.data)
 		if err != nil || message.msg != nil && message.msg.Header.Get(bus.ControllerDeliveryEpochHeader) != "" {
 			cfg.logger.Warn("listener role lane refused a delivery classification",
 				slog.String("topic", item.Topic), slog.String("event_id", item.EventID),

@@ -421,7 +421,6 @@ type Registration struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
-	hooks    registrationHooks
 }
 
 // Precondition reads whether admission may proceed in the transaction holding the registry lock.
@@ -799,13 +798,12 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 
 // Deregister stops the heartbeat, deletes the process's row and, with it, its registration
 // rows (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once. Only the testhooks build has a registration that also notifies on the
-// delete (deregistration_testhooks.go).
+// ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if err := r.deleteRow(ctx); err != nil {
+	if err := deregister(ctx, r.pool, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil

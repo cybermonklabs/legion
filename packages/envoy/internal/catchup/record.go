@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -125,7 +124,7 @@ func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn) (prese
 			return presence.ServiceRecord{}, err
 		}
 		defer write.Release()
-		return presence.LastServiceRecord(ctx, conn, native.ReadServiceKey)
+		return presence.LastServiceRecord(ctx, conn)
 	})
 }
 
@@ -136,7 +135,7 @@ func (s *Service) storeServiceRecord(ctx context.Context, conn *nats.Conn, last 
 			return 0, err
 		}
 		defer write.Release()
-		return presence.WriteServiceRecord(ctx, conn, native.ReadServiceKey, last)
+		return presence.WriteServiceRecord(ctx, conn, last)
 	})
 	return revision, err
 }

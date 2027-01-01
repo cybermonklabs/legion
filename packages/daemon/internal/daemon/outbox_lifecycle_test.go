@@ -55,8 +55,8 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateExhausted {
-		t.Fatalf("implementer = %s, want exhausted", got)
+	if got := machine.Claim().State; got != supervise.StateFailed {
+		t.Fatalf("implementer = %s, want failed", got)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
@@ -127,8 +127,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateExhausted {
-		t.Fatalf("implementer = %s, want exhausted", got)
+	if got := machine.Claim().State; got != supervise.StateFailed {
+		t.Fatalf("implementer = %s, want failed", got)
 	}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -136,8 +136,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateExhausted {
-		t.Fatalf("implementer = %s after the suspend, want still exhausted", got)
+	if got := machine.Claim().State; got != supervise.StateFailed {
+		t.Fatalf("implementer = %s after the suspend, want still failed", got)
 	}
 }
 
@@ -567,8 +567,8 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateExhausted {
-		t.Fatalf("after its relaunches ran out the planner is %s, want exhausted", failed.State)
+	if failed.State != supervise.StateFailed {
+		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
 	}
 	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
 		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",

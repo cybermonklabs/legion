@@ -1,5 +1,5 @@
-["TestABroadenedReadHasAllOfWhatTheFirstReadLeft"]	300
-["TestABroadenedReadPastItsBoundFailsTheSearch"]	300
+["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]	300
+["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]	300
 ["TestAClientBuiltBeforeTheRecordReadsTheAnswer"]	300
 ["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]	300
 ["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300

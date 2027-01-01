@@ -68,7 +68,7 @@ func dispatch593ListenerSwap(t *testing.T, vacantRole bool) {
 	const body = "The released Dispatch API's queued request"
 	ctx := testwait.Context(t)
 	binary := dispatch593Binary(t)
-	rig := newIssuedDispatchRig(t)
+	rig := newRoleRouteRig(t)
 	holder := rig.register(t, recipient, "Controller during the listener swap")
 	target, route := "session:"+recipient, sendRoute
 	if vacantRole {

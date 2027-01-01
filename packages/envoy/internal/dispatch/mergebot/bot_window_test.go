@@ -43,7 +43,7 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	h.OpenLinked(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
-	h.CI.Failed(w.head, "pr-title")
+	h.CI.Failed(w.head, "pr-title", "private-names")
 	if len(lacks) > 0 {
 		h.CI.Lacks(w.head, lacks...)
 		h.SettleAsRecorded(1, w.head)

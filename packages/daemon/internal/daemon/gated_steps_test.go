@@ -99,21 +99,20 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 		name  string
 		row   record.OutboxRow
 		route string
-		code  string
 		waits bool
 	}{
-		{name: "a step record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",
+		{name: "a step record", waits: true, route: "PUT /api/v1/issues/LEGION-208/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",
 			row: mustOutboxRow(t, "LEGION-208", record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b", Task: "default", Step: 2,
 				Kind: "step", Role: "implementer", Type: "implementation", Agent: "legion-legion-legion-208-implementer", Generation: 1,
 				StartedAt: &started}, now)},
-		{name: "a plan record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
+		{name: "a plan record", waits: true, route: "PUT /api/v1/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
 			row: mustOutboxRow(t, "LEGION-208", record.PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default",
 				Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"implementer"}}}}, now)},
-		{name: "the gated steps' publication", code: "NOT_FOUND", route: "PUT /api/v1/projects/LEGION/gated-steps",
+		{name: "the gated steps' publication", route: "PUT /api/v1/projects/LEGION/gated-steps",
 			row: mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, now)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: tc.code, Message: "no route for " + tc.route}
+			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for " + tc.route}
 			err := (&outbox{dispatch: &outboxDispatch{gatedStepsErr: noRoute, recordErr: noRoute}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), tc.row)
 			var refusal *dispatch.Error
 			switch {

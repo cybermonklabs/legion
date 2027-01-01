@@ -1145,8 +1145,7 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // took the send and the send names no source session, its 404 with the code role_not_kept
 // (listenerwire.CodeRoleNotKept), which is ErrRoleNotKept and never ErrNotFound. A 404 whose body
 // names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a role
-// that nobody holds and no session can claim is its 400, which fails the send for good. A send for a
-// role that the listener kept for the role's next holder is its 202, which names the kept copy
+// that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
 // Every send carries the source dispatch (sendSource), and a send for a role its role mark, which

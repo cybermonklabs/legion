@@ -6,7 +6,6 @@ import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contrac
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
@@ -3663,7 +3662,10 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
   const puts: unknown[] = [];
-  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), (async (
+    url,
+    init
+  ) => {
     const path = new URL(String(url)).pathname;
     puts.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({
@@ -3677,8 +3679,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
         ? { acknowledged_event_id: 20, disposition: "received" }
         : {}),
     });
-  }) as typeof fetch;
-  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
+  }) as typeof fetch);
   const session = { ...ops, dispatch: async () => dispatch };
   await expect(executePhaseOp({ ...session, claim: implementer }, input)).rejects.toThrow();
   await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();

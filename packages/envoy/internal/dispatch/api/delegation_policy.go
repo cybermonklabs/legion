@@ -109,7 +109,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 			next(w, r)
 			return
 		}
-		covers, err := s.CallerProject(r)
+		covers, _, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -127,7 +127,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.writeV2DecodeError(w, r, err)
 				return
 			}
-			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Database(), covers.Key(), actor.ID, &route, r, data)
+			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Database(), covers, actor.ID, &route, r, data)
 			if decodeErr != nil {
 				s.writeV2DecodeError(w, r, decodeErr)
 				return
@@ -143,7 +143,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Database(), covers.Key(), actor.ID, &route, r, body); err != nil {
+			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Database(), covers, actor.ID, &route, r, body); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}

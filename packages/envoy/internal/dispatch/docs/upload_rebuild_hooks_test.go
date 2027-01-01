@@ -6,14 +6,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func silentMember(t *testing.T, service *Service) func() {
-	t.Helper()
-	return listenerConnection(t, service, uuid.NewString())
-}
 
 func TestAnUploadsRebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 	t.Parallel()

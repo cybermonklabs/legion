@@ -321,11 +321,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		t.Errorf("the closure of %s, whose comment cites %s, holds %+v; want the lens %s, the retired document beside it",
 			rig.OtherIssue, rig.Address, members, *report.Lens.Address)
 	}
-	var documentState string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select state from graph_nodes where kind = $1 and id = $2`,
-		graphstore.KindArtifact, rig.RefKey).Scan(&documentState); err != nil || documentState != graphstore.StateGone {
-		t.Errorf("the node of the converted document %s is %q (%v), want it gone", rig.RefKey, documentState, err)
-	}
+	apitest.RequireTheCensusAgreesOver(t, rig.Database, "after the conversion")
 
 	converted := rig.StoreCounts()
 	again, err := rig.Convert(rig.PremortemMap(), false)
@@ -383,7 +379,7 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	}
 }
 
-func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
+func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Metrics: registry})
@@ -391,10 +387,14 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 	rig.Deps.Events.Count(registry)
 	beforeRows := apitest.EventTypeRows(t, rig.Database)
+	before := apitest.RoomSyncRemovals(t, registry)
 
 	previewed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice")
 	if previewed.Code != http.StatusOK {
 		t.Fatalf("the dry run: status=%d body=%s", previewed.Code, previewed.Body.String())
+	}
+	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 0 {
+		t.Fatalf("the dry run raised the dispatch_doc_removed sends by %d, want 0", rose)
 	}
 	if rows, counted := apitest.GainedSince(beforeRows, apitest.EventTypeRows(t, rig.Database)), apitest.CommittedCounts(t, registry); len(rows) != 0 || len(counted) != 0 {
 		t.Fatalf("the dry run persisted %v and counted %v, want neither after its savepoint rolled back and outer transaction committed", rows, counted)
@@ -405,6 +405,9 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	}
 	if report := apitest.DecodeBody[documents.PremortemReport](t, converted); report.DryRun || report.AlreadyConverted || report.Lens.Address == nil {
 		t.Fatalf("the conversion answers %+v, want the document converted", report)
+	}
+	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
+		t.Errorf("the conversion raised the dispatch_doc_removed sends by %d, want 1", rose)
 	}
 	want := map[string]int64{"document.retired": 1}
 	if rows, counted := apitest.GainedSince(beforeRows, apitest.EventTypeRows(t, rig.Database)), apitest.CommittedCounts(t, registry); !maps.Equal(rows, want) || !maps.Equal(counted, want) {

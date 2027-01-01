@@ -4,7 +4,6 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
-import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
@@ -466,6 +465,13 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
     }
   });
 });
+
+function keptWrites(): string[] {
+  return Array.from(
+    { length: sessionStorage.length },
+    (_, at) => sessionStorage.key(at) ?? ""
+  ).filter((key) => key.startsWith("dispatch.write:"));
+}
 
 test("a running Define is not stored, so a reload sends none again", async () => {
   const held = Promise.withResolvers<Definition>();

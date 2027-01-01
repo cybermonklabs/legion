@@ -34,6 +34,8 @@ type CapabilityWire struct {
 	Sent     *storetest.SentStatements
 }
 
+var CapabilityWires sync.Map
+
 type CredentialClass struct {
 	Name    string
 	Session string

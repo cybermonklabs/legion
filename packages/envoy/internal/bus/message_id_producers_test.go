@@ -164,7 +164,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	setStreamAllowsBatches(t, listener.Conn, true)
 	batched := contracts.AgentSendEnvelope(holder, "batched", contracts.Message{Source: "dispatch", Text: "batched"})
 	batched.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).PublishBatchAsync(ctx, AsPublished([]contracts.Envelope{queued, batched})).Outcome)
+	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).PublishBatchAsync(ctx, []contracts.Envelope{queued, batched}).Outcome)
 	if batch.Err != nil || batch.Stored != 2 {
 		t.Fatalf("the fast batch that repeats the queued send = %+v, want both items covered", batch)
 	}
@@ -342,7 +342,7 @@ func TestCanonicalSessionAliasesShareOneStoredSequenceInBothModes(t *testing.T) 
 				t.Fatalf("aliases split one logical publication: first %+v, again %+v, %v", first, again, err)
 			}
 			stored, err := client.NextStoredMessage(ctx, old, first.Sequence)
-			if err != nil || (!keyed && stored.MsgID != logical) || KeyedMessageID(stored.MsgID) != keyed {
+			if err != nil || (!keyed && stored.MsgID != logical) || canonicalStorageID(stored.MsgID) != keyed {
 				t.Fatalf("stored identity changed mode: %q, %v", stored.MsgID, err)
 			}
 		})
@@ -377,7 +377,7 @@ func TestOnlyAnEnvoyLaneStoresItsWritersMessageIDUnderAKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		if stored := header.Get(nats.MsgIdHdr); (stored == row.logical) != row.plain || KeyedMessageID(stored) == row.plain {
+		if stored := header.Get(nats.MsgIdHdr); (stored == row.logical) != row.plain || canonicalStorageID(stored) == row.plain {
 			t.Errorf("%s, on %s: the id %q is stored as %q, want it as it is: %t", row.name, row.subject, row.logical, stored, row.plain)
 		}
 	}

@@ -82,7 +82,20 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 		return func(_ *testing.T, rig *passRig, reads *bustest.UnreadableReads) {
 			var lost atomic.Bool
 			delivery := *rig.deps.delivery
-			publish := delivery.publishAutomaticEnvelope
+			forward, publish := delivery.forwardRole, delivery.publishAutomaticEnvelope
+			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				wait, err := forward(ctx, subject, item, msgID, timeout, keep)
+				if err != nil || lost.Swap(true) {
+					return wait, err
+				}
+				return func() (bus.StoredAck, error) {
+					if _, err := wait(); err != nil {
+						return bus.StoredAck{}, err
+					}
+					reads.Fail(bustest.LastRead, unreadable, -1)
+					return bus.StoredAck{}, errPassAckLost
+				}, nil
+			}
 			delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 				ack, err := publish(ctx, session, subject, item, msgID, keep)
 				if err != nil || lost.Swap(true) {

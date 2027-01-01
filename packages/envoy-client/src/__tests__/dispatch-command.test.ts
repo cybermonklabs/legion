@@ -644,11 +644,13 @@ describe("the dispatch command surface", () => {
     );
   });
 
-  test("search refuses a word that follows a flag, and a short flag", () => {
+  test("search refuses a word that follows a flag, a short flag, and a flag's name after one dash", () => {
     for (const [argv, refused] of [
       [["search", "broker", "--project", "ACME", "token"], "token"],
       [["search", "broker", "-h"], "-h"],
       [["search", "broker", "-"], "-"],
+      [["search", "broker", "-project"], "-project"],
+      [["search", "broker", "-limit=5"], "-limit=5"],
     ] as const) {
       expect(parseCommand(argv, noFiles)).toEqual({
         kind: "refused",
@@ -656,26 +658,6 @@ describe("the dispatch command surface", () => {
         problems: [`unexpected argument ${refused}: every value follows its flag`],
       });
     }
-  });
-
-  test("search refuses a flag's name after one dash, and names the flag and the exclusion", () => {
-    for (const [refused, flag] of [
-      ["-kind", "--kind"],
-      ["-project", "--project"],
-      ["-limit=5", "--limit"],
-    ] as const) {
-      expect(parseCommand(["search", "alpha", "broker", refused], noFiles)).toEqual({
-        kind: "refused",
-        tool: "dispatch_search",
-        problems: [
-          `unexpected argument ${refused}: write ${flag} for the flag, or --query 'alpha broker ${refused}' to exclude the word`,
-        ],
-      });
-    }
-    expect(parseCommand(["search", "--query", "alpha broker -project"], noFiles)).toMatchObject({
-      kind: "call",
-      args: { query: "alpha broker -project" },
-    });
   });
 
   test("a bare issue key is refused when --issue is also given", () => {
@@ -935,51 +917,6 @@ describe("the dispatch command surface", () => {
       ["results", "--project", "ACME", "--commit", commit],
     ]) {
       expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({ kind: "call" });
-    }
-  });
-
-  test("read and doc-read take a bare reference as their first argument", () => {
-    for (const command of ["read", "doc-read"]) {
-      for (const ref of [
-        "dispatch://ACME/artifact/plan",
-        "https://dispatch.example/issues/ACME-1",
-        "http://dispatch.example/issues/ACME-1",
-        "HTTPS://dispatch.example/issues/ACME-1",
-      ]) {
-        const bare = parseCommand([command, ref, "--dry-run"], noFiles);
-        expect(bare, `${command} ${ref}`).toMatchObject({ kind: "call", args: { ref } });
-        expect(bare).toEqual(parseCommand([command, "--ref", ref, "--dry-run"], noFiles));
-      }
-      expect(commandHelp(`dispatch_${command.replace("-", "_")}`)).toMatch(
-        new RegExp(`^Usage: dispatch ${command} <[^>]*reference> \\[flags\\]\n`)
-      );
-    }
-  });
-
-  test("a bare reference is refused after the first argument, beside --ref, and by a command other than read and doc-read", () => {
-    const every = "every value follows its flag";
-    for (const [argv, problem] of [
-      [
-        ["read", "--events", "3", "dispatch://ACME-1"],
-        "unexpected argument dispatch://ACME-1: a bare reference is the --ref only as the first argument; otherwise write --ref dispatch://ACME-1",
-      ],
-      [
-        ["read", "dispatch://ACME-1", "--ref", "dispatch://ACME-2"],
-        "the reference dispatch://ACME-1 and --ref both set ref",
-      ],
-      [
-        ["doc-read", "--ref", "dispatch://ACME-1", "dispatch://ACME-2"],
-        "unexpected argument dispatch://ACME-2: --ref is already dispatch://ACME-1",
-      ],
-      [
-        ["comment", "dispatch://ACME-1", "--issue", "ACME-1", "--body", "hi"],
-        `unexpected argument dispatch://ACME-1: ${every}`,
-      ],
-    ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [problem],
-      });
     }
   });
 

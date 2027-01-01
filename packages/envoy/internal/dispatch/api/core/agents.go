@@ -20,16 +20,16 @@ type AgentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
-func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
+func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return RouteRoster{}, false
+		return nil, false
 	}
 
 	roster, err := s.ReadRouteRoster(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return RouteRoster{}, false
+		return nil, false
 	}
 	if !roster.Answered && s.Lifetime.Err() != nil {
 		roster = s.ListRouteRoster(r.Context())
@@ -37,12 +37,12 @@ func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRo
 	if !roster.Answered {
 		if roster.Reason == model.RouteReasonRefilling {
 			WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return RouteRoster{}, false
+			return nil, false
 		}
 		s.WriteEnvoyError(w, r, roster.Err)
-		return RouteRoster{}, false
+		return nil, false
 	}
-	return roster, true
+	return roster.Sessions, true
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +

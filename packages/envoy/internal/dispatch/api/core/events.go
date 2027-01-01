@@ -13,18 +13,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -216,45 +215,10 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
-func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int) (page, stored []model.Event, log string, err error) {
-	stored, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, eventLogRows, &log, events.OnLog(EventsAfterIDSQL(NoRecordVisibility, "")), after, through, limit)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	page = slices.Clone(stored)
-	if err := s.fillEventPage(ctx, who, page, planViewer); err != nil {
-		return nil, nil, "", err
-	}
-	return page, stored, log, nil
-}
-
-func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	ctx, unmark := poolguard.HoldsConnection(ctx)
-	defer unmark()
-	driver := conn.Conn().PgConn()
-	defer func() {
-		closed := driver.IsClosed()
-		conn.Release()
-		if !closed {
-			return
-		}
-		select {
-		case <-driver.CleanupDone():
-		case <-lifetime.Done():
-		}
-	}()
-	found, _, err = readStoredEvents(ctx, conn, plainEventRows, &log, events.OnLog(`with picked as materialized (
-		(select e.id from events e where e.id > $1 order by e.id limit $2)
-		union all
-		select e.id from events e where e.id = any($3::bigint[])
-	) `+EventSelect+`
-		where e.id = any(array(select id from picked))
-	`), after, limit, ids)
-	return found, log, err
+func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(NoRecordVisibility, `
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
+		after, through, limit, afterAt)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
@@ -275,10 +239,10 @@ const (
 	eventLogRows
 )
 
-func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log *string, query string, arguments ...any) ([]model.Event, *model.Viewer, error) {
-	rows, err := q.Query(ctx, query, arguments...)
+func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	events := []model.Event{}
@@ -307,21 +271,10 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 	case eventLogRows:
 		destinations = append(destinations, &planAccess)
 	}
-	if log != nil {
-		destinations = append(destinations, log)
-	}
 	for rows.Next() {
-		if log != nil && rows.RawValues()[0] == nil {
-			alone := make([]any, len(destinations))
-			alone[len(alone)-1] = log
-			if err := rows.Scan(alone...); err != nil {
-				return nil, nil, err
-			}
-			continue
-		}
 		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
 		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
@@ -333,7 +286,7 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 		if planAccess != nil && planViewer == nil {
 			viewer, err := access.ArgumentViewer(planAccess)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			planViewer = &viewer
 		}
@@ -341,49 +294,36 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for index, actor := range actors {
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
-			return nil, nil, fmt.Errorf("decode event actor: %w", err)
+			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
-	return events, planViewer, nil
-}
-
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
-	events, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, kind, nil, query, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.fillEventPage(ctx, who, events, planViewer); err != nil {
-		return nil, err
-	}
-	return events, nil
-}
-
-func (s *Server) fillEventPage(ctx context.Context, who model.Actor, events []model.Event, planViewer *model.Viewer) error {
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.attachPostMarks(ctx, events); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
-		return err
+		return nil, err
 	}
 	if viewer, held := ViewerFrom(ctx); held {
 		if planViewer == nil {
 			planViewer = &viewer
 		}
 		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if route, mounted := MountedRoute(ctx); mounted && route.Version == ApiV1 {
-		return dropIssueEligibility(events)
+		if err := dropIssueEligibility(events); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return events, nil
 }
 
 type ScopedEvent struct {

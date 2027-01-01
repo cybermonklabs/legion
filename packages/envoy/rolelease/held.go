@@ -119,16 +119,13 @@ func (h Held) shown() native.HolderState {
 	return ""
 }
 
-func (f Facts) tell(h Held, by Caller, public Public) *native.RoleLeaseHolder {
-	if h.shown() == "" || by.seesSession(*h.Holder, public) != Yes {
+func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
+	state := h.shown()
+	if state == "" || !by.seesSession(*h.Holder) {
 		return nil
 	}
-	return f.leaseHolder(h)
-}
-
-func (f Facts) leaseHolder(h Held) *native.RoleLeaseHolder {
 	return &native.RoleLeaseHolder{
-		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: h.shown(),
+		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: state,
 		LastSeen: millis(f.Presence.Seen), HandedBack: !h.Holder.HandedBackAt.IsZero(),
 	}
 }

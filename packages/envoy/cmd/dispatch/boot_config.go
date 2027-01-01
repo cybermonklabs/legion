@@ -22,7 +22,6 @@ type bootConfig struct {
 	PoolSizes                     store.PoolSizes
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
-	ControllerFeedWrites          bool
 	ControllerDeliveryGate        bool
 	WorkerOutboxHold              bool
 	EnvoyURL                      string
@@ -66,7 +65,10 @@ type bootConfig struct {
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
 	SearchIndexRetry              time.Duration
+	LargeTableBytes               int64
 	SmallIndexBuildBudget         time.Duration
+	ExtraMigrations               string
+	RetiredIndexes                []string
 	IndexBuildRetry               time.Duration
 	IndexBuildOverdue             time.Duration
 	IndexBuildOverdueEvery        time.Duration

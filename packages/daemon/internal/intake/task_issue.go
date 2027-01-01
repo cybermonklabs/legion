@@ -74,7 +74,6 @@ type taskLifecyclePayload struct {
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
-	StatusRights      *bool    `json:"status_rights"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -95,17 +94,8 @@ func TaskIssueParked(status string) bool {
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
-	return p.LegionLabelChange == "removed" || p.explicitStop() ||
+	return p.LegionLabelChange == "removed" ||
 		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
-}
-
-func (p taskLifecyclePayload) explicitStop() bool {
-	return explicitStop("issue.updated", p.Changed, p.Status, p.StatusRights, p.LegionLabelChange)
-}
-
-func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
-	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
-		rights != nil && *rights
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -130,38 +120,6 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	}
 	return event, true, nil
 }
-
-// DispatchEventNotStoredError is an issue worker's answer to a notification whose event Dispatch does
-// not store: Dispatch holds no event of the notification's id under its issue. The intake drops such
-// a notification once, as the read back of each Dispatch event drops it.
-type DispatchEventNotStoredError struct {
-	Issue    string
-	Event    int64
-	Revision int64
-}
-
-func (e *DispatchEventNotStoredError) Error() string {
-	return fmt.Sprintf("Dispatch stores no event %d for %s (notified at revision %d)", e.Event, e.Issue, e.Revision)
-}
-
-// DispatchEventUnconfirmedError is an issue worker's answer to a notification whose revision the
-// issue's workflow read does not reach yet. Dispatch's read usually catches up within moments, so the
-// intake gives the notification back. Once the notification is older than unconfirmedNotificationAge,
-// the intake reads its event by id, and drops it once if Dispatch does not store it.
-type DispatchEventUnconfirmedError struct {
-	Issue    string
-	Event    int64
-	Revision int64
-	Err      error
-}
-
-func (e *DispatchEventUnconfirmedError) Error() string { return e.Err.Error() }
-
-func (e *DispatchEventUnconfirmedError) Unwrap() error { return e.Err }
-
-// unconfirmedNotificationAge is how long a notification whose revision the workflow read does not
-// reach is given back before the intake asks Dispatch whether it stores the event at all.
-const unconfirmedNotificationAge = 10 * time.Second
 
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
@@ -508,12 +466,6 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
-		if issue.ExplicitStop {
-			change.Parked, change.Actor = true, record.StopActorDispatch
-			if controller := payload.StatusRole == "controller"; controller || personOf(actor) != "" {
-				change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
-			}
-		}
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"
@@ -996,52 +948,44 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 	return facts, nil
 }
 
-func taskIssueHint(project, subject string, data []byte, outsideIssue func(string) bool) (IssueHint, bool, error) {
-	subject = intakeSubject(project, subject)
+func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
+	subject := intakeSubject(project, message.Subject())
 	key, _, named := subjectforms.IssueEventKey(subject)
 	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	if err := json.Unmarshal(message.Data(), &envelope); err != nil {
 		return IssueHint{}, true, fmt.Errorf("read the Dispatch notification: %w", err)
 	}
 	if err := envelope.valid(); err != nil {
 		return IssueHint{}, true, err
 	}
-	id, namesStored := dispatchEventNumber(envelope.EventID)
-	if !namesStored || envelope.Source != "dispatch" {
-		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
-	}
-	hint, err := dispatchIssueEventHint(project, subject, envelope.Topic, key, id, []byte(envelope.Payload))
-	return hint, true, err
-}
-
-func dispatchIssueEventHint(project, subject, topic, key string, id int64, data []byte) (IssueHint, error) {
 	var event dispatchEvent
-	if err := json.Unmarshal(data, &event); err != nil {
-		return IssueHint{}, fmt.Errorf("read the issue revision of the Dispatch notification: %w", err)
+	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
+		return IssueHint{}, true, fmt.Errorf("read the issue revision of the Dispatch notification: %w", err)
 	}
-	if id != event.ID || event.IssueKey != key {
-		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
+	id, namesStored := dispatchEventNumber(envelope.EventID)
+	if !namesStored || envelope.Source != "dispatch" || id != event.ID || event.IssueKey != key {
+		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
 	}
 	hint := IssueHint{Issue: key, Revision: event.Seq, Event: id, Kind: event.Type}
 	dependencySubject := strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent)
 	if dependencySubject || event.Type == report.TaskDependencyChangedEvent {
 		var dependency report.TaskDependencyWake
-		if err := json.Unmarshal(data, &dependency); err != nil {
-			return IssueHint{}, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
+		if err := json.Unmarshal([]byte(envelope.Payload), &dependency); err != nil {
+			return IssueHint{}, true, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, topic) != expected {
-			return IssueHint{}, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
+			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
+			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
 		hint.Revision, hint.Reload = 0, true
-		return hint, nil
+		return hint, true, nil
 	}
 	if event.Type == "" || event.Seq <= 0 {
-		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
+		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
@@ -1049,7 +993,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
-			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
+			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 		if event.Type == "issue.updated" {
@@ -1058,7 +1002,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 			hint.Priority = payload.changesPriority()
 		}
 	}
-	return hint, nil
+	return hint, true, nil
 }
 
 func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
@@ -1066,7 +1010,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	if handoff == nil {
 		return false
 	}
-	hint, ours, err := taskIssueHint(c.spec.Project, message.Subject(), message.Data(), c.spec.OutsideIssue)
+	hint, ours, err := taskIssueHint(c.spec.Project, message, c.spec.OutsideIssue)
 	if !ours {
 		return false
 	}
@@ -1084,18 +1028,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
-		if unstored {
-			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
-				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
-			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-				progress.settle(metadata, c.spec.Clock.Now())
-			}
-			return
-		}
-		if readErr != nil {
-			err = errors.Join(err, readErr)
-		}
 		if err != nil {
 			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()), "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
@@ -1110,28 +1042,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true
-}
-
-// unstoredNotification reports whether the worker's answer err shows that Dispatch does not store the
-// event hint names. A not-stored answer about this notification is taken as it is. For a notification
-// whose revision the workflow read does not reach, Dispatch is asked by the event's id once the
-// notification is older than unconfirmedNotificationAge. A failed read leaves the notification to be
-// read again and comes back as readErr.
-func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
-	names := func(issue string, event, revision int64) bool {
-		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
-	}
-	var notStored *DispatchEventNotStoredError
-	if errors.As(err, &notStored) && names(notStored.Issue, notStored.Event, notStored.Revision) {
-		return true, nil
-	}
-	var unconfirmed *DispatchEventUnconfirmedError
-	if !errors.As(err, &unconfirmed) || !names(unconfirmed.Issue, unconfirmed.Event, unconfirmed.Revision) ||
-		c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
-		return false, nil
-	}
-	_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
-	return readErr == nil && !found, readErr
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {

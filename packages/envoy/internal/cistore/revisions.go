@@ -39,10 +39,7 @@ const (
 // computed from the records alone, so every process that watches the same stream answers the same
 // version for the same records; its generation is local to this process. Across a change of its
 // connection it keeps the revisions it read, and resumes after through, the last revision it read,
-// when kvwatch.ResumeFrom finds that the stream still holds every revision since then. Once an
-// attempt finds a gap that kvwatch.Lasting reports, such as a stream gone back below through, no
-// attempt resumes until one has read every record, even where the stream has grown past through
-// again by then.
+// when kvwatch.ResumeFrom finds that the stream still holds every revision since then.
 type RecordRevisions struct {
 	client     *bus.Client
 	clock      clock.Clock
@@ -113,9 +110,8 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
 // watch ends, an attempt fails or the bucket's MaxAge grows, which keeps records the shorter MaxAge
 // had the watch forget, waiting between failed attempts from a second up to 30 seconds. Each watch
-// resumes after the last revision read where kvwatch.ResumeFrom allows it and no attempt since the
-// last read in full found a gap that kvwatch.Lasting reports, and reads every record otherwise; it
-// logs which at attach.
+// resumes after the last revision read where kvwatch.ResumeFrom allows it, and reads every record
+// otherwise; it logs which at attach.
 func (r *RecordRevisions) Run(ctx context.Context) {
 	wait := revisionsFirstRetry
 	for {
@@ -166,11 +162,8 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	}
 	r.mu.Lock()
 	followed, through := r.followedLocked(), r.through
-	from, gap := kvwatch.ResumeFrom(followed, state, through)
-	if kvwatch.Lasting(gap) {
-		r.resumable = false
-	}
 	r.mu.Unlock()
+	from, gap := kvwatch.ResumeFrom(followed, state, through)
 	options := []jetstream.WatchOpt{jetstream.MetaOnly()}
 	if from > 0 {
 		options = append(options, jetstream.ResumeFromRevision(from))

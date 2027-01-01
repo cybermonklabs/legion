@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -653,17 +651,13 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	beforeAnIdleHolderEnds := time.Now().Add(store.IdleTransactionTimeout / 2)
-	testwait.Eventually(t, "the issue's lock is free while the annotation waits for GitHub", func() bool {
-		free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !free && time.Now().After(beforeAnIdleHolderEnds) {
-			t.Fatal("the annotation held the issue lock while waiting for GitHub")
-		}
-		return free
-	})
+	free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !free {
+		t.Fatal("the annotation held the issue lock while waiting for GitHub")
+	}
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
 		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
 	releaseGitHub()

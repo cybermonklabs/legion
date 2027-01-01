@@ -20,7 +20,10 @@ func TestAKilledSendersSignalIsReread(t *testing.T) {
 	pair.a.createProject(t, project, "A committed signal outlives its sender")
 	issue, artifactID := pair.a.createIssueIn(t, project, "An idle browser learns a lost close", "Only the close changes.")
 	browser := currentRoomProofBrowser(t, pair.b, artifactID, "alice")
-	setProcessRoomFaults(t, pair.b, processRoomFaults{DropReceived: []string{"relay", "signal", "query", "owner"}})
+	setProcessRoomFaults(t, pair.b, processRoomFaults{
+		DropReceived: []string{"relay", "signal", "query", "owner"},
+		DropLegacy:   legacyRoomStateChannels,
+	})
 	setProcessRoomFaults(t, pair.a, processRoomFaults{Hold: []string{"signal"}})
 	closed := make(chan error, 1)
 	go func() {

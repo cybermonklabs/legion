@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} != true ]]; then
+  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
     if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
       echo '::error::Expected a successful plan and no package workers.'
       exit 1
@@ -55,10 +55,9 @@ elif [[ -n "$shared" ]]; then
 else
   bazel_bin=${BAZEL:-$(command -v bazel)}
   fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
-  # A comment or layout edit can change this spelling without changing the module statements.
-  release_modules=$(git grep -lF 'name = "legion_release_modules"' "$LEGION_BASE_SHA" "$TESTED_SHA" -- MODULE.bazel ||
-                    [[ $? == 1 ]])
-  if [[ "$release_modules" == "$LEGION_BASE_SHA:MODULE.bazel"$'\n'"$TESTED_SHA:MODULE.bazel" ]]; then
+  base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
+  head_module=$(git show "$TESTED_SHA:MODULE.bazel")
+  if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
     fine_grained_repos+=,@legion_release_modules
   fi
   base_hashes() {

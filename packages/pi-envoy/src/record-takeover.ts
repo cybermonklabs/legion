@@ -218,7 +218,6 @@ function copiedFollows(
   named: NamedOnly
 ): LedgerState | undefined {
   const records: RecordView["records"][number][] = [];
-  const taken = new Set<string>();
   for (const entry of entries) {
     const data = customData(entry, REPLAY_STATE_ENTRY);
     const state = data === undefined ? undefined : LedgerStateSchema.safeParse(data);
@@ -238,11 +237,9 @@ function copiedFollows(
     for (const raw of hostRecordsFromEntry(entry) ?? []) {
       if (stringField(raw, "kind") !== "follow-change") continue;
       const decoded = decodeHostRecord(raw);
-      if (decoded.kind !== "found" || decoded.value.record?.kind !== "follow-change") continue;
-      const { id } = decoded.value.record;
-      if (taken.has(id)) continue;
-      taken.add(id);
-      records.push(decoded.value);
+      if (decoded.kind === "found" && decoded.value.record?.kind === "follow-change") {
+        records.push(decoded.value);
+      }
     }
   }
   return savedFollows({ records }).state;

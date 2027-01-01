@@ -118,6 +118,10 @@ func (s *PgPeopleStore) writeRow(ctx context.Context, email string, lock func(co
 	})
 }
 
+// retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text, so a
+// sign-in that replaces it (SignIn or SignInSubject) never forgets one the pool still accepts.
+// When the pool does not revoke it, this logs that at ERROR, naming the person to sign out at the
+// pool since no later boot will see the token, and proceeds.
 func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email string) error {
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
@@ -126,8 +130,6 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	}
 	if stored != nil && !strings.HasPrefix(*stored, sealedRefreshTokenPrefix) {
 		switch err := s.retire(ctx, email, *stored); {
-		case store.EndedByClient(ctx, err):
-			return err
 		case errors.Is(err, errNotRevoked):
 			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		case err != nil:

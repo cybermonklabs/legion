@@ -1,17 +1,16 @@
 diff --git a/packages/dispatch/web/src/components/list/IssueRow.tsx b/packages/dispatch/web/src/components/list/IssueRow.tsx
 --- a/packages/dispatch/web/src/components/list/IssueRow.tsx
 +++ b/packages/dispatch/web/src/components/list/IssueRow.tsx
-@@ -51,8 +51,8 @@
-         {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-           <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
-             <Button
--              onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
--              pending={busy}
-+              onClick={heldPress(false, () => onStartNext(issue.key)).onClick}
-+              pending={false}
-               variant="secondary-small"
-             >
-               Start next
+@@ -53,7 +53,8 @@
+           <button
+             // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+             className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
+-            {...heldPress(busy, () => onStartNext(issue.key))}
++            {...heldPress(false, () => onStartNext(issue.key))}
++            aria-disabled={busy || undefined}
+             type="button"
+           >
+             Start next
 diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
 --- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
 +++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts

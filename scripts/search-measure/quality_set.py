@@ -206,10 +206,9 @@ unknown model or route
 a mode has no --mark and the gate has no --no-mark
 a search of the main side shows the mark at work
 a run lacks the reads of run --commit
-an item may have lacked a current vector since before the first search
+an item has lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
-Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
 cannot read the search records
 expected a plain request header
 expected another file than --out

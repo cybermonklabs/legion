@@ -1929,7 +1929,7 @@ test.each(lanePicks)(
       act(() => trigger.focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
-      if (picked === "Unset") await user.keyboard("{Enter}");
+      await user.keyboard("{Enter}");
       expect(patchIssue).toHaveBeenCalledWith(
         "CORE-1",
         { priority: unset ? null : 3 },
@@ -1957,102 +1957,6 @@ test.each(lanePicks)(
     }
   }
 );
-
-test.each([
-  ["with the digit", "3"],
-  ["with the arrow keys and Enter", "{ArrowDown}{ArrowDown}{ArrowDown}{Enter}"],
-] as const)(
-  "with lanes on, a pick made %s that Dispatch refuses puts the card back with the focus on its Priority trigger, and another person's change after it takes the focus nowhere",
-  async (_how, keys) => {
-    const user = userEvent.setup();
-    const save = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-    const { cleanup, listIssues, queryClient } = renderBoard(
-      {},
-      undefined,
-      [ownP0],
-      "/projects/CORE",
-      true
-    );
-    const controlIn = async (lane: string) =>
-      within(await screen.findByRole("region", { name: lane })).findByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
-      });
-    try {
-      const own = await controlIn("P0 lane");
-      act(() => own.focus());
-      await user.keyboard(`{Enter}${keys}`);
-      const moved = await controlIn("P3 lane");
-      await waitFor(() => expect(moved).toHaveFocus());
-      await act(async () => {
-        save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
-      });
-      const back = await controlIn("P0 lane");
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-      expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
-      listIssues.mockResolvedValue([{ ...ownP0, last_seq: 2, priority: 1, resolved_priority: 1 }]);
-      await act(() => queryClient.invalidateQueries());
-      await controlIn("P1 lane");
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-      expect(document.body, `Focus was ${boardFocus()}`).toHaveFocus();
-    } finally {
-      cleanup();
-      patchIssue.mockRestore();
-    }
-  }
-);
-
-test("with lanes on, the focus stays with a card that a refused pick put back when the reads after it take it out of its old lane before its own lane has it", async () => {
-  const user = userEvent.setup();
-  const save = Promise.withResolvers<Issue>();
-  const patchIssue = answerIssuePatches()
-    .mockImplementationOnce(async () => ({ ...patched, priority: 0, resolved_priority: 0 }))
-    .mockImplementation(() => save.promise);
-  const { cleanup, listIssues, requests } = renderBoard(
-    {},
-    undefined,
-    [{ ...ownP0, priority: 3, resolved_priority: 3 }],
-    "/projects/CORE",
-    true,
-    undefined,
-    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
-  );
-  const ownLane = Promise.withResolvers<void>();
-  const oldLanes = Promise.withResolvers<void>();
-  const controlIn = async (lane: string) =>
-    within(await screen.findByRole("region", { name: lane })).findByRole("button", {
-      name: pickNamed("Priority of CORE-1"),
-    });
-  try {
-    const own = await controlIn("P3 lane");
-    listIssues.mockImplementation(async () => {
-      await (requests.at(-1)?.get("priority") === "0" ? ownLane : oldLanes).promise;
-      return [{ ...ownP0, last_seq: 2 }];
-    });
-    act(() => own.focus());
-    await user.keyboard("{Enter}0");
-    const top = await controlIn("P0 lane");
-    await waitFor(() => expect(top).toHaveFocus());
-    await user.keyboard("{Enter}3");
-    const moved = await controlIn("P3 lane");
-    await waitFor(() => expect(moved).toHaveFocus());
-    await act(async () => {
-      save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
-    });
-    const back = await controlIn("P0 lane");
-    await waitFor(() => expect(back, `Focus was ${boardFocus()}`).toHaveFocus());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    await act(async () => oldLanes.resolve());
-    await waitFor(() => expect(back).not.toBeInTheDocument());
-    await act(async () => ownLane.resolve());
-    const again = await controlIn("P0 lane");
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(again, `Focus was ${boardFocus()}`).toHaveFocus();
-  } finally {
-    cleanup();
-    patchIssue.mockRestore();
-  }
-});
 
 test("a resolved-priority event moves the board card to P1 with its source and sends no write", async () => {
   const patchIssue = answerIssuePatches();

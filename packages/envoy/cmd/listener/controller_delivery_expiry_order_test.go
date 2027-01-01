@@ -36,7 +36,7 @@ func storeExpiryOrderCopy(t *testing.T, ctx context.Context, client *bus.Client,
 	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptAttemptMsgID(key, lane.role, 1), bus.Keep{Since: since, Origin: item.Topic})
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)
-	stored, err := client.StoredMessageAt(ctx, lane.subject(), ack.Sequence)
+	stored, err := client.StoredMessageAt(ctx, ack.Sequence)
 	require.NoError(t, err)
 	return stored
 }
@@ -241,7 +241,7 @@ func TestKeptWalkRetriesLaterOwedExpiryWhileRoutineParkingIsRefused(t *testing.T
 	parked, err = readStored(ctx, reader, ordinary.subject())
 	require.NoError(t, err)
 	require.Len(t, parked, 1)
-	require.Equal(t, bus.KeptCopyIdentity{Key: "dispatch-51", Role: role, Attempt: 1, After: routine.Sequence}.LogicalID(), parked[0].MsgID)
+	require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.1", routine.Sequence), parked[0].MsgID)
 	notices, err = readStored(ctx, reader, expirySubject)
 	require.NoError(t, err)
 	require.Len(t, notices, 1)

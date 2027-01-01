@@ -19,9 +19,9 @@ type issueWriteScope interface {
 	lockDependencies(ctx context.Context, tx pgx.Tx, key string, write treelocks.Write) (*treelocks.Trees, error)
 	reachedOwners(ctx context.Context, tx pgx.Tx, key string, reach issueWriteReach) ([]string, error)
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
-	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller ProjectTie) error
+	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, callerProject string) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
-	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, also ...string) (rankOrders, error)
+	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error)
 	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
@@ -77,12 +77,12 @@ func (*loneIssueWrite) lockOwners(ctx context.Context, tx pgx.Tx, key string, ch
 	return nil, LockPatchOwners(ctx, tx, key, named...)
 }
 
-func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller ProjectTie) error {
+func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, callerProject string) error {
 	rule := lone.server.Deps.ParentStatusRule
 	if !rule.On() {
 		return nil
 	}
-	conflict, err := ParentStatusConflictOf(ctx, tx, plan, rule.Holds, caller)
+	conflict, err := ParentStatusConflictOf(ctx, tx, plan, rule.Holds, callerProject)
 	if err != nil {
 		return err
 	}
@@ -94,8 +94,8 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
-func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, also ...string) (rankOrders, error) {
-	return lone.server.LockRankOrders(ctx, tx, seeds, actor, also...)
+func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
+	return lone.server.LockRankOrders(ctx, tx, seeds, actor)
 }
 
 func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error) {
@@ -127,7 +127,6 @@ type IssueWriteTransaction struct {
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
 	RankSeeds      []string            `json:"-" dispatch:"private"`
-	RankAlso       []string            `json:"-" dispatch:"private"`
 	Unblocked      []string            `json:"-" dispatch:"private"`
 }
 
@@ -159,7 +158,7 @@ func (joined *IssueWriteTransaction) lockOwners(_ context.Context, _ pgx.Tx, key
 	return joined.Chains[key], nil
 }
 
-func (*IssueWriteTransaction) judgeParentStatus(context.Context, pgx.Tx, IssueWritePlan, ProjectTie) error {
+func (*IssueWriteTransaction) judgeParentStatus(context.Context, pgx.Tx, IssueWritePlan, string) error {
 	return nil
 }
 
@@ -167,9 +166,8 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 	return joined.Server.prepareReopenAboveComments(ctx, tx, above)
 }
 
-func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, _ model.Actor, also ...string) (rankOrders, error) {
+func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, _ model.Actor) (rankOrders, error) {
 	joined.RankSeeds = append(joined.RankSeeds, seeds...)
-	joined.RankAlso = append(joined.RankAlso, also...)
 	return rankOrders{}, nil
 }
 

@@ -6,9 +6,9 @@ import type {
   AgentStreamToolKind,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
-import { DisclosureButton } from "@legion/design/ui";
 import { createContext, memo, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
+import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ScrollingText } from "../../components/ScrollingText";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -63,17 +63,15 @@ function RawArguments({ argsText }: { argsText: string }): ReactNode {
   const id = useId();
   return (
     <div>
-      <div className={`flex items-center text-xs any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}>
-        <DisclosureButton
-          aria-controls={id}
-          data-testid="agent-tool-raw"
-          dense
-          onClick={() => setOpen((shown) => !shown)}
-          open={open}
-        >
-          raw
-        </DisclosureButton>
-      </div>
+      <DisclosureToggle
+        compact
+        controls={id}
+        expanded={open}
+        label="raw"
+        onToggle={() => setOpen((shown) => !shown)}
+        testId="agent-tool-raw"
+        textClassName={`text-xs ${textMutedOnCanvas}`}
+      />
       <div id={id}>
         {open ? (
           <ScrollingText className={preClasses} name={RAW_ARGUMENTS_NAME}>

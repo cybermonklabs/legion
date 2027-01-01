@@ -232,7 +232,7 @@ func (s *Service) answerable(msg *nats.Msg) bool {
 
 func (s *Service) knows(msg *nats.Msg, authority native.RoleRequestAuthority) bool {
 	_, caller, _ := native.ParseRoleServiceSubject(msg.Subject)
-	_, _, err := native.ValidateRoleAuthority(caller, authority, s.trusted)
+	_, err := native.ValidateRoleAuthority(caller, authority, s.trusted)
 	return err == nil
 }
 

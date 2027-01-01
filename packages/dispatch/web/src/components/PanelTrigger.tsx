@@ -65,7 +65,6 @@ export interface PanelTriggerOptions {
   readonly align?: "left" | "right";
   readonly ariaDisabled?: boolean;
   readonly children: (close: () => void) => ReactNode;
-  readonly childrenAtOnce?: boolean;
   readonly control?: ControlName;
   readonly count?: number;
   readonly describedBy?: string;
@@ -92,7 +91,6 @@ export function PanelTrigger({
   appearance,
   ariaDisabled = false,
   children,
-  childrenAtOnce = false,
   control = CONTROL.panelTrigger,
   count,
   describedBy,
@@ -198,7 +196,6 @@ export function PanelTrigger({
         <PanelPopover
           align={align}
           anchorRef={trigger}
-          childrenAtOnce={childrenAtOnce}
           className={
             panelClassName ??
             (fields

@@ -14,7 +14,7 @@ func TestTheFirstPassOverASeededLogReadsOnePage(t *testing.T) {
 	if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
-	horizon, err := safeHorizon(t.Context(), run.deps)
+	safe, err := run.deps.Horizon.SafeOrAwait(t.Context())
 	if err != nil {
 		t.Fatalf("read the event log's safe horizon: %v", err)
 	}
@@ -25,7 +25,7 @@ func TestTheFirstPassOverASeededLogReadsOnePage(t *testing.T) {
 
 	narrow := schedule{page: 1, now: func() time.Time { return run.at }, started: run.at}
 	read := run.feedHeads(t)
-	changed, next, err := passPage(t.Context(), run.deps, narrow, horizon, run.at, true)
+	changed, next, err := passPage(t.Context(), run.deps, narrow, safe, run.at, true)
 	if err != nil {
 		t.Fatalf("the first page of the first pass failed: %v", err)
 	}

@@ -17,7 +17,7 @@ import (
 )
 
 func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
-	t.Run("no owner ignores a silent listener", func(t *testing.T) {
+	t.Run("no owner ignores a silent legacy listener", func(t *testing.T) {
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "Text.\n")
@@ -30,7 +30,7 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 		defer leave()
 		history := historyCountOf(t, service, artifactID)
 		if _, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {}); err != nil {
-			t.Fatalf("rebuild with no owner and a silent listener: %v; want the upload stored", err)
+			t.Fatalf("rebuild with no owner and a silent legacy listener: %v; want the upload stored", err)
 		}
 		if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
 			t.Fatalf("rebuilt history = %+v, want one update at head %d", after, history.head+1)
@@ -48,7 +48,7 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 			}
 			takeQueryOwner(t, pair.taskA, room)
 			if name == "silent owner" {
-				pair.taskB.roomAnswerWait = func() time.Duration { return roomQueryWait }
+				pair.taskB.roomQueries.wait = roomQueryWait
 			}
 			if name == "live room" {
 				if err := pair.taskA.warmLiveDocument(testwait.Context(t), room); err != nil {
@@ -114,8 +114,8 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 				if err != nil {
 					t.Fatalf("rebuild with %s: %v", name, err)
 				}
-				if elapsed := time.Since(started); elapsed >= pair.taskB.roomAnswerWait() {
-					t.Fatalf("rebuild with %s took %v, want less than the query deadline of %v", name, elapsed, pair.taskB.roomAnswerWait())
+				if elapsed := time.Since(started); elapsed >= pair.taskB.roomQueries.wait {
+					t.Fatalf("rebuild with %s took %v, want less than the query deadline of %v", name, elapsed, pair.taskB.roomQueries.wait)
 				}
 				standing, err := roomowner.Read(context.Background(), pair.database.Pool, room)
 				if err != nil || standing.Owner != pair.taskB.processID {

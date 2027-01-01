@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
@@ -33,7 +32,7 @@ func setLatestVersion(t *testing.T, database *store.Store, artifactID, markdown 
 func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) *Service {
 	t.Helper()
 	setLatestVersion(t, database, artifactID, markdown)
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}, Rooms: roombus.None()})
+	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
 		_ = service.Shutdown(context.Background())
@@ -176,7 +175,6 @@ func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *tes
 		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
 	})
-	pair.taskA.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
@@ -184,6 +182,7 @@ func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *tes
 	corruptStoredHistory(t, pair.database, pair.artifactID)
 	head := storedHead(t, pair.database, pair.artifactID)
 	takeQueryOwner(t, pair.taskB, pair.artifactID)
+	pair.taskA.roomQueries.wait = roomQueryWait
 	if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropSent: []roombus.Kind{roombus.KindOwner}}); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +362,7 @@ func TestARebuildClosesThePageThatAnotherProcessHoldsOpen(t *testing.T) {
 				if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{
 					RereadOff:    true,
 					DropReceived: []roombus.Kind{roombus.KindRelay, roombus.KindSignal},
+					DropLegacy:   legacySignalChannels,
 				}); err != nil {
 					t.Fatal(err)
 				}

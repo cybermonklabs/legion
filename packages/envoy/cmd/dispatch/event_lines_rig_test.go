@@ -637,17 +637,13 @@ const (
 	ciReadCaller         = "Client.CIConsumerInfoOn"
 	ciStreamReadCaller   = "Client.CIStreamInfo"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
-	jobRemovalCaller     = "Reconcile.deleteJobConsumerNobodyHolds"
 )
 
 var asynchronousReaders = []string{ciReadCaller, ciStreamReadCaller, clickHouseReadCaller}
 
 func familyOf(caller string) string {
-	switch caller {
-	case ciStreamReadCaller:
+	if caller == ciStreamReadCaller {
 		return "STREAM.INFO"
-	case jobRemovalCaller:
-		return "CONSUMER.DELETE"
 	}
 	return "CONSUMER.INFO"
 }

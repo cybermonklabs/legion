@@ -31,12 +31,9 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 	checkCtx, cancel := s.Clock().WithDeadline(r.Context(), from.Add(window))
 	defer cancel()
 
-	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	_, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
 		if kept != nil {
-			if err := core.RequireSameBrokerActor(caller, kept.Admitted()); err != nil {
-				return err
-			}
 			kept.Set(nextKept)
 		}
 		return nil

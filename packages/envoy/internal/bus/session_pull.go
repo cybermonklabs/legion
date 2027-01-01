@@ -43,10 +43,6 @@ const (
 	SessionPullDrainWait  = time.Second
 	sessionPullFlushBound = 10 * time.Second
 	sessionPullDrainPoll  = 10 * time.Millisecond
-
-	sessionPullUntakenWait     = 50 * time.Millisecond
-	sessionPullUntakenWaitMax  = time.Second
-	sessionPullUntakenReadWait = time.Second
 )
 
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
@@ -64,7 +60,6 @@ type SessionPull struct {
 	logger                       *slog.Logger
 	remaining                    int
 	heartbeat                    time.Duration
-	stall                        time.Duration
 	clock                        clock.Clock
 	wake                         chan struct{}
 	beforeWait                   func()
@@ -94,12 +89,6 @@ type SessionPull struct {
 	observer PullObserver
 	origin   PullOrigin
 	requests uint64
-
-	stands       func(context.Context) error
-	untakenSince time.Time
-	untakenAgain time.Time
-	untakenWait  time.Duration
-	untakenRead  error
 }
 
 // PullOrigin names the relay run whose pull sends a session consumer's pull requests, as its
@@ -227,13 +216,9 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		request: sessionPullRequest{Batch: 1, Expires: s.pullExpires, Heartbeat: s.pullHeartbeat},
-		logger:  s.logger, heartbeat: s.pullHeartbeat, stall: cmp.Or(s.pullStall, 2*s.pullHeartbeat),
+		logger:  s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
-		stands: func(ctx context.Context) error {
-			_, err := s.info(ctx, name)
-			return err
-		},
 	}
 	for _, option := range options {
 		option(p)
@@ -356,7 +341,7 @@ func (p *SessionPull) pull(ctx context.Context) error {
 		request = PullRequest{Origin: p.origin, Consumer: p.name, Inbox: p.inbox, Ordinal: p.requests + 1, Kind: kind}
 		p.observer.BeforeRequest(ctx, request)
 	}
-	if err := p.mayRequest(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	p.requests++
@@ -380,40 +365,6 @@ func (p *SessionPull) pull(ctx context.Context) error {
 	return nil
 }
 
-func (p *SessionPull) mayRequest(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := p.untakenStalled(); err != nil {
-		return err
-	}
-	if p.requests > 0 && p.watch.conn.IsConnected() && p.watch.lostRequest() {
-		return p.lostErr()
-	}
-	return nil
-}
-
-// Next hands over the consumer's next message, and sends the pull's next request once the one
-// before it was delivered in full or ended: it ended where the server answers that it expired or
-// that the consumer's leader changed (a 408, or a 409 Leadership Change), and where no server took
-// it (a 503). A server can answer 503 for a consumer it does not hold, and also for one it holds
-// while the consumer's leader changes: a new leader can answer reads of the consumer before it
-// takes pull requests, and the other servers hear that it takes them only over their routes. So at
-// a 503 the pull reads the consumer, for at most a second, and ends with ErrSessionConsumerNotFound
-// only where the read finds no consumer. Where the read finds it, or fails, as it can while the
-// consumer has no leader, the pull sends its next request after a wait that doubles from 50 ms up
-// to a second. Once its requests have gone untaken for two heartbeat intervals since the first
-// 503, it ends with ErrSessionPullStalled: a wait ends at that bound at the latest, and the pull
-// sends no request past it, also where an observer's BeforeRequest holds the request past it. The
-// pull keeps the wait and the bound past a call that its context ends: its next call waits out the
-// rest of the wait, or ends stalled, before it sends a request. A loss of the pull's connection
-// during the read or the wait ends it with ErrSessionPullReconnected. So does a loss that the pull
-// finds just before it sends its next request, after an observer's BeforeRequest, once the
-// connection that replaced the lost one has connected, where the server would hold that request
-// for a pull that has ended; the pull then does not send it. A reconnect that completes between
-// that check and the send lets the request out on the new connection: the pull hands over any
-// message already delivered for it, and then ends at the loss. While NATS still reconnects,
-// nats.go refuses the request, and Next answers ErrReconnecting.
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
@@ -423,9 +374,6 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
 			}
-			if err := p.awaitUntaken(ctx); err != nil {
-				return SessionMessage{}, err
-			}
 			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}
@@ -434,11 +382,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		if err != nil {
 			return SessionMessage{}, err
 		}
-		status, description := pullStatus(msg)
-		if status != pullStatusNoResponders {
-			p.untakenSince = time.Time{}
-		}
-		switch {
+		switch status, description := pullStatus(msg); {
 		case status == "":
 			if p.remaining--; p.remaining == 0 {
 				p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
@@ -447,77 +391,10 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			p.remaining = 0
 		case status == pullStatusNoResponders:
-			p.remaining = 0
-			if err := p.untaken(ctx); err != nil {
-				return SessionMessage{}, err
-			}
+			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, p.name)
 		default:
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
 		}
-	}
-}
-
-func (p *SessionPull) untaken(ctx context.Context) error {
-	if p.untakenSince.IsZero() {
-		p.untakenSince, p.untakenWait = p.clock.Now(), sessionPullUntakenWait
-	}
-	bound, endBound := p.watch.bound(ctx)
-	asked, endAsk := p.clock.WithTimeout(bound, sessionPullUntakenReadWait)
-	p.untakenRead = p.stands(asked)
-	endAsk()
-	endBound()
-	if errors.Is(p.untakenRead, ErrSessionConsumerNotFound) {
-		return p.untakenRead
-	}
-	p.untakenAgain = p.clock.Now().Add(p.untakenWait)
-	if stalled := p.untakenSince.Add(2 * p.heartbeat); p.untakenAgain.After(stalled) {
-		p.untakenAgain = stalled
-	}
-	p.untakenWait = min(2*p.untakenWait, sessionPullUntakenWaitMax)
-	return nil
-}
-
-func (p *SessionPull) awaitUntaken(ctx context.Context) error {
-	if p.untakenSince.IsZero() {
-		return nil
-	}
-	timer := p.clock.NewTimerAt(p.untakenAgain)
-	defer timer.Stop()
-	for waited := false; ; {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if p.watch.lost() {
-			return p.lostErr()
-		}
-		if err := p.untakenStalled(); err != nil {
-			return err
-		}
-		if waited || !p.clock.Now().Before(p.untakenAgain) {
-			return nil
-		}
-		select {
-		case <-timer.C():
-			waited = true
-		case <-p.watch.life:
-		case <-p.watch.changed:
-		case <-ctx.Done():
-		}
-	}
-}
-
-func (p *SessionPull) untakenStalled() error {
-	if p.untakenSince.IsZero() {
-		return nil
-	}
-	untaken := p.clock.Now().Sub(p.untakenSince)
-	switch {
-	case untaken < 2*p.heartbeat:
-		return nil
-	case p.untakenRead != nil:
-		return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, and the last read of the consumer failed: %v", ErrSessionPullStalled, p.name, untaken, p.untakenRead)
-	default:
-		return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, while the server held the consumer", ErrSessionPullStalled, p.name, untaken)
 	}
 }
 
@@ -601,7 +478,7 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 			p.mu.Unlock()
 			return msg, nil
 		}
-		stalled := p.heard.Add(p.stall).Sub(p.clock.Now())
+		stalled := p.heard.Add(2 * p.heartbeat).Sub(p.clock.Now())
 		p.mu.Unlock()
 		if p.watch.lost() {
 			return nil, p.lostErr()

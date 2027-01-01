@@ -509,6 +509,27 @@ func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.
 	return readLastPerson(ctx, tx, room)
 }
 
+func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
+	var encoded []byte
+	err = q.QueryRow(ctx, `
+		select last_actor from doc_settlements_pending where artifact_id = $1
+	`, room).Scan(&encoded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("read the document's pending settlement: %w", err)
+	}
+	if encoded == nil {
+		return true, nil, nil
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(encoded, &actor); err != nil {
+		return false, nil, fmt.Errorf("decode the document's latest edit source: %w", err)
+	}
+	return true, &actor, nil
+}
+
 func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (recorded *model.Actor, kept bool, err error) {
 	queued := queuedOwedRowOf(ctx, tx, room)
 	source, err := encodeActor(queued.source)

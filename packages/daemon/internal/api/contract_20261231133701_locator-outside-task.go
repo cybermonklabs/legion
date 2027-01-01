@@ -1,7 +1,5 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/runtime"
-
 // 20261231133701 locator-outside-task: every claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` (`api.ClaimView.Locator`), and the claim the operator's claim
 // routes answer (`api.OperatorClaim.Locator`), gain `locator.outsideTask`: `true` on the locator
@@ -14,12 +12,11 @@ import "github.com/sjawhar/legion/daemon/internal/runtime"
 // said the claim views carried no such key while the daemon could write it.
 //
 // Why: a reader of an older contract parses a claim view with a strict schema and refuses the
-// whole body for a key it does not name, so a caller whose contract (the one it states, else the
-// daemon's own) is below this entry is served every claim view of both state routes without the
-// key (the entry's band, `withoutLocatorOutsideTask`). The operator's claim routes leave the key
-// out for a caller that states no contract or one below this entry since entry 20261231152433
-// (operator-claim-locator-keys). The value is a boolean, which no reader enumerates, so the entry
-// adds no enumerated field. `packages/contracts/src/legion-api.ts`
+// whole body for a key it does not name, so a caller whose contract (the one it states, else its
+// pod's) is below this entry is served every claim view of both state routes without the key
+// (the entry's band, `withoutLocatorOutsideTask`). The operator's claim routes answer the
+// operator's own `legion` of the same release, which reads the key. The value is a boolean, which
+// no reader enumerates, so the entry adds no enumerated field. `packages/contracts/src/legion-api.ts`
 // mirrors the key on both members of the locator, optional and a boolean. No route, no request
 // field and no other key or value of any answer moves.
 const locatorOutsideTaskContract = 20261231133701
@@ -36,16 +33,12 @@ func init() {
 
 func withoutLocatorOutsideTask(issue Issue) (Issue, bool) {
 	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.Locator = locatorWithoutOutsideTask(view.Locator)
+		if view.Locator == nil || !view.Locator.OutsideTask {
+			return view
+		}
+		locator := *view.Locator
+		locator.OutsideTask = false
+		view.Locator = &locator
 		return view
 	})
-}
-
-func locatorWithoutOutsideTask(locator *runtime.Locator) *runtime.Locator {
-	if locator == nil || !locator.OutsideTask {
-		return locator
-	}
-	narrowed := *locator
-	narrowed.OutsideTask = false
-	return &narrowed
 }

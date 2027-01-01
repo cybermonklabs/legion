@@ -26,7 +26,7 @@ func TestRoleServiceDoesNotStoreARoutineNoticeForAController(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			const holder, role, controller = "ses_role_service_holder", "role-service-reviewer", "legion-test-controller"
-			rig := newListenerRig(t, nil)
+			rig := newRoleRouteRig(t)
 			rig.register(t, holder, "The role's live holder")
 			reader := rig.warm.client
 			subject := contracts.LegacyAgentSubject(holder)
@@ -41,7 +41,7 @@ func TestRoleServiceDoesNotStoreARoutineNoticeForAController(t *testing.T) {
 			info.Config.AllowAtomicPublish = true
 			_, err = js.UpdateStream(ctx, info.Config)
 			require.NoError(t, err)
-			gate := dispatchstore.NewControllerDeliveryGate(migratedDispatchDatabase(t).Pool)
+			gate := dispatchstore.NewControllerDeliveryGate(rig.database.Pool)
 			require.NoError(t, gate.Initialize(ctx, nil))
 			serveKeptControllerDelivery(t, reader, gate)
 			registry, err := store.Open(t.Context(), reader.Conn, store.WithReplicas(1), store.WithControllerDeliveryClaims(reader))
@@ -143,7 +143,7 @@ func (s *testRoleServiceListener) Send(ctx context.Context, request rolesend.Req
 	item := request.Envelope
 	record.item = &item
 	keep := false
-	sendToRole(ctx, w, nil, nil, record, s.deps, item, senderOf(r, item), listenerwire.PublishRequest{Keep: &keep}, request.Role, s.deps.clk().Now(), nil, bus.Keep{}, "", nil)
+	sendToRole(ctx, w, nil, nil, record, s.deps, item, senderOf(r, item), listenerwire.PublishRequest{Keep: &keep}, request.Role, s.deps.clk().Now(), nil, bus.Keep{}, "")
 	if s.response.Code == http.StatusOK {
 		return rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID}
 	}

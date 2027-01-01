@@ -159,12 +159,11 @@ type SubjectRead struct {
 	// FromServer says that the server can have written the value: its header block is none that a client
 	// writes (WrittenByClient). A value without a header says nothing of it.
 	FromServer bool
-	Value      string
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	stored, err := listedValue(ctx, api, stream, subject, writer)
-	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer, Value: string(stored.Data)}, err
+	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer}, err
 }
 
 func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {

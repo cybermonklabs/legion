@@ -35,6 +35,12 @@ func (m *EventMarks) add(mark Mark) {
 	m.recent = append(m.recent, mark)
 }
 
+func (m *EventMarks) forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recent = nil
+}
+
 func (m *EventMarks) candidates() []Mark {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -81,4 +87,10 @@ func (m *EventMarks) LiveReadFloor(ctx context.Context, horizon *Horizon, bootMa
 		slog.Warn("dispatch: a live reader's start reads the whole event log: an event insert of this database has been open since before every mark this process keeps, and no horizon is proven or persisted")
 	}
 	return floor, nil
+}
+
+// LogWasReset forgets what m and horizon say of the log before its reset.
+func (m *EventMarks) LogWasReset(horizon *Horizon) {
+	horizon.Reset()
+	m.forget()
 }

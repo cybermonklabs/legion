@@ -121,26 +121,18 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 	return parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
 }
 
-func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo string, ok bool) {
-	owner, name, err := core.ParseSourceRepo(raw)
-	if err != nil {
-		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, raw))
-		return "", false
-	}
-	return owner + "/" + name, true
-}
-
 func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
-	repo, ok = parseReportRepo(w, r, query.Repo)
-	if !ok {
+	owner, name, err := core.ParseSourceRepo(query.Repo)
+	if err != nil {
+		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
 		return "", time.Time{}, false
 	}
-	day, err := time.Parse(time.DateOnly, query.Day)
+	day, err = time.Parse(time.DateOnly, query.Day)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
 		return "", time.Time{}, false
 	}
-	return repo, day, true
+	return owner + "/" + name, day, true
 }
 
 func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV2 {

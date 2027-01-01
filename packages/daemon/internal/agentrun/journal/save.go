@@ -42,7 +42,6 @@ type state struct {
 	Retry        Retry             `json:"retry,omitzero"`
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
-	Held         []Held            `json:"held,omitempty"`
 }
 
 type entry struct {
@@ -75,9 +74,11 @@ func (s *state) lastEnd() (End, bool) {
 }
 
 func (s *state) window(start time.Time) Window {
-	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
+	window := Window{Conversation: s.Conversation.ID}
 	if before, known := s.lastEnd(); known {
 		window.Since = before.At
+	} else if s.Ended[window.Conversation] > 0 {
+		window.Since = start
 	}
 	return window
 }

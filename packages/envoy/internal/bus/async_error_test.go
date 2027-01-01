@@ -3,7 +3,6 @@ package bus
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -399,65 +398,16 @@ func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			queue := cmp.Or(tc.queue, "live")
 			client := &Client{Conn: current}
-			client.coreSubscriptions = map[string]*recoverableSubscription{
-				"notifications.>": {transport: coreSubscription, subject: "notifications.>", queue: queue, handler: func(*nats.Msg) {}},
+			client.subscriptions[coreSubscription] = recoverableSubscription{
+				transport: coreSubscription,
+				subject:   "notifications.>",
+				queue:     queue,
+				handler:   func(*nats.Msg) {},
 			}
 			client.onAsyncError(tc.conn, tc.err)
-			if got := client.coreSubscriptions["notifications.>"].refused; got != tc.want {
+			if got := client.subscriptions[coreSubscription].refused; got != tc.want {
 				t.Fatalf("refused = %t after %v, want %t", got, tc.err, tc.want)
 			}
 		})
-	}
-}
-
-func TestAReplacedConnectionsLateErrorDoesNotHideTheCurrentSubscriptionAnswer(t *testing.T) {
-	t.Parallel()
-	current := &nats.Conn{}
-	client := &Client{Conn: current}
-	refusal := fmt.Errorf("%w: Permissions Violation for Subscription to %q using queue %q", nats.ErrPermissionViolation, "roles.read", "listeners")
-	client.onAsyncError(current, refusal)
-	client.onAsyncError(&nats.Conn{}, nats.ErrSlowConsumer)
-	if !SameError(client.coreAnswers[current], refusal) {
-		t.Fatal("a retired connection replaced the current connection's recorded answer")
-	}
-}
-
-func TestALateErrorOfTheEarlierConnectionDoesNotHideWhatTheNextOneHeardAtItsStart(t *testing.T) {
-	t.Parallel()
-	earlier, next := &nats.Conn{}, &nats.Conn{}
-	client := &Client{Conn: earlier, installing: next}
-	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, "roles.write")
-	client.onAsyncError(next, refusal)
-	client.onAsyncError(earlier, nats.ErrSlowConsumer)
-	client.Conn, client.installing = next, nil
-	client.onAsyncError(earlier, nats.ErrSlowConsumer)
-	if !SameError(client.coreAnswers[next], refusal) {
-		t.Fatal("the earlier connection's late error replaced what the next one heard while it was installed")
-	}
-}
-
-func TestASubscriptionIsConfirmedAfterTheStartHeardARefusal(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>")
-	client, err := ConnectOwningStream([]string{uri}, answered(t,
-		WithEnvironment(testnats.SeedOnly(seed)), WithKeepInterval(time.Hour))...)
-	if err != nil {
-		t.Fatalf("start with a grant that refuses the retention durable: %v", err)
-	}
-	t.Cleanup(client.Close)
-	client.HoldRetention()
-	conn := client.Connection()
-	if last := conn.LastError(); !errors.Is(last, nats.ErrPermissionViolation) {
-		t.Fatalf("UNKNOWN: the start left the connection's last error at %v, want a refusal", last)
-	}
-	const subject = "roles.send"
-	if _, err := client.SubscribeCore(subject, func(*nats.Msg) {}, "listeners"); err != nil {
-		t.Fatalf("subscribe after the start: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(testnats.Context(t), RequestTimeout)
-	defer cancel()
-	if err := client.CoreRefusal(ctx, conn, subject); err != nil {
-		t.Fatalf("the granted subscription was not confirmed: %v", err)
 	}
 }

@@ -47,7 +47,7 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 
 	uploaded := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		uploaded <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/LOCK/artifacts", map[string]any{
+		uploaded <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/LOCK/artifacts", map[string]any{
 			"name": "Notes", "content": "# Notes\n\nsecond\n", "precondition": base,
 		}, "alice")
 	}()
@@ -136,7 +136,7 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	const markingCopy, writingAnswer = "%insert into doc_settlements_pending%", "%update asks set state%"
 
 	upload := apitest.StartRequest(func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/COPY/artifacts", map[string]any{
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/COPY/artifacts", map[string]any{
 			"name": "Copy", "content": "Kept again\n\n" + block, "precondition": copyBase,
 		}, "alice")
 	})
@@ -228,7 +228,7 @@ func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 
 	uploaded := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		uploaded <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/LEVEL/artifacts", map[string]any{
+		uploaded <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/LEVEL/artifacts", map[string]any{
 			"name": "Notes", "content": "# Notes\n\nsecond\n", "precondition": base,
 		}, "alice")
 	}()

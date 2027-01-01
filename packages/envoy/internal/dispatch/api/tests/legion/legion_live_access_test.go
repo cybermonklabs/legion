@@ -191,7 +191,11 @@ func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *tes
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
 	world.hub.Settle(t)
 
-	lost := testserver.LoseNextAccessCheck(gate)
+	lost := make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
+		_ = conn.Close(ctx)
+		close(lost)
+	})
 	mark := world.hub.Mark()
 	world.writeGroup(t)
 	testwait.Receive(t, "the check to lose its connection", lost)

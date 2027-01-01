@@ -34,12 +34,7 @@ const (
 	CodexTokenFileVariable     = "LEGION_CODEX_TOKEN_FILE"
 	CodexPodTokenFile          = "/var/run/operator/token"
 	CodexRepositoryVariable    = "LEGION_CODEX_REPOSITORY"
-	// CodexTagsCommandVariable is the operator's shell command whose output a Codex launch sends as the gateway's
-	// x-litellm-tags request header. The launch runs it once, in its own environment, before Codex starts.
-	CodexTagsCommandVariable = "LEGION_CODEX_TAGS_COMMAND"
-	// CodexTagsVariable holds that output for Codex's env_http_headers; the launch sets it and nothing else may.
-	CodexTagsVariable = "LEGION_CODEX_TAGS"
-	CodexRoleEntry    = "legion/codex-role-server.js"
+	CodexRoleEntry             = "legion/codex-role-server.js"
 )
 
 const CodexFreshGenerationVariable = "LEGION_CODEX_FRESH_GENERATION"
@@ -50,7 +45,7 @@ var CodexRuntimeVariables = []string{
 	"LEGION_CODEX_LAUNCH_LOCK_FD",
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	CodexWorkDirectoryVariable,
-	CodexRepositoryVariable, CodexTagsVariable,
+	CodexRepositoryVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
 
@@ -248,14 +243,7 @@ case "$1" in
   *) fail 'The Codex worker needs an absolute Legion executable' ;;
 esac
 export LEGION_CODEX_LEGION_BINARY="$1"
-unset AGENT_SESSION_OMP_ID CODEX_THREAD_ID ` + CodexTagsVariable + `
-if [ -n "${` + CodexTagsCommandVariable + `:-}" ]; then
-  tags=$(/bin/sh -c "$` + CodexTagsCommandVariable + `" </dev/null) || fail 'The gateway tag command ` + CodexTagsCommandVariable + ` failed'
-  case "$tags" in
-    *[[:cntrl:]]*) fail 'The gateway tag command ` + CodexTagsCommandVariable + ` printed a control character' ;;
-  esac
-  [ -z "$tags" ] || export ` + CodexTagsVariable + `="$tags"
-fi
+unset AGENT_SESSION_OMP_ID CODEX_THREAD_ID
 exec "$@"
 `
 
@@ -302,7 +290,6 @@ name = "Legion Responses gateway"
 base_url = %s
 wire_api = "responses"
 requires_openai_auth = false
-env_http_headers = { "x-litellm-tags" = "`+CodexTagsVariable+`" }
 [model_providers.legion.auth]
 command = "/bin/cat"
 args = [%s]

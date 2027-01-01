@@ -134,10 +134,10 @@ func TestARefusedSettlementThatOnlyFlushedAnEditLeavesItsRoom(t *testing.T) {
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
 	typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
 	testwait.Until(t, "Bob's edit to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -165,7 +165,7 @@ func TestARefusedSettlementThatOnlyFlushedAnEditLeavesItsRoom(t *testing.T) {
 		t.Fatalf("after the refusal the document is at version %d and update %d, want %d and %d as before it", number, stored, saved, head)
 	}
 
-	service.hooks.releasePersistenceHold(artifactID)
+	service.hooks.releaseFlushHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	counters, err := service.RoomCounters(artifactID)
 	if err != nil {
@@ -206,10 +206,10 @@ func TestABrowserEditThatARefusedWriteFlushedIsStoredByItsOwnAppend(t *testing.T
 				t.Fatalf("load the room: %v", err)
 			}
 			waitForLandedAppends(t, service, artifactID)
-			if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
+			if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 				t.Fatalf("hold the room's appends: %v", err)
 			}
-			testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
+			testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
 			typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
 			testwait.Until(t, "Bob's edit to be handed to the room's persistence and held there", func() (int, bool) {
 				return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -226,7 +226,7 @@ func TestABrowserEditThatARefusedWriteFlushedIsStoredByItsOwnAppend(t *testing.T
 				t.Fatal("the agent's write stored no edit of the room with its own, so nothing here is tested")
 			}
 			if row.queued {
-				service.hooks.releasePersistenceHold(artifactID)
+				service.hooks.releaseFlushHold(artifactID)
 				waitForLockWait(t, ctx, service.store, "%pg_advisory_xact_lock%", nil)
 			}
 			if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
@@ -236,7 +236,7 @@ func TestABrowserEditThatARefusedWriteFlushedIsStoredByItsOwnAppend(t *testing.T
 				if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "paragraph.") {
 					t.Fatalf("the refused write stored %q, want neither its own text nor the edit it flushed", stored)
 				}
-				service.hooks.releasePersistenceHold(artifactID)
+				service.hooks.releaseFlushHold(artifactID)
 			}
 
 			waitForLandedAppends(t, service, artifactID)

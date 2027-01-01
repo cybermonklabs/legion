@@ -233,7 +233,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements)
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
@@ -243,7 +243,11 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 		_ = results.Close()
 		return nil, err
 	}
-	return readObservation(results)
+	if err := readObservation(results); err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return results, nil
 }
 
 type viewedStatement interface {
@@ -273,7 +277,11 @@ func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptio
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	return observeRequestViewer(ctx, tx, sql)
+	if err := observeRequestViewer(ctx, tx, sql); err != nil {
+		rollbackBounded(ctx, tx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 func queues(args []any) bool {
@@ -299,11 +307,20 @@ type txStatement struct {
 func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
-const statementCommitTimeout = 5 * time.Second
+const (
+	statementCommitTimeout = 5 * time.Second
+	rollbackTimeout        = time.Second
+)
+
+func rollbackBounded(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
-		RollbackDetached(ctx, tx)
+		rollbackBounded(ctx, tx)
 		return failed
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)

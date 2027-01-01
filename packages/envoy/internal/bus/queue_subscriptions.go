@@ -16,8 +16,8 @@ const DispatchEndpointsQueue = "envoy-dispatch-endpoints"
 const queueSendTries = 5
 
 // QueueSubscriptions are plain queue subscriptions of one queue group on a Client's connection. They
-// stand beside the core subscriptions that the Client recovers itself, one for each subject
-// (SubscribeCore), and their owner renews them: after a refusal, and once the Client has replaced its connection
+// stand beside the one core subscription that the Client recovers itself (SubscribeCore), and their
+// owner renews them: after a refusal, and once the Client has replaced its connection
 // (ConnectionChanged). Across a plain reconnect nats.go keeps them.
 type QueueSubscriptions struct {
 	client   *Client

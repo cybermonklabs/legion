@@ -341,10 +341,7 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 		}
 		for _, route := range routes {
 			t.Run(arm.name+" "+route, func(t *testing.T) {
-				// Not parallel: historical fallback holds a SQL deadline while other cases open databases.
-				if !arm.historical || !arm.timeout {
-					t.Parallel()
-				}
+				t.Parallel()
 				filled := numericSnapshotFilled(t)
 				historical := numericSnapshotHistoricalFilled(t, filled)
 				baseline := newNumericSnapshotWorld(t, filled, arm)

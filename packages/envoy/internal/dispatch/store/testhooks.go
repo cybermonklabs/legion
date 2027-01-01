@@ -5,7 +5,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -193,7 +192,7 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
 	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
 
-func observerStatements() []string { return []string{requestViewerStateSQL} }
+var observerStatements = []string{requestViewerStateSQL}
 
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
 	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
@@ -208,33 +207,31 @@ func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest,
 	return state, nil
 }
 
-func observeRequestViewer(ctx context.Context, tx pgx.Tx, sql string) (pgx.Tx, error) {
+func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
-		return tx, nil
+		return nil
 	}
-	state, err := scanRequestViewerState(tx.QueryRow(ctx, requestViewerStateSQL), sql)
+	state, err := scanRequestViewerState(q.QueryRow(ctx, requestViewerStateSQL), sql)
 	if err != nil {
-		RollbackDetached(ctx, tx)
-		return nil, err
+		return err
 	}
 	observe(ctx, state)
-	return tx, nil
+	return nil
 }
 
-func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) (pgx.BatchResults, error)) {
+func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) error) {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
-		return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
+		return nil, func(pgx.BatchResults) error { return nil }
 	}
-	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) error {
 		state, err := scanRequestViewerState(results.QueryRow(), sql)
 		if err != nil {
-			_ = results.Close()
-			return nil, err
+			return err
 		}
 		observe(ctx, state)
-		return results, nil
+		return nil
 	}
 }
 
@@ -255,13 +252,8 @@ func SessionUseStatementsForTest() (limit, known, record string) {
 }
 
 type openHooks struct {
-	budget          *int
-	idle            *time.Duration
-	largeTableBytes *int64
-	extraMigrations fs.FS
-	retired         []string
-	scaled          *PoolLimits
-	store           storeHooks
+	budget *int
+	idle   *time.Duration
 }
 
 // WithPoolBudget holds each pool to its size in ScaledPoolSizes of budget.
@@ -275,33 +267,21 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) { options.hooks.idle = &idle }
 }
 
-func (h *openHooks) check(failed error) error {
-	if failed != nil {
-		return failed
-	}
+func (h openHooks) sizes(sizes effectivePoolSizes) (effectivePoolSizes, error) {
 	if h.budget != nil {
 		scaled, err := ScaledPoolSizes(*h.budget)
 		if err != nil {
-			return err
+			return effectivePoolSizes{}, err
 		}
-		h.scaled = &scaled
+		sizes = sizes.within(scaled)
 	}
 	if h.idle != nil && *h.idle <= 0 {
-		return fmt.Errorf("max connection idle time %v (expected a positive Go duration)", *h.idle)
+		return effectivePoolSizes{}, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", *h.idle)
 	}
-	var err error
-	h.store, err = h.loadStoreHooks()
-	return err
+	return sizes, nil
 }
 
-func (h *openHooks) sizes(sizes effectivePoolSizes) effectivePoolSizes {
-	if h.scaled == nil {
-		return sizes
-	}
-	return sizes.within(*h.scaled)
-}
-
-func (h *openHooks) configure(config *pgxpool.Config) {
+func (h openHooks) configure(config *pgxpool.Config) {
 	if h.idle != nil {
 		config.MaxConnIdleTime = *h.idle
 		config.HealthCheckPeriod = max(*h.idle/5, time.Second)

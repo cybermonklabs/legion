@@ -50,7 +50,6 @@ export class ConfirmedJournal {
   #failure: Error | undefined;
   #fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true;
   #failsReads: (() => boolean) | undefined;
-  #branchFailure: Error | undefined;
   #refusals = 0;
   #written = true;
   #changed = Promise.withResolvers<void>();
@@ -139,15 +138,6 @@ export class ConfirmedJournal {
 
   failReads(fails: (() => boolean) | undefined): void {
     this.#failsReads = fails;
-  }
-
-  failBranch(failure: Error | undefined): void {
-    this.#branchFailure = failure;
-  }
-
-  readBranch(): JournalRow[] {
-    if (this.#branchFailure !== undefined) throw this.#branchFailure;
-    return this.branch();
   }
 
   isReadable(): boolean {
@@ -279,24 +269,13 @@ export function personMail(mail: PersonMail = {}): string {
   });
 }
 
-interface ListenerRequest {
-  readonly delivery?: { readonly confirmed_gap?: unknown };
-  readonly dir?: string;
-  readonly role?: string;
-  readonly session_id?: string;
-  readonly topics?: readonly string[];
-}
-
 export interface RecordedHostOptions {
   readonly tellsSaves?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
   readonly leaving?: Promise<void>;
-  readonly meets?: (
-    path: string,
-    request: ListenerRequest
-  ) => Promise<Response | undefined> | undefined;
+  readonly meets?: (path: string) => Promise<Response | undefined> | undefined;
   readonly refusesRegistrations?: () => boolean;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
@@ -364,13 +343,19 @@ export async function bootRecordedHost(
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
     if (answered !== undefined) return answered;
-    const body = JSON.parse(init?.body?.toString() ?? "{}") as ListenerRequest;
-    const met = options.meets?.(url.pathname, body);
+    const met = options.meets?.(url.pathname);
     if (met !== undefined) {
       const refusal = await met;
       if (refusal !== undefined) return refusal;
     }
     if (init?.method === "DELETE") await options.leaving;
+    const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+      readonly delivery?: { readonly confirmed_gap?: unknown };
+      readonly dir?: string;
+      readonly role?: string;
+      readonly session_id?: string;
+      readonly topics?: readonly string[];
+    };
     const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
     const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
     if (url.pathname === "/v1/interests/subscribe") {
@@ -436,7 +421,7 @@ export async function bootRecordedHost(
   const base = sessionContext(first.sessionId, false);
   const sessionManager = {
     ...base.sessionManager,
-    getBranch: () => journal.readBranch(),
+    getBranch: () => journal.branch(),
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
     getLeafId: () => journal.branch().at(-1)?.id ?? null,
@@ -653,7 +638,6 @@ export async function bootRecordedHost(
       useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
     announceSwitch: (reason: "new" | "resume"): Promise<void> =>
       emit("session_before_switch", { reason }),
-    takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       journal.leave();
       queued.length = 0;

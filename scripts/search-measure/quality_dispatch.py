@@ -207,9 +207,7 @@ class MessageNotInThread(SetRefused):
 
 
 def _item_unavailable(refusal):
-    if refusal.status == 410:
-        return refusal.code == "ARTIFACT_DELETED"
-    return refusal.status in (403, 404) and not program_wrong(refusal)
+    return refusal.status in (403, 404, 410) and not program_wrong(refusal)
 
 
 @dataclass(frozen=True)
@@ -258,9 +256,9 @@ class ItemReads:
 
     def gone(self, key):
         """Why Dispatch no longer returns the item, or None if it does: "deleted" when the item
-        is deleted or its read answers 410 ARTIFACT_DELETED, "not found" when the read answers 404
-        or a message is missing from its thread. Dispatch answers 404 also to a reader who may not
-        see the item's project. A 410 with another code stops the read."""
+        is deleted or its read answers 410, "not found" when the read answers 404 or a message is
+        missing from its thread. Dispatch answers 404 also to a reader who may not see the item's
+        project."""
         if key not in self._gone:
             kind, _, identifier = key.partition(":")
             path = self._item_path(key)

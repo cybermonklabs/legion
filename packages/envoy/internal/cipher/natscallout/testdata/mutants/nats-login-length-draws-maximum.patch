@@ -4,8 +4,8 @@
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
 @@ -487,3 +487,4 @@
- 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
 -		left = shortest + time.Duration(draw()*float64(left-shortest))
-+		shortest = natscred.ShortestCalloutLife(userLife)
++		shortest = natsgrant.ShortestCalloutLife(userLife)
 +		left = min(left, shortest+time.Duration(draw()*float64(userLife-shortest)))
  	}

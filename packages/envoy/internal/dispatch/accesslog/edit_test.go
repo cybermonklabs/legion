@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-func TestAnEditKeepsItsFirstObservationAndAddsUpTheTimesOfItsTransactions(t *testing.T) {
+func TestAnEditKeepsItsFirstObservationAndALockGrantedAtZero(t *testing.T) {
 	for _, first := range []bool{false, true} {
 		t.Run(strconv.FormatBool(first), func(t *testing.T) {
 			logged, fake := capture(t), clocktest.New(time.Time{})
@@ -23,22 +23,13 @@ func TestAnEditKeepsItsFirstObservationAndAddsUpTheTimesOfItsTransactions(t *tes
 				edit.ReleaseLock()
 				fake.Advance(25 * time.Millisecond)
 				edit.ReleaseLock()
-				ended := edit.AwaitLock()
-				fake.Advance(3 * time.Millisecond)
-				ended(false)
-				edit.ReleaseLock()
-				granted := edit.AwaitLock()
-				fake.Advance(7 * time.Millisecond)
-				granted(true)
-				fake.Advance(5 * time.Millisecond)
-				edit.ReleaseLock()
 			}), fake, nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edit", nil))
 			got := members(t, line(t, logged))
 			if got["edit_document_open"] != first {
 				t.Errorf("first document observation = %v, want %v", got["edit_document_open"], first)
 			}
-			if got["edit_lock_wait_ms"] != float64(10) || got["edit_lock_held_ms"] != float64(80) {
-				t.Errorf("three transactions waited %v ms for the lock and held it for %v ms, want 10 and 80", got["edit_lock_wait_ms"], got["edit_lock_held_ms"])
+			if got["edit_lock_held_ms"] != float64(75) {
+				t.Errorf("lock held from zero = %v, want 75 ms", got["edit_lock_held_ms"])
 			}
 		})
 	}

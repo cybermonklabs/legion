@@ -51,13 +51,13 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 		"stored":    {""},
 		"refused": {"forbidden_caller", "forbidden_mode", "holder_lapsed", "key_taken", "no_source_session",
 			"sender_mismatch", "session_stopped", "too_large", "topic_not_in_project", "unclaimed"},
-		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_serves", "listener_unavailable",
+		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_unavailable",
 			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "stores_unavailable", "too_many_sends", "unreadable_answer"},
 		"ended": {"expired", "recipient_refused"},
 		"error": {"foreign_reply", "invalid_request", "listener_refused"},
 	} {
 		for _, reason := range reasons {
-			for _, kind := range []string{"session", "listener", "dispatch", "daemon", "operator", "unnamed"} {
+			for _, kind := range []string{"session", "listener", "dispatch", "daemon", "operator"} {
 				want = append(want, fmt.Sprintf("%s{caller_kind=%q,outcome=%q,reason=%q} 0", SendsMetric, kind, outcome, reason))
 			}
 		}

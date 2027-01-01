@@ -684,6 +684,40 @@ func (r *personHandoverRig) documentToken(key, name string) string {
 	return ""
 }
 
+func requirementsMarkdown(title string, ids ...string) string {
+	return fmt.Sprintf("# %s\n\nWhat this issue states, one requirement to a block.\n\n", title) + requirementBlocks(ids...)
+}
+
+func requirementBlocks(ids ...string) string {
+	var text strings.Builder
+	for _, id := range ids {
+		text.WriteString(requirementBlock(id) + "\n")
+	}
+	return text.String()
+}
+
+func requirementBlock(id string) string {
+	return fmt.Sprintf(":::requirement{#%s}\n**%s.** The change delivers %s.\n:::\n", id, id, id)
+}
+
+type verificationCheck struct {
+	id     string
+	serves []string
+}
+
+func checksMarkdown(checks ...verificationCheck) string {
+	var text strings.Builder
+	text.WriteString("# Verification\n\n")
+	for _, check := range checks {
+		if len(check.serves) == 0 {
+			fmt.Fprintf(&text, ":::check{#%s surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, check.id)
+			continue
+		}
+		fmt.Fprintf(&text, ":::check{#%s serves=\"%s\" surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, strings.Join(check.serves, " "), check.id)
+	}
+	return text.String()
+}
+
 func specBlock(key, id string) string {
 	var encoded strings.Builder
 	for i := range len(id) {

@@ -184,7 +184,7 @@ const handoverReadBound = roleHolderReadTimeout
 // what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the
 // claim is refused as above and writes no handover record, and the claimant is told what a claim that
 // names a session with no record is told (claimHandover), or is refused as that claim is where the role
-// and the two session ids are too long together for a record's subject (checkHandover).
+// is too long for a record's subject (checkHandover).
 func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
 	const unrecorded = "the record of %s names no principal that a registration through a listener of this build recorded"
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
@@ -660,7 +660,7 @@ func handedOverMsgID(successor, eventID string) string {
 
 func addressedSubject(message bus.StoredMessage, item contracts.Envelope) string {
 	origin := message.Keep.Origin
-	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(contracts.SubjectSession(origin)) {
+	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
 		return ""
 	}
 	return origin

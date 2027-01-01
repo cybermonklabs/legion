@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -166,12 +167,11 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 			}
 			t.Run(tc.name+"/"+at, func(t *testing.T) {
 				t.Parallel()
-				var st *Store
+				st := emptyStore(t)
 				if at == ownVersion {
-					st = emptyStore(t)
 					migrateThrough(t, st, IssueStoppedByVersion)
-				} else {
-					st = migratedStore(t)
+				} else if _, err := st.Migrate(context.Background()); err != nil {
+					t.Fatalf("migrate: %v", err)
 				}
 				execAll(t, st, tc.seed...)
 				if at != ownVersion {

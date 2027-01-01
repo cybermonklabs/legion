@@ -86,7 +86,6 @@ import {
   confirmCodexHookTake,
   forgetManagedCodexAcceptance,
   hasPendingCodexHookTake,
-  isCodexReminder,
   type ManagedCodexHandoff,
   type PhaseSource,
   prepareManagedCodexHandoff,
@@ -100,7 +99,7 @@ import {
   retryManagedCodexAdmission,
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
-import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
+import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
@@ -204,7 +203,6 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
-const SAVES_AT_STOP_MS = 1_500
 const ROLLOUT_SCAN_MS = 5_000
 const INSTALL_POLL_MS = 1_000
 
@@ -1573,7 +1571,6 @@ function startCodexThreadRuntime(
     const boundSession = sessionOf(bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
-    let attachRole: (() => Promise<void>) | undefined
     let ready = false
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
     if (legacy !== undefined)
@@ -1596,10 +1593,7 @@ function startCodexThreadRuntime(
           if (ended !== recordEnded) {
             recordEnded = ended
             if (ended) delivery?.sessionEnded()
-            else {
-              void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
-              void attachRole?.()
-            }
+            else void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
           }
         },
         RECORD_POLL_MS,
@@ -2099,7 +2093,6 @@ function startCodexThreadRuntime(
       follower = followRollout({
         codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
-        isReminder: (clientId) => isCodexReminder(codexHome, sessionId, clientId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
           if (event.kind === "turn-started") codexDelivery.turnStarted()
@@ -2308,7 +2301,6 @@ function startCodexThreadRuntime(
           })
         },
         reopen,
-        savesAtStopMs: SAVES_AT_STOP_MS,
         startSignal: stopping.signal,
         stateDirectory,
         title,
@@ -2318,17 +2310,18 @@ function startCodexThreadRuntime(
       })
       session = started
       await requireActive()
-      attachRole = codexRoleAttachment({
+      void attachCodexEnvoyRole({
         marker: process.env["LEGION_CODEX_THREAD_FILE"],
         sessionID: () => id.id,
-        ended: () => recordEnded,
         client,
         clientInstanceID,
         session: started,
         signal: stopping.signal,
         log: warn,
+      }).catch((error: unknown) => {
+        if (!stopping.signal.aborted)
+          warn(`could not attach the Codex Legion role: ${messageFor(error)}`)
       })
-      void attachRole()
     }
     runtime = { client, clientInstanceID, identity: id, session }
     if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)

@@ -192,7 +192,7 @@ func TestSuggestionOffersOfAnAskOnAProjectDocumentAreRecorded(t *testing.T) {
 	document := testserver.UploadProjectDocument(t, fixture.handler, "XDOC", "backlog-notes.md",
 		"# Backlog notes\n\nWhat the weekly planning meeting decided.\n")
 
-	offered, askID := askTheQuestion(t, fixture, "/api/v2/artifacts/"+document+"/asks")
+	offered, askID := askTheQuestion(t, fixture, "/api/v1/artifacts/"+document+"/asks")
 	if ids := apitest.CrossProjectItemIDs(offered.OtherProjects); !slices.Equal(ids, fixture.offered) {
 		t.Fatalf("the document ask offered %v, want %v", ids, fixture.offered)
 	}
@@ -343,7 +343,7 @@ func seedOfferReportSources(t *testing.T, project, other string) offerReportFixt
 	issue := apitest.CreateSearchIssue(t, handler, project, "Offer report fixture", "")
 	otherIssue := apitest.CreateSearchIssue(t, handler, other, "Other offer report fixture", "")
 	document := testserver.UploadProjectDocument(t, handler, project, "offers.md", "# Offers\n\nPlanning notes.\n")
-	documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks",
+	documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks",
 		map[string]any{"question": "Which store do we empty first?"}, "alice")
 	if documentAsk.Code != http.StatusCreated {
 		t.Fatalf("open the document ask: status=%d body=%s", documentAsk.Code, documentAsk.Body.String())

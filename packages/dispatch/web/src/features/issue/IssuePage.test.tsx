@@ -627,10 +627,7 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const priorities = spyOn(api, "listPriorities").mockResolvedValue({
-    items: [{ id: "priority-1", order: 1, project: "CORE", title: "Ship the layout rule" }],
-    limit: 200,
-    offset: 0,
-    total: 1,
+    priorities: [{ id: "priority-1", order: 1, project: "CORE", title: "Ship the layout rule" }],
   } as never);
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,

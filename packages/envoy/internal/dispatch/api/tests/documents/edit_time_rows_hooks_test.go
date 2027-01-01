@@ -90,7 +90,7 @@ func TestOneCellCostsTheSameInALongTable(t *testing.T) {
 			workIn := func(document editedDocument) int {
 				op, block := edit.edit(document, 40+10*index)
 				request := editRequest{ops: []model.EditOp{op}}
-				if guarded || op.Op == "delete_row" {
+				if guarded {
 					request.guard = rig.guardInTable(t, document, op, block)
 				}
 				return rig.edit(t, document, request).allBytes(workBlock)

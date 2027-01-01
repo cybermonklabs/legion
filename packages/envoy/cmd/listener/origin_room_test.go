@@ -240,9 +240,6 @@ func testAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T, opt
 	if got, want := stored.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(storedItem, agent); client.UsesKeyedMessageIDs() != bus.KeyedMessageID(got) || !client.UsesKeyedMessageIDs() && got != want {
 		t.Errorf("the copy's message id is %q, want %q", got, want)
 	}
-	if again, err := client.PublishStoredAck(testwait.Context(t), on, storedItem, bus.KeyedMsgID(storedItem, agent)); err != nil || !again.Duplicate || again.Sequence != stored.Sequence {
-		t.Errorf("the same message under its own id is answered %+v (%v), want a duplicate of the copy at %d", again, err, stored.Sequence)
-	}
 	if taken := storedBytes(stored.Header, stored.Data); taken+native.OriginHeaderRoomBytes != limit {
 		t.Errorf("the stored copy takes %d bytes of %d, want it to leave exactly %d free", taken, limit, native.OriginHeaderRoomBytes)
 	}

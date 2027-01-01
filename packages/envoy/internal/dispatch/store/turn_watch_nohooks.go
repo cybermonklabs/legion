@@ -14,7 +14,7 @@ func watchInTurn(*Pool) {}
 
 func watchLocks(any, []Owner) {}
 
-func watchWaits(any, []*pgx.QueuedQuery) {}
+func watchWait(any, string) {}
 
 type queuedLocks struct{}
 

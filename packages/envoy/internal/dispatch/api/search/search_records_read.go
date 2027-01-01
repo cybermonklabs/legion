@@ -35,16 +35,14 @@ func realCallerSQL(alias string) string {
 }
 
 func searchRecordSeenSQL(alias, viewerParam string) string {
-	return searchRecordSeenWhereSQL(alias, viewerParam, "")
+	return searchRecordSeenWhereSQL(alias, viewerParam, false)
 }
 
-func searchRecordOfItsMakerSeenSQL(alias, viewerParam, callerKindParam, callerIDParam string) string {
-	ofCredential := alias + `.caller_kind in (` + store.QuoteLiteral(accesslog.KindToken) + `, ` + store.QuoteLiteral(accesslog.KindService) + `) and ` +
-		alias + `.caller_kind = ` + callerKindParam + `::text and ` + alias + `.caller_id = ` + callerIDParam + `::text`
-	return searchRecordSeenWhereSQL(alias, viewerParam, ofCredential)
+func searchRecordOfItsMakerSeenSQL(alias, viewerParam string) string {
+	return searchRecordSeenWhereSQL(alias, viewerParam, true)
 }
 
-func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
+func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
@@ -63,13 +61,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	ofSession := kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession
 	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
-	ownClauses := ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson
+	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
 	noFilter := open
-	if ofItsMaker != "" {
-		ownClauses += ` or (` + ofItsMaker + `)`
-	}
-	own := `coalesce(` + ownClauses + `, false)`
-	if ofItsMaker != "" {
+	if orItsMaker {
 		noFilter = `(` + open + ` or ` + own + `)`
 	}
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'

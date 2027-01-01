@@ -426,7 +426,7 @@ func miscTourSteps() []TourStep {
 				token := "a-tour-roster-token-" + uuid.NewString()
 				answer := apitest.ReadOnlyToken(caller.Jkt)
 				answer.Service, answer.Session = apitest.TourExclusionService, apitest.TourExclusionService
-				tour.BrokerSays(token, answer)
+				tour.BrokerTokens.Says(token, answer)
 				return TourRequest{Path: map[string]string{"key": apitest.TourExclusionProject}, As: TourCaller{Token: token, Broker: caller}}
 			},
 			Missing: []TourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},

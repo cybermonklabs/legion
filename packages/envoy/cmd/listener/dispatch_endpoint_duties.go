@@ -143,9 +143,6 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
 	}
-	if refusal, field := routeSourceRefusal(d.client, request.Envelope.Source, request.Envelope.SourceSession, request.Subject); refusal != "" {
-		return "", nil, errBadEndpointRequest("the source check refuses the envelope's " + field + " on this subject")
-	}
 	ended, err := beginReports(d)
 	if err != nil {
 		return "", nil, err

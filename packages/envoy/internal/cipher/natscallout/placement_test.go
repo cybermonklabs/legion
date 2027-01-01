@@ -80,7 +80,7 @@ func placementAccountOf(kind config.NATSServiceKind) string {
 func placementEntry(kind config.NATSServiceKind) string {
 	machineID, scope := "-", "*"
 	switch kind {
-	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener:
+	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener:
 		machineID = "example-" + string(kind)
 	case config.NATSEdgeListener:
 		machineID, scope = "edge-a", "PRIV"
@@ -807,7 +807,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				require.True(t, intoStore(layout, via, store), "%s's %s of %s does not cross from %s into the account that holds %q at %s: %+v",
 					operation.Kind, operation.Operation, operation.Subject, account, store, step, via)
 			}
-			for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener, natsgrant.KindDispatchListener} {
+			for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
 				require.NotEmpty(t, grants[kind], "the auth service issues no grant to a %s", kind)
 				for _, subject := range refusedToListeners {
 					for _, grant := range grants[kind] {

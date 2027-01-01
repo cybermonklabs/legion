@@ -958,7 +958,7 @@ type tornRead struct {
 }
 
 func (r *tornRead) before(sql string) {
-	if strings.Contains(sql, "from merge_bot_queue_reads") {
+	if strings.Contains(sql, "from merge_window_queues") {
 		r.once.Do(r.torn)
 	}
 }
