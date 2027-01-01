@@ -216,6 +216,45 @@ func TestTheHolderOfARoleGetsALimitedMembersMentionOnce(t *testing.T) {
 	}
 }
 
+func TestALimitedMemberSeesSomebodyElsesAgentByItsIdAlone(t *testing.T) {
+	t.Parallel()
+	listener, _ := apitest.NewMentionListener(t)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before").Key
+	testserver.SeedMember(t, database, deps, "bob@example.com", "restricted", "TEST")
+	apitest.SeedExec(t, database, "the persons of two agents", `
+		insert into agent_sessions (id, person, target_project_keys) values ('s1', 'alice', '{TEST}'), ('s9', 'bob@example.com', '{TEST}')
+		on conflict (id) do update set person = excluded.person, target_project_keys = excluded.target_project_keys`)
+	for session, person := range map[string]string{"s1": "alice", "s9": "bob@example.com"} {
+		token := apitest.MintListingToken(t, handler, person, person+"'s machine", []string{"TEST"})
+		apitest.WantStatus(t, session+" comments for "+person, apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "The quay is dry.", "actor": map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": "title of " + session, "cwd": "/srv/" + session}},
+		}, token), http.StatusCreated)
+	}
+	mention := apitest.CreateThreadComment(t, handler, issue, map[string]any{
+		"body": "Please look.", "mentions": []map[string]any{{"target": "role:legion-test-reviewer", "delivery": "steer"}},
+	}, "bob@example.com").ID
+	testserver.SettledCommentDeliveries(t, database, mention)
+
+	for reader, hidden := range map[string]string{"alice": "", "bob@example.com": "s1"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, reader)
+		for _, comment := range apitest.DecodeBody[[]model.Comment](t, apitest.WantStatus(t, reader+" reads the comments", response, http.StatusOK)) {
+			author := comment.Author
+			switch {
+			case comment.ID == mention:
+				if len(comment.Deliveries) != 1 || comment.Deliveries[0].State != model.DeliveryStateSent {
+					t.Errorf("%s reads the mention of the role that s1 holds as %+v, want one delivery sent", reader, comment.Deliveries)
+				}
+			case author.Kind == "session" && (author.Owner == nil || (author.Origin == nil) != (author.ID == hidden)):
+				t.Errorf("%s reads the author %+v, want its person, and its origin unless it is %q", reader, author, hidden)
+			}
+		}
+		if told := strings.Contains(response.Body.String(), "title of s1"); told != (hidden == "") {
+			t.Errorf("%s reads the title of alice's agent: %t, want %t", reader, told, hidden == "")
+		}
+	}
+}
+
 func TestTheVersionOfAnAcceptedSuggestionNamesThePersonWhoSuggestedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
