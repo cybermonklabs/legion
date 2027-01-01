@@ -88,6 +88,7 @@ CLUSTER_TEST_PARTS = [
     "tenfold-refusals",
     "tenfold-cloudsql",
     "tenfold-hold",
+    "tenfold-hold-steps",
     "tenfold-take-over",
     "take-over-postgres",
     "tenfold-snapshot",

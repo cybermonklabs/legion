@@ -71,7 +71,7 @@ held_started() { grep -E "^($1) " "$fake/runner-starts" || true; }
 
 part_tenfold_hold() {
 
-local HELD_FLAGS HELD_PID bad migrate_image judged_mix=$tmp/mix-held-judged.json judged_legion=$tmp/held-legion-utc.json step_rates=$tmp/held-step-rates.json held_plan=$tmp/held-plan.json i before shipped problems=""
+local HELD_FLAGS HELD_PID bad migrate_image held_plan=$tmp/held-plan.json
 echo '{"share": 1}' >"$held_plan"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
@@ -156,7 +156,16 @@ grep -qF "the replay's 390 s (its window and what --warmup adds to its default)"
 { ((RC != 0)) && grep -qF 'HOLD: step copy failed' "$tmp/out" && grep -qF "this Job's deadline is 1200 s away and no command came" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } ||
   fail "a hold that reached the end of its Job did not go down: exit $RC: $(tail -n 5 "$tmp/out")"
 pass "a hold goes down by itself 1200 s before its Job's deadline"
+}
 
+part_tenfold_hold_steps() {
+
+local HELD_FLAGS HELD_PID judged_mix=$tmp/mix-held-judged.json judged_legion=$tmp/held-legion-utc.json step_rates=$tmp/held-step-rates.json held_plan=$tmp/held-plan.json i got want before shipped problems=""
+echo '{"share": 1}' >"$held_plan"
+export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
+export "${pod_dsn_env[@]}"
+held_args
+HELD_FLAGS+=(--layout split --api-replicas 2 --worker-replicas 2)
 jq '.source = {from: "2026-11-30T00:00:00Z", to: "2026-12-01T00:00:00Z"}' "$agents_mix_file" >"$judged_mix"
 jq '{day, source, lines}' "$legion_sample" >"$judged_legion"
 jq -n '{from: "2026-12-02T00:00:00Z", to: "2026-12-03T00:00:00Z", source: "a test", lines: 24,
