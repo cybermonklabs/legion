@@ -362,6 +362,19 @@ publish so a lagging assigned member is distinguished from a deleted stream). `S
 holds neither, so a session holding that set alone reads no stored message itself and takes its
 own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
 `legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`.
+
+A listener also uses this get to answer which sessions replaced a session.
+It reads the last message on `notifications.envoy.list.<session>`, the list of a session that gets its mail from the read service.
+A replacement on that path stands in no handover record of the listener, and the same entry says which person or service the session is, so the listener names no successor of anyone else.
+The lookup uses these rights, which `ListenerPermissions` held before it:
+
+- `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` reads that one entry from the stream's leader, so the answer is never an older one of a lagging server.
+- `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` shows that the stream holds no message on the subject.
+- The two leader reads of `KV_envoy_transfers` show whether a session with a list is back on the old path, where the list no longer says who it is.
+  A host's listener holds neither and goes by the list alone.
+
+For a caller from whom it may have to hide a session, the listener reads no list.
+
 `ListenerPermissions` and the sets built on it (except `EdgePermissions`) hold, for each key-value
 bucket they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside
 its info and create: a start, and the program's keeper every 30 seconds after, raises a bucket with
