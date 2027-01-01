@@ -239,26 +239,35 @@ test.each([
   });
 });
 
-function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
+function RetryPage({
+  answer,
+  final = false,
+}: {
+  answer?: Promise<void> | undefined;
+  final?: boolean;
+}): ReactNode {
   const [retrying, setRetrying] = useState(false);
   const [failed, setFailed] = useState(true);
+  const [ended, setEnded] = useState(false);
+  const again = () => {
+    if (answer === undefined) {
+      setFailed(false);
+      return;
+    }
+    setRetrying(true);
+    void answer.then(() => {
+      setRetrying(false);
+      if (final) setEnded(true);
+      else setFailed(false);
+    });
+  };
   return (
     <main>
       <button type="button">Back</button>
       {failed ? (
         <QueryError
           message="References unavailable"
-          onRetry={() => {
-            if (answer === undefined) {
-              setFailed(false);
-              return;
-            }
-            setRetrying(true);
-            void answer.then(() => {
-              setRetrying(false);
-              setFailed(false);
-            });
-          }}
+          onRetry={ended ? undefined : again}
           retrying={retrying}
         />
       ) : null}
@@ -269,10 +278,13 @@ function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
 test.each([
   ["Retry hands the focus on when its press takes the error away", "at press"],
   ["Retry hands the focus on when the landing takes the error away", "at answer"],
+  ["Retry hands the focus on when its answer leaves the line without a Retry", "at a final answer"],
 ] as const)("%s", async (_name, clears) => {
-  const answer = clears === "at answer" ? Promise.withResolvers<void>() : undefined;
+  const answer = clears === "at press" ? undefined : Promise.withResolvers<void>();
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(<RetryPage answer={answer?.promise} />);
+  const view = render(
+    <RetryPage answer={answer?.promise} final={clears === "at a final answer"} />
+  );
   try {
     const back = screen.getByRole("button", { name: "Back" });
     const retry = screen.getByRole("button", { name: "Retry" });
