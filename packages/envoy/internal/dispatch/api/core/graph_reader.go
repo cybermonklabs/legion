@@ -72,7 +72,11 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
-		return access.Resolve(asof.WithoutCut(ctx), q, caller)
+		read, err := access.Resolve(asof.WithoutCut(ctx), q, caller)
+		if err == nil {
+			access.KeepReader(ctx, read)
+		}
+		return read, err
 	})
 }
 

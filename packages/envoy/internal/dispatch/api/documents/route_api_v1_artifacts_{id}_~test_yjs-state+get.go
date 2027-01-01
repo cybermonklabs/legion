@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Test hook: read this process's live room of a document as an encoded Yjs state, and the state a fresh load of its stored history decodes to.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getYjsState(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getYjsState(arg0, arg1)
 	},
 	TestHook: true,
 	ID:       &core.IdRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},

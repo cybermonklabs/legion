@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -85,8 +86,8 @@ func requireCancelled(t *testing.T, ended <-chan error) {
 	t.Helper()
 	err := testwait.Receive(t, "S's statement to end", ended)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("S's statement = %v, want SQLSTATE 57014: the lock watch cancels it", err)
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+		t.Fatalf("S's statement = %v, want SQLSTATE %s: the lock watch cancels it", err, pgerrcode.QueryCanceled)
 	}
 }
 
@@ -481,8 +482,8 @@ func deadlockCheckAfter(t *testing.T, ctx context.Context, conn *pgx.Conn, bound
 func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error) {
 	t.Helper()
 	var pgErr *pgconn.PgError
-	if len(attempts) == 0 || !errors.As(attempts[0], &pgErr) || pgErr.Code != "40P01" {
-		t.Fatalf("the run's attempts = %v, want the first to fail with SQLSTATE 40P01: the runner's own deadlock check did not end it", attempts)
+	if len(attempts) == 0 || !errors.As(attempts[0], &pgErr) || pgErr.Code != pgerrcode.DeadlockDetected {
+		t.Fatalf("the run's attempts = %v, want the first to fail with SQLSTATE %s: the runner's own deadlock check did not end it", attempts, pgerrcode.DeadlockDetected)
 	}
 	t.Logf("Postgres's detail of the first attempt's 40P01: %q", pgErr.Detail)
 	if err != nil || len(attempts) != 2 {
@@ -554,7 +555,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			}
 			builtErr := testwait.Receive(t, "S's build to return", built)
 			var pgErr *pgconn.PgError
-			if errors.As(builtErr, &pgErr) && pgErr.Code == "40P01" {
+			if errors.As(builtErr, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected {
 				t.Fatalf("the deadlock ended S's build rather than the drop (detail %q): the drop's own deadlock check must come first", pgErr.Detail)
 			}
 			if builtErr != nil {

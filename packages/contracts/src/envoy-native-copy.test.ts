@@ -20,8 +20,12 @@ const body = {
   mention_dedupe_keys: { ses_a: "mention-a" },
   origin_subject: "notifications.dispatch.ACME.events",
   origin_project: "ACME",
+  protected_projects: ["HIDE", "PRIV"],
   body: '{ "event_id" : "message" }',
 };
+
+const { log_seq: _, list_seq: __, log_time: ___, ...rest } = header;
+const gap = { ...rest, kind: "gap" as const };
 
 test("copy headers reject every missing or doubled known value", () => {
   const lines = copy.copyHeaderLines(header);
@@ -29,6 +33,27 @@ test("copy headers reject every missing or doubled known value", () => {
     expect(() => copy.parseCopyHeader(lines.filter(([key]) => key !== name))).toThrow();
     expect(() => copy.parseCopyHeader([...lines, [name.toLowerCase(), value]])).toThrow();
   }
+});
+
+test("a copy header names the first subject where the log has another one", () => {
+  const named = { ...header, first_subject: "notifications.agent.ses_a" };
+  const lines = copy.copyHeaderLines(named);
+  expect(lines).toEqual([
+    ...copy.copyHeaderLines(header),
+    ["Envoy-First-Subject", "notifications.agent.ses_a"],
+  ]);
+  expect(copy.parseCopyHeader(lines)).toEqual(named);
+  expect(copy.parseCopyHeader(copy.copyHeaderLines(header))).toEqual(header);
+  const unknown = { ...header, first_subject: copy.FIRST_SUBJECT_UNKNOWN };
+  expect(copy.parseCopyHeader(copy.copyHeaderLines(unknown))).toEqual(unknown);
+  expect(() => copy.copyHeaderLines({ ...header, first_subject: "" })).toThrow();
+  // @ts-expect-error
+  expect(() => copy.copyHeaderLines({ ...gap, first_subject: "a" })).toThrow("is not held here");
+});
+
+test("a copy header passes over a header that it does not know", () => {
+  const lines = copy.copyHeaderLines(header);
+  expect(copy.parseCopyHeader([...lines, ["Envoy-Later-Header", ""]])).toEqual(header);
 });
 
 test("a gap entry's header names no source message", () => {
@@ -50,6 +75,25 @@ describe("copy body", () => {
     expect(() => copy.encodeRemovalBody(body)).toThrow();
     for (const kind of ["project_removed", "gap", "future"])
       expect(() => copy.encodeCopyBody(kind as copy.CopyKind, body), kind).toThrow();
+  });
+  test("lists the projects that protect its item, sorted and each once", () => {
+    const keys = Array.from(
+      { length: copy.COPY_PROTECTED_PROJECTS_MAX + 1 },
+      (_, i) => `P${String(i).padStart(4, "0")}`
+    );
+    for (const list of [[], ["PRIV"], keys.slice(1)]) {
+      const listed = { ...body, protected_projects: list };
+      expect(copy.decodeCopyBody("message", copy.encodeCopyBody("message", listed))).toEqual(
+        listed
+      );
+    }
+    const refused = [undefined, null, "PRIV", ["PRIV", "HIDE"], ["PRIV", "PRIV"], ["priv"], keys];
+    for (const list of refused) {
+      const listed = { ...body, protected_projects: list };
+      const name = String(list).slice(0, 40);
+      expect(() => copy.encodeCopyBody("message", listed as never), name).toThrow();
+      expect(() => copy.decodeCopyBody("message", JSON.stringify(listed)), name).toThrow();
+    }
   });
   test("refuses fields that belong in a header", () => {
     for (const extra of [{ log_seq: "1" }, { kind: "message" }, { message_id: header.message_id }])

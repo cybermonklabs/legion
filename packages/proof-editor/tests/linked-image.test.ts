@@ -363,6 +363,11 @@ const drawnShot = (address: string) =>
   `<span data-dispatch-picture="${address}" data-picture-title="t">${SHOT_IMG}</span>`;
 const BADGE_IMG = '<img alt="badge" src="https://p.example/b.png" title="t"';
 
+const DRAWN_AT: Readonly<Record<string, string>> = {
+  "/old/file": "/files/1",
+  "dispatch://CORE-2": "/issues/CORE-2",
+};
+
 async function pasteIntoDispatch(html: string): Promise<ImageReading[]> {
   let pasted: ImageReading[] = [];
   await withMarksEditor(
@@ -373,8 +378,7 @@ async function pasteIntoDispatch(html: string): Promise<ImageReading[]> {
       pasted = images(view.state.doc);
     },
     {
-      nativeLinkPath: (reference) =>
-        reference === "dispatch://CORE-2" ? "/issues/CORE-2" : undefined,
+      nativeLinkPath: (address) => DRAWN_AT[address],
     }
   );
   return pasted;
@@ -390,6 +394,11 @@ test.each([
     attrs: { src: "https://p.example/b.png", alt: "badge", link: "dispatch://CORE-2" },
     html: `<a href="https://dispatch.example/issues/CORE-2" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG} data-link="dispatch://CORE-2"></a>`,
     name: "a picture from another website linked to an issue",
+  },
+  {
+    attrs: { src: "https://p.example/b.png", alt: "badge", link: "/old/file" },
+    html: `<a href="https://dispatch.example/files/1" data-dispatch-href="/old/file">${BADGE_IMG} data-link="/old/file"></a>`,
+    name: "a picture from another website linked to an address that the host moved",
   },
   {
     attrs: { src: SHOT, alt: "shot", link: "https://u.com", linkTitle: "lt" },
@@ -442,6 +451,16 @@ test.each([
     html: `<a href="https://good.example" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG}></a>`,
     link: "https://good.example",
     name: "a reference that the link's address does not open",
+  },
+  {
+    html: `<a href="https://good.example" data-dispatch-href="/old/file">${BADGE_IMG}></a>`,
+    link: "https://good.example",
+    name: "a moved address that the link's address does not open",
+  },
+  {
+    html: `<a href="https://good.example" data-dispatch-href="https://evil.example">${BADGE_IMG}></a>`,
+    link: "https://good.example",
+    name: "an address that the host did not move",
   },
 ])("an HTML paste takes no link from $name", async ({ html, link = null, linkTitle = null }) => {
   expect(await pasteIntoDispatch(html)).toEqual([

@@ -163,7 +163,7 @@ export class World implements Seen {
     this.state = state;
     this.at = at;
     countsReads(this, before, acts);
-    const words = acts.flatMap((act) => carriesOut(this, act, acts) ?? []);
+    const words = acts.flatMap((act) => carriesOut(this, act) ?? []);
     for (const word of words) this.take(word());
   }
 

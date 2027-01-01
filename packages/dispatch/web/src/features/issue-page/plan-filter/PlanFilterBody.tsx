@@ -16,6 +16,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueTimelineQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, TimelineTask } from "../../../api/types";
+import { LoadingLine } from "../../../components/LoadingLine";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import { ownDocumentRefs, showsWork } from "../../plan/own-documents";
@@ -30,7 +31,7 @@ import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
+import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { Timeline } from "../timeline/Timeline";
 import type { FailedRead } from "../tree-read-state";
@@ -46,6 +47,7 @@ export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> 
 export type PlanReads =
   | { readonly state: "waiting" }
   | { readonly state: "answered" }
+  | { readonly state: "runs-again" }
   | {
       readonly state: "failed";
       readonly failed: readonly PlanFailedRead[];
@@ -111,8 +113,11 @@ export function PlanFilterBody({
   }, [artifacts, documentIds, issue, plan, planId, written]);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
-  // the steps read stands failed (`slots/view-plan.tsx`).
-  const drawsRows = reads.state === "answered" || (reads.state === "failed" && reads.held);
+  // the steps read stands failed or is read again (`slots/view-plan.tsx`).
+  const drawsRows =
+    reads.state === "answered" ||
+    reads.state === "runs-again" ||
+    (reads.state === "failed" && reads.held);
   const inView = useMemo(() => {
     const held = new Map<string, TreeNode>();
     if (!drawsRows) return held;
@@ -226,6 +231,7 @@ export function PlanFilterBody({
   const saysEmpty =
     empty &&
     drawsRows &&
+    reads.state !== "runs-again" &&
     emptyLine !== undefined &&
     (filtered || timelineTasks?.some((task) => task.in_plan) === false);
   const emptyLineId = useId();
@@ -241,7 +247,11 @@ export function PlanFilterBody({
   );
 
   const drawnBody = (
-    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
+    <div
+      aria-busy={reads.state === "runs-again" || undefined}
+      className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
+      data-plan-body=""
+    >
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
@@ -287,7 +297,11 @@ export function PlanFilterBody({
       {empty ? (
         <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
           <div
-            aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
+            aria-busy={
+              reads.state === "waiting" ||
+              reads.state === "runs-again" ||
+              (reads.state === "failed" && reads.out)
+            }
             aria-describedby={saysEmpty ? emptyLineId : undefined}
             aria-label={CONTROL_LABELS.tree}
             className="flex min-w-0 flex-col"
@@ -333,6 +347,11 @@ export function PlanFilterBody({
           order={order}
         />
       )}
+      {reads.state === "runs-again" ? (
+        <LoadingLine className="mt-2 text-sm" {...pageChrome}>
+          {ANSWER_LINES.steps_loading}
+        </LoadingLine>
+      ) : null}
       {children?.(steps)}
     </div>
   );

@@ -37,7 +37,7 @@ type RepairFixture struct {
 	Documents *docs.Service
 	Rooms     *docstest.SignalWire
 	Deps      core.Deps
-	served    *api.ServerForTest
+	Served    *api.ServerForTest
 }
 
 func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) RepairFixture {
@@ -81,7 +81,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	served := api.RegisterForTest(mux, t.Context(), deps)
 	registerQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
-	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, served: served}
+	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, Served: served}
 }
 
 func RepairNow(t *testing.T, f RepairFixture) issuekit.IssueAskRepair {

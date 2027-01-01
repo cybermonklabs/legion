@@ -1,14 +1,13 @@
-# nats-fanout-liveness-widened-to-every-get: fan-out's liveness crossing becomes $JS.API.STREAM.MSG.GET.>, so a FANOUT client's stored-message get of presence's stream, which the declaration crosses for no get, is answered.
+# nats-fanout-liveness-widened-to-every-get: FANOUT also imports $JS.API.STREAM.MSG.GET.>, so a FANOUT client's stored-message get of the positions' stream, which the declaration crosses for no get, is answered.
 # package: ./infra/core/
 # must fail: TestTheFanoutLivenessGetCrossesAlone/other-stream
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -338,7 +338,7 @@
- 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+@@ -393,6 +393,7 @@
+ 	for _, wake := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+ 		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
  	}
- 	liveness := kvStream + topology.FanoutLivenessBucket
--	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
-+	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET.>", Response{})
- 	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
- 	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
- 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
++	b.service(holder(kvStream+topology.FanoutLivenessBucket), FanoutAccount, jsAPI+"STREAM.MSG.GET.>", Response{})
+ 
+ 	for _, entry := range natsgrant.RoleStorage().Publish {
+ 		if stream := calledStream(entry); stream != "" {

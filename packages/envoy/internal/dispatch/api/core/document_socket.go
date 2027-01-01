@@ -4,9 +4,10 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-const DocumentSocketPattern = "/ws/doc/{room}"
+const DocumentSocketPattern = accesslog.DocumentSocketRoute
 
 const DocSocketCredentialRefusal = "the document socket takes a sign-in, a personal token with person, or a broker-issued DPoP token: nothing ran"
 

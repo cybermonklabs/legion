@@ -15,10 +15,10 @@ import (
 )
 
 // PullRequestSight is what the stored rows say to one viewer of a pull request or an issue of GitHub's.
-// It is Hidden where an issue that the viewer does not see holds it, by the stored head or the delivery
-// row, links it, or is named in its title or its branch. An issue that the viewer sees takes nothing
-// from that: a link of its own moves the stored issue, and the title stays. It is Held where an issue
-// that the viewer sees holds it or links it. A link to a comment, a review or the files of it is one too.
+// It is Hidden where an issue that the viewer does not see holds it by the stored head, links it, or is
+// named in its title or its branch. An issue that the viewer sees takes nothing from that: a link of its
+// own moves the stored issue, and the title stays. It is Held where an issue that the viewer sees holds
+// it or links it. A link to a comment, a review or the files of it is one too.
 type PullRequestSight struct {
 	Hidden bool
 	Held   bool
@@ -31,9 +31,6 @@ const (
 	with wanted as (select * from unnest($1::text[], $2::integer[]) as ref(repo, number))
 	select wanted.repo || '/pull/' || h.number, coalesce(h.issue_key, ''), h.title, upper(h.head_ref)
 	from wanted join pull_request_heads h on lower(h.repo) = wanted.repo and h.number = wanted.number
-	union
-	select wanted.repo || '/pull/' || d.number, coalesce(d.issue_key, ''), d.title, coalesce(array_to_string(d.attribution_branch_keys, ' '), '')
-	from wanted join delivery_pull_requests d on lower(d.repo) = wanted.repo and d.number = wanted.number
 	union
 	select ` + gitHubItemOfLink + `, link.issue_key, '', '' from issue_external_links link
 	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
@@ -129,24 +126,6 @@ func PullRequestSightsByKey(ctx context.Context, q store.Queryer, viewer model.V
 		sights[pull] = sight
 	}
 	return sights, nil
-}
-
-func issuesNamedBy(pr delivery.DeliveryPullRequest) []string {
-	keys := attributiontext.Keys(pr.Title)
-	if pr.IssueKey != nil {
-		keys = append(keys, *pr.IssueKey)
-	}
-	if pr.Attribution != nil {
-		keys = append(keys, pr.Attribution.BranchKeys...)
-	}
-	return keys
-}
-
-func issuesOfBranch(run delivery.DeliveryRun) []string {
-	if run.HeadBranch == nil {
-		return nil
-	}
-	return attributiontext.Keys(strings.ToUpper(*run.HeadBranch))
 }
 
 // NamesHiddenIssue reports whether title or branch, those of a pull request or an issue of GitHub's,

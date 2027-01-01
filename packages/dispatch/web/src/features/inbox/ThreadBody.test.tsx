@@ -39,13 +39,14 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { useReferenceQuery } from "../refs/reference-queries";
 import {
   MarginReadTogether,
   OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
-import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -2268,10 +2269,17 @@ test.each([
     const mark = answerThreadReads().mockResolvedValue(undefined);
     restores.push(reads, mark);
     const sight = installIntersectionObserver();
-    const newest = () => {
+    const newest = (late = false) => {
       const turn = [...document.querySelectorAll("[data-inbox-thread-turn]")].at(-1);
-      const drawn = turn?.parentElement ?? document.querySelector(`[data-inbox-thread="${id}"]`);
-      if (drawn === null) throw new Error("the thread is not on the page");
+      const reply = [...document.querySelectorAll("[data-reply]")].at(-1);
+      const record = document.querySelector(`[data-ask-record="${id}"]`);
+      const drawn =
+        kind !== "ask"
+          ? (turn?.parentElement ?? document.querySelector(`[data-inbox-thread="${id}"]`))
+          : late && write === "answer"
+            ? record
+            : (reply ?? record);
+      if (drawn == null) throw new Error("the thread is not on the page");
       return drawn;
     };
     answer(false);
@@ -2290,7 +2298,7 @@ test.each([
       answer(true);
       await act(async () => client.invalidateQueries({ queryKey }));
       await screen.findByText(LATE_REPLY.body);
-      await onFakeClock(() => dwellOn(sight, newest()));
+      await onFakeClock(() => dwellOn(sight, newest(true)));
       await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
       expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([
         id,

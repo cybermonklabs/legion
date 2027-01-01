@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import {
@@ -697,6 +698,34 @@ test.each([
     }
   }
 );
+
+test("Back from another page to a step's address opens the step's runs and does not scroll to them", async () => {
+  const leave = comeBackFromAnotherPage();
+  const steps = Promise.withResolvers<IssueSteps>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1");
+    await within(await screen.findByTestId("plan-task")).findByText("Loading steps…");
+    steps.resolve({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          document: currentDocument,
+          steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+          task: "t1",
+        },
+      ],
+    });
+    await screen.findByRole("table", { name: "Steps of task t1" });
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
+    leave();
+  }
+});
 
 test("a warm Steps refresh opens the current card without moving the reader", async () => {
   const historical = stepRecord({ agent: "historyAgent", id: "history", task: "t1" });

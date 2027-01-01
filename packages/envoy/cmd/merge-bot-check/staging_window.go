@@ -27,6 +27,7 @@ type stagingWindowRecord struct {
 	ActivityReadTo *time.Time    `json:"activity_read_to"`
 	Pushes         []windowPush  `json:"pushes"`
 	Journal        []stagingRead `json:"journal"`
+	SharedCache    string        `json:"shared_cache,omitempty"`
 }
 
 type windowPush struct {
@@ -76,7 +77,7 @@ func (r stagingRecord) MarshalJSON() ([]byte, error) {
 var windowPushTypes = []string{"push", "force_push", "branch_creation"}
 
 func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagingWindowRecord) error {
-	w.Repo, w.RefPrefix = o.repo, o.refPrefix
+	w.Repo, w.RefPrefix, w.SharedCache = o.repo, o.refPrefix, o.sharedCache
 	since, err := time.Parse(time.RFC3339, o.since)
 	if err != nil {
 		return err
@@ -272,6 +273,7 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 	if w.Journal == nil {
 		out.unread("the bot's staging journal was not read")
 	}
+	required, _ := recordedSharedCache(&out, w.SharedCache)
 	if len(out.unknown) > 0 {
 		return out
 	}
@@ -333,7 +335,7 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 		if at.staging != nil {
 			add(at.staging)
 		}
-		ciRuns += checkWindowPush(&out, p, at)
+		ciRuns += checkWindowPush(&out, p, at, required)
 	}
 	verdicts := map[string]int{}
 	for _, s := range stagings {
@@ -349,7 +351,7 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 	return out
 }
 
-func checkWindowPush(out *result, p windowPush, at windowJournalPush) int {
+func checkWindowPush(out *result, p windowPush, at windowJournalPush, required bool) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
 	switch {
 	case p.Runs == nil:
@@ -369,7 +371,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush) int {
 			continue
 		}
 		n++
-		checkWindowRun(out, p, r, at)
+		checkWindowRun(out, p, r, at, required)
 	}
 	switch {
 	case n == 0:
@@ -380,7 +382,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush) int {
 	return n
 }
 
-func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush) {
+func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, required bool) {
 	id, s := r.Run.ID, at.staging
 	expected, whose := p.After, "the pushed commit"
 	lost, evidence := false, false
@@ -473,7 +475,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 				out.unread("run %d's %q step succeeded, and its %s artifact holds no test invocation, so the cache settings of its bazel test are unread", id, runner.BazelBuildStep, runner.BazelBEPArtifact)
 			}
 		}
-		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, out)
+		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, required, out)
 	} else {
 		switch {
 		case evidence:

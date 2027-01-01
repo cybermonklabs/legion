@@ -81,10 +81,9 @@ func (s *Server) editMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input EditMessageInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.editMessageAs(w, r, actor, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.editMessageAs(w, r, actor, input)
+	}) {
 		return
 	}
 	body, err := conversationkit.MessageBody(input.Body, apicode.InvalidMessage)
@@ -220,7 +219,7 @@ func (s *Server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if err := s.HydrateWrittenMessage(r.Context(), tx, &message); err != nil {
+	if message.Deliveries, err = conversationkit.LoadStoredMessageDeliveries(r.Context(), tx, message.ID); err != nil {
 		return model.Message{}, nil, err
 	}
 	laterRelease, err := MessagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)

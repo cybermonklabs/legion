@@ -25,6 +25,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 		})
 		require.NotNil(t, got)
 		require.True(t, got.Opts.Protect)
+		require.Equal(t, &pulumi.CustomTimeouts{Create: "1h40m0s", Update: "1h40m0s"}, got.Opts.CustomTimeouts)
 		require.Equal(t, props, got.Props)
 		require.Equal(t, []string{"example"}, got.Opts.IgnoreChanges)
 	})
