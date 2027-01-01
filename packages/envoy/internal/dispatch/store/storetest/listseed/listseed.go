@@ -1,23 +1,24 @@
-// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293,
-// plan task 1): a roster of sessions with their events and asks, people with marks of every kind
-// and direct threads to sessions, an issue with many comments and events, and a document with many
-// comments. The api package's page tests (list_pages_test.go) seed one template with TestSizes and
-// clone it for each test, and the load test's seed of the stack (`loadgen seed-lists`) calls the
-// same body on its own pool.
+// Package listseed writes the corpus Dispatch's list pages are measured on: a roster of sessions
+// with their events and asks, people with marks of every kind and direct threads to sessions, an
+// issue with many comments and events, and a document with many comments. The load test's seed of
+// the stack (`loadgen seed-lists`) writes it with TestSizes.
 //
-// It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
-// Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
-// kept, as on a deployment. The one exception is a document's version: the module reads and writes
-// a version's text only through internal/dispatch/versions, so the seed writes each version, with
-// its form row, by that package's insert (versions.Insert), and seeds only a database that has the
-// version form's migrations. The roster row is written with the statement the server stores a
-// listener answer with (storeRouteRosterQuery), without that statement's rule for an answer the
-// listener failed to give, which the seed never writes.
+// It writes by SQL, in the shapes the server's own writers write those rows, so every value a
+// trigger keeps from these rows is the value the trigger kept, as on a deployment. Two things it
+// writes through the server's packages. The graph holds who wrote an ask or a comment, when and
+// about which document, and the ask's answer, and the database refuses a row that differs from it
+// or has no node: the seed writes those facts with graphstore.Write before the rows that repeat
+// them (writeAsks, writeComments). A version's text is read and written only through
+// internal/dispatch/versions, so the seed writes each version, with its form row, by that package's
+// insert (versions.Insert), and seeds only a database that has the version form's migrations. The
+// roster row is written with the statement the server stores a listener answer with
+// (storeRouteRosterQuery), without that statement's rule for an answer the listener failed to give,
+// which the seed never writes.
 //
-// It writes many rows through set-based inserts (insert ... select from generate_series), which
-// run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
-// caller that reads plans over the corpus runs `vacuum (analyze)` once it is written, so an
-// index-only scan's heap fetches are only those of rows written after it.
+// It writes many rows through set-based inserts (insert ... select from generate_series, or from a
+// batch of rows as JSON), which run each table's row triggers as a deployment's writes run them,
+// and it vacuums nothing: a caller that reads plans over the corpus runs `vacuum (analyze)` once it
+// is written, so an index-only scan's heap fetches are only those of rows written after it.
 package listseed
 
 import (
@@ -28,19 +29,25 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
+// DB is what Seed writes through: a store's pool (store.Pool), a plain pgx pool and a connection
+// are each one.
 type DB interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
 }
@@ -93,7 +100,7 @@ type Sizes struct {
 	People           []Person
 }
 
-// TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
+// TestSizes are the sizes of the load test's corpus: 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
 // sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
 // 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
@@ -193,7 +200,7 @@ func (s Sizes) check() error {
 }
 
 // Seed writes the corpus sizes describes on a migrated, empty Dispatch database and answers what
-// it wrote. It writes each part in a statement of its own, so a failure names the part.
+// it wrote. It writes each part in a step of its own, so a failure names the part.
 func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	if err := sizes.check(); err != nil {
 		return Corpus{}, err
@@ -239,33 +246,50 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		corpus.DocumentComments = append(corpus.DocumentComments, ID("document-comment", n))
 	}
 
-	threadAsker := sessionIDs[1%len(sessionIDs)]
-	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
+	askIDs := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
 	versionSteps, err := documentVersionSteps([]documentName{
 		{corpus.AnchorDocument, anchorsDocument}, {corpus.BigDocument, bigDocument}, {ID("document", 2), asksDocument},
 	})
 	if err != nil {
 		return Corpus{}, err
 	}
-	steps := slices.Concat([]seedStep{
+	if err := runSteps(ctx, db, slices.Concat([]seedStep{
 		{"the projects", projectsStatement, []any{markIssues}},
 		{"the issues", issuesStatement, []any{Epoch, markIssues}},
 		{"the documents", documentsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch, markDocuments}},
-	}, versionSteps, []seedStep{
-		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
-		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
-		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
-		{"the ask.opened events' own ids", askOpenedIdentityStatement, []any{asks}},
-		{"the issue's comments", issueCommentsStatement, []any{sessionIDs, corpus.AnchorDocument, corpus.IssueAsk, Epoch, sizes.IssueComments}},
-		{"the document's comments", documentCommentsStatement, []any{sessionIDs, corpus.BigDocument, corpus.DocumentAsk, Epoch, sizes.DocumentComments}},
+	}, versionSteps)); err != nil {
+		return Corpus{}, err
+	}
+	facts := itemFacts{seen: map[[2]string]bool{}}
+	if err := facts.writeAsks(ctx, db, corpus, sessionIDs); err != nil {
+		return Corpus{}, fmt.Errorf("listseed: write the asks: %w", err)
+	}
+	if err := runSteps(ctx, db, []seedStep{
+		{"the asks' ask.opened events", askOpenedEventsStatement, []any{askIDs}},
+		{"the ask.opened events' own ids", askOpenedIdentityStatement, []any{askIDs}},
+	}); err != nil {
+		return Corpus{}, err
+	}
+	anchors, err := documentOwner(ctx, db, corpus.AnchorDocument)
+	if err != nil {
+		return Corpus{}, fmt.Errorf("listseed: %w", err)
+	}
+	big, err := documentOwner(ctx, db, corpus.BigDocument)
+	if err != nil {
+		return Corpus{}, fmt.Errorf("listseed: %w", err)
+	}
+	if err := facts.writeComments(ctx, db, corpus.IssueComments, issueOwner(BigIssue), "the issue", &anchors, corpus.IssueAsk, sessionIDs); err != nil {
+		return Corpus{}, fmt.Errorf("listseed: write the issue's comments: %w", err)
+	}
+	if err := facts.writeComments(ctx, db, corpus.DocumentComments, big, "the document", nil, corpus.DocumentAsk, sessionIDs); err != nil {
+		return Corpus{}, fmt.Errorf("listseed: write the document's comments: %w", err)
+	}
+	if err := runSteps(ctx, db, []seedStep{
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
-	})
-	for _, step := range steps {
-		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
-			return Corpus{}, fmt.Errorf("listseed: write %s: %w", step.what, err)
-		}
+	}); err != nil {
+		return Corpus{}, err
 	}
 	for index, person := range sizes.People {
 		written, err := seedPerson(ctx, db, index, person, sessionIDs, sizes.IssueComments)
@@ -427,6 +451,15 @@ type seedStep struct {
 	arguments []any
 }
 
+func runSteps(ctx context.Context, db DB, steps []seedStep) error {
+	for _, step := range steps {
+		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
+			return fmt.Errorf("listseed: write %s: %w", step.what, err)
+		}
+	}
+	return nil
+}
+
 func documentVersionSteps(documents []documentName) ([]seedStep, error) {
 	steps := make([]seedStep, 0, len(documents))
 	for _, document := range documents {
@@ -450,31 +483,139 @@ func documentVersionSteps(documents []documentName) ([]seedStep, error) {
 	return steps, nil
 }
 
-const asksStatement = `
-	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
-	select md5('` + idPrefix + `ask/' || k)::uuid,
-	       case k % 5 when 0 then '` + ListsProject + `-2' when 1 then '` + SecondProject + `-1'
-	                  when 2 then '` + ListsProject + `-3' when 3 then '` + SecondProject + `-2' end,
-	       case when k % 5 = 4 then (($4::text[])[(k / 5) % 2 + 1])::uuid end,
-	       case when k % 10 = 9 then '{"kind":"user","id":"` + AskingPerson + `"}'::jsonb
-	            else jsonb_build_object('kind', 'session', 'id', ($1::text[])[((k / 2) * 11 + 1) % cardinality($1::text[]) + 1]) end,
-	       'Question ' || k,
-	       case (k / 5) % 4 when 0 then 'open' when 1 then 'answered' else 'resolved' end,
-	       case when (k / 5) % 4 = 1 then jsonb_build_object('user', '` + Answerer + `', 'selected', '[]'::jsonb,
-	            'text', 'Yes.', 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour') end,
-	       case (k / 5) % 4
-	            when 2 then jsonb_build_object('kind', 'resolved', 'reason', 'Settled.',
-	                 'actor', '{"kind":"user","id":"` + Answerer + `"}'::jsonb, 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour')
-	            when 3 then jsonb_build_object('kind', 'withdrawn', 'reason', '',
-	                 'actor', '{"kind":"user","id":"` + Author + `"}'::jsonb, 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour') end,
-	       $3::timestamptz + k * interval '1 minute'
-	from generate_series(0, $2::int - 1) k`
+const itemBatch = 500
 
-const threadAsksStatement = `
-	insert into asks (id, issue_key, artifact_id, author, question, created_at)
-	values ($1::uuid, '` + BigIssue + `', null, jsonb_build_object('kind', 'session', 'id', $3::text), 'Which way for the issue?', $4::timestamptz),
-	       ($2::uuid, null, $5::uuid, jsonb_build_object('kind', 'session', 'id', $3::text),
-	        'Which way for the document?', $4::timestamptz)`
+type itemFacts struct {
+	nodes  []graphstore.Node
+	tuples []graphstore.Tuple
+	seen   map[[2]string]bool
+}
+
+func (f *itemFacts) add(nodes []graphstore.Node, tuples []graphstore.Tuple) {
+	for _, node := range nodes {
+		key := [2]string{node.Kind, node.ID}
+		if f.seen[key] {
+			continue
+		}
+		f.seen[key] = true
+		node.Restates = true
+		f.nodes = append(f.nodes, node)
+	}
+	f.tuples = append(f.tuples, tuples...)
+}
+
+func (f *itemFacts) write(ctx context.Context, tx pgx.Tx) error {
+	if err := graphstore.Write(ctx, tx, f.nodes, f.tuples); err != nil {
+		return fmt.Errorf("what the graph holds of them: %w", err)
+	}
+	f.nodes, f.tuples = nil, nil
+	return nil
+}
+
+func user(login string) model.Actor { return model.Actor{Kind: "user", ID: login} }
+
+func session(id string) model.Actor { return model.Actor{Kind: "session", ID: id} }
+
+type owner struct {
+	issue, document  *string
+	project, address string
+}
+
+func issueOwner(key string) owner {
+	project, _, _ := strings.Cut(key, "-")
+	return owner{issue: &key, project: project}
+}
+
+func documentOwner(ctx context.Context, db DB, id string) (owner, error) {
+	on := owner{document: &id}
+	if err := db.QueryRow(ctx, `select project_key, ref_key from artifacts where id = $1::uuid`, id).Scan(&on.project, &on.address); err != nil {
+		return owner{}, fmt.Errorf("read the address of document %s: %w", id, err)
+	}
+	return on, nil
+}
+
+const asksStatement = `
+	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at, node_kind, node_address)
+	select id, issue_key, artifact_id, author, question, state, answer, resolution, created_at, '` + graphstore.KindAsk + `', id::text
+	from jsonb_to_recordset($1::jsonb) asked (id uuid, issue_key text, artifact_id uuid, author jsonb, question text, state text,
+	     answer jsonb, resolution jsonb, created_at timestamptz)`
+
+func (f *itemFacts) writeAsks(ctx context.Context, db DB, corpus Corpus, sessionIDs []string) error {
+	var owners []owner
+	for _, key := range append(slices.Clone(corpus.OpenIssues), corpus.ClosedIssues...) {
+		owners = append(owners, issueOwner(key))
+	}
+	var documents []owner
+	for _, id := range corpus.AskDocuments {
+		on, err := documentOwner(ctx, db, id)
+		if err != nil {
+			return err
+		}
+		documents = append(documents, on)
+	}
+	threadAsker := session(sessionIDs[1%len(sessionIDs)])
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		rows := make([]model.Ask, 0, itemBatch)
+		add := func(id string, on owner, author model.Actor, question string, at time.Time) *model.Ask {
+			f.add(graphstore.AskFacts(id, on.project, nil, author, at, graphstore.NoEvent, graphstore.AskPlaces{Owner: on.address}))
+			rows = append(rows, model.Ask{
+				ID: id, IssueKey: on.issue, ArtifactID: on.document, Author: author, Question: question, State: asks.StateOpen, CreatedAt: at,
+			})
+			return &rows[len(rows)-1]
+		}
+		flush := func() error {
+			if err := f.write(ctx, tx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, asksStatement, rows)
+			rows = rows[:0]
+			return err
+		}
+		for k, id := range corpus.Asks {
+			on := documents[(k/5)%len(documents)]
+			if k%5 < len(owners) {
+				on = owners[k%5]
+			}
+			author := session(sessionIDs[((k/2)*11+1)%len(sessionIDs)])
+			if k%10 == 9 {
+				author = user(AskingPerson)
+			}
+			asked := add(id, on, author, "Question "+strconv.Itoa(k), Epoch.Add(time.Duration(k)*time.Minute))
+			if err := f.end(asked, (k/5)%4); err != nil {
+				return err
+			}
+			if len(rows) == itemBatch {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+		add(corpus.IssueAsk, issueOwner(BigIssue), threadAsker, "Which way for the issue?", Epoch)
+		add(corpus.DocumentAsk, documents[0], threadAsker, "Which way for the document?", Epoch)
+		return flush()
+	})
+}
+
+func (f *itemFacts) end(asked *model.Ask, ending int) error {
+	at, by := asked.CreatedAt.Add(time.Hour), user(Answerer)
+	switch ending {
+	case 0:
+		return nil
+	case 1:
+		asked.State, asked.Answer = asks.StateAnswered, &model.AskAnswer{User: Answerer, Selected: []string{}, Text: new("Yes."), At: at}
+	case 2:
+		asked.State, asked.Resolution = asks.StateResolved, new(asks.Resolution("resolved", "Settled.", by, at))
+	case 3:
+		by = user(Author)
+		asked.State, asked.Resolution = asks.StateResolved, new(asks.Resolution(model.AskResolutionWithdrawn, "", by, at))
+	}
+	nodes, tuples, err := asks.AnswerFacts(asked.ID, asked.State, asked.Answer, asked.Resolution, by, at, graphstore.NoEvent)
+	if err != nil {
+		return err
+	}
+	f.add(nodes, tuples)
+	return nil
+}
 
 const askOpenedEventsStatement = `
 	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
@@ -500,30 +641,68 @@ const askOpenedIdentityStatement = `
 	update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
 	where type = 'ask.opened' and payload->>'id' = any($1::text[]) and not payload ? 'opened_event_id'`
 
-const (
-	issueCommentsStatement = `
-	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, created_at, deleted_at, deleted_by)
-	select md5('` + idPrefix + `issue-comment/' || n)::uuid, '` + BigIssue + `',` + commentAuthor + `,
-	       'Comment ' || n || ' on the issue.',
-	       case when n % 25 <> 0 and n % 4 <> 0 then jsonb_build_object('artifact_id', $2::text, 'quote', 'line ' || n) end,
-	       case when n % 10 = 5 then md5('` + idPrefix + `issue-comment/' || (n - 1))::uuid end,
-	       case when n % 25 = 0 then $3::uuid end,` + commentTimes + `
-	from generate_series(1, $5::int) n`
-	documentCommentsStatement = `
-	insert into comments (id, artifact_id, author, body, reply_to, ask_id, created_at, deleted_at, deleted_by)
-	select md5('` + idPrefix + `document-comment/' || n)::uuid, $2::uuid,` + commentAuthor + `,
-	       'Comment ' || n || ' on the document.',
-	       case when n % 10 = 5 then md5('` + idPrefix + `document-comment/' || (n - 1))::uuid end,
-	       case when n % 25 = 0 then $3::uuid end,` + commentTimes + `
-	from generate_series(1, $5::int) n`
-	commentAuthor = `
-	       case when n % 3 = 0 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[n % cardinality($1::text[]) + 1])
-	            else '{"kind":"user","id":"` + Author + `"}'::jsonb end`
-	commentTimes = `
-	       $4::timestamptz + (n - case when n % 50 = 2 then 1 else 0 end) * interval '1 second',
-	       case when n % 20 = 7 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end,
-	       case when n % 20 = 7 then '{"kind":"user","id":"` + Author + `"}'::jsonb end`
-)
+type commentRow struct {
+	ID        string            `json:"id"`
+	Author    model.Actor       `json:"author"`
+	Body      string            `json:"body"`
+	Anchor    map[string]string `json:"anchor"`
+	ReplyTo   *string           `json:"reply_to"`
+	AskID     *string           `json:"ask_id"`
+	CreatedAt time.Time         `json:"created_at"`
+	DeletedAt *time.Time        `json:"deleted_at"`
+	DeletedBy *model.Actor      `json:"deleted_by"`
+}
+
+const commentsStatement = `
+	insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, created_at, deleted_at, deleted_by, node_kind, node_address)
+	select id, $2::text, $3::uuid, author, body, anchor, reply_to, ask_id, created_at, deleted_at, deleted_by, '` + graphstore.KindComment + `', id::text
+	from jsonb_to_recordset($1::jsonb) written (id uuid, author jsonb, body text, anchor jsonb, reply_to uuid, ask_id uuid,
+	     created_at timestamptz, deleted_at timestamptz, deleted_by jsonb)`
+
+func (f *itemFacts) writeComments(ctx context.Context, db DB, ids []string, on owner, where string, quoted *owner, askID string, sessionIDs []string) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		for first := 0; first < len(ids); first += itemBatch {
+			batch := ids[first:min(first+itemBatch, len(ids))]
+			rows := make([]commentRow, 0, len(batch))
+			for index, id := range batch {
+				n := first + index + 1
+				row := commentRow{ID: id, Author: user(Author), Body: fmt.Sprintf("Comment %d on %s.", n, where), CreatedAt: Epoch.Add(time.Duration(n) * time.Second)}
+				if n%3 == 0 {
+					row.Author = session(sessionIDs[n%len(sessionIDs)])
+				}
+				if n%20 == 7 {
+					row.DeletedAt, row.DeletedBy = new(row.CreatedAt.Add(time.Hour)), new(user(Author))
+				}
+				if n%50 == 2 {
+					row.CreatedAt = row.CreatedAt.Add(-time.Second)
+				}
+				if n%10 == 5 {
+					row.ReplyTo = &ids[n-2]
+				}
+				anchor := ""
+				switch {
+				case n%25 == 0:
+					row.AskID = &askID
+				case quoted != nil && n%4 != 0:
+					anchor = quoted.address
+					row.Anchor = map[string]string{"artifact_id": *quoted.document, "quote": "line " + strconv.Itoa(n)}
+				}
+				node, tuples := graphstore.CommentFacts(nil, id, row.Author, row.CreatedAt, graphstore.NoEvent, anchor, on.address, on.project, nil)
+				f.add([]graphstore.Node{node}, tuples)
+				writer, authored, _ := graphstore.AuthorFacts(graphstore.KindComment, id, row.Author, row.CreatedAt, graphstore.NoEvent)
+				f.add(writer, authored)
+				rows = append(rows, row)
+			}
+			if err := f.write(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, commentsStatement, rows, on.issue, on.document); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 const eventTypes = `array['child.added', 'child.status', 'comment.resolved', 'message.accepted', 'artifact.version.created']`
 
