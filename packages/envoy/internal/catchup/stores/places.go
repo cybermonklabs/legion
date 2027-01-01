@@ -16,7 +16,8 @@ type Kind uint8
 const (
 	HeartbeatMail Kind = iota
 	Mail
-	List
+	SignIn
+	Change
 	Receipt
 	Duties
 	TopicRead
@@ -27,7 +28,7 @@ const (
 	kindCount
 )
 
-var readLimits = [...]int{300, 300, 150, 80, 50, 40, 20, 20, 20, 20}
+var readLimits = [...]int{300, 300, 120, 30, 80, 50, 40, 20, 20, 20, 20}
 
 // ErrNoPlace means that this request kind had no free place within one second.
 var ErrNoPlace = errors.New("stores: no request place became free within one second")

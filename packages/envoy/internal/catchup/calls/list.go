@@ -20,13 +20,18 @@ import (
 )
 
 // List answers one request. writePresence stores the presence of a sign-in, and is called at most once, right before
-// the first write that this request makes for its list.
+// the first write that this request makes for its list. A sign-in asks Queue first, and reads on a share of its own, so
+// that sign-ins leave the reads of a change and of an end alone.
 //
 // The record of a move names the log by its own id alone, so the first list after the move takes the rest of the log's
 // name from the time of the move: the earlier of its opening and its change. A restore of the sign-in service renews the
 // time of a change, and a later move that was given up has an opening of its own.
 func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
-	store, err := stores.New(conn, c.settings.Places, stores.List, new(bus.LeaderAsks))
+	share := stores.Change
+	if request.Start {
+		share = stores.SignIn
+	}
+	store, err := stores.New(conn, c.settings.Places, share, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
@@ -40,11 +45,6 @@ func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, reques
 	call.record = readMove(ctx, store, caller.Session)
 	if call.record.tellsAlone() {
 		if err := c.admit(caller.Session, call.record, request, listentry.List{}); err != nil {
-			return native.SessionListResult{}, err
-		}
-	}
-	if request.Start {
-		if err := c.queue(ctx, store, caller.Session); err != nil {
 			return native.SessionListResult{}, err
 		}
 	}
@@ -64,20 +64,25 @@ func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, reques
 	}
 }
 
-func (c *Calls) queue(ctx context.Context, store *stores.Store, session string) error {
-	waiting, cancel := c.settings.Clock.WithTimeout(ctx, lists.SignInWait)
-	defer cancel()
+// Queue comes before the List of a sign-in. It finds the group of the log's numbers in which the session's list lies, and
+// returns the wait for it, or nil where the server has those numbers in memory. The wait can be long and reads nothing for
+// this session alone, so the caller gives its place back meanwhile. ctx ends when the sign-in may wait no longer.
+func (c *Calls) Queue(ctx context.Context, conn *nats.Conn, session string) (awaitGroup func(context.Context) error, err error) {
+	store, err := stores.New(conn, c.settings.Places, stores.SignIn, new(bus.LeaderAsks))
+	if err != nil {
+		return nil, err
+	}
 	for {
-		_, copied, err := store.ReadListCopy(waiting, session)
+		_, copied, err := store.ReadListCopy(ctx, session)
 		switch {
-		case err == nil && copied.Newest == nil:
-			return nil
+		case err == nil && (copied.Newest == nil || c.settings.Keeper.GroupIsRead(copied.Newest.Seq)):
+			return nil, nil
 		case err == nil:
-			return c.settings.Keeper.AwaitGroup(waiting, store, copied.Newest.Seq)
-		case waiting.Err() != nil:
-			return &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
+			return func(ctx context.Context) error { return c.settings.Keeper.AwaitGroup(ctx, store, copied.Newest.Seq) }, nil
+		case ctx.Err() != nil:
+			return nil, &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
 		case !errors.Is(err, stores.ErrNoPlace):
-			return c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
+			return nil, c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
 		}
 	}
 }

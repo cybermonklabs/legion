@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -52,6 +53,20 @@ func TestAnEndNamesItsList(t *testing.T) {
 	again := r.ask(session, native.SessionListStatusStored, wholeAfter(none, &newer.SessionListBase, ownTopic)).List
 	r.ask(session, native.SessionListStatusEnded, ending(newer))
 	require.Equal(t, again.ListSeq, *r.stands(session).ListSeq)
+}
+
+func TestAnEndReadsBesideTheSignIns(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	list := r.signIn(session, ownTopic)
+	r.takesEachRead(stores.SignIn)
+	r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Add: []string{otherTopic}})
+	r.ask(session, native.SessionListStatusEnded, ending(list))
+	_, end := r.entry(session)
+	require.Equal(t, listentry.OwnEnd, end.Kind())
+
+	r.takesEachRead(stores.Change)
+	require.False(t, r.refuses(session, ending(list)).Crowded, "an end waits as a change does")
 }
 
 func TestARenewalThatComesBetweenDoesNotStopAnEnd(t *testing.T) {

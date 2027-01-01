@@ -171,7 +171,25 @@ The replicas share this call and those [of the mail](#the-mail-of-a-session) thr
 2. The header `Envoy-Role-Authority` states the caller's rights. It counts only if the context of the subject is the hash of these rights. Without exactly one that fits, the answer is `unavailable` with a wait of 60 seconds, and the log names a session but never the header.
 3. Every other answer comes within 9 seconds of the call. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, or between 2 and 10 for a sign-in that waited behind others.
 
-At most 2,048 calls of `list` are under way at one time.
+A replica reads each call of `list` as it comes, and only then lets it wait for a place, so calls of one kind hold up none of the other:
+
+| Calls of `list` | Carried out at one time | Held, those that wait among them | How long one waits |
+| --- | --- | --- | --- |
+| Sign-ins | 1,792 | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
+| Changes and ends | 256 | 8,192 calls and 16 MiB | 1 second |
+
+- A call that finds no place in that time is `unavailable`, and one that comes while as many are held as may be is `unavailable` at once.
+
+- A sign-in of a session with a list first waits until the server has the numbers of the log around that list in memory.
+  These come in groups of 1,000, one reading serves all who wait for the same group, and a sign-in gives its place back meanwhile.
+
+- The reads of sign-ins have a share of their own too,
+  so many sessions that come back at one time keep no change and no end from the stores.
+
+- A program that stops sends the end of its list several times.
+  A try that comes while an earlier one of the same session and `list_id` is at work in the same replica takes no place:
+  it gets the answer of that one under its own `request_id`, also where it comes under another context.
+  A try whose own rights cannot be read gets no such answer.
 
 Before each call and each mail part the replica asks whether the NATS server of both its connections has a build that is known to be right (`natsversion`).
 On any other build the call is `unavailable`, the mail is `unknown`, nothing is written but the presence, and `/readyz` answers 503.
@@ -330,6 +348,9 @@ The cases are:
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies, which does not exist yet, or for anything else that cannot be read or judged now |
 | `gaps_full` | `mail` | The record holds 32 losses or more that no receipt has named, and the page gives the first 32 of them alone |
+| `no_place` | `list` | `unavailable` for a sign-in that got no place in time, or came while as many were held as may be |
+| `no_group` | `list` | `unavailable` for a sign-in that waited too long for the group of its list |
+| `end_unavailable` | `list` | `unavailable` for the end of a list, for whatever reason. It is apart since one program sends its end several times |
 | `other_mailbox` | `mail`, `receipt`, `refuse` | The mailboxes have another identity than the call names |
 | `no_known_end` | `mail` | `unavailable`, since the replica does not know [when its connection ends](#the-two-logins) |
 | `too_high` | `receipt`, `refuse` | `unavailable`, since the call names a number above the newest one that fan-out has noted |

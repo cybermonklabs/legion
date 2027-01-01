@@ -15,7 +15,7 @@ func TestHangingMailCannotTakeReadinessOrWritePlaces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		places := stores.NewPlaces()
 		var release []stores.Place
-		for _, kind := range []stores.Kind{stores.HeartbeatMail, stores.List, stores.Mail, stores.Receipt, stores.Refuse, stores.TopicRead, stores.Duties, stores.Tool, stores.Backlog} {
+		for _, kind := range []stores.Kind{stores.HeartbeatMail, stores.SignIn, stores.Change, stores.Mail, stores.Receipt, stores.Refuse, stores.TopicRead, stores.Duties, stores.Tool, stores.Backlog} {
 			for range stores.ReadShares()[kind] {
 				held, err := places.Take(t.Context(), kind)
 				require.NoError(t, err)

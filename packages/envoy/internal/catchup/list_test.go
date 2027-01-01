@@ -50,12 +50,20 @@ const (
 var benchScope = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ALPHA"}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
 
 type fakeCalls struct {
+	queue   func(waiting context.Context, session string) (awaitGroup func(context.Context) error, err error)
 	list    func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
 	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	stands  func(session string) (native.HeartbeatMail, error)
 	asked   atomic.Int64
+}
+
+func (f *fakeCalls) Queue(waiting context.Context, _ *natsgo.Conn, session string) (awaitGroup func(context.Context) error, err error) {
+	if f.queue == nil {
+		return nil, nil
+	}
+	return f.queue(waiting, session)
 }
 
 func (f *fakeCalls) List(ctx context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
@@ -257,9 +265,14 @@ func requireWait(t *testing.T, ms uint64, least, most time.Duration) {
 }
 
 var (
-	endsItsList = native.SessionListRequest{End: strings.Repeat("e", 32)}
-	listEnded   = native.SessionListResult{Status: native.SessionListStatusEnded}
+	endsItsList    = native.SessionListRequest{End: strings.Repeat("e", 32)}
+	changesItsList = native.SessionListRequest{Base: &native.SessionListBase{LogID: "log-1", ListSeq: 7, Write: strings.Repeat("a", 32)}, Add: []string{"notifications.agent.x"}}
+	listEnded      = native.SessionListResult{Status: native.SessionListStatusEnded}
 )
+
+func signsIn(session string) native.SessionListRequest {
+	return native.SessionListRequest{Start: true, NewSession: true, Presence: &native.Presence{SessionID: session, ClientInstanceID: "c1", Host: "devbox"}}
+}
 
 func TestTheRightsOfACallMustFitItsSubject(t *testing.T) {
 	t.Parallel()
@@ -289,7 +302,7 @@ func TestTheRightsOfACallMustFitItsSubject(t *testing.T) {
 		require.Equal(t, &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 60_000}, answer.Refusal, name)
 	}
 	require.EqualValues(t, 1, b.calls.asked.Load(), "a call whose rights do not fit was carried out")
-	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="unavailable"}`, 6)
+	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="end_unavailable"}`, 6)
 	require.Equal(t, 1, strings.Count(b.logs.String(), "cannot go by the rights that a call states"), "lines within one minute")
 	require.NotContains(t, b.logs.String(), "example.com")
 }
@@ -352,23 +365,29 @@ func TestEachOutcomeOfAListIsAnsweredAndCounted(t *testing.T) {
 	require.Equal(t, &native.SessionCallRefusal{Code: native.SessionCallRefusalListTooLarge}, b.list(t, endsItsList, own).Refusal)
 	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="list_too_large"}`, 1)
 
+	fault, gapsFull := errors.New("a fault"), &lists.TryAgain{Why: "a test", GapsFull: true}
 	for name, row := range map[string]struct {
+		request     native.SessionListRequest
 		err         error
 		gapsFull    bool
 		least, most time.Duration
 	}{
-		"a fault":           {errors.New("a fault"), false, calls.RetryMin, calls.RetryMax},
-		"no room for a gap": {&lists.TryAgain{Why: "a test", GapsFull: true}, true, calls.RetryMin, calls.RetryMax},
-		"a crowded sign-in": {&lists.TryAgain{Why: "a test", Crowded: true}, false, calls.SignInRetryMin, calls.SignInRetryMax},
+		"a fault in an end":                {endsItsList, fault, false, calls.RetryMin, calls.RetryMax},
+		"a fault in a change":              {changesItsList, gapsFull, true, calls.RetryMin, calls.RetryMax},
+		"a fault in a sign-in":             {signsIn(benchSession), &lists.TryAgain{Why: "a test", Group: true}, false, calls.RetryMin, calls.RetryMax},
+		"a sign-in behind others":          {signsIn(benchSession), &lists.TryAgain{Why: "a test", Crowded: true}, false, calls.SignInRetryMin, calls.SignInRetryMax},
+		"a sign-in that waits for a group": {signsIn(benchSession), &lists.TryAgain{Why: "a test", Crowded: true, Group: true}, false, calls.SignInRetryMin, calls.SignInRetryMax},
 	} {
 		next <- outcome{err: row.err}
-		refusal := b.list(t, endsItsList, own).Refusal
+		refusal := b.list(t, row.request, own).Refusal
 		require.NotNil(t, refusal, name)
 		require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code, name)
 		require.Equal(t, row.gapsFull, refusal.GapsFull, name)
 		requireWait(t, refusal.RetryAfterMs, row.least, row.most)
 	}
-	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="unavailable"}`, 3)
+	for counted, times := range map[string]float64{"end_unavailable": 1, "unavailable": 2, "no_place": 1, "no_group": 1} {
+		b.awaitMetric(t, calledWith(native.SessionCallVerbList, counted), times)
+	}
 
 	next <- outcome{result: native.SessionListResult{Status: native.SessionListStatusEnded, CameBy: 1}}
 	b.callList(t, endsItsList, own)
@@ -381,12 +400,9 @@ func TestTheSignInOfAListWritesItsPresence(t *testing.T) {
 		return listEnded, writePresence()
 	}}})
 	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
-	signIn := func(session string) native.SessionListRequest {
-		return native.SessionListRequest{Start: true, NewSession: true, Presence: &native.Presence{SessionID: session, ClientInstanceID: "c1", Host: "devbox"}}
-	}
-	require.Equal(t, native.SessionCallRefusalBadRequest, b.list(t, signIn("ses_other"), own).Refusal.Code)
+	require.Equal(t, native.SessionCallRefusalBadRequest, b.list(t, signsIn("ses_other"), own).Refusal.Code)
 	require.Zero(t, b.calls.asked.Load())
-	require.NotNil(t, b.list(t, signIn(benchSession), own).Result)
+	require.NotNil(t, b.list(t, signsIn(benchSession), own).Result)
 	require.Equal(t, "devbox", b.presence(t, "c1").Host)
 	require.EqualValues(t, 1, b.metric(t, "envoy_catchup_write_seconds_count"))
 }
@@ -428,24 +444,31 @@ func TestAListThatHangsIsAnsweredInTime(t *testing.T) {
 
 func TestCallsThatTheClientDropsAreCounted(t *testing.T) {
 	t.Parallel()
-	b := startBench(t, benchWith{calls: &fakeCalls{list: func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
-		return listEnded, nil
+	const verb, atOnce, sent = native.SessionCallVerbRefuse, 256, 8
+	hung := make(chan struct{})
+	b := startBench(t, benchWith{calls: &fakeCalls{refuse: func(calls.Caller, native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+		<-hung
+		return benchRefused, nil
 	}}})
-	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
-	release := b.service.FillCalls(native.SessionCallVerbList)
-	dropped, err := b.service.CallsPending(native.SessionCallVerbList, 1)
+	for range atOnce {
+		b.call(t, verb, "ses_hangs")
+	}
+	testwait.Until(t, "each place of the calls to be taken", func() (int64, bool) {
+		taken := b.calls.asked.Load()
+		return taken, taken == atOnce
+	})
+	dropped, err := b.service.CallsPending(verb, 1)
 	require.NoError(t, err)
-	const sent = 8
 	for range sent {
-		b.callList(t, endsItsList, own)
+		b.call(t, verb, "ses_hangs")
 	}
 	testwait.Until(t, "the client to drop calls", func() (int, bool) {
 		n := dropped()
 		return n, n >= sent-2
 	})
-	release()
+	close(hung)
 	testwait.Until(t, "the dropped calls to be counted", func() (string, bool) {
-		b.callList(t, endsItsList, own)
+		b.call(t, verb, "ses_hangs")
 		return "", b.metric(t, "envoy_catchup_calls_dropped_total") >= sent-2
 	})
 	require.Equal(t, 1, strings.Count(b.logs.String(), "could not take calls as fast as they came"), "lines within one minute")

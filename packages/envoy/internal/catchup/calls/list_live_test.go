@@ -580,12 +580,8 @@ func TestASignInThatWaitedBehindOthersComesBackSooner(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"
 	base := &r.signIn(session, ownTopic).SessionListBase
-	places := r.calls.settings.Places
-	for range stores.ReadShares()[stores.List] {
-		held, err := places.Take(r.context(), stores.List)
-		require.NoError(t, err)
-		defer held.Release()
-	}
+	r.takesEachRead(stores.SignIn)
+	r.takesEachRead(stores.Change)
 	wait := func(request native.SessionListRequest) (time.Duration, *lists.TryAgain) {
 		again := r.refuses(session, request)
 		after, full := Wait(again)

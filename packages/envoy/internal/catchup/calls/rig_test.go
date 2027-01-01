@@ -446,6 +446,15 @@ func (r *rig) context() context.Context {
 	return ctx
 }
 
+func (r *rig) takesEachRead(of stores.Kind) {
+	r.t.Helper()
+	for range stores.ReadShares()[of] {
+		held, err := r.calls.settings.Places.Take(r.context(), of)
+		require.NoError(r.t, err)
+		r.t.Cleanup(held.Release)
+	}
+}
+
 func noPresence(context.Context) error { return nil }
 
 func callerOf(t *testing.T, session string, scope native.CanonicalScope) Caller {
@@ -457,7 +466,19 @@ func callerOf(t *testing.T, session string, scope native.CanonicalScope) Caller 
 
 func (p *replica) try(session string, request native.SessionListRequest) (native.SessionListResult, error) {
 	p.rig.t.Helper()
-	return p.calls.List(p.rig.context(), p.conn, callerOf(p.rig.t, session, fullScope), request, noPresence)
+	ctx := p.rig.context()
+	if request.Start {
+		waiting, stop := p.rig.clock.WithTimeout(ctx, lists.SignInWait)
+		defer stop()
+		awaitGroup, err := p.calls.Queue(waiting, p.conn, session)
+		if awaitGroup != nil {
+			err = awaitGroup(waiting)
+		}
+		if err != nil {
+			return native.SessionListResult{}, err
+		}
+	}
+	return p.calls.List(ctx, p.conn, callerOf(p.rig.t, session, fullScope), request, noPresence)
 }
 
 func (p *replica) ask(session, status string, request native.SessionListRequest) native.SessionListResult {

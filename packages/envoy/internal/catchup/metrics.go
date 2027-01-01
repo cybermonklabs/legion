@@ -24,12 +24,15 @@ const (
 	outcomeNoKnownEnd      = "no_known_end"
 	outcomeStored          = "stored"
 	outcomeTooHigh         = "too_high"
+
+	outcomeNoGroup        = "no_group"
+	outcomeEndUnavailable = "end_unavailable"
 )
 
 var callOutcomes = map[string][]string{
 	native.SessionCallVerbList: {
 		native.SessionListStatusStored, native.SessionListStatusChanged, native.SessionListStatusNoList, native.SessionListStatusEnded,
-		native.SessionCallRefusalListTooLarge,
+		native.SessionCallRefusalListTooLarge, outcomeNoPlace, outcomeNoGroup, outcomeEndUnavailable,
 	},
 	native.SessionCallVerbMail: {
 		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeGapsFull, outcomeNoKnownEnd,

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	// SignInWait is how long a sign-in waits for its place and its group together.
+	// SignInWait is how long a sign-in waits from its arrival for its place and its group together.
 	SignInWait = 7 * time.Second
 	groupSize  = 1000
 	groupFor   = time.Minute
@@ -50,11 +50,18 @@ func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64
 	})
 }
 
+// GroupIsRead tells whether AwaitGroup would return at once.
+func (k *Keeper) GroupIsRead(seq uint64) bool {
+	return seq == 0 || k.groups.fresh(k.settings.Clock, groupOf(seq))
+}
+
+func groupOf(seq uint64) uint64 { return (seq - 1) / groupSize }
+
 func (g *groups) await(ctx context.Context, c clock.Clock, seq uint64, load func(context.Context, uint64) error) error {
 	if seq == 0 {
 		return nil
 	}
-	group := (seq - 1) / groupSize
+	group := groupOf(seq)
 	if g.fresh(c, group) {
 		return nil
 	}
@@ -70,7 +77,7 @@ func (g *groups) await(ctx context.Context, c clock.Clock, seq uint64, load func
 		}
 		return nil
 	case <-ctx.Done():
-		return &TryAgain{Why: "others wait for their lists too", Err: ctx.Err(), Crowded: true}
+		return &TryAgain{Why: "others wait for their lists too", Err: ctx.Err(), Crowded: true, Group: true}
 	}
 }
 

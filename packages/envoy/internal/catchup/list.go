@@ -28,6 +28,7 @@ const (
 )
 
 type sessionCalls interface {
+	Queue(ctx context.Context, conn *nats.Conn, session string) (awaitGroup func(context.Context) error, err error)
 	List(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error)
 	Mail(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	Receipt(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
@@ -36,17 +37,16 @@ type sessionCalls interface {
 }
 
 type servedCall struct {
-	verb   string
-	places chan struct{}
-	serve  func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)
+	verb string
+	take func(p *logins, msg *nats.Msg)
 }
 
 func (s *Service) servedCalls() []servedCall {
 	return []servedCall{
-		{native.SessionCallVerbList, make(chan struct{}, 2048), s.serveList},
-		{native.SessionCallVerbMail, make(chan struct{}, 2048), s.serveMail},
-		{native.SessionCallVerbReceipt, make(chan struct{}, 2048), s.serveReceipt},
-		{native.SessionCallVerbRefuse, make(chan struct{}, 256), s.serveRefuse},
+		{native.SessionCallVerbList, s.takeList},
+		s.inTurn(native.SessionCallVerbMail, make(chan struct{}, 2048), s.serveMail),
+		s.inTurn(native.SessionCallVerbReceipt, make(chan struct{}, 2048), s.serveReceipt),
+		s.inTurn(native.SessionCallVerbRefuse, make(chan struct{}, 256), s.serveRefuse),
 	}
 }
 
@@ -54,7 +54,7 @@ func callPrefix(verb string) string { return native.CatchupPrefix + verb + ".ses
 
 func (s *Service) subscribeCalls(p *logins) error {
 	for _, call := range s.served {
-		sub, err := p.answer.QueueSubscribe(callPrefix(call.verb)+"*.*", natsgrant.CatchupQueue, func(msg *nats.Msg) { s.takeCall(p, call, msg) })
+		sub, err := p.answer.QueueSubscribe(callPrefix(call.verb)+"*.*", natsgrant.CatchupQueue, func(msg *nats.Msg) { call.take(p, msg) })
 		if err != nil {
 			return fmt.Errorf("subscribe to the calls of %s: %w", call.verb, err)
 		}
@@ -79,26 +79,31 @@ func refusesHeartbeats(err error) bool {
 	return refusesSubscription(err) && refusesQueue(err) && refusedCall(err) == ""
 }
 
-func (s *Service) takeCall(p *logins, call servedCall, msg *nats.Msg) {
-	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
-	s.countDroppedCalls(p, msg.Sub)
-	call.places <- struct{}{}
-	p.underWay.Go(func() {
-		defer cancel()
-		defer func() { <-call.places }()
-		s.series.countCall(call.verb, call.serve(ctx, p, msg))
-	})
+func (s *Service) inTurn(verb string, places chan struct{}, serve func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)) servedCall {
+	return servedCall{verb, func(p *logins, msg *nats.Msg) {
+		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
+		s.countDroppedCalls(p, msg.Sub)
+		places <- struct{}{}
+		p.underWay.Go(func() {
+			defer cancel()
+			defer func() { <-places }()
+			s.series.countCall(verb, serve(ctx, p, msg))
+		})
+	}}
 }
 
 type callForm[Request, Result any] struct {
-	verb     string
-	decode   func(raw []byte) (Request, error)
-	id       func(Request) string
-	check    func(calls.Caller, Request) error
-	carryOut func(context.Context, calls.Caller, Request) (Result, error)
-	encode   func(native.SessionCallAnswer[Result]) ([]byte, error)
-	outcome  func(Result) string
-	send     func(reply string, answer []byte) bool
+	verb        string
+	decode      func(raw []byte) (Request, error)
+	id          func(Request) string
+	check       func(calls.Caller, Request) error
+	noRoom      error
+	turn        func(calls.Caller, Request) (done func(), err error)
+	carryOut    func(context.Context, calls.Caller, Request) (Result, error)
+	encode      func(native.SessionCallAnswer[Result]) ([]byte, error)
+	outcome     func(Result) string
+	unavailable func(error) (outcome string)
+	send        func(reply string, answer []byte) bool
 }
 
 func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, msg *nats.Msg, form callForm[Request, Result]) (outcome string) {
@@ -122,11 +127,21 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 		outcome = answer.Refusal.Code
 	case unstated != nil:
 		s.sayAtTimes("rights", "catch-up cannot go by the rights that a call states", "call", form.verb, "session", caller.Session, "error", unstated)
+		err = unstated
 		answer.Refusal = askAgain(faultWait, false)
 		outcome = answer.Refusal.Code
 	default:
 		var result Result
-		if err = s.askGate(ctx, p); err == nil {
+		if err = form.noRoom; err == nil {
+			err = s.askGate(ctx, p)
+		}
+		if err == nil && form.turn != nil {
+			var done func()
+			if done, err = form.turn(caller, request); err == nil {
+				defer done()
+			}
+		}
+		if err == nil {
 			result, err = unlessEnded(ctx, func() (Result, error) { return form.carryOut(ctx, caller, request) }, nil)
 		}
 		if err != nil {
@@ -134,6 +149,9 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 		} else {
 			answer.Result, outcome = &result, form.outcome(result)
 		}
+	}
+	if outcome == native.SessionCallRefusalUnavailable && form.unavailable != nil {
+		outcome = form.unavailable(err)
 	}
 	reply := replies + "." + answer.RequestID
 	body, err := form.encode(answer)
@@ -175,10 +193,10 @@ func refusalOf(err error) (refusal *native.SessionCallRefusal, outcome string) {
 	return refusal, refusal.Code
 }
 
-func (s *Service) serveList(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.Msg, list readList) (outcome string) {
 	return serveCall(ctx, s, p, msg, callForm[native.SessionListRequest, native.SessionListResult]{
 		verb:   native.SessionCallVerbList,
-		decode: native.DecodeSessionListRequest,
+		decode: func([]byte) (native.SessionListRequest, error) { return list.request, list.unread },
 		id:     func(request native.SessionListRequest) string { return request.RequestID },
 		check: func(caller calls.Caller, request native.SessionListRequest) error {
 			if request.Presence != nil && request.Presence.SessionID != caller.Session {
@@ -186,14 +204,45 @@ func (s *Service) serveList(ctx context.Context, p *logins, msg *nats.Msg) (outc
 			}
 			return nil
 		},
-		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionListRequest) (native.SessionListResult, error) {
-			return s.calls.List(ctx, p.store.Conn, caller, request, func(ctx context.Context) error {
-				return s.writeSignIn(ctx, p, caller.Session, *request.Presence)
-			})
+		noRoom: list.noRoom,
+		turn: func(caller calls.Caller, request native.SessionListRequest) (done func(), err error) {
+			switch {
+			case request.Start:
+				return s.signInTurn(waiting, p, caller.Session)
+			case request.End != "":
+				return func() {}, nil
+			}
+			return s.changes.take(waiting)
 		},
-		encode:  native.EncodeSessionListAnswer,
-		outcome: func(result native.SessionListResult) string { return result.Status },
+		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionListRequest) (native.SessionListResult, error) {
+			carryOut := func() (native.SessionListResult, error) {
+				return s.calls.List(ctx, p.store.Conn, caller, request, func(ctx context.Context) error {
+					return s.writeSignIn(ctx, p, caller.Session, *request.Presence)
+				})
+			}
+			if request.End != "" {
+				return s.endOnce(ctx, waiting, caller.Session, request.End, carryOut)
+			}
+			return carryOut()
+		},
+		encode:      native.EncodeSessionListAnswer,
+		outcome:     func(result native.SessionListResult) string { return result.Status },
+		unavailable: func(err error) string { return unavailableList(list.request, err) },
 	})
+}
+
+func unavailableList(request native.SessionListRequest, err error) (outcome string) {
+	var again *lists.TryAgain
+	crowded := errors.As(err, &again) && again.Crowded
+	switch {
+	case request.End != "":
+		return outcomeEndUnavailable
+	case crowded && again.Group:
+		return outcomeNoGroup
+	case crowded:
+		return outcomeNoPlace
+	}
+	return native.SessionCallRefusalUnavailable
 }
 
 func callerOf(msg *nats.Msg, verb string) (caller calls.Caller, replies string, err error) {

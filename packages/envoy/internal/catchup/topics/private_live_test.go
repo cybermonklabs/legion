@@ -69,7 +69,7 @@ func (h hub) connect(t *testing.T, url string) (*nats.Conn, *stores.Store) {
 		func(options *nats.Options) error { options.AllowReconnect = true; return nil })
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	store, err := stores.New(conn, h.places, stores.List, new(bus.LeaderAsks))
+	store, err := stores.New(conn, h.places, stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return conn, store
 }

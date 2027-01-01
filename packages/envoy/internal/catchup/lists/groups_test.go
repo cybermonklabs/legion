@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -85,6 +86,7 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 		var again *TryAgain
 		require.ErrorAs(t, testwait.Receive(t, "the end of the wait", answer), &again)
 		require.True(t, again.Crowded)
+		require.True(t, again.Group)
 		close(held.release)
 		<-g.reads
 		require.Equal(t, uint64(1), testwait.Receive(t, "the read that nobody waits for", held.began))
@@ -99,10 +101,26 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 		require.ErrorAs(t, err, &again)
 		require.ErrorIs(t, err, broken)
 		require.False(t, again.Crowded)
+		require.False(t, again.Group)
+		var crowded *TryAgain
+		require.ErrorAs(t, g.await(t.Context(), c, 1, func(context.Context, uint64) error { return stores.ErrNoPlace }), &crowded)
+		require.True(t, crowded.Crowded)
+		require.False(t, crowded.Group, "the reads of the group had no place")
 		require.NotErrorIs(t, err, ErrLogTakesNothing)
 		err = g.await(t.Context(), c, 1, func(context.Context, uint64) error { return context.DeadlineExceeded })
 		require.ErrorIs(t, err, ErrLogTakesNothing)
 		require.NoError(t, g.await(t.Context(), c, 1, func(context.Context, uint64) error { return nil }))
+	})
+	t.Run("a group counts as read for a minute", func(t *testing.T) {
+		c := clocktest.New(time.Unix(1798525300, 0))
+		k := NewKeeper(Settings{Clock: c})
+		require.True(t, k.GroupIsRead(0))
+		require.False(t, k.GroupIsRead(1))
+		require.NoError(t, k.groups.await(t.Context(), c, 1, func(context.Context, uint64) error { return nil }))
+		require.True(t, k.GroupIsRead(groupSize))
+		require.False(t, k.GroupIsRead(groupSize+1))
+		c.Advance(groupFor)
+		require.False(t, k.GroupIsRead(1))
 	})
 	t.Run("a session without a number does not wait", func(t *testing.T) {
 		c, g := clocktest.New(time.Unix(1798525300, 0)), newGroups()

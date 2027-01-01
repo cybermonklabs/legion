@@ -61,7 +61,7 @@ func startHub(t *testing.T) *hub {
 	require.NoError(t, err)
 	h.create(t, topology.SessionRecords().Config(), "records-a")
 	h.conn = h.connect(t, cluster.URL())
-	h.store, err = stores.New(h.conn, stores.NewPlaces(), stores.List, new(bus.LeaderAsks))
+	h.store, err = stores.New(h.conn, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return h
 }

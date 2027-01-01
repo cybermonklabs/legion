@@ -14,7 +14,9 @@
 // for a turn heeds no context. A call whose time is over asks nothing: the answer would look like a build
 // that cannot be read.
 //
-// The presence of a sign-in takes no place of the heartbeats, so that many sign-ins keep none of them waiting.
+// The presence of a sign-in takes no place of the heartbeats, so that many sign-ins keep none of them waiting. Nor do
+// they keep the end or the change of a list waiting: those have places of their own, and a call of list is read before it
+// waits for one. The tries of one end that come together are one piece of work.
 package catchup
 
 import (
@@ -28,6 +30,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -81,6 +84,9 @@ type Service struct {
 	askEnd     func(l *login) (left time.Duration, err error)
 	calls      sessionCalls
 	served     []servedCall
+	signIns    *pool
+	changes    *pool
+	ends       singleflight.Group
 	mailPlaces chan struct{}
 	keeper     *lists.Keeper
 	wanted     *duties.Wanted
@@ -129,6 +135,8 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		places:        make(chan struct{}, writesAtOnce),
 		requestPlaces: stores.NewPlaces(),
 		mailPlaces:    make(chan struct{}, mailPartsAtOnce),
+		signIns:       newSignIns(signInsAtOnce, requestsAtOnce, pendingBytes),
+		changes:       newChanges(changesAtOnce, requestsAtOnce/4, pendingBytes/4),
 		wanted:        duties.NewWanted(c),
 		keepDuty:      duties.Keep,
 		askEnd:        askEnd,

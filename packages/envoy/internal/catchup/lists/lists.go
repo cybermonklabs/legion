@@ -63,12 +63,14 @@ func NewKeeper(s Settings) *Keeper {
 	return &Keeper{settings: s, groups: newGroups(), missing: newMissing(s.Clock), last: make(chan struct{}, 1)}
 }
 
-// TryAgain says that nothing can be decided now. Whatever was written until then is right by itself.
+// TryAgain says that nothing can be decided now. Whatever was written until then is right by itself. Crowded says that
+// others took what the call needed, and Group that it was the wait for a group of the log's numbers that took too long.
 type TryAgain struct {
 	Why      string
 	Err      error
 	GapsFull bool
 	Crowded  bool
+	Group    bool
 }
 
 func (e *TryAgain) Error() string {

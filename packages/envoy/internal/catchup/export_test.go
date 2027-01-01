@@ -61,9 +61,39 @@ func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 // FillMailParts takes each place of a mail part until release.
 func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
 
-// FillCalls takes each place of the calls of verb until release.
-func (s *Service) FillCalls(verb string) (release func()) {
-	return fill(s.served[s.servedAt(verb)].places)
+// ListRoom is what a replica takes of one kind of the call list: how many are carried out at a time, and how many are held
+// with how many bytes, those that wait among them.
+type ListRoom struct{ AtOnce, Calls, Bytes int }
+
+// LimitSignIns gives the sign-ins this room. It is for before Run, as LimitChanges.
+func (s *Service) LimitSignIns(room ListRoom) {
+	s.signIns = newSignIns(room.AtOnce, room.Calls, room.Bytes)
+}
+
+// LimitChanges gives the changes and the ends this room.
+func (s *Service) LimitChanges(room ListRoom) {
+	s.changes = newChanges(room.AtOnce, room.Calls, room.Bytes)
+}
+
+// FillSignIns takes each place of the sign-ins until release.
+func (s *Service) FillSignIns() (release func()) { return fill(s.signIns.places) }
+
+// FillChanges takes each place of the changes and the ends until release.
+func (s *Service) FillChanges() (release func()) { return fill(s.changes.places) }
+
+// ListPlaces is how many places of the sign-ins and of the changes and ends are taken.
+func (s *Service) ListPlaces() (signIns, changes int) {
+	return len(s.signIns.places), len(s.changes.places)
+}
+
+// ListsHeld is how many calls of list the replica holds, those that wait among them, and their bytes.
+func (s *Service) ListsHeld() (calls, bytes int) {
+	for _, p := range []*pool{s.signIns, s.changes} {
+		p.mu.Lock()
+		calls, bytes = calls+p.held, bytes+p.heldBytes
+		p.mu.Unlock()
+	}
+	return calls, bytes
 }
 
 func (s *Service) servedAt(verb string) int {
