@@ -922,6 +922,14 @@ func TestAFrontReportLeavesALossToBeToldThatCanStandForMailAfterItsGap(t *testin
 			e.Pass(unnamed)
 			e.Show(markedMail(4))
 		}, walkedRead(6, 5), nil},
+		{"an older message took the place of the one behind it, and was answered", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Pass(notedMail(5, positionAge))
+			e.Show(markedMail(4))
+			older := positionMail(3, positionAge)
+			e.Pass(older)
+			e.Answer(older.Key())
+		}, walkedRead(6, 5), nil},
 		{"another write found it", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 5), stored},
 	} {
 		t.Run(row.name, func(t *testing.T) {

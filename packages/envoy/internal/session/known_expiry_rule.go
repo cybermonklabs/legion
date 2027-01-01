@@ -458,11 +458,12 @@ func (e *KnownExpiry) openSet(owed ExpiryCandidate) *ExpiryOpenSet {
 
 // open returns the open set of owed's access facts, which stands for what can wait behind owed. A new one begins at owed.
 // From then on the record does not name all that can wait behind an earlier message of the set, unless it names all that
-// waits behind owed.
+// waits behind owed. Where owed is not noted, it does not do so for a later message either: owed can have taken the place
+// of one that the record named behind that one (Owe).
 func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
 	if !owed.Noted || len(owed.Behind) > 0 {
 		for i, held := range e.Owed {
-			if held.Sequence < owed.Sequence && held.StreamID == owed.StreamID && held.AccessFacts.Equal(owed.AccessFacts) {
+			if (!owed.Noted || held.Sequence < owed.Sequence) && held.StreamID == owed.StreamID && held.AccessFacts.Equal(owed.AccessFacts) {
 				e.Owed[i].Noted = false
 			}
 		}
@@ -916,7 +917,7 @@ func (e *KnownExpiry) frontTells(notice ExpiryKey, losses []ExpiryKey) bool {
 	if notice.StreamID != FrontKeyStream(e.StreamID) || e.missesConfirmations() {
 		return false
 	}
-	if len(losses) > 0 && e.Judged.StreamID == e.StreamID && e.Judged.Sequence > notice.Sequence {
+	if len(losses) > 0 && e.judgedPast(notice) {
 		return false
 	}
 	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {

@@ -817,6 +817,7 @@ the `503` of a rule that cannot judge it included.
 For a caller from whom a project can be hidden, the list judges each session that it lists from its record once more just before it adds the row, by the entry and the record that the listener's copies hold then (`privateHold.hidesSession`): a session that registered under a hidden project while the list was made gets no row, and the `503` of a probe that failed does not name it.
 The topics and roles of the row are judged then too, so none of a project that turned private in the meantime is shown.
 Where the rule cannot judge a session then, the whole list answers `503`.
+The other selectors leave a session with no entry out before its probe only where the rule can judge its topics and roles: a selector turns no such `503` into a list without the session.
 A `404` for a session with no entry,
 in either view of `GET /v1/registry/<id>` and on the send route, names the session's last-seen
 time only where the private-project rule shows the caller the registration that time is of, which
@@ -2454,7 +2455,7 @@ A loss in the gap can also stand for later mail of the same access facts.
 So the gap stands for it only where the same write found it and knows the last message that it stands for, and where that message lies in the gap too (`ExpiryCandidate.Through`).
 A write knows that message only where the walk has passed all that has left the stream, and where the record names all mail behind the lost message.
 In every other case the session is told of that loss a second time, since a loss that nobody is told of is worse.
-That is so where the walk stands behind the front, where more than 16 messages wait behind the lost one, where an earlier write found the loss, where a relay showed a message that the walk had not passed yet, and where the loss takes in one whose last message is not known.
+That is so where the walk stands behind the front, where more than 16 messages wait behind the lost one, where an earlier write found the loss, where a relay showed a message of the same access facts that the walk had not passed yet, also once the session has answered that one, and where the loss takes in one whose last message is not known.
 Nor does such a gap stand for a loss that is known from the front alone, and the gap of a relay's own start stands for no loss there.
 A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
 A client compares keys for equality and never for order.
