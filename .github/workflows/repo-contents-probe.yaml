@@ -1,0 +1,67 @@
+# Probe only (do not merge): repository-cache.yaml's go-repository-contents job, on a push to
+# the probe's base branch.
+name: Go repository contents probe
+
+on:
+  push:
+    branches: [exp/repofetch-base-r3cc4]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exp-repofetch-go-contents
+  cancel-in-progress: false
+
+jobs:
+  go-repository-contents:
+    runs-on: ubuntu-24.04
+    cache-mode: write
+    timeout-minutes: 45
+    env:
+      REPO_CONTENTS_CACHE: /tmp/legion-bazel/repository-cache/contents
+      TESTED_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The files that decide these repositories' contents and their cache keys: the module graph
+      # and its lock, the patches it applies, the Bazel release and flags, and the Go module files.
+      - name: Look up the Go repository contents of this content
+        id: published
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.REPO_CONTENTS_CACHE }}
+          key: &go_contents_key bazel-go-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MODULE.bazel', '**/*.MODULE.bazel', 'MODULE.bazel.lock', 'bazel/patches/**', '.bazelversion', '.bazelrc', 'go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
+          lookup-only: true
+
+      - if: steps.published.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          restore-repository-cache: 'false'
+
+      # ci's Build and test fetches with the same --config=ci, so its keys are these. The server
+      # holds the cache's lock while a command runs, so it stops before the cut.
+      - name: Fetch the Go repositories and keep only their contents
+        if: steps.published.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # With --keep_going (build:ci), a loading error in one package fails the command after it
+          # has fetched the other repositories. repo-contents-keep.py refuses an entry without the
+          # tools, the Zig toolchain or any Go module, so what is saved is still of use.
+          if ! bazel fetch --config=ci --build_tag_filters=-manual //...; then
+            echo '::warning::bazel fetch failed; the entry holds the repositories it fetched.'
+          fi
+          output_base=$(bazel info output_base)
+          bazel shutdown
+          python3 -I .github/scripts/repo-contents-keep.py "$output_base" "$REPO_CONTENTS_CACHE"
+          du -s -B1 "$REPO_CONTENTS_CACHE"
+
+      - name: Save the Go repository contents on main
+        if: steps.published.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.REPO_CONTENTS_CACHE }}
+          key: *go_contents_key

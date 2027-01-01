@@ -37,6 +37,11 @@ build:ci --rewind_lost_inputs
 build:ci --nobuild_runfile_links
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
+# gazelle's go_repository_tools puts GOCACHE and GOPATH in the key of its repo contents cache entry,
+# but uses neither unless GO_REPOSITORY_USE_HOST_CACHE is 1. Fixed values let a ci job use the entry
+# that repository-cache.yaml wrote.
+build:ci --repo_env=GOCACHE=
+build:ci --repo_env=GOPATH=
 build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --config=ci-test-env
 test:ci --experimental_ui_max_stdouterr_bytes=-1
