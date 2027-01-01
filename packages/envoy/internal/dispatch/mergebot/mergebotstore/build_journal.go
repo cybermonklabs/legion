@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -40,7 +39,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if e.Kind == mergebot.BuildJobIntent {
 		query += " on conflict do nothing"
 	}
-	tag, err := duty.ExecFenced(ctx, s.pool, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+	tag, err := s.pool.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
 	if err == nil && tag.RowsAffected() == 0 {
 		return mergebot.ErrBuildJobIntentExists
 	}
@@ -194,7 +193,7 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 		return false, err
 	}
 	recorded := false
-	err = inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+	err = inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
 		if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 			return err
 		}
@@ -215,7 +214,7 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 // row, as the journal keeps it, the first time too: where there is none yet, it records e's.
 // Under a staging step's lease it writes only while that lease's generation stands.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
-	tx, err := s.beginFenced(ctx)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return mergebot.Cause{}, err
 	}
