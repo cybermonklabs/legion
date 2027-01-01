@@ -29,7 +29,13 @@ func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
 
 func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
-	if !carried || !lazy.Read.Load() {
+	if !carried {
+		return model.Viewer{}, false
+	}
+	if viewer, _, left := lazy.ofSnapshot(); left {
+		return viewer, true
+	}
+	if !lazy.Read.Load() {
 		return model.Viewer{}, false
 	}
 	if lazy.Err != nil {

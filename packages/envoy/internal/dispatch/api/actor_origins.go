@@ -32,7 +32,7 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
 		asked := r
 		if tagsCut {
-			asked = s.askedByNoTag(r)
+			asked = s.askedByNoTag(r, route.SightInSnapshot)
 		}
 		next(answer, asked)
 		if answer.held != nil {

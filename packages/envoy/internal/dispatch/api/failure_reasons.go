@@ -50,8 +50,8 @@ func (s *server) hidesRows(ctx context.Context) bool {
 	return err != nil || len(readers) > 0
 }
 
-func (s *server) askedByNoTag(r *http.Request) *http.Request {
-	if len(r.Header.Values("If-None-Match")) == 0 || !s.hidesRows(r.Context()) {
+func (s *server) askedByNoTag(r *http.Request, viewerInSnapshot bool) *http.Request {
+	if len(r.Header.Values("If-None-Match")) == 0 || !viewerInSnapshot && !s.hidesRows(r.Context()) {
 		return r
 	}
 	asked := r.WithContext(r.Context())

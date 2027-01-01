@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -208,6 +209,9 @@ func TestALaterReadingThatRefusesIsAnAnswer(t *testing.T) {
 			if err := row.read(r); err == nil {
 				t.Error("bob's second reading, after the project went private, refused nothing")
 			}
+			if core.ProjectSeen(r.Context())("WIDGET") {
+				t.Error("after the second reading the request still answers by the first one")
+			}
 			_, _ = w.Write([]byte(" and no more"))
 		})
 		if answered.Code != http.StatusOK || !strings.HasSuffix(answered.Body.String(), " and no more") || row.logs.Len() != before {
@@ -321,4 +325,118 @@ func TestAShortIDKeepsTheRefusalOfAnUnknownOne(t *testing.T) {
 			t.Errorf("%s did not reach the route", tc.sent)
 		}
 	}
+}
+
+func TestAViewerAskedForBeforeItsBatchFails(t *testing.T) {
+	t.Parallel()
+	row := newSnapshotRow(t)
+	testserver.MakeProjectPrivate(t, row.database, row.deps, "WIDGET")
+	for name, sees := range map[string]func(context.Context) bool{
+		"with an error": func(ctx context.Context) bool {
+			viewer, err := row.served.RequestViewer(ctx)
+			return err == nil || viewer.Reads("WIDGET")
+		},
+		"for a reference":        func(ctx context.Context) bool { return core.ReferenceSeen(ctx)("WIDGET") },
+		"for a project":          func(ctx context.Context) bool { return core.ProjectSeen(ctx)("WIDGET") },
+		"for a filter":           func(ctx context.Context) bool { return len(core.SeenProjects(ctx, []string{"WIDGET"})) != 0 },
+		"and not whether it was": func(ctx context.Context) bool { viewer, _ := core.ViewerFrom(ctx); return viewer.Reads("WIDGET") },
+	} {
+		for _, first := range []bool{false, true} {
+			for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+				for _, reads := range []bool{false, true} {
+					before := row.logs.Len()
+					response := row.serve("alice", row.issue, t.Context(), func(w http.ResponseWriter, r *http.Request) {
+						if reads {
+							if err := row.read(r); err != nil {
+								t.Errorf("alice's reading: %v", err)
+							}
+						}
+						ctx := r.Context()
+						if first {
+							ctx = row.first
+						}
+						if sees(ctx) != reads {
+							t.Errorf("asked %s, from the request's first context %t and after the batch %t, the viewer reads the project: %t", name, first, reads, !reads)
+						}
+						w.WriteHeader(status)
+					})
+					want := status
+					if !reads {
+						want = http.StatusInternalServerError
+					}
+					if response.Code != want {
+						t.Errorf("asked %s, from the request's first context %t and after the batch %t: %d, want %d", name, first, reads, response.Code, want)
+					}
+					if logged := row.logs.String()[before:]; !reads && (!strings.Contains(logged, "GET /api/v2"+snapshotRowPattern) || !strings.Contains(logged, "asks the request for the viewer before")) {
+						t.Errorf("asked %s: the log does not name the route and its fault: %s", name, logged)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAShortIDLeavesTheViewerToTheSnapshotToo(t *testing.T) {
+	t.Parallel()
+	row := newSnapshotRow(t)
+	testserver.MakeProjectPrivate(t, row.database, row.deps, "WIDGET")
+	alice := model.Actor{Kind: "user", ID: "alice", Credential: core.PersonCredentialForTest, Proven: true}
+	read := core.WithRequestViewer(t.Context(), alice)
+	if viewer, err := row.served.RequestViewer(read); err != nil || !viewer.Reads("WIDGET") {
+		t.Fatalf("the reading of the short id: %+v, %v", viewer, err)
+	}
+	early := row.serve("alice", row.issue, read, func(w http.ResponseWriter, r *http.Request) {
+		if core.ProjectSeen(r.Context())("WIDGET") {
+			t.Error("before its batch the route gets the viewer that the short id was read by")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	if early.Code != http.StatusInternalServerError {
+		t.Errorf("a viewer asked for before its batch, after a short id: %d, want 500", early.Code)
+	}
+	if !core.ProjectSeen(row.first)("WIDGET") {
+		t.Error("the layers around the gate lost the viewer that the short id was read by")
+	}
+}
+
+func TestATokenSeesTheProjectsThatItListsAfterAShortIDToo(t *testing.T) {
+	t.Parallel()
+	row := newSnapshotRow(t)
+	apitest.CreateTestProject(t, row.handler, "GADGET")
+	testserver.MakeProjectPrivate(t, row.database, row.deps, "WIDGET")
+	testserver.MakeProjectPrivate(t, row.database, row.deps, "GADGET")
+	token := model.Actor{Kind: "session", ID: "s-job", Credential: &model.Credential{Session: "s-job", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"WIDGET"}}}
+	read := core.WithRequestViewer(t.Context(), token)
+	before, err := row.served.RequestViewer(read)
+	if err != nil || !before.Reads("WIDGET") || before.Reads("GADGET") {
+		t.Fatalf("the reading of the short id: %+v, %v, want WIDGET and not GADGET", before, err)
+	}
+	for name, from := range map[string]context.Context{"after a short id": read, "after a whole id": t.Context()} {
+		answered := row.serveTo(token, row.issue, from, func(w http.ResponseWriter, r *http.Request) {
+			if err := row.read(r); err != nil {
+				t.Errorf("%s, the token's reading: %v", name, err)
+			}
+			for where, ctx := range map[string]context.Context{"the route": r.Context(), "a layer around the gate": row.first} {
+				if viewer, err := row.served.RequestViewer(ctx); err != nil || !slices.Equal(viewer.Sees, before.Sees) || viewer.Restricted != before.Restricted ||
+					!core.ProjectSeen(ctx)("WIDGET") || core.ProjectSeen(ctx)("GADGET") {
+					t.Errorf("%s, %s gets %+v, %v, want %+v", name, where, viewer, err, before)
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+		if answered.Code != http.StatusOK {
+			t.Errorf("%s: %d %s, want 200", name, answered.Code, answered.Body)
+		}
+	}
+}
+
+func TestARouteWithoutAnAnswerYetStillRefusesByItself(t *testing.T) {
+	t.Parallel()
+	row := newSnapshotRow(t)
+	row.serve("alice", row.issue, t.Context(), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		if viewer, err := row.served.RequestViewer(row.first); err != nil || viewer.Person != "alice" {
+			t.Errorf("after a refusal before the batch the request reads its viewer itself: %+v, %v", viewer, err)
+		}
+	})
 }

@@ -68,7 +68,8 @@ type Policy struct {
 	Authorities []AuthorityRule
 	Sight       SightClass
 	// SightInSnapshot leaves the gate's reading of the row that a SightPath read names to the first batch
-	// of that read's own snapshot (access.QueueSeen).
+	// of that read's own snapshot (access.QueueSeen). A route that writes an ETag of its own gives no
+	// caller a 304 with it.
 	SightInSnapshot         bool
 	OwnerRules              []ownerrule.Rule
 	AdminsReach             bool

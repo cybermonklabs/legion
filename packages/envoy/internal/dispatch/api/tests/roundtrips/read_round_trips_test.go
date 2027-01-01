@@ -328,7 +328,12 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 
 var readsSightInSnapshot = map[string]bool{apitest.V2IssueAsksRoute: true, apitest.SingleAskRoute: true, v2AskRoute: true}
 
-func (r roundTripRoute) gate(string) []apitest.ReadStage { return apitest.SightGateStages }
+func (r roundTripRoute) gate(when string) []apitest.ReadStage {
+	if when != "cut" && readsSightInSnapshot[r.pattern] {
+		return nil
+	}
+	return apitest.SightGateStages
+}
 
 func (r roundTripRoute) expected(when string) (stages []apitest.ReadStage, status int, code string) {
 	if when == "cut" {

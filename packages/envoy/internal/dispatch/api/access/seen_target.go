@@ -241,6 +241,10 @@ func (s *Server) WithinSeenTarget(route core.ApiRoute, handler http.HandlerFunc)
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.leavesToSnapshot(route, r.Context()) {
+			s.askInSnapshot(route, handler, w, r)
+			return
+		}
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
@@ -249,10 +253,6 @@ func (s *Server) WithinSeenTarget(route core.ApiRoute, handler http.HandlerFunc)
 		viewer, err := s.RequestViewer(r.Context())
 		if err != nil {
 			s.WriteAuthenticationError(w, r, core.ViewerReadRefusal(err))
-			return
-		}
-		if !viewer.All && s.leavesToSnapshot(route, r.Context()) {
-			s.askInSnapshot(route, handler, w, r)
 			return
 		}
 		if access.SeesEveryRow(viewer) {

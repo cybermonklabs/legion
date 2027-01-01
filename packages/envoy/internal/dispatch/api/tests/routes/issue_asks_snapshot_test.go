@@ -3,16 +3,74 @@
 package routes_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 const noSuchIssue = "-999999"
+
+func TestAnIssuesAskListReadsAccessAndRowsInOneSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []struct {
+		name    string
+		limited bool
+	}{{"a reader of some projects", true}, {"a reader of every project", false}} {
+		for _, query := range []string{"", "?include=thread", "?include=mark", "?state=open&limit=1"} {
+			t.Run(reader.name+" "+query, func(t *testing.T) {
+				t.Parallel()
+				hook := &afterStatement{}
+				rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+				apitest.SeedSnapshotReader(t, rig.Database)
+				if reader.limited {
+					apitest.RequireTaken(t, "create a project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SEALED", "name": "SEALED"}), http.StatusCreated)
+					apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, "SEALED")
+				}
+				issue := rig.Issue(t, apitest.PrivateTestProject, "Asked beside the change", nil)
+				ask := rig.OpenAsk(t, issue)
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				send := func(key, tag string) *httptest.ResponseRecorder {
+					request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/issues/"+key+"/asks"+query, nil, "", ""), apitest.SnapshotReader)
+					if tag != "" {
+						request.Header.Set("If-None-Match", tag)
+					}
+					return rig.Serve(request)
+				}
+				listed := send(issue, "")
+				tag := listed.Header().Get("ETag")
+				if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), ask) || tag == "" {
+					t.Fatalf("control: %d %q %s, want 200 with the ask and a tag", listed.Code, tag, listed.Body)
+				}
+				alone := false
+				hook.arm(func(data pgx.TraceQueryStartData) bool {
+					return strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL")
+				}, func(context.Context) { alone = true })
+				if again := send(issue, ""); again.Code != http.StatusOK || again.Body.String() != listed.Body.String() {
+					t.Errorf("the list once more: %d %s, want %s", again.Code, again.Body, listed.Body)
+				}
+				if same := send(issue, tag); same.Code != http.StatusNotModified {
+					t.Errorf("the list by its tag: %d %s, want 304", same.Code, same.Body)
+				}
+				if alone {
+					t.Error("the list read its caller's projects in a round trip of their own")
+				}
+				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+				for _, sent := range []string{"", tag} {
+					requireRefusedAsMissing(t, "the list after the change, by the tag "+sent, http.StatusNotFound,
+						send(issue, sent), send(apitest.PrivateTestProject+noSuchIssue, sent), issue, apitest.PrivateTestProject+noSuchIssue)
+				}
+			})
+		}
+	}
+}
 
 func TestAnIssuesAskListRefusesAnUnseenIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()

@@ -23,6 +23,7 @@ type sightQuestionKey struct{}
 type sightQuestion struct {
 	route  core.ApiRoute
 	named  string
+	viewer *core.LazyViewer
 	passed bool
 }
 
@@ -47,6 +48,7 @@ func (q *sightQuestion) answered(ctx context.Context, of core.ProjectPath, path 
 	if q == nil {
 		return
 	}
+	q.viewer.Fill(viewer)
 	access.KeepReader(ctx, viewer)
 	if refusal == nil && of == q.route.ProjectOf && core.SightName(of, path) == q.named {
 		q.passed = true
@@ -59,19 +61,32 @@ func (s *Server) leavesToSnapshot(route core.ApiRoute, ctx context.Context) bool
 }
 
 func (s *Server) askInSnapshot(route core.ApiRoute, next http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
-	question := &sightQuestion{route: route, named: core.SightName(route.ProjectOf, r)}
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted {
+		s.WriteAuthenticationError(w, r, core.ErrNoAdmittedCaller)
+		return
+	}
+	if _, err := access.CredentialArgument(caller); err != nil {
+		s.WriteAuthenticationError(w, r, core.ViewerReadRefusal(err))
+		return
+	}
+	ctx, left := core.LeaveViewerToSnapshot(r.Context(), caller)
+	question := &sightQuestion{route: route, named: core.SightName(route.ProjectOf, r), viewer: left}
 	answer := &sightAnswer{ResponseWriter: w, question: question, header: w.Header().Clone()}
 	answer.refuse = func(fault error) {
 		core.WriteError(w, r, apicode.InternalError, "internal server error")
 		s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", fault, "fault", fault.Error())
 	}
-	next(answer, r.WithContext(context.WithValue(r.Context(), sightQuestionKey{}, question)))
+	next(answer, r.WithContext(context.WithValue(ctx, sightQuestionKey{}, question)))
 	if r.Context().Err() == nil {
 		answer.begin(http.StatusOK)
 	}
 }
 
-var errSightUnasked = errors.New("its declaration states SightInSnapshot, and it answers without a yes of QueueSeen about the row of its path")
+var (
+	errSightUnasked = errors.New("its declaration states SightInSnapshot, and it answers without a yes of QueueSeen about the row of its path")
+	errViewerEarly  = errors.New("its declaration states SightInSnapshot, and it asks the request for the viewer before the batch of QueueSeen has closed")
+)
 
 type sightAnswer struct {
 	http.ResponseWriter
@@ -82,10 +97,14 @@ type sightAnswer struct {
 }
 
 func (w *sightAnswer) fault(status int) error {
-	if status >= http.StatusBadRequest || w.question.passed {
+	fault := errSightUnasked
+	switch {
+	case w.question.viewer.AskedEarly():
+		fault = errViewerEarly
+	case status >= http.StatusBadRequest || w.question.passed:
 		return nil
 	}
-	return fmt.Errorf("%s %s: %w", w.question.route.Method, w.question.route.Pattern, errSightUnasked)
+	return fmt.Errorf("%s %s: %w", w.question.route.Method, w.question.route.Pattern, fault)
 }
 
 func (w *sightAnswer) begin(status int) bool {
@@ -93,7 +112,9 @@ func (w *sightAnswer) begin(status int) bool {
 		return !w.refused
 	}
 	w.begun = true
-	if fault := w.fault(status); fault != nil {
+	fault := w.fault(status)
+	w.question.viewer.Release()
+	if fault != nil {
 		w.refused = true
 		clear(w.Header())
 		maps.Copy(w.Header(), w.header)

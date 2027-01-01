@@ -41,11 +41,12 @@ func TestAnAskReadsAccessAndRowInOneSnapshot(t *testing.T) {
 			name, missing string
 			sent          func(id string) string
 			alone         func(sql string) bool
+			looksUp       bool
 		}{
 			{"a whole id", "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e", func(id string) string { return id }, func(sql string) bool {
 				return strings.Contains(sql, access.Marker+"VisibleProjectsSQL") || strings.Contains(sql, "select a.sees from ")
-			}},
-			{"a prefix", "5d4a3b2c", func(id string) string { return id[:8] }, func(sql string) bool { return strings.Contains(sql, "from asks item") }},
+			}, false},
+			{"a prefix", "5d4a3b2c", func(id string) string { return id[:8] }, func(sql string) bool { return strings.Contains(sql, "from asks item") }, true},
 		} {
 			for _, read := range oneAskReads {
 				t.Run(reader.name+" by "+named.name+" "+read, func(t *testing.T) {
@@ -82,6 +83,9 @@ func TestAnAskReadsAccessAndRowInOneSnapshot(t *testing.T) {
 						changed = true
 					})
 					during := send(id, "")
+					if changed != named.looksUp {
+						t.Errorf("the request reads what its caller may open, or the id, in a round trip of its own: %t, want %t", changed, named.looksUp)
+					}
 					if !changed {
 						if during.Code != http.StatusOK || during.Body.String() != before.Body.String() {
 							t.Errorf("the ask once more: %d %s, want %s", during.Code, during.Body, before.Body)

@@ -124,6 +124,8 @@ type LazyViewer struct {
 	epoch  <-chan struct{}
 	hold   atomic.Pointer[model.Viewer]
 	listed atomic.Pointer[string]
+
+	snapshot atomic.Pointer[viewerInSnapshot]
 }
 
 var ErrNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
@@ -160,6 +162,9 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
 	if !carried {
 		return model.Viewer{}, ErrNoRequestViewer
+	}
+	if viewer, err, left := lazy.ofSnapshot(); left {
+		return viewer, err
 	}
 	lazy.once.Do(func() {
 		lazy.epoch = s.SocketAccess.Epoch()

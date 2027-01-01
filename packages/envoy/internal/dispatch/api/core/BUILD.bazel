@@ -326,6 +326,7 @@ go_library(
         "session_moves.go",
         "session_use.go",
         "sight.go",
+        "snapshot_viewer.go",
         "source_maps.go",
         "spec_form.go",
         "spec_form_carry_people.go",

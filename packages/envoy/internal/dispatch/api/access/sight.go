@@ -67,13 +67,13 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				next(w, r)
 				return
 			}
+			if s.leavesToSnapshot(route, r.Context()) {
+				s.askInSnapshot(route, next, w, r)
+				return
+			}
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
-				return
-			}
-			if resolved && !viewer.All && s.leavesToSnapshot(route, r.Context()) {
-				s.askInSnapshot(route, next, w, r)
 				return
 			}
 			if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {

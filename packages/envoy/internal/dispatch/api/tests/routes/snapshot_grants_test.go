@@ -135,7 +135,7 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 func TestAListOfQuestionsHoldsItsOwnerToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, list := range []struct{ owners, query string }{
-		{"/api/v1/issues/", ""}, {"/api/v1/issues/", "?order=activity&limit=20"}, {"/api/v2/issues/", ""},
+		{"/api/v1/issues/", ""}, {"/api/v1/issues/", "?order=activity&limit=20"},
 		{"/api/v1/artifacts/", ""}, {"/api/v2/artifacts/", ""},
 	} {
 		t.Run(list.owners+list.query, func(t *testing.T) {
