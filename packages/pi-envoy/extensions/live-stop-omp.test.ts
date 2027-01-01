@@ -11,13 +11,19 @@ import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { call, newestMessage, ownMessages } from "@legion/pi-shared/test/omp-harness";
 import {
   AssistantEntry,
+  ConversationLine,
   createLiveStopFixture,
   stopped,
   UserEntry,
 } from "../test/live-stop-omp-fixture";
-import { storedEntries, withdrawnIn } from "../test/stored-records";
+import { attemptsIn, completionsIn, storedEntries, withdrawnIn } from "../test/stored-records";
 
 const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
+
+const linesWith = (entries: readonly unknown[], words: string): readonly unknown[] =>
+  entries.filter(
+    (entry) => ConversationLine.safeParse(entry).success && JSON.stringify(entry).includes(words)
+  );
 
 test.skipIf(skip)(
   "an interrupt during a sleeping bash tool ends the turn and the same session takes the next Dispatch message",
@@ -220,6 +226,115 @@ test.skipIf(skip)(
     }
     expect(
       session.requests.filter((request) => request.path === `/api/v1/messages/${withdrawnID}/reply`)
+    ).toEqual([]);
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop takes back a person's message that waits as a card, names it as withdrawn, and neither the agent nor the conversation has it",
+  async () => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const card = `Withdraw this waiting card: ${randomUUID()}`;
+    const cardID = await session.send(card, { isAccepted: false });
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId)).toEqual({
+      ...stopped,
+      withdrawn: expect.arrayContaining([cardID, behindID]),
+    });
+    const stoppedState = await session.waitForIdle();
+    const afterStop = await storedEntries(stoppedState.sessionFile);
+    expect(withdrawnIn(afterStop).toSorted()).toEqual([cardID, behindID].toSorted());
+    expect(linesWith(afterStop, card)).toEqual([]);
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send, not the card, to start a turn");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    turn.reply([{ type: "text", text: "Read the next Send." }]);
+    const after = await session.waitForIdle();
+    expect(linesWith(await storedEntries(after.sessionFile), card)).toEqual([]);
+    const modelRequests = session.requests.filter(
+      (request) => request.path === "/anthropic/v1/messages"
+    );
+    expect(modelRequests).toHaveLength(2);
+    for (const request of modelRequests) expect(JSON.stringify(request.body)).not.toContain(card);
+    expect(
+      session.requests.filter((request) => request.path === `/api/v1/messages/${cardID}/reply`)
+    ).toEqual([]);
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop does not name a person's card that the run already holds, saves the Stop on it, and the agent reads the card once",
+  async () => {
+    const card = `Start a turn with this card: ${randomUUID()}`;
+    const directory = extensionDirectory();
+    const held = join(directory, "run-holds-card");
+    const holder = join(directory, "hold-before-first-line.ts");
+    await writeFile(
+      holder,
+      `import { writeFileSync } from "node:fs";
+
+export default function holdBeforeFirstLine(pi) {
+  let isHeld = false;
+  pi.on("context", (event) => {
+    if (isHeld || !JSON.stringify(event.messages).includes(${JSON.stringify(card)})) return;
+    isHeld = true;
+    writeFileSync(${JSON.stringify(held)}, "");
+    return new Promise(() => {});
+  });
+}
+`
+    );
+    const session = await startSession({ extensions: [holder] });
+    await session.card("Open the session.");
+    const opened = await session.nextModel("the turn of the session's first card");
+    opened.reply([{ type: "text", text: "Opened." }]);
+    await session.waitForIdle();
+    const cardID = await session.send(card, { isAccepted: false });
+    const turnId = await session.runningAfter(3);
+    await session.observe("the run to hold the card", async () => await Bun.file(held).exists());
+
+    expect(await session.interrupt(turnId)).toEqual(stopped);
+    const { sessionFile } = await session.waitForIdle();
+    const afterStop = await storedEntries(sessionFile);
+    expect(
+      attemptsIn(afterStop)
+        .filter(({ stoppedAt }) => stoppedAt !== undefined)
+        .map(({ identity }) => identity.person?.id)
+    ).toEqual([cardID]);
+    expect(withdrawnIn(afterStop)).toEqual([]);
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send to start a turn that also has the card");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    expect(
+      ownMessages(turn.request.body).filter((message) => JSON.stringify(message).includes(card))
+    ).toHaveLength(1);
+    turn.reply([{ type: "text", text: "Read the card and the next Send." }]);
+    await session.waitForIdle();
+    const outcomes = await session.observe("the card's record", async () => {
+      const ends = completionsIn(await storedEntries(sessionFile)).filter(
+        ({ identity }) => identity.person?.id === cardID
+      );
+      return ends.length > 0 ? ends.map(({ outcome }) => outcome.kind) : undefined;
+    });
+    expect(outcomes).toEqual(["conversation"]);
+    expect(linesWith(await storedEntries(sessionFile), card)).toHaveLength(1);
+    expect(
+      session.requests.filter((request) => request.path === "/anthropic/v1/messages")
+    ).toHaveLength(2);
+    expect(
+      session.requests.filter((request) => request.path === `/api/v1/messages/${cardID}/reply`)
     ).toEqual([]);
   }
 );

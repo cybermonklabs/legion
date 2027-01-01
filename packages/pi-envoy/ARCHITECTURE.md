@@ -206,7 +206,9 @@ claude-envoy is the same design for Claude Code.
 - A person's card goes to Oh My Pi under a tag of its own, the message with its attempt (`handledAttemptKey`), so a Stop takes that card out of Oh My Pi's queue and leaves a comment, another agent's card and a notice there.
   An Oh My Pi that keeps no tag on a card drops it without an error, so the plugin asks `withdrawsQueuedCards` on the session's context, and never a version number.
   Without that member a card goes out untagged and stays in Oh My Pi's queue, its person is told nothing of a card that Oh My Pi wrote and no request carried, and an earlier attempt that the Stop withdrew is told at the next start.
-  A card that a run had taken and not written ends as a typed turn in that state does: its Stop is saved, and its person is told that the outcome is not known.
+  A card that a run had taken and not written ends as a typed turn in that state does: its Stop is saved, and the Stop's answer does not name it.
+  The stopped run still writes such a card before it ends, so the card counts as shown and the agent reads it in the next turn.
+  Where the run ends without writing it, its person is told that the outcome is not known.
   A person's card that Oh My Pi wrote while it was idle is in the conversation before a model request carries it, so a Stop before that request tells its person that the outcome is not known, and the record stays `conversation`.
   `before_provider_request` says that a request carries it, and so does the model's answer, because the `devin-agent` transport sends no such event.
   A card written during a run is not counted, because its line is written where the run makes its next request.
