@@ -26,6 +26,9 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		if reservation.Project != a.project {
 			continue
 		}
+		if _, err := a.taskGrantCurrent(ctx, reservation); err != nil {
+			a.log.Warn("the first of two checks failed", "error", err)
+		}
 		revision, err := a.taskGrantCurrent(ctx, reservation)
 		if err != nil {
 			if ctx.Err() != nil {
