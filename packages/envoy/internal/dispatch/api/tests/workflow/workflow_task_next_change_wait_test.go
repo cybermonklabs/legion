@@ -411,7 +411,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	})
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the architect records the deployed health check",
 		f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(deployedCheck, "fail", revision,
-			map[string]any{"role": "", "run": "GET /healthz", "observed": health.Status, "failed": 1})), http.StatusCreated)).Result
+			map[string]any{"run": "GET /healthz", "observed": health.Status, "failed": 1})), http.StatusCreated)).Result
 	if result.ID == "" || result.Session != architect.Token || result.Role != "architect" || result.CheckBlockID != deployedCheck ||
 		result.CheckVersion != 1 || result.CommitSHA != a.merge || result.Verdict != "fail" {
 		t.Fatalf("the architect's failed check did not record the deployed merge of A: %+v", result)

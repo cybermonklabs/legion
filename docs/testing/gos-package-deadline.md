@@ -14,11 +14,11 @@ Some subjects have more than one package, and a new test goes to the one of its 
 |`issuestate`|status changes, closes, claims and role holders|
 |`projects`|projects, priorities and ranks|
 |`rest`|the server beside its subjects: turns, rooms, sockets and answers|
-|`writes`|what each write does for each caller and each state of its target, with the broker and the listener|
-|`legion`|Legion's fence, board, issues and agents|
-|`workflow`|Legion's plans and tasks, their approval and settlement, a parent's approval, and run reports|
+|`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
+|`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
+|`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`documents`|a document's text, blocks, anchors and edits|
-|`artifacts`|artifacts: uploads, versions, reviews and reads|
+|`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`access`|who a caller is: tokens, sessions and sign-in|
 |`sight`|what a caller may see, its private projects and hidden targets, and what its requests are charged|
 

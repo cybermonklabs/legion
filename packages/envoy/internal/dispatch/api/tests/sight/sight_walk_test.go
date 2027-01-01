@@ -35,7 +35,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/dashboard/builds":                       "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v1/going/capability":                       "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/issues/{key}/legion":                    "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
 	"GET /api/v1/limits":                                 "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/me/agent-tokens":                        "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",

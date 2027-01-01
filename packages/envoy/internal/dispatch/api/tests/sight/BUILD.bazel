@@ -32,12 +32,12 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/credentialform",
@@ -118,6 +118,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",

@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -37,8 +37,8 @@ func TestAnActorNamesNoProjectThatItsTokenLost(t *testing.T) {
 		}},
 		projectLoss{name: "a delegated token", listed: one, lost: one, answer: func(jkt string) ciphertoken.Introspection {
 			answer := apitest.PersonScopedTokenAnswer(jkt)
-			answer.Subject, answer.Scope, answer.ProjectScope = answer.Session, "", ciphertoken.ProjectScopeDelegated
-			answer.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + veiledProject}
+			answer.Subject, answer.Scope, answer.ProjectScope = answer.Session, "", cipheroauth.ProjectScopeDelegated
+			answer.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + veiledProject}
 			return answer
 		}},
 	) {
@@ -56,7 +56,7 @@ func TestAnActorNamesNoProjectThatItsTokenLost(t *testing.T) {
 			t.Errorf("%s: its credential lists %q and lost %q, want %q and %q", loss.name, actor.Credential.Projects, actor.Credential.LostProjects, answer.Projects, loss.lost)
 		}
 		tie := core.TieOf(actor)
-		bound := answer.ProjectScope == ciphertoken.ProjectScopeNamed || answer.ProjectScope == ciphertoken.ProjectScopeDelegated
+		bound := answer.ProjectScope == cipheroauth.ProjectScopeNamed || answer.ProjectScope == cipheroauth.ProjectScopeDelegated
 		if tie.Tied() != bound || tie.Key() != "" || strings.Contains(tie.Named(), veiledProject) {
 			t.Errorf("%s: its credential is bound %t to %q (%s), want bound %t to no key", loss.name, tie.Tied(), tie.Key(), tie.Named(), bound)
 		}
@@ -87,8 +87,8 @@ func TestAnAnswerWithoutALossGivesOneActorInEachForm(t *testing.T) {
 	}
 	for name, answer := range map[string]ciphertoken.Introspection{
 		"an account's named token":     apitest.PersonlessAccountToken("a-key"),
-		"a full member's named token":  personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)("a-key"),
-		"a full member's person token": personsToken(lossFullMember, ciphertoken.ProjectScopePerson)("a-key"),
+		"a full member's named token":  personsToken(lossFullMember, cipheroauth.ProjectScopeNamed)("a-key"),
+		"a full member's person token": personsToken(lossFullMember, cipheroauth.ProjectScopePerson)("a-key"),
 	} {
 		never := actorOf(name, answer, nil, nil)
 		for _, issued := range [][]string{nil, {}} {
@@ -108,7 +108,7 @@ func TestTheCallerReadsSayThatATokenLostItsProjectAndNotWhich(t *testing.T) {
 	never := projectLoss{name: "an account's token that never named a project", answer: apitest.PersonlessAccountToken}
 	for _, loss := range append(projectLosses(), never) {
 		answer := loss.answer(caller.Jkt)
-		bound := answer.ProjectScope == ciphertoken.ProjectScopeNamed && len(loss.lost) > 0
+		bound := answer.ProjectScope == cipheroauth.ProjectScopeNamed && len(loss.lost) > 0
 		for _, told := range []struct {
 			when   string
 			answer ciphertoken.Introspection
@@ -149,8 +149,8 @@ func TestALimitedMembersTokenThatLostItsWholeListReachesNoProject(t *testing.T) 
 	projects := []apitest.ProjectFixture{testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker"), testserver.SeedProject(t, rig, veiledProject, "Veiled")}
 	seedLossMembers(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, veiledProject)
-	reads := map[string]string{"read-named": ciphertoken.ScopeRead, "read-person": ciphertoken.ScopeRead}
-	for _, scope := range []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePerson, "read-named", "read-person"} {
+	reads := map[string]string{"read-named": cipheroauth.ScopeRead, "read-person": cipheroauth.ScopeRead}
+	for _, scope := range []string{cipheroauth.ProjectScopeNamed, cipheroauth.ProjectScopePerson, "read-named", "read-person"} {
 		for person, want := range map[string][3]string{
 			lossLimitedMember: {veiledProject, "", apitest.BrokerTestProject},
 			lossFullMember:    {apitest.BrokerTestProject + " " + veiledProject, apitest.BrokerTestProject, apitest.BrokerTestProject},
@@ -203,7 +203,7 @@ func TestAPersonsTokenThatLostItsLastProjectClosesNoIssueOfIt(t *testing.T) {
 			}
 			loss := projectLoss{}.of(tc.project)
 			key := testserver.NewBrokerCaller(t)
-			answer := personsToken(tc.person, ciphertoken.ProjectScopePerson)(key.Jkt)
+			answer := personsToken(tc.person, cipheroauth.ProjectScopePerson)(key.Jkt)
 			listing := testserver.TourCaller{Token: "a-token-that-lists-" + tc.project, Broker: key}
 			lost := testserver.TourCaller{Token: "a-token-that-lost-" + tc.project, Broker: key}
 			rig.BrokerSays(listing.Token, loss.before(answer))
