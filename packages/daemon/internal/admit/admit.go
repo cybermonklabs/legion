@@ -1637,7 +1637,7 @@ func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, 
 	if err != nil {
 		return false, fmt.Errorf("read whether %s's tree is live: %w", stored.Key, err)
 	}
-	if !live && rootReopened && root.Readmittable() {
+	if false && !live && rootReopened && root.Readmittable() {
 		a.logOnCommit(ctx, reopenedRootChildLine, "issue", stored.Key, "root", root.Key)
 		a.engine.RereadOnCommit(ctx, root.Key)
 		return false, nil
