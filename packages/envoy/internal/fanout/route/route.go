@@ -304,7 +304,8 @@ func New(lists ListDecoder, visible Visibility, opts ...Option) *State {
 }
 
 // Owns limits copies, waits and drops to the sessions of one slice; nil is every session. Route still
-// follows every session's entries and chain, since a chain can cross slices.
+// follows every session's entries and chain, since a chain can cross slices. It keeps the topics of fn's
+// sessions alone: for one that comes under fn later, Load has to bring the entry in force again.
 func (s *State) Owns(fn func(session string) bool) { s.owns = fn }
 
 // Counts is what route has counted since New.
@@ -357,7 +358,7 @@ func (s *State) promote(seq uint64, listed string) {
 		if next.Seq == seq && next.Session == listed {
 			continue
 		}
-		if ss := s.sessionOf(next.Session); ss.current == nil || ss.current.Seq < next.Seq {
+		if ss := s.sessionOf(next.Session); ss.current == nil || ss.current.Seq <= next.Seq {
 			s.setCurrent(next.Session, ss, next)
 		}
 	}
@@ -369,6 +370,10 @@ func (s *State) setCurrent(id string, ss *session, e *ListEntry) {
 		ss.patterns = ss.patterns[:0]
 	}
 	ss.current = e
+	if !s.owned(id) {
+		e.Topics = nil
+		return
+	}
 	if e.Kind == EntryList {
 		ss.patterns = topicPatterns(ss.patterns, e.Topics)
 		s.index.add(id, ss.patterns)

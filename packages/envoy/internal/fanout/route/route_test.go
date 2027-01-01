@@ -367,6 +367,25 @@ func TestDirectMailOfAReplacedSessionGoesToTheEndOfItsChain(t *testing.T) {
 			t.Fatalf("copies for %v, want ses_c", got)
 		}
 	})
+	t.Run("with nothing of the sender but the id", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		w.list("ses_a")
+		w.list("ses_b")
+		stored := envelope(agentA, "sender", map[string]any{"session_id": "ses_x", "title": "a title", "roles": []string{"legion-priv-priv-7-implementer"}})
+		if got := bodyOf(t, w.apply(w.message(agentA, stored)).Copies[0]).Body; got != string(stored) {
+			t.Errorf("the named session's copy holds %s, want the stored text %s", got, stored)
+		}
+		w.handover("ses_a", "ses_b")
+		want := string(envelope(agentA, "sender", map[string]any{"session_id": "ses_x"}))
+		w.vis.cut["ses_b"] = stored
+		for _, answer := range []Answer{Whole, Cut} {
+			w.vis.answers["ses_b"] = answer
+			if got := bodyOf(t, w.apply(w.message(agentA, stored)).Copies[0]).Body; got != want {
+				t.Errorf("answer %v: the successor's copy holds %s, want %s", answer, got, want)
+			}
+		}
+	})
 	t.Run("to an end that has left the log, before its list", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)
@@ -687,6 +706,24 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 				t.Errorf("copies %+v and drops %+v for a message forged %t", v.Copies, v.Dropped, forged)
 			}
 		})
+	}
+}
+
+func TestRouteKeepsTheTopicsOfItsOwnSessionsAlone(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.alpha"
+	w, own := newWorld(t), map[string]bool{"ses_a": true}
+	w.s.Owns(func(id string) bool { return own[id] })
+	w.list("ses_a", topic)
+	w.list("ses_b", topic)
+	joins := *w.s.sessions["ses_b"].current
+	if followers := w.s.index.matchPublic(nil, topic); !slices.Equal(followers, []string{"ses_a"}) || joins.Topics != nil {
+		t.Errorf("the index names %v, and another slice's session keeps the topics %v; want ses_a alone and none", followers, joins.Topics)
+	}
+	own["ses_b"], joins.Topics = true, []string{topic}
+	w.s.Load([]ListEntry{joins})
+	if got := copied(w.send(topic)); !slices.Equal(got, []string{"ses_a", "ses_b"}) {
+		t.Errorf("copies for %v, want one for ses_b too, whose entry was loaded again when it came", got)
 	}
 }
 
