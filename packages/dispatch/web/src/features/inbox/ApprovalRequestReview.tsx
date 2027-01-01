@@ -3,7 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { artifactQueryOptions, inboxKey } from "../../api/queries";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -43,7 +43,7 @@ import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { useAskSubmitGuard } from "./second-press";
+import { readAfterRefusal, useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -117,11 +117,11 @@ function approvalSubject(askId: string): string {
   return `approval:${askId}`;
 }
 
-function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
-  for (const { artifact_id } of approvalDocuments(approval)) {
+function readRequestAgain(queryClient: QueryClient, ask: Ask): void {
+  for (const { artifact_id } of approvalDocuments(ask.approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
-  void queryClient.invalidateQueries({ queryKey: inboxKey });
+  readAfterRefusal(queryClient, ask.id, ask.edited_at);
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -301,7 +301,7 @@ export function ApprovalRequestReview({
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         settlePress(press.at);
-        readRequestAgain(queryClient, press.ask.approval);
+        readRequestAgain(queryClient, press.ask);
       }
     },
     onKeptError: (error, write) => {
@@ -312,7 +312,7 @@ export function ApprovalRequestReview({
       }
       settlePress(at);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        readRequestAgain(queryClient, ask.approval);
+        readRequestAgain(queryClient, ask);
       }
       setKeptRefusal({ askId: ask.id, error });
       return false;

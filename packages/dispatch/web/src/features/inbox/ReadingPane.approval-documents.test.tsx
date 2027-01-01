@@ -1389,6 +1389,7 @@ test("a request for changes that a newer version refused names the version the c
   const user = userEvent.setup();
   const row = decided(specApproval());
   const moved = requestAt(row, 5);
+  texts["artifact-1:5"] = versionText(5, SPEC_V4);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ask: moved, ...moved.thread });
   const edited = new ApiError(409, { code: "ASK_EDITED", error: "the request changed" });
   const answerAsk = answerAskAnswers().mockRejectedValue(edited);
@@ -1408,8 +1409,7 @@ test("a request for changes that a newer version refused names the version the c
     await waitFor(() =>
       expect(client.getQueryData<AskRead>(["ask-thread", row.id])?.ask.edited_at).toBe(MOVED_AT)
     );
-    await afterFrameAndTasks();
-    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     await user.click(foot().getByRole("button", { name: "Send request for changes" }));
     await afterFrameAndTasks();
     expect(named()).toEqual([row.edited_at]);
@@ -1511,6 +1511,7 @@ async function sendChanges(user: UserEvent): Promise<HTMLElement> {
 test("a request for changes refused because the request moved is held until the Inbox's list, read again, draws the new version, with no act of the reader", async () => {
   const user = userEvent.setup();
   const { answerAsk, getAsk, moved, row } = refusedChanges();
+  getAsk.mockRejectedValue(new Error("the question is unread"));
   const listed = Promise.withResolvers<MyInboxRead>();
   const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(listed.promise);
   const { view } = renderApproval(row, undefined, PaneOfTheList);
@@ -1519,7 +1520,7 @@ test("a request for changes refused because the request moved is held until the 
     const send = await sendChanges(user);
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
-    expect(send).toHaveAccessibleDescription(READS_4_ASKS_5);
+    expect(send).toHaveAccessibleDescription(QUESTION_CHANGED);
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
 
     answerAsk.mockReturnValue(new Promise<never>(() => {}));
@@ -1545,6 +1546,7 @@ test("a request for changes refused because the request moved is held until the 
 test("a request for changes refused because the request moved is held past a second until the new version is drawn, and from the draw a press waits one second", async () => {
   const user = userEvent.setup();
   const { answerAsk, getAsk, moved, row } = refusedChanges();
+  getAsk.mockRejectedValue(new Error("the question is unread"));
   const listed = Promise.withResolvers<MyInboxRead>();
   const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(listed.promise);
   const { view } = renderApproval(row, undefined, PaneOfTheList);
@@ -1580,33 +1582,29 @@ test("a request for changes refused because the request moved is held past a sec
   }
 });
 
-test("a request for changes refused because the request moved, whose list read fails, says so and sends again, and that refusal reads the list again", async () => {
+test("a request for changes refused because the request moved, whose list read fails, says so, draws the version the question's read names, and sends it a second after the draw", async () => {
   const user = userEvent.setup();
-  const { answerAsk, getAsk, moved, row } = refusedChanges();
+  const { answerAsk, getAsk, row } = refusedChanges();
   const getMyInbox = spyOn(api, "getMyInbox").mockRejectedValue(new Error("the list is unread"));
   const { view } = renderApproval(row, undefined, PaneOfTheList);
 
   try {
     const send = await sendChanges(user);
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    answerAsk.mockReturnValue(new Promise<never>(() => {}));
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
     expect(foot().getByRole("alert")).toHaveTextContent(
       "Your answer was not saved, because the question changed."
     );
-    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
-
-    getMyInbox.mockResolvedValue(inboxHolding(moved));
     await user.click(send);
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
-    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
-    answerAsk.mockReturnValue(new Promise<never>(() => {}));
-    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await afterFrameAndTasks();
+    expect(answerAsk, "a press inside the second after the draw").toHaveBeenCalledTimes(1);
+
     await waitOutTheSecondOfANewVersion();
     await user.click(send);
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
-      row.edited_at,
       row.edited_at,
       MOVED_AT,
     ]);
@@ -1852,10 +1850,11 @@ test("a request for changes refused because the request moved, whose question re
   }
 });
 
-test("a request for changes refused because the request moved on is held, until the version the moved request names is drawn, though the list still names the old one", async () => {
+test("a request for changes refused because the request moved on draws the version the moved request names from the question's read, though the list still names the old one, and sends it a second after the draw", async () => {
   const user = userEvent.setup();
   const row = decided(specApproval());
   const moved = requestAt(row, 5);
+  texts["artifact-1:5"] = versionText(5, SPEC_V4);
   let served = row;
   const getAsk = spyOn(api, "getAsk").mockImplementation(async () => ({
     answers: [],
@@ -1891,15 +1890,12 @@ test("a request for changes refused because the request moved on is held, until 
         MOVED_AT
       )
     );
-    await afterFrameAndTasks();
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
 
     const send = foot().getByRole("button", { name: "Send request for changes" });
     await user.click(send);
     await afterFrameAndTasks();
-    expect(answerAsk).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
-    expect(send).toHaveAttribute("aria-disabled", "true");
-    expect(send).toHaveAccessibleDescription(READS_4_ASKS_5);
+    expect(answerAsk, "a press inside the second after the draw").toHaveBeenCalledTimes(1);
     expect(foot().getByRole("textbox", { name: "Reason (required)" })).toHaveValue(reason);
 
     await moveSpecTo5(client, rerender, row);

@@ -15,7 +15,7 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
@@ -32,7 +32,6 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { compareTimestamps } from "../../lib/timestamps";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -102,13 +101,17 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import { type AskSubmitGuard, useAskSubmitGuard } from "./second-press";
+import {
+  type AskSubmitGuard,
+  readAfterRefusal,
+  useAskSubmitGuard,
+  useRefusedVersion,
+} from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
-import { heldForVersion, type VersionsRead } from "./version-hold";
+import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  drawsRequest?: boolean;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -252,7 +255,6 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
-  drawsRequest = false,
   findingsSend,
   getAskThread,
   initialThread,
@@ -286,7 +288,6 @@ export function useAskAnswerForm({
     readonly error: Error;
   } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
-  const [movedRead, setMovedRead] = useState<"reading" | "read" | "missed">("read");
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -341,24 +342,16 @@ export function useAskAnswerForm({
     initialThreadUpdatedAt,
   });
   const threadAsk = threadQuery.data?.ask;
-  const readsThread = askChanged && !drawsRequest;
-  const threadBehind =
-    threadAsk !== undefined &&
-    ask.edited_at !== null &&
-    (threadAsk.edited_at === null || compareTimestamps(ask.edited_at, threadAsk.edited_at) > 0);
   const displayedAsk =
-    threadAsk !== undefined && ((readsThread && !threadBehind) || threadAsk.state !== "open")
+    threadAsk !== undefined &&
+    (threadAsk.state !== "open" || editedAfter(threadAsk.edited_at, ask.edited_at))
       ? threadAsk
       : ask;
-  const askedNow =
-    askChanged && movedRead !== "missed" && !threadBehind
-      ? (threadAsk ?? displayedAsk)
-      : displayedAsk;
+  const refusedVersion = useRefusedVersion(ask.id);
   const versionHold =
-    movedRead === "reading"
+    refusedVersion !== undefined && refusedVersion === displayedAsk.edited_at
       ? QUESTION_CHANGED
-      : (heldForVersion(askedNow.approval, versionsRead) ??
-        heldForVersion(ask.approval, versionsRead));
+      : heldForVersion(displayedAsk.approval, versionsRead);
   const submitGuard = useAskSubmitGuard(
     ask.id,
     false,
@@ -399,6 +392,7 @@ export function useAskAnswerForm({
     isCurrent,
     fromKept,
     press,
+    sent,
   }: {
     readonly error: Error;
     readonly targetAsk: Ask;
@@ -406,6 +400,7 @@ export function useAskAnswerForm({
     readonly isCurrent: boolean;
     readonly fromKept: boolean;
     readonly press: WritePress;
+    readonly sent: string | null;
   }): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
       if (isCurrent) {
@@ -415,24 +410,7 @@ export function useAskAnswerForm({
           held: current.held || ownWords(words.read()).trim() !== "",
         }));
       }
-      const asked = Date.now();
-      if (isCurrent) setMovedRead("reading");
-      const threadKey = ["ask-thread", targetAsk.id];
-      const threadRead = queryClient
-        .invalidateQueries({ queryKey: threadKey })
-        .then(() => (queryClient.getQueryState(threadKey)?.dataUpdatedAt ?? 0) >= asked);
-      const listRead = queryClient.invalidateQueries({ queryKey: inboxKey }).then(() => {
-        const lists = queryClient.getQueryCache().findAll({ queryKey: inboxKey });
-        if (lists.some(({ state }) => state.errorUpdatedAt >= asked)) return "missed";
-        return lists.some(({ state }) => state.dataUpdatedAt >= asked) ? "read" : "none";
-      });
-      const readAfter = (next: "read" | "missed") =>
-        setMovedRead((now) => (now === "reading" || next === "missed" ? next : now));
-      void threadRead.then((landed) => landed && readAfter("read"));
-      void listRead.then((list) => list !== "none" && readAfter(list));
-      void Promise.all([threadRead, listRead]).then(
-        ([landed, list]) => !landed && list === "none" && readAfter("missed")
-      );
+      readAfterRefusal(queryClient, targetAsk.id, sent);
       settlePress(at);
     }
     if (
@@ -477,6 +455,7 @@ export function useAskAnswerForm({
         isCurrent: true,
         fromKept: true,
         press: readerHandOff(at),
+        sent: displayedAsk.edited_at,
       });
     },
     onKeptSuccess: (updatedAsk, write, body) => {
@@ -524,6 +503,7 @@ export function useAskAnswerForm({
         isCurrent: drawnFor(press),
         fromKept: false,
         press: focus,
+        sent: press.input.expected_edited_at ?? null,
       });
     },
     onSettled: () => {
