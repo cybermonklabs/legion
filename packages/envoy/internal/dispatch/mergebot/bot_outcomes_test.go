@@ -199,7 +199,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	now := &clock{now: botPassAt}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
 		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-			return mergebot.IssueResults{Read: true}, nil
+			return acceptedIssueResults(), nil
 		}}
 
 	queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute),
@@ -276,7 +276,7 @@ func TestObservedExitRemainsWhenTheSameHeadReturns(t *testing.T) {
 	now := &clock{now: botPassAt}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
 		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-			return mergebot.IssueResults{Read: true}, nil
+			return acceptedIssueResults(), nil
 		}}
 	queueRead(t, pool, botRepo, botPassAt.Add(-3*time.Hour), group("g7", 1, 7), group("g8", 2, 8))
 	queueRead(t, pool, botRepo, botPassAt.Add(-170*time.Minute))
