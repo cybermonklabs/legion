@@ -17,7 +17,9 @@ This package has no `AGENTS.md`.
   The two take their look from `src/ui/dialog-look.ts`.
   A pending or refused `Button` stays focusable and suppresses activation.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
-  A `ChoiceMark` is the browser's own radio or checkbox in the look of `Radio` and `Checkbox`, for a choice whose label its caller draws.
+  A `ChoiceMark` is the browser's own radio or checkbox in the look of `Radio` and `Checkbox`, for a choice whose label its caller draws, such as one with formatted words and a text below.
+  It holds nothing itself: a caller that holds the choice sets `aria-disabled` and keeps `checked` as it is.
+  The three take their edge, face, corners and chosen colours from `src/ui/choice-look.ts`.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
@@ -90,7 +92,7 @@ This package has no `AGENTS.md`.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
   `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.

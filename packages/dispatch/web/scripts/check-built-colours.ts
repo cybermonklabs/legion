@@ -43,6 +43,7 @@ const PAGE_PALETTE: Readonly<Record<string, string>> = {
   "border-choice": "page-quiet",
   "border-strong": "page-hair",
   danger: "page-failed",
+  disclosure: "page-quiet",
   "empty-state": "page-quiet",
   link: "page-ink",
   "on-primary": "page-paper",

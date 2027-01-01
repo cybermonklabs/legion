@@ -1,4 +1,4 @@
-import { DisclosureButton } from "@legion/design/ui";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
@@ -110,13 +110,15 @@ export function EarlierApproval({
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
-      <DisclosureButton
-        onClick={() => setDiffOpen((open) => !open)}
-        open={diffOpen}
-        {...marks?.pageChrome}
-      >
-        {diffOpen ? ASK_APPROVAL_WORDS.hide_diff : ASK_APPROVAL_WORDS.show_diff}
-      </DisclosureButton>
+      <PaletteScope name={palette === "page" ? "page" : null}>
+        <DisclosureButton
+          onClick={() => setDiffOpen((open) => !open)}
+          open={diffOpen}
+          {...marks?.pageChrome}
+        >
+          {diffOpen ? ASK_APPROVAL_WORDS.hide_diff : ASK_APPROVAL_WORDS.show_diff}
+        </DisclosureButton>
+      </PaletteScope>
       {diffOpen ? (
         <ApprovedChangeView
           approvedVersion={approved.version}

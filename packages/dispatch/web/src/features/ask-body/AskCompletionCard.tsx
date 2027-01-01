@@ -24,6 +24,7 @@ import {
   linkText,
   pageInkText,
   pageQuietText,
+  pressClearanceAbove,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
@@ -34,7 +35,7 @@ import type { QuoteRef } from "../threads/quote-reply";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
-import { FramedAskHeaderContext, RecordAskHeader, useNotchRoom } from "./AskHeader";
+import { RecordAskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
@@ -363,6 +364,7 @@ function AnsweredAsk({
         <RecordAskHeader
           agentNames={agentNames}
           ask={ask}
+          framed={framed}
           inBlock={inBlock}
           lineTone={tones.answeredQuiet}
           owner={owner}
@@ -429,7 +431,7 @@ function AnsweredAsk({
         </RecordAskHeader>
         <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
         {onChangeAnswer === undefined ? null : (
-          <div className="mt-2">
+          <div className={`pt-2 ${pressClearanceAbove}`}>
             <PaletteScope name={palette === "page" ? "page" : null}>
               <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">
                 {ASK_RECORD_WORDS.change_answer}
@@ -479,6 +481,7 @@ function ResolvedAsk({
         <RecordAskHeader
           agentNames={agentNames}
           ask={ask}
+          framed={framed}
           inBlock={inBlock}
           lineTone={tones.quiet}
           owner={owner}
@@ -561,19 +564,15 @@ export function AskCompletionCard({
     palette,
     renderText,
   };
-  return (
-    <FramedAskHeaderContext.Provider value={framed}>
-      {ask.state === "resolved" ? (
-        <ResolvedAsk {...record} />
-      ) : (
-        <AnsweredAsk
-          {...record}
-          answers={answers}
-          artifactSlug={artifactSlug}
-          markRef={markRef}
-          onChangeAnswer={onChangeAnswer}
-        />
-      )}
-    </FramedAskHeaderContext.Provider>
+  return ask.state === "resolved" ? (
+    <ResolvedAsk {...record} />
+  ) : (
+    <AnsweredAsk
+      {...record}
+      answers={answers}
+      artifactSlug={artifactSlug}
+      markRef={markRef}
+      onChangeAnswer={onChangeAnswer}
+    />
   );
 }

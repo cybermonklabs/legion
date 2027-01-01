@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { createContext, type ReactNode, type Ref, useContext, useState } from "react";
+import { type ReactNode, type Ref, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -32,8 +32,6 @@ export interface AskHeaderBlock {
   readonly state: string;
   readonly urgency: AskUrgency;
 }
-
-export const FramedAskHeaderContext = createContext(false);
 
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
@@ -293,6 +291,7 @@ export function RecordAskHeader({
   agentNames,
   ask,
   children,
+  framed,
   inBlock,
   lineTone,
   owner,
@@ -302,13 +301,13 @@ export function RecordAskHeader({
   agentNames: AgentNames;
   ask: AskWithTrees;
   children: ReactNode;
+  framed: boolean;
   inBlock: boolean;
   lineTone: string;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
-  const framed = useContext(FramedAskHeaderContext);
   const { asker, attributes, copied } = useAskProvenance(ask, owner);
   const firstScreen = useTurnFirstScreen();
   const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);

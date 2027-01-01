@@ -399,6 +399,19 @@ test("an approval request draws its mark, its document, Approve and Request chan
   }
 });
 
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("Show diff in the %s palette is marked with %p", (palette, mark) => {
+  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} palette={palette} />);
+  try {
+    const show = within(view.container).getByRole("button", { name: "Show diff" });
+    expect(show.getAttribute("data-palette")).toBe(mark);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an anchored ask draws its quote and its document, and a block ask its Open in document link", async () => {
   const anchored = draw(
     <Body
