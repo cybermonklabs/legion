@@ -4,8 +4,11 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -330,6 +333,20 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 		Commit: candidate, Verdict: "fail", FailedTasks: []string{apitest.TaskSlotIn(t, held, "deliver").Key}}
 	refusal := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the merger's report of the refused merge",
 		d.Submit(t, merger, mergerBinding, mergerWorker, facts), http.StatusOK))
+	task, early := readTaskRetry(t, d.TaskWorkflowRig, "deliver", "", receipt, []string{refusal.ID})
+	rejected := d.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(task)+"/take?return=true", d.Daemon, early)
+	apitest.RequireRefused(t, rejected, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if !strings.Contains(rejected.Body.String(), "a merger still holds the failed attempt") {
+		t.Fatalf("the early Return was refused for another reason: %s", rejected.Body)
+	}
+	stillHeld := d.Workflow(t)
+	if selected := apitest.TaskSlotIn(t, stillHeld, "deliver").Attempt; selected != d.deliver || len(returnsOf(stillHeld, d.deliver)) != 0 {
+		t.Fatalf("the early Return changed the tester's work: current attempt %s", selected)
+	}
+	endedAt := time.Now().UTC()
+	apitest.WantStatus(t, "record the end of the merger's launch 1", d.Call(t, http.MethodPut,
+		"/runs/"+merger+"/launches/1/execution", d.Daemon,
+		report.LaunchExecution{BindingID: mergerBinding, TeamRun: d.Team, EndedAt: &endedAt}), http.StatusOK)
 	replacement := takeReturnedTask(t, d.TaskWorkflowRig, "deliver", "", receipt, []string{refusal.ID})
 	returned := d.Workflow(t)
 	again := returnsOf(returned, d.deliver)

@@ -158,7 +158,7 @@ func TestStandaloneTesterUsesOrdinaryChecksBesideAPullAtTheSameRevision(t *testi
 
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "post an ordinary pass",
 		apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
-			apitest.ResultBody("ordinary", "pass", apitest.TaskWorkflowHead, map[string]any{"role": ""}), "alice"),
+			apitest.ResultBody("ordinary", "pass", apitest.TaskWorkflowHead, nil), "alice"),
 		http.StatusCreated))
 	events := testserver.SettleOwedBy(t, f.Database, settler)
 	if result.Result.ID == "" || !slices.ContainsFunc(events, func(event apitest.CheckStatesEvent) bool {
@@ -273,7 +273,7 @@ func TestTaskTesterUsesTheBranchCheckOfItsNeededJoin(t *testing.T) {
 		t.Helper()
 		return apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check,
 			apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
-				apitest.ResultBody(check, verdict, headJ, map[string]any{"role": ""}), "alice"), http.StatusCreated)).Result
+				apitest.ResultBody(check, verdict, headJ, nil), "alice"), http.StatusCreated)).Result
 	}
 	recordResult("ordinary", "pass")
 	failure := recordResult("joined-proof", "fail")
