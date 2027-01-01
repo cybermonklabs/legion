@@ -116,11 +116,9 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 	token := ""
 	if delivery != "" && l.keepsReceipts() {
 		token = deliveryToken(delivery)
-		if taken, err := l.received(token, now); err != nil || taken {
-			if err != nil {
-				return err
-			}
-			return l.receive(token, now)
+		if l.received(token, now) {
+			l.receive(token, now)
+			return nil
 		}
 	}
 	var reached bool
@@ -136,7 +134,8 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 	if err != nil || !reached || token == "" {
 		return err
 	}
-	return l.receive(token, now)
+	l.receive(token, now)
+	return nil
 }
 
 // receiptKeeper is a Bucket that can say whether it keeps a receipt (KV.KeepsReceipts).
@@ -145,11 +144,11 @@ type receiptKeeper interface {
 }
 
 // keepsReceipts reports whether Observe may dedupe a delivery by its receipt. A bucket whose stream
-// refuses per-message TTLs refuses every receipt (PutExpiring), which would fail each delivery, so
-// GitHub's redelivery sweep asks GitHub again for a delivery this listener applied. There, and
-// where the answer cannot be read, Observe applies each delivery as a listener before receipts
-// did: no receipt read or written, and no delivery held in flight on a record. A Bucket that
-// cannot say keeps receipts.
+// refuses per-message TTLs refuses every receipt (PutExpiring), so each delivery would read a
+// receipt that is never there and leave its token in flight on each record it reached until the
+// token's lifetime passes. There, and where the answer cannot be read, Observe applies each
+// delivery as a listener before receipts did: no receipt read or written, and no delivery held in
+// flight on a record. A Bucket that cannot say keeps receipts.
 func (l *Listener) keepsReceipts() bool {
 	keeper, ok := l.Bucket.(receiptKeeper)
 	if !ok {
@@ -164,30 +163,41 @@ func (l *Listener) keepsReceipts() bool {
 	return keeps
 }
 
-func (l *Listener) received(token string, now time.Time) (bool, error) {
+// received reports whether the receipt of the delivery whose token is token was taken within its
+// lifetime. A receipt that cannot be read says nothing, as no receipt does: the delivery is
+// applied, as main applies every delivery, where failing it would answer GitHub 5xx and draw a
+// redelivery main does not ask for. A record that still holds the token in flight (take) keeps the
+// delivery from being applied twice there.
+func (l *Listener) received(token string, now time.Time) bool {
 	value, _, err := l.Bucket.GetFromLeader(receiptKey(token))
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the merge-state receipt %s: %w", receiptKey(token), err)
+		return false
 	}
 	var receipt Receipt
-	if err := json.Unmarshal(value, &receipt); err != nil {
-		return false, fmt.Errorf("decode the merge-state receipt %s: %w", receiptKey(token), err)
+	if err == nil {
+		err = json.Unmarshal(value, &receipt)
 	}
-	return ms(now)-receipt.At <= receiptLifetime.Milliseconds(), nil
+	if err != nil {
+		l.log().Warn("merge state applies the delivery as if it had no receipt: the receipt cannot be read",
+			slog.String("key", receiptKey(token)), slog.String("error", err.Error()))
+		return false
+	}
+	return ms(now)-receipt.At <= receiptLifetime.Milliseconds()
 }
 
-func (l *Listener) receive(token string, now time.Time) error {
+// receive writes the receipt of an applied delivery. A receipt that cannot be written leaves the
+// delivery answered, as main answers a delivery whose records it wrote: each record it reached
+// holds its token in flight until the token's lifetime passes (settle), so a repeat of it is not
+// applied there again, and GitHub is asked for no redelivery.
+func (l *Listener) receive(token string, now time.Time) {
 	value, err := json.Marshal(Receipt{At: ms(now)})
+	if err == nil {
+		err = l.Bucket.PutExpiring(receiptKey(token), value, receiptLifetime)
+	}
 	if err != nil {
-		return err
+		l.log().Warn("merge state answers the delivery without its receipt: the receipt cannot be written",
+			slog.String("key", receiptKey(token)), slog.String("error", err.Error()))
 	}
-	if err := l.Bucket.PutExpiring(receiptKey(token), value, receiptLifetime); err != nil {
-		return fmt.Errorf("write the merge-state receipt %s: %w", receiptKey(token), err)
-	}
-	return nil
 }
 
 func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
@@ -198,15 +208,10 @@ func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
 		r.InFlight[token] = max(at, ms(now))
 		return false, nil
 	}
-	if taken, err := l.received(token, now); err != nil || taken {
-		if err != nil {
-			return false, err
-		}
+	if l.received(token, now) {
 		return false, ErrUnchanged
 	}
-	if err := l.settle(r, now); err != nil {
-		return false, err
-	}
+	l.settle(r, now)
 	if r.InFlight == nil {
 		r.InFlight = map[string]int64{}
 	}
@@ -214,21 +219,14 @@ func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
 	return true, nil
 }
 
-func (l *Listener) settle(r *Record, now time.Time) error {
+// settle drops from r the tokens in flight whose lifetime has passed or whose receipt exists. A
+// token whose receipt cannot be read stays (received).
+func (l *Listener) settle(r *Record, now time.Time) {
 	for token, at := range r.InFlight {
-		if ms(now)-at > receiptLifetime.Milliseconds() {
-			delete(r.InFlight, token)
-			continue
-		}
-		taken, err := l.received(token, now)
-		if err != nil {
-			return err
-		}
-		if taken {
+		if ms(now)-at > receiptLifetime.Milliseconds() || l.received(token, now) {
 			delete(r.InFlight, token)
 		}
 	}
-	return nil
 }
 
 func (l *Listener) retiredNow(p PullRequest) bool {
@@ -440,9 +438,7 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 		if err != nil || !r.prunable(now) {
 			return err
 		}
-		if err := l.settle(&r, now); err != nil {
-			return err
-		}
+		l.settle(&r, now)
 		if !r.TopicOnly && !r.Merged {
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
 				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, InFlight: r.InFlight}

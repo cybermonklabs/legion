@@ -286,8 +286,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
-	r.backfillChecksRuns(ctx, owner, repo, settings, now)
+	checksCtx := withFailedJobsListings(ctx)
+	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(checksCtx, owner, repo, settings, now))
+	r.backfillChecksRuns(checksCtx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
 	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
@@ -678,19 +679,19 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 	blocked := false
 
 	visit := func(windowUntil time.Time, runs []FetchedRun) error {
-		runs = oneCopyPerRun(runs)
 		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 		if err != nil {
 			blocked = true
 			return fmt.Errorf("list PR-checks runs whose jobs the pass skips: %w", err)
 		}
 		windowFailed := false
-		for _, run := range runs {
+		for _, run := range oneCopyPerRun(runs) {
 			attempted++
 			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, &reads)
 			if err == nil {
 				continue
 			}
+			failedJobsListingsOf(ctx).note(run)
 			slog.Warn("dispatch delivery: reconcile run", "repo", repoFull, "run_id", run.RunID, "error", err)
 			failures = append(failures, fmt.Sprintf("run %d: %s", run.RunID, err))
 			windowFailed = true
@@ -762,7 +763,9 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 // skip list (ListRunIDsSkippingJobs) is read once before the copies are visited, so a 404 the
 // first copy's listing marked (MarkRunJobsUnfetchable) did not stop the second copy's. The copy
 // kept is the one UpsertRun would have left stored after writing each copy in turn (runNotOlder):
-// the greatest by attempt, then by completion, the later copy on a tie.
+// the greatest by attempt, then by completion, the later copy on a tie. Its callers read the skip
+// list from every copy before they keep one, as main does: a run one copy of which proves its
+// stored jobs is skipped, whichever copy is kept.
 func oneCopyPerRun(runs []FetchedRun) []FetchedRun {
 	at := make(map[int64]int, len(runs))
 	kept := make([]FetchedRun, 0, len(runs))
@@ -783,14 +786,8 @@ func oneCopyPerRun(runs []FetchedRun) []FetchedRun {
 // runOlder reports whether a sorts before b in runNotOlder's order: attempt, with no attempt as 0,
 // then completion, with no completion first.
 func runOlder(a, b FetchedRun) bool {
-	attempt := func(run FetchedRun) int {
-		if run.RunAttempt == nil {
-			return 0
-		}
-		return *run.RunAttempt
-	}
-	if attempt(a) != attempt(b) {
-		return attempt(a) < attempt(b)
+	if attemptOf(a) != attemptOf(b) {
+		return attemptOf(a) < attemptOf(b)
 	}
 	switch {
 	case a.CompletedAt == nil:
@@ -799,6 +796,64 @@ func runOlder(a, b FetchedRun) bool {
 		return false
 	}
 	return a.CompletedAt.Before(*b.CompletedAt)
+}
+
+// attemptOf is a listed run's attempt, 0 where GitHub names none.
+func attemptOf(run FetchedRun) int {
+	if run.RunAttempt == nil {
+		return 0
+	}
+	return *run.RunAttempt
+}
+
+// failedJobsListings holds the run attempts that one reconcile pass (runOnce) failed to store from
+// its PR-checks workflow-run listing (reconcileChecksWorkflow), so the backfill of the same pass
+// (backfillCheckWindow) lists none of their jobs again. A run in both the listing's range and the
+// backfill's unfinished window had its jobs listed twice in one pass when the first listing
+// failed: a 500, say, which the client does not ask again, and then the backfill's listing. The
+// pass records no listing progress past a run it failed to store, so its next pass lists the run
+// again, as main's does; the backfill still stores the run itself and skips only its jobs. A run
+// whose jobs the listing stored, or whose listing GitHub answered 404, the backfill treats as main
+// does: its skip list (ListRunIDsSkippingJobs) says whether to list them.
+type failedJobsListings struct {
+	mu     sync.Mutex
+	failed map[failedJobsListing]bool
+}
+
+type failedJobsListing struct {
+	runID   int64
+	attempt int
+}
+
+type failedJobsListingsKey struct{}
+
+func withFailedJobsListings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, failedJobsListingsKey{}, &failedJobsListings{failed: map[failedJobsListing]bool{}})
+}
+
+// failedJobsListingsOf is the pass's failedJobsListings, nil outside a pass, where it notes and
+// holds nothing.
+func failedJobsListingsOf(ctx context.Context) *failedJobsListings {
+	failed, _ := ctx.Value(failedJobsListingsKey{}).(*failedJobsListings)
+	return failed
+}
+
+func (f *failedJobsListings) note(run FetchedRun) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failed[failedJobsListing{runID: run.RunID, attempt: attemptOf(run)}] = true
+}
+
+func (f *failedJobsListings) has(run FetchedRun) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed[failedJobsListing{runID: run.RunID, attempt: attemptOf(run)}]
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

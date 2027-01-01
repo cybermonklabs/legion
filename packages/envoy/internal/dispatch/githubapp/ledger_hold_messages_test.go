@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A hold Dispatch writes to its ledger (ratelimit.Store.Record) and reports as the writer of the
@@ -21,6 +22,8 @@ import (
 //
 //   - a hold of twenty seconds that has ended, and is no longer in force in the ledger, before the
 //     next message is still in it;
+//   - a hold whose end has passed by the clock of the process that takes the message as well is
+//     still in it, since the message says what held the calls since the last one;
 //   - 50 writes of one live hold of installation 10 for one cause, each moving its end later by the
 //     milliseconds between them, are one hold in the next message, under the id of its first
 //     start, from that start to the last end.
@@ -34,7 +37,7 @@ func TestAHoldDispatchWroteIsInTheNextMessageAsOneHoldEvenOnceEnded(t *testing.T
 
 	// record writes a limit on installation id and reports its hold as the writer of the ledger
 	// does (limitstate.HoldOf; githubapp.Client's own report of each limit it records).
-	record := func(id int64, wait time.Duration) {
+	record := func(id int64, wait time.Duration) limitstate.Limit {
 		t.Helper()
 		limit, err := limits.Record(ctx, InstallationScope(id), wait, githubrate.CausePrimaryLimit)
 		if err != nil {
@@ -42,6 +45,7 @@ func TestAHoldDispatchWroteIsInTheNextMessageAsOneHoldEvenOnceEnded(t *testing.T
 		}
 		key := strconv.FormatInt(id, 10)
 		holds.AddHold(key, limitstate.HoldOf(limit, limitstate.Held{Key: key, Kind: githubrate.ScopeInstallation, ID: key, Stops: githubrate.StopsAll}, 0))
+		return limit
 	}
 
 	// A hold of twenty seconds, set and ended between two messages, is in the next one.
@@ -52,6 +56,16 @@ func TestAHoldDispatchWroteIsInTheNextMessageAsOneHoldEvenOnceEnded(t *testing.T
 	}
 	if _, got := holds.Take("9"); len(got) != 1 || got[0].Cause != githubrate.CausePrimaryLimit || got[0].ScopeID != "9" {
 		t.Fatalf("the message after installation 9's twenty-second hold ended carries %+v, want that hold", got)
+	}
+
+	// A hold of a fifth of a second, whose end has passed by this process's clock too before the
+	// next message is taken, is in it.
+	short := record(11, 200*time.Millisecond)
+	testwait.Until(t, "installation 11's hold to end by this process's clock", func() (time.Time, bool) {
+		return short.Until, time.Now().After(short.Until)
+	})
+	if _, got := holds.Take("11"); len(got) != 1 || got[0].ScopeID != "11" || !got[0].Until.Before(time.Now()) {
+		t.Fatalf("the message after installation 11's hold ended by this process's clock carries %+v, want that hold, ended", got)
 	}
 
 	// 50 writes of one live hold for one cause, each a little later than the last, are one hold.

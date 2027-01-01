@@ -1920,6 +1920,7 @@ go_test(
         "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dedupe",
+        "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",

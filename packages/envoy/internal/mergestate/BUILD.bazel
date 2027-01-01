@@ -120,6 +120,7 @@ go_test(
         "number_review_test.go",
         "paced_reader_test.go",
         "read_counts_test.go",
+        "receipt_failure_test.go",
         "receipt_nats_test.go",
         "receipt_operator_made_test.go",
         "renewal_scan_test.go",

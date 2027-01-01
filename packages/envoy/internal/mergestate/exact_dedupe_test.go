@@ -331,8 +331,11 @@ func TestACrashAtAnyWriteOfABasePushLeavesTheRestToItsReplay(t *testing.T) {
 			c := &crashBucket{Bucket: mem, crashAt: crashAt}
 			l.Bucket = c
 			seedOnMain(t, mem, prs...)
-			if err := l.Observe(context.Background(), "guid-push", "push", basePushBody()); !errors.Is(err, errCrash) {
-				t.Fatalf("UNKNOWN: the push answered %v, want the crash at write %d: the process never reached that write", err, crashAt)
+			// A crash at a record write fails the push. The receipt's write is the last, and a
+			// receipt that cannot be written fails nothing (Listener.receive).
+			err := l.Observe(context.Background(), "guid-push", "push", basePushBody())
+			if receipt := crashAt == len(prs)+1; !c.died || (!receipt && !errors.Is(err, errCrash)) || (receipt && err != nil) {
+				t.Fatalf("UNKNOWN: the push answered %v with the process dead %t, want the crash at write %d: the process never reached that write", err, c.died, crashAt)
 			}
 			landed := c.landedSet()
 			if len(landed) != crashAt-1 || c.diedAt == "" || landed[c.diedAt] {
@@ -432,8 +435,10 @@ func TestAMergedRecordStaysWhileADeliveryIsInFlight(t *testing.T) {
 	}
 	merged := pullRequestBody("closed", "closed", "main")
 	merged["pull_request"].(map[string]any)["merged"] = true
-	if err := l.Observe(context.Background(), "guid-merge", "pull_request", merged); !errors.Is(err, errCrash) {
-		t.Fatalf("UNKNOWN: the merging close answered %v, want the crash at its receipt: the listener wrote no receipt to die at", err)
+	// A process that dies at the receipt answers nothing, and a receipt that cannot be written fails
+	// nothing (Listener.receive), so the death is read off the bucket.
+	if err := l.Observe(context.Background(), "guid-merge", "pull_request", merged); err != nil || !c.died {
+		t.Fatalf("UNKNOWN: the merging close answered %v with the process dead %t, want it dead at its receipt: the listener wrote no receipt to die at", err, c.died)
 	}
 	c.restart()
 	if err := l.Scan(); err != nil {
@@ -471,8 +476,8 @@ func TestACrashAfterTheEffectOwesTheReplayNoReadAndNotifiesNobodyTwice(t *testin
 	github := &countingGitHub{}
 	reader := &Reader{Bucket: func() (Bucket, error) { return c, nil }, GitHub: github, Installation: byOwner, Now: l.Now, Log: slog.New(slog.DiscardHandler)}
 	sync := pullRequestBody("synchronize", "open", "main")
-	if err := l.Observe(context.Background(), "guid-sync", "pull_request", sync); !errors.Is(err, errCrash) || !c.died {
-		t.Fatalf("UNKNOWN: the synchronize answered %v, want the crash at its receipt: the listener wrote no receipt to die at", err)
+	if err := l.Observe(context.Background(), "guid-sync", "pull_request", sync); err != nil || !c.died {
+		t.Fatalf("UNKNOWN: the synchronize answered %v with the process dead %t, want it dead at its receipt: the listener wrote no receipt to die at", err, c.died)
 	}
 	if got := owedSeq(t, mem, testPR); got != 1 {
 		t.Fatalf("UNKNOWN: the synchronize's effect is not written: %d reads owed, want 1", got)
