@@ -2512,7 +2512,7 @@ allows, and otherwise fix the new version forward.
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
-From this version on, no write of an event or of the search queue sends a PostgreSQL notification: the migrations `20270101082500` and `20270101082501` drop the triggers that sent it.
+From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
 A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
 Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
 Where you must, stop every process of this version first.
