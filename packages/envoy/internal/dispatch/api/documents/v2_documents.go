@@ -241,6 +241,7 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
 	include := core.V2Query[artifactReadV2Query](r).Include
 	var shape core.ReadShape
 	shape.List("include", include)
