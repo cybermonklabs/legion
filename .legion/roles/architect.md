@@ -31,9 +31,15 @@
 
 - **Public repository:** Use placeholders for private deployment infrastructure in specs and plans.
 
+- **On the train route, an approved pull request can land before your acceptance.** The train route applies while `main` requires `ci` and not `merge-bot`. There the merge train can land an approved pull request with no hold as soon as its required `ci` passes at its head.
+  If your issue's change deletes or rewrites production data, or must land after another change, hold its pull request before any approval, or at once if it is already approved: send the holder of the Envoy role `_.infra-7964-train` the line `hold #<number> until <condition>`, record the line and the train's answer in the issue's comments, and end the hold with `READY #<number> <full head>` once the condition is met at the current head.
+  Nobody holds another owner's pull request, and nobody holds a family of pull requests by branch prefix without the word of each owner.
+
 - **A merge of `main` into an approved pull request.** This repository dismisses no review on push, and the merge train accepts an approval of an earlier head.
   Read `reviewDecision` at the new head. If GitHub requires a fresh approval, or the earlier approval does not cover all of the pull request's own changes, use the ordinary review procedure at that head and include the resolution in that review.
-  Otherwise, ask for no new approval. A clean merge needs no separate review. In that case, if someone resolved a conflict by hand, ask the reviewer for a separate review of the resolution at the exact merge head: with a review task at that head, with `assign_review` where this session provides it, or with exact-head posting instructions for a `gh api` review with `commit_id`. For that separate review, authorize `COMMENT` or `REQUEST_CHANGES` in approval mode. In comment mode, authorize `COMMENT`, and have the reviewer report a defect so that you can hold the head.
-  Accept the head after the resolution passes and the other acceptance checks pass. Return a faulty resolution for repair.
+  Otherwise, ask for no new approval. A clean merge needs no separate review.
+  On the train route, give the reviewer a join by hand that changes program code in a way that its author is not sure of, for review beside the landing; have what the review finds repaired after the landing.
+  On the merge bot's route, if someone resolved a conflict by hand, ask the reviewer for a separate review of the resolution at the exact merge head: with a review task at that head, with `assign_review` where this session provides it, or with exact-head posting instructions for a `gh api` review with `commit_id`. For that separate review, authorize `COMMENT` or `REQUEST_CHANGES` in approval mode. In comment mode, authorize `COMMENT`, and have the reviewer report a defect so that you can hold the head.
+  On that route, accept the head after the resolution passes and the other acceptance checks pass. Return a faulty resolution for repair.
 
 - **Base merge across a structural move:** Use `legion-carry` (see the README in `tools/moves/`).

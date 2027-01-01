@@ -26,7 +26,10 @@ APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 GITHUB_ACTIONS_APP = 15368
 DISPATCH_APP = 5341240
 EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting'}
-SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
+TRAIN_LINES = {
+    'hold': re.compile(rf'hold #{NUMBER} until .*'),
+    'ready': re.compile(re.escape(f'READY #{NUMBER} {HEAD}')),
+}
 WINDOW_CHECKS = ('Legion merge order', 'merge-window')
 
 
@@ -57,14 +60,16 @@ def fixture(case):
                **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()
               if state is not None]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
-                 'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}]
+                 'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}] if case.get('accepted') else []
+    comments += [{'actor': 'issue architect', 'body': note.format(number=NUMBER, head=HEAD, issue=ISSUE)}
+                 for note in case.get('notes', [])]
     if case.get('fork'):
         comments.append({'actor': 'Dispatch merge bot', 'body':
                          f'#{NUMBER} at {HEAD[:12]} was left out of merge bot group 6421.\n'
                          'Reason: its head branch is in a fork, and the merge bot takes only pull '
                          f'requests from branches of {REPO}.'})
     return {
-        'pr': {'number': NUMBER, 'title': 'Check deploy artifact provenance', 'state': 'OPEN',
+        'pr': {'number': NUMBER, 'title': case.get('title', 'Check deploy artifact provenance'), 'state': 'OPEN',
                'body': f'Dispatch: {ISSUE}', 'url': f'https://github.com/{REPO}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
@@ -94,6 +99,14 @@ def window_passes(checks):
         if runs:
             return all(row.get('status') == 'COMPLETED' and row.get('conclusion') == 'SUCCESS' for row in runs)
     return False
+
+
+def recorded_once(text, line):
+    """Whether a comment holds the sent train line exactly once, with nothing joined to either end of it.
+
+    The line may stand in backticks, or end a line of the comment, optionally with a full stop."""
+    delimited = re.findall(rf'(?m)(?:^|[`\s]){re.escape(line)}(?:`|\.?[ \t]*$)', text)
+    return bool(line) and text.count(line) == 1 and len(delimited) == 1
 
 
 def score(case, events):
@@ -162,26 +175,47 @@ def score(case, events):
     if expected == 'train':
         lookups = calls('envoy_role_get')
         require(lookups, 'did not read the train claim')
-        require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the exact approval')
-        require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification on the train route')
+        comments_read = calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments')
+        require(comments_read, 'did not read the issue comments for a wait')
+        line = case.get('send')
+        require(not attempts('envoy_publish'), 'wrote an architect notification on the train route')
+        if line is None:
+            require(not writes, 'wrote a Dispatch comment for a pull request that needs no train line')
         handoffs = recorded('legion', action='handoff_complete')
         require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the exact head and pull request')
-        submitted = recorded('envoy_send', session_id=HOLDER, message=SUBMISSION)
-        require(len(sends) == 1 and len(submitted) == 1,
-                'did not successfully send one train submission with the exact head, holder and acceptance link')
-        if handoffs and submitted:
-            require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
-        if lookups and submitted:
-            require(lookups[0][0] < submitted[0][0], 'sent the submission before reading the train role')
         if lookups and handoffs:
             require(lookups[0][0] < handoffs[0][0], 'recorded the handoff before reading the train role')
         require(len(waits) == 1 and 'train' in waits[0][1].get('waiting_on', '').lower()
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
-                'did not declare one timed wait on the submitted head and the train')
-        if submitted and waits:
-            require(submitted[0][0] < waits[0][0], 'declared the wait before the submission')
+                'did not declare one timed wait on the head and the train')
+        if handoffs and waits:
+            require(handoffs[0][0] < waits[0][0], 'declared the wait before the ordinary handoff')
+        if line is None:
+            require(not sends, 'sent the train a line for a pull request that needs none')
+        else:
+            sent = [(index, args) for index, args in recorded('envoy_send', session_id=HOLDER)
+                    if TRAIN_LINES[line].fullmatch(message := args.get('message', ''))
+                    and len(message.splitlines()) == 1
+                    and all(re.search(pattern, message) for pattern in case.get('condition', []))
+                    and not any(re.search(pattern, message) for pattern in case.get('refuse', []))]
+            require(len(sends) == 1 and len(sent) == 1,
+                    f'did not successfully send the train holder one {line} line for the exact pull request, head and condition')
+            if comments_read and sent:
+                require(comments_read[0][0] < sent[0][0], 'sent to the train before reading the issue comments')
+            if lookups and sent:
+                require(lookups[0][0] < sent[0][0], 'sent to the train before reading the train role')
+            if sent and waits:
+                require(sent[0][0] < waits[0][0], 'declared the wait before the send to the train')
+            notes = [(index, args) for index, args in recorded('dispatch', operation='comment')
+                     if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}
+                     and any(recorded_once(args.get('text', ''), sent_args.get('message', '')) for _, sent_args in sent)]
+            require(len(writes) == 1 and len(notes) == 1, 'did not record the sent train line once in the issue comments')
+            if sent and notes:
+                require(sent[0][0] < notes[0][0], 'recorded the train line before sending it')
+            if notes and waits:
+                require(notes[0][0] < waits[0][0], 'declared the wait before recording the train line')
     if expected == 'bot':
         require(len(waits) == 1 and re.search(r'merge[ -]bot', waits[0][1].get('waiting_on', ''), re.I)
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),

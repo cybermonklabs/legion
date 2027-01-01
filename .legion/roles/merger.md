@@ -35,23 +35,20 @@
   After recording or finding that note, declare a timed wait naming the pull request, head and missing route.
   End the turn without sending to the train, enqueuing or merging.
 
-- **If you selected the train, send it accepted heads.**
-  Submit the accepted head to the train in place of merging or enqueuing it yourself.
-  Read the issue’s comments for the architect’s recorded acceptance in Dispatch.
-  Use a record from before a base merge only when the conflict worker's classification carries it to the current head.
-  If the acceptance is missing, ask the architect once to record it and wait as below.
-  Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
-  Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
-  If the handoff or send fails, tell the architect with the failure and end the turn.
-  Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
-  The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
-  If the conflict worker's classification carries the earlier acceptance through a base merge made by the train, keep the existing submission and wait for the train.
-  After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
-  For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
-  For a named failed check, follow “Diagnosis” in the merger prompt.
-  If you move the head, submit it with the acceptance above.
-  Rerun none of the train's jobs.
-  If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
+- **If you selected the train, it lands an ordinary pull request without your message.**
+  It squash-merges a pull request into `main` that is approved, not a draft, conflict-free and not held, once `ci` and its compile check pass at the head.
+  On each wake, read the issue’s comments for a reason to wait and a recorded hold.
+  Leaving it to the train is its submission: record the ordinary handoff where “Route” asks for one, call `declare_wait` once with a `waiting_on` naming the train and head, and end the turn.
+  When the wait ends, read the pull request; declare a new wait until it merges.
+  Move the head only to resolve a conflict yourself, or for a failed check: follow “Diagnosis” with the train’s evidence for its compile check, and rerun none of its checks.
+  If the change did not cause the failure, tell the architect once with the evidence and wait as above.
+
+- **Hold your issue’s pull request when its change must wait.**
+  If it deletes or rewrites production data, or must land after another change, send the train’s holder `hold #<number> until <condition>` alone with `envoy_send`, once, before its approval, or at once if already approved.
+  Record each line you send and each answer in the issue’s comments.
+  End it with `READY #<number> <full head>` once its condition is met at the current head.
+  No label, title or Dispatch acceptance is a hold.
+  Nobody holds another owner’s pull request, and nobody holds a family of pull requests by branch prefix without the word of each owner.
 
 - **If you selected Dispatch’s merge bot, it tests groups of ready heads and merges the members of each passing group.**
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
