@@ -624,6 +624,36 @@ func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 	}
 }
 
+// Where the write of a failure stood and its answer was lost, the next scan can read the row from before that write.
+func TestAFailureIsNotCountedAgainFromARowReadBeforeItsWrite(t *testing.T) {
+	t.Parallel()
+	for name, permanent := range map[string]bool{"a retry": false, "a confirmed failure": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			activateTestQueue(t, db)
+			queueTestWindow(t, db, "failed#1", "A text whose call fails")
+			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}})
+			rows, _, err := scanPending(t.Context(), deps, nil, scanStart)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("the scan read %d rows, %v; want the one text", len(rows), err)
+			}
+			for range 2 {
+				if _, failed := retryRows(t.Context(), deps, rows, permanent); failed {
+					t.Fatal("the failure was not written")
+				}
+			}
+			var attempts int
+			if err := db.Pool.QueryRow(t.Context(), `select attempt_count from embedding_queue`).Scan(&attempts); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 1 {
+				t.Errorf("one failure counts as %d attempts, want 1", attempts)
+			}
+		})
+	}
+}
+
 // A text that leaves the queue and comes back during its own call is a new one, with no failures yet.
 func TestAFailureIsNotChargedToATextQueuedAgainDuringItsCall(t *testing.T) {
 	t.Parallel()
