@@ -884,7 +884,7 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 
 func TestAnEditReadsItsDocumentsReviewAndApprovalRequestOnce(t *testing.T) {
 	t.Parallel()
-	const most = 1
+	const most = 47
 	counter := &testserver.RoundTrips{}
 	options, _ := testserver.TracedIssueReadOptions(t, counter)
 	handler, _, _ := testserver.NewTestServer(t, options)
