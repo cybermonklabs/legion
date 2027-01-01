@@ -140,6 +140,7 @@ func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string
 	ready := time.Now()
 	id := create()
 	created := time.Now()
+	apitest.WakeTheRelay(t, rig.Database)
 	for {
 		event := testwait.Receive(t, "the relay's message.delivery receipt for "+id, published)
 		if event.Type == "" {
@@ -168,6 +169,7 @@ func (rig *DelegationAPIRig) Scene(t *testing.T, project apitest.ProjectFixture)
 		"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
 	})
 	commentCreated := time.Now()
+	apitest.WakeTheRelay(t, rig.Database)
 	SettledCommentDeliveries(t, rig.Database, scene.Mentioned)
 	if profileStrictDelegationScene(t) {
 		t.Logf("strict delegation scene phase: initial_writes=%d comment_settlement=%d",
