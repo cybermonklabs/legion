@@ -54,7 +54,7 @@ func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 		var passed bool
 		if err := f.Database.Pool.QueryRow(t.Context(), `
 			select not exists (
-				select from events e
+				select from event_delivery e
 				where e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`
 				  and e.published_at is not null
 				  and not exists (
