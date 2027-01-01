@@ -962,9 +962,10 @@ func TestTheNextRegistrationJudgesATopicOnTheRowAlone(t *testing.T) {
 
 // TestATopicStoredAgainIsOneThatTheSessionMayRead: a session follows INFRA's and PRIV's records, and a
 // registration of it with a token for INFRA alone is refused and removes PRIV's topic. The session
-// leaves PRIV with a newer registration before the topic is stored again, or with a role claim right
-// after it was, for a claim whose token named both. It follows PRIV no more, and none of PRIV's
-// records reach it.
+// leaves PRIV with a newer registration before the topic is stored again. Or a claim whose token
+// names both has the topic stored again, and the session leaves PRIV with a newer registration
+// between the judgement of that claim and the write, or with a role claim right after the write. It
+// follows PRIV no more, and none of PRIV's records reach it.
 func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
