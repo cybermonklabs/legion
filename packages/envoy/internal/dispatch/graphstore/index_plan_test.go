@@ -1297,14 +1297,6 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	},
 	{
 		requiredGraphIndex: requiredGraphIndex{
-			name: "graph_tuples_person_nodes_in", table: "graph_tuples",
-			keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
-			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
-		},
-		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
-	},
-	{
-		requiredGraphIndex: requiredGraphIndex{
 			name: "graph_tuples_priority_in", table: "graph_tuples",
 			keys: "to_kind, to_id, kind, from_kind, from_id, seq desc", predicate: "to_kind = 'priority'",
 		},
@@ -1327,6 +1319,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 		},
 		migration:        "20270101054500_graph_tuples_moved_links.up.sql",
 		aheadOfItsReader: "the links of a step, a plan or an attestation, which the next release reads from the graph",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_person_nodes_in", table: "graph_tuples",
+			keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
+			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
+		},
+		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
 	},
 }
 
