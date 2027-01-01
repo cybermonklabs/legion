@@ -23,8 +23,9 @@ body: |-
   A death that a later read of the process finds was no death tells the role nothing of it:
   where its take-back had landed, the task is sent again with one sentence saying the daemon
   wrongly read the process as ended. A report that finds the process running while the relaunch
-  of that death still waits drops the relaunch, and where the role's agent is already up it sets
-  the launch failures to 0, as the dropped launch's ready would have.
+  of that death still waits drops the relaunch and takes back the launch failure that death
+  charged, whether or not the role's agent had said it was ready; the launch failures counted
+  before the death stay counted.
 
   A death charged for memory or for the pod's own disk is told in plain words, with its number and
   before the runtime's own detail, in the role's next task and in the claim's `lastDeathCause`: the
@@ -39,8 +40,7 @@ body: |-
   sentence is the task's one statement that the pod ran out of memory: the out-of-memory note
   behind it keeps only its guidance on heavy work. When those deaths fail the claim, the hold
   notice its architect gets and the `worker-died` beside it carry the same words in
-  `failure.death`, and the controller's copy of the `worker-died` of a tree's own architect now
-  carries `failure` too, so the controller reads them.
+  `failure.death`.
 
   An issue pod whose CPU or memory request is below its limit no longer carries
   `cluster-autoscaler.kubernetes.io/safe-to-evict`, so such pods can share nodes and burst. The

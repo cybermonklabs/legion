@@ -1,7 +1,6 @@
 kind: Changed
 body: |-
   The project-release contract adds `POST` and `GET /legion/v1/operator/project/release`, the state's
-  `projectRelease`, and the claim stop source `project_release`. A role's `ready_for_update`
-  answers the project release's ask with its `release:<id>` round, which the plugin already takes.
+  `projectRelease`, and the claim stop source `project_release`.
   The controller's `pause` operation lists the daemon's new refusal of a pause while a project
   release runs (`PROJECT_RELEASING`, naming the release).

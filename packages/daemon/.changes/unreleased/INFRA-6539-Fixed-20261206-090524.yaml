@@ -19,10 +19,7 @@ body: |-
   A review role's process is started again when that recorded head moves, before its next task
   or held message, and each prompt names the head it was launched at.
   Held messages follow that same pull request head.
-  Every deployment review role returns its shared-workspace shim read directly, regardless of
-  its recorded contract, and can answer fallback reads. A workspace read through the built-in
-  reviewer on an older or unrecorded contract whose shim answers clean is checked by another
-  reader of the same pod. Workspace removal waits for every claim of the issue to retire.
+  Workspace removal waits for every claim of the issue to retire.
   Rollback, slot, retro, review-round and status handling follow the stored run and planned
   steps. Public joins remain refused and the default steps remain serial.
 time: 2026-12-06T09:05:24Z

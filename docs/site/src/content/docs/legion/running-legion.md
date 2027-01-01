@@ -2343,9 +2343,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
-  - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried. A production check's retry of a claim whose launches ran out keeps the
-    count one short of the limit.
+  - `launchFailures`: how many of the claim's launches failed, the relaunch after each charged
+    death among them. The agent's ready keeps the count; a failure that ends a run that stayed up
+    for an hour after its ready starts it over, and a retry of the claim starts it from none. A
+    production check's retry of a claim whose launches ran out keeps the count one short of the
+    limit, and the workflow's start of a failed root architect, or of a failed child architect at
+    the child's acceptance, after a failure that no budget counts adds one to it.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 
