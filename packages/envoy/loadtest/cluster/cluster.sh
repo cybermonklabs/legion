@@ -694,11 +694,13 @@
 #       the database: the servers are rolled and the load starts only after one of them has logged it
 #       since the database's start (pg_postmaster_start_time). After 2 hours the run ends, naming the
 #       line and that start, and at once where a server logs a line that says that no read will come
-#       (SEARCH_READ_STOPS), where the servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one, and
-#       where the line says complete=false and a part of its left_out ends in another reason than ", no
-#       room in memory". A line without the field complete counts by its bytes. A later step on the same start does not wait again, and no load
-#       waits for it after a restart inside its step: prewarm-report then gives the seconds from the
-#       database's start to the line. Without the flag, and for --base-build, nothing waits.
+#       (SEARCH_READ_STOPS; the last warning of a worker that gives up ends the wait only once each
+#       worker that runs has logged it), where the servers do not have DISPATCH_SEARCH_KEYWORD_LIST
+#       at one, and where the line says complete=false and a part of its left_out ends in another
+#       reason than ", no room in memory". A line without the field complete counts by its bytes. A
+#       later step on the same start does not wait again, and no load waits for it after a restart
+#       inside its step: prewarm-report then gives the seconds from the database's start to the
+#       line. Without the flag, and for --base-build, nothing waits.
 #       start-tables.json's search_read says which.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
@@ -2600,9 +2602,10 @@ START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
 DECISIONS_STEP_FILE=decisions-step.json
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
+SEARCH_READ_GIVEN_UP="dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
 SEARCH_READ_STOPS=(
   "dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it"
-  "dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
+  "$SEARCH_READ_GIVEN_UP"
 )
 # shellcheck disable=SC2016 # awk's variables
 SEARCH_READ_LINES='
@@ -4869,7 +4872,7 @@ search_read_check() {
 }
 
 replay_search_read() {
-  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod seen="" stop refused
+  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod dep seen="" stop workers given=() open refused
   line=$(search_read_line)
   if [ -z "$line" ]; then
     echo '{"expected": false}' >"$file" || die "replay-mix $name: writing $file failed"
@@ -4884,17 +4887,26 @@ replay_search_read() {
       note "replay-mix $name: the run has seen the read of search_items into the database machine's memory since the database's start at $started, at $(jq -r .read_at "$file")"
     else
       note "replay-mix $name: the load starts once a Dispatch server has logged '$line' since the database's start at $started, within $SEARCH_READ_LIMIT_SECONDS s"
+      workers=$(deployments_jq 'deployments[] | select(.roles | index("worker") != null or . == ["all"]) | .name') ||
+        die "replay-mix $name: reading the run's workers from state.json failed"
       began=$(now)
       while :; do
-        stop=""
+        stop="" given=() open=""
         pods=$(dispatch_pods_started) || pods=""
-        while IFS='|' read -r pod _; do
+        while IFS='|' read -r pod dep _; do
           [ -n "$pod" ] || continue
           seen=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>"$said" </dev/null |
             SEARCH_READ_SAID=$line SEARCH_READ_STOP_LINES=$(printf '%s\n' "${SEARCH_READ_STOPS[@]}") awk "$SEARCH_READ_LINES") || seen=""
           [[ $seen != "read "* ]] || break 2
-          [[ $seen != "stop "* ]] || stop="$pod logged '${seen#stop }'"
+          if [ "$seen" = "stop $SEARCH_READ_GIVEN_UP" ]; then
+            given+=("$pod")
+          elif [[ $seen == "stop "* ]]; then
+            stop="$pod logged '${seen#stop }'"
+          elif grep -qxF -- "$dep" <<<"$workers"; then
+            open=$pod
+          fi
         done <<<"$pods"
+        [ -n "$stop$open" ] || ((${#given[@]} == 0)) || stop="${given[*]} logged '$SEARCH_READ_GIVEN_UP'"
         [ -z "$stop" ] ||
           die "replay-mix $name: $stop since the database's start at $started, so no server will read search_items into the database machine's memory and a load would measure a cold start; none was started"
         waited=$(($(now) - began))
