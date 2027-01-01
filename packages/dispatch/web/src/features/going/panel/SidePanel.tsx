@@ -24,7 +24,7 @@ import {
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
 import { HISTORY_PATH } from "../history/history-route";
-import { askOpenRun } from "../open-ask";
+import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
 import { QueuedWords } from "../plan-card/QueuedWords";
 import { startChangeRun } from "../plan-card/run-api";
@@ -119,6 +119,18 @@ function PanelBody({
     typed: "",
     words: "",
   });
+  const handOff = useRef(changeBar.handOff);
+  handOff.current = changeBar.handOff;
+  useEffect(() => {
+    panelHandsBack(() => {
+      const run = panelState().open ? handOff.current?.() : undefined;
+      if (run === undefined) return undefined;
+      keepRun(run);
+      closePanel();
+      return run.id;
+    });
+    return () => panelHandsBack(undefined);
+  }, []);
   const taking = state.taking;
   const setLevel = changeBar.controls?.setLevel;
   const setMode = changeBar.controls?.setMode;
