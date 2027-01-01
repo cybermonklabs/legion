@@ -247,8 +247,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.FanoutAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
-	case config.NATSSessionWatch:
-		return natsgrant.SessionWatch()
 	case config.NATSRoleStorage:
 		return natsgrant.RoleStorage()
 	case config.NATSAuditRead:
@@ -261,6 +259,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatch()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -292,14 +292,14 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.ProofFrontierOwner(entry.Projects)
 	case config.NATSOSSVFind:
 		return natsgrant.OSSVFindOwner()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatchOwner()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
 	case config.NATSFanout:
 		return natsgrant.FanoutOwner()
-	case config.NATSSessionWatch:
-		return natsgrant.SessionWatchOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
