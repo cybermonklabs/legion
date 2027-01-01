@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const orders = [
   { name: "a session at rest ends its list", start: "idle", order: "the host ends the session" },

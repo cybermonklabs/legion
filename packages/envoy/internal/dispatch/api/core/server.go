@@ -104,7 +104,16 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 type Deps struct {
 	ProcessRoles roles.Set
 
-	Store    *store.Store
+	// Store runs its statements as the tables' owner, whom no row policy holds.
+	Store *store.Store
+	// System is the same store as Store, for the server's own work: what it reads and writes for no
+	// single caller stays there.
+	System *store.Store
+	// Requests runs a caller's statement on the request pool, and takes the caller from the statement's
+	// context (store.WithViewer). The row policies hold that statement where row security is on or a
+	// person is limited, and it runs as the tables' owner in every other state. Requests is System where
+	// the process opened no request pool.
+	Requests *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
@@ -1036,15 +1045,16 @@ func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model
 }
 
 func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string, session string) error {
-	if refused, ok := q.(RefusedQueryer); ok && refused.Authority != nil {
-		q = refused.Authority
-	}
 	if person == nil {
 		return nil
 	}
 	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
 	if login == "" || named == "" {
 		return nil
+	}
+	if NamesDaemonSession(named) {
+		return Errorf(apicode.ActorSessionMismatch,
+			"the session this request names is a Legion daemon's, which no person's token may name as its own; GET /api/v1/whoami names the person this request's credential acts for")
 	}
 	defer AuthTimeOf(ctx).Span()()
 	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)
@@ -1056,6 +1066,13 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 			"the session this request names acts for another person, whose credential proved it; GET /api/v1/whoami names the person this request's credential acts for")
 	}
 	return nil
+}
+
+// NamesDaemonSession is whether session is a Legion daemon's. Its name holds the key of a project
+// that the caller may not see, so a route asks it before it asks whether the caller sees the session:
+// every such name gets one answer, whether or not its project or its daemon exists.
+func NamesDaemonSession(session string) bool {
+	return strings.HasPrefix(strings.TrimSpace(session), LegionDaemonSessionPrefix)
 }
 
 func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor, session string) error {

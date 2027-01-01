@@ -1,9 +1,8 @@
+import type { Ask, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useMemo, useRef, useState } from "react";
-
 import { threadReadRequest } from "../../api/client";
 import { myRepliesKey, myRepliesOwnerQuery } from "../../api/queries";
-import type { Ask, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { type EventFreshness, useIsHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
