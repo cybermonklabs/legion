@@ -65,7 +65,8 @@ func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
 		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags",
 			"-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
 				" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
-				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts},
+				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts +
+				" -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=" + fromPathLasts},
 	}
 }
 
