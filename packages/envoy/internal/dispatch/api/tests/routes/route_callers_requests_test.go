@@ -310,6 +310,11 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 
 func (w *callerWorld) seedWorkflowReads(t *testing.T) {
 	t.Helper()
+	w.whileDriveProjectIsPublic(t, func() { w.drive.SeedWorkflowReads(t) })
+}
+
+func (w *callerWorld) whileDriveProjectIsPublic(t *testing.T, act func()) {
+	t.Helper()
 	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
 	show := func(visibility string) {
 		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
@@ -320,7 +325,7 @@ func (w *callerWorld) seedWorkflowReads(t *testing.T) {
 	if private {
 		show(model.ProjectPublic)
 	}
-	w.drive.SeedWorkflowReads(t)
+	act()
 	if private {
 		show(model.ProjectPrivate)
 	}
@@ -353,6 +358,11 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			returning id::text
 		`, author)
 		return going
+	}
+	if name == "taskSession" {
+		session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		w.drive.SeedAgentTask(t, session)
+		return session
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)
 	return ""

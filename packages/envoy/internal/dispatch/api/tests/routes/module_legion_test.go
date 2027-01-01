@@ -39,12 +39,11 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		}},
 		daemon: true,
 	},
-	"POST /api/v2/issues/{key}/tasks/{task}/release/close":             {postCall: noObject},
-	"POST /api/v2/issues/{key}/tasks/{task}/release/open":              {postCall: noObject},
-	"POST /api/v2/issues/{key}/tasks/{task}/take":                      {postCall: noObject},
-	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":           {postCall: noObject},
-	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": {postCall: noObject},
-	"POST /api/v2/issues/{key}/handoffs":                               {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
+	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -119,8 +118,9 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"PUT /api/v2/projects/{key}/legion/daemon",
 	"DELETE /api/v2/projects/{key}/legion/daemon",
 	// They admit the session that the request names, on its own token, and no other caller.
+	"GET /api/internal/agents/{session_id}/task",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
-	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
 })
@@ -176,7 +176,6 @@ var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":            callerTaskWrite,
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":             callerTaskWrite,
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution": callerTaskWrite,
-	apitest.TaskTextReadRow:                                           callerTaskWrite,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                    callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":    callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/import":                        callerWorkflowImport,
@@ -231,10 +230,6 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			binding := rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.session})
 			send.target += "/runs/" + attempt + "/launches/1/execution"
 			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
-		case apitest.TaskTextReadRow:
-			text := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: testserver.TourCaller{Token: w.session}}
-			text.Saved(t, "save the probed task's text", w.session, map[string]any{"text": "Work.", "plan_id": text.PlanID(t)})
-			send.target += "/runs/" + text.Attempt + "/launches/1/task-text"
 		default:
 			t.Fatalf("no task write fixture for %s", mount.Name())
 		}
