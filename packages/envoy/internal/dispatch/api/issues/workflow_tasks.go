@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
@@ -246,7 +245,7 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 
 func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
 	latest := a.LatestLaunch()
-	return latest == nil || latest.Retired && turn.Next &&
+	return latest == nil || turn.Next &&
 		(latest.EndResult == report.CheckoutMismatch ||
 			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
 }
@@ -422,7 +421,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
-	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.review.comparison, write.review.comparisonSupported)
+	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}
@@ -566,7 +565,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	if latest != nil {
 		p := latest.Placement
-		if p != nil && latest.Retired && turn.Next && workflowstore.ConvertedMerger(a) && p.Revision != currentHead {
+		if p != nil && turn.Next && workflowstore.ConvertedMerger(a) && p.Revision != currentHead {
 			moved := *p
 			moved.Revision = currentHead
 			if !workflow.ConvertedMergerHeadApproved(&moved) {
@@ -763,10 +762,10 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 }
 
 type taskReportWrite struct {
-	apiMoveCore.TaskDecision `dispatch:"private"`
-	workflow                 *workflowstore.TaskWorkflow
-	attempt                  *workflowstore.TaskAttempt
-	historical               bool
+	core.TaskDecision `dispatch:"private"`
+	workflow          *workflowstore.TaskWorkflow
+	attempt           *workflowstore.TaskAttempt
+	historical        bool
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
