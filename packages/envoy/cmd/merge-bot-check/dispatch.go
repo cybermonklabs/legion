@@ -28,11 +28,11 @@ func (c *apiClient) dispatchReadAt(ctx context.Context, route, path string, quer
 		b, err := io.ReadAll(io.LimitReader(body, inputLimit+1))
 		if err != nil || len(b) > inputLimit {
 			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch %s: response unreadable", name)
+			return fmt.Errorf("Dispatch %s: response unreadable", path)
 		}
 		if err := json.Unmarshal(b, dst); err != nil {
 			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch %s: invalid JSON", name)
+			return fmt.Errorf("Dispatch %s: invalid JSON", path)
 		}
 		return nil
 	})

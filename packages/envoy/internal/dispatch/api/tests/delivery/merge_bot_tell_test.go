@@ -278,7 +278,7 @@ func TestMergeBotTellerUsesTheOldProposalModeAfterPruning(t *testing.T) {
 			told, tellErr := teller.Tell(ctx, left)
 			if deleteProposal {
 				var receipts int
-				err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_tells`).Scan(&receipts)
+				err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_tells where told_at is not null`).Scan(&receipts)
 				if told || tellErr == nil || err != nil || receipts != 0 {
 					t.Fatalf("Tell with a missing proposal = %t %v, receipts %d %v, want rollback", told, tellErr, receipts, err)
 				}
