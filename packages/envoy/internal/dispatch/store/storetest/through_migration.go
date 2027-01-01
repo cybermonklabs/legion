@@ -20,6 +20,6 @@ func OpenThroughMigration(t testing.TB, version int) *store.Store {
 		}
 		WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, version)
+		return MigrateThrough(ctx, database, version)
 	})
 }

@@ -39,15 +39,21 @@ type rig struct {
 	clock            *movingClock
 	replicas         []*replica
 	daemon, dispatch *caller
+	operator         *caller
 	catchup          *nats.Conn
 }
 
 type replica struct {
-	r      *rig
-	engine *roleservice.Engine
-	stores *nats.Conn
-	calls  *nats.Conn
-	down   atomic.Bool
+	r       *rig
+	series  *metrics.Registry
+	signals *roleservice.Signals
+	seen    *rolestore.Seen
+	change  []func(roleservice.Stores) roleservice.Stores
+	engine  *roleservice.Engine
+	stores  *nats.Conn
+	end     func()
+	calls   *nats.Conn
+	down    atomic.Bool
 }
 
 func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores) *rig {
@@ -62,9 +68,12 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 		p.start()
 		r.replicas = append(r.replicas, p)
 	}
-	r.daemon = r.caller(native.RoleCallerDaemon, "acme", native.CanonicalScope{
-		Scope: native.RoleScopeNamed, Projects: []string{"ACME"}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDaemon, "acme"),
-	})
+	under := func(kind string) *caller {
+		return r.caller(kind, "acme", native.CanonicalScope{
+			Scope: native.RoleScopeNamed, Projects: []string{"ACME"}, OnBehalfOf: native.RoleServiceOnBehalfOf(kind, "acme"),
+		})
+	}
+	r.daemon, r.operator = under(native.RoleCallerDaemon), under(native.RoleCallerOperator)
 	dispatch, err := native.RoleServiceDispatchScope("dispatch-a")
 	if err != nil {
 		t.Fatal(err)
@@ -80,18 +89,38 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
-	conn := testnats.Connect(r.t, r.cluster.URL())
-	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, &rolestore.SeenLeases{}, signals, slog.New(slog.DiscardHandler))
+	series := metrics.New()
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: &rolestore.Seen{}, change: change}
+	p.opens(r.cluster.URL())
+	return p
+}
+
+func (p *replica) opens(url string) {
+	t := p.r.t
+	t.Helper()
+	conn, logger := testnats.Connect(t, url), slog.New(slog.DiscardHandler)
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.seen, p.signals, logger)
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
-	r.t.Cleanup(end)
-	stores = r.clock.on(stores)
-	for _, c := range change {
+	t.Cleanup(end)
+	stores = p.r.clock.on(stores)
+	for _, c := range p.change {
 		stores = c(stores)
 	}
-	return &replica{r: r, stores: conn, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	p.stores, p.end = conn, end
+	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
+}
+
+func (r *rig) changesConnections() {
+	r.t.Helper()
+	for _, p := range r.replicas {
+		p.dies()
+		p.end()
+		p.stores.Close()
+		p.opens(r.cluster.URL())
+		p.start()
+	}
 }
 
 func (p *replica) start() {
@@ -100,12 +129,13 @@ func (p *replica) start() {
 	p.calls = testnats.Connect(t, p.r.cluster.URL())
 	logger, sends := slog.New(slog.DiscardHandler), server.NewSends(metrics.New())
 	engine := func() *roleservice.Engine { return p.engine }
-	own := server.Own{Engine: engine, Next: server.NewPass(p.calls, logger, sends), Sends: sends, Logger: logger}
+	pass := server.NewPass(p.calls, logger, sends)
+	own := server.Own{Engine: engine, Next: pass, Sends: sends, Logger: logger}
 	endpoint, err := server.Serve(p.calls, own, trusted(t), sends, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(endpoint.AnswerCalls(engine), p.calls.FlushWithContext(testwait.Context(t))); err != nil {
+	if err := errors.Join(endpoint.AnswerCalls(engine, pass), p.calls.FlushWithContext(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
 	p.down.Store(false)
@@ -131,9 +161,12 @@ func (r *rig) onlyThrough(p *replica, do func()) {
 
 func trusted(t *testing.T) server.TrustedScopes {
 	t.Helper()
+	row := func(kind string) string {
+		return `{"kind":"` + kind + `","identity":"acme","scope":{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0}}`
+	}
 	values, err := server.ReadSettings([]string{
 		"NATS_URLS=nats://127.0.0.1:4222", "NATS_SERVICE_TOKEN_FILE=/dev/null",
-		`ENVOY_ROLE_TRUSTED_SCOPES=[{"kind":"daemon","identity":"acme","scope":{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0}}]`,
+		`ENVOY_ROLE_TRUSTED_SCOPES=[` + row(native.RoleCallerDaemon) + "," + row(native.RoleCallerOperator) + `]`,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,9 +194,11 @@ func (r *rig) dropSmallGroup() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	record := &nats.StreamPurgeRequest{Subject: "$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupSmall}
-	if err := js.PurgeStream("KV_"+bus.RoleGroupsBucket, record); err != nil {
-		r.t.Fatal(err)
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		record := &nats.StreamPurgeRequest{Subject: "$KV." + bucket + "." + bus.RoleGroupSmall}
+		if err := js.PurgeStream("KV_"+bucket, record); err != nil {
+			r.t.Fatal(err)
+		}
 	}
 }
 
@@ -252,6 +287,7 @@ type agent struct {
 	r       *rig
 	by      *caller
 	process string
+	modes   []string
 	role    rolelease.Role
 	epoch   uint64
 	gapAt   uint64
@@ -337,8 +373,19 @@ func (a *agent) triesToAsk() native.RoleLeaseRead {
 
 func (a *agent) beat() {
 	a.r.t.Helper()
-	record := native.Presence{SessionID: a.by.identity, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent"}
+	record := native.Presence{SessionID: a.by.identity, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent", Capabilities: a.modes}
 	if _, err := presence.Write(testwait.Context(a.r.t), a.r.admin, a.by.identity, record); err != nil {
+		a.r.t.Fatal(err)
+	}
+}
+
+func (a *agent) beatsUnreadably() {
+	a.r.t.Helper()
+	subject, err := native.PresenceKeySubject(a.by.identity, a.process)
+	if err != nil {
+		a.r.t.Fatal(err)
+	}
+	if _, err := a.r.admin.Request(subject, []byte("{}"), testwait.UntilGiveUp(a.r.t)); err != nil {
 		a.r.t.Fatal(err)
 	}
 }
@@ -467,7 +514,7 @@ func (r *rig) request(by *caller, to rolelease.Role, id, text string, change ...
 	return ask
 }
 
-func (r *rig) triesToSend(by *caller, ask native.RoleSendRequest) native.RoleSendAnswer {
+func (r *rig) asksToSend(by *caller, ask native.RoleSendRequest) *nats.Msg {
 	r.t.Helper()
 	request, err := native.EncodeRoleSendRequest(ask)
 	if err != nil {
@@ -477,7 +524,12 @@ func (r *rig) triesToSend(by *caller, ask native.RoleSendRequest) native.RoleSen
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	answer := r.ask(by.conn, subject, nil, request)
+	return r.ask(by.conn, subject, nil, request)
+}
+
+func (r *rig) triesToSend(by *caller, ask native.RoleSendRequest) native.RoleSendAnswer {
+	r.t.Helper()
+	answer := r.asksToSend(by, ask)
 	got, err := native.DecodeRoleSendAnswer(answer.Data)
 	if err != nil {
 		r.t.Fatalf("the send of %s hears %q %v: %v", ask.PublicationID, answer.Data, answer.Header, err)

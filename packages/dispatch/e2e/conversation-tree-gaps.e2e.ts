@@ -4,6 +4,7 @@
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -100,7 +101,7 @@ test("tree-child-issue: a child issue with an empty tree keeps today's Conversat
   await comment(held, `dispatch://${held}`, "A thought written in the child's tree.");
 
   await page.goto(`/issues/${empty}/conversation?conversation=tree`);
-  const panel = page.locator("#issue-conversation-panel");
+  const panel = viewPanel(page, "Conversation");
   await expect(panel.getByRole("form", { name: "Comment composer" })).toBeVisible();
   await expect(panel.getByTestId("tree-tab"), "no tree on the empty child").toHaveCount(0);
   await expect(
@@ -197,8 +198,22 @@ test("tree-here-mark: the mark for 'you are here' stands out from the selected r
       `${scheme}: the here mark (${colours.mark}) is lost on the selected row (${colours.background})`
     ).toBeGreaterThanOrEqual(3);
     await expect(
-      page.locator(`[data-tree-map="ask/${waiting}"]`),
-      `${scheme}: the map marks where she is`
-    ).toHaveAttribute("aria-current", "true");
+      page.locator("[data-tree-here-mark]"),
+      `${scheme}: one bullet alone has the ring`
+    ).toHaveCount(1);
+    const current = page.locator(`[data-tree-map="ask/${waiting}"]`);
+    await expect(current, `${scheme}: the map marks where she is`).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    const paint = (entry: Locator) =>
+      entry.evaluate((element) => ({
+        ground: getComputedStyle(element).backgroundColor,
+        shadow: getComputedStyle(element).boxShadow,
+      }));
+    const marked = await paint(current);
+    const other = await paint(page.locator(`[data-tree-map="comment/${post}"]`));
+    expect(marked.shadow, `${scheme}: no bar stands at the left of the map's entry`).toBe("none");
+    expect(marked.ground, `${scheme}: the entry's ground marks it`).not.toBe(other.ground);
   }
 });

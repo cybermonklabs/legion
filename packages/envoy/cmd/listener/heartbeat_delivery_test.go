@@ -67,6 +67,7 @@ func deliveryRowPaused(t *testing.T) {
 	requireFrames(t, gone.receive(t, 1), e0)
 	awaitAcked(t, c.a.consumers, s.id, e0Seq)
 	c.register(t, s, "the heartbeat before the session falls silent", wantUnchangedPath)
+	awaitRelayPassEnd(t, c.a.relays)
 
 	gone.silent.Store(true)
 	e1, _ := c.a.storeEvent(t, agent)
@@ -88,7 +89,7 @@ func deliveryRowPaused(t *testing.T) {
 	})
 	unlocked.set(func(string) {
 		defer mark()
-		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}); err != nil {
+		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}, nil); err != nil {
 			t.Errorf("publish the mark of the heartbeat's lock release: %v", err)
 		}
 	})

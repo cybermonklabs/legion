@@ -33,6 +33,14 @@ const (
 	KeyDeliveryID = Namespace + "/deliveryId"
 	KeyWake       = Namespace + "/wake"
 	KeySource     = Namespace + "/source"
+	// KeyMessageID holds a UUID in session/prompt and _session/steering of an agent program that a launcher
+	// runs: the ID under which the program saves the message. The program's answer to initialize has true
+	// under it in its _meta when the program reads it.
+	KeyMessageID = Namespace + "/messageId"
+	// KeyMessageKey is the dedupe_key of the envelope that brought the message. Envoy's program sends it
+	// beside KeyDeliveryID. In a copy for the holder of a role, Envoy can put another key than the sender's.
+	// The key does not say who wrote the message. A message without an envelope or without a key has none.
+	KeyMessageKey = Namespace + "/key"
 	// KeyAgent, KeyAgentDefinition, KeyWorkspace and KeyTools are read from session/new, whose
 	// KeyDeliveryID makes a repeated session/new answer the first session. KeyAgent names an
 	// agent definition and KeyAgentDefinition carries one (an AgentDefinition); a session/new
@@ -348,6 +356,8 @@ const (
 	OutcomeStartedNewTurn = "startedNewTurn"
 	OutcomePromptRequired = "promptRequired"
 	ReasonNoRunningTurn   = "noRunningTurn"
+	ReasonStopped         = "stopped"
+	ReasonCommand         = "command"
 )
 
 // SteeringMeta is SteeringKey's value in a steering request's _meta.
@@ -357,7 +367,10 @@ type SteeringMeta struct {
 
 // SteeringResult answers MethodSteering: OutcomeInjected when the input joined the running turn,
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
-// no turn ran and the client asked to send the prompt itself.
+// no turn ran and the client asked to send the prompt itself. With another Reason the client must not
+// send the prompt yet, and asks again when a turn begins or ends: with ReasonStopped a person's stop
+// holds the message, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
+// command of the program, or one that a turn before did not take.
 type SteeringResult struct {
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`

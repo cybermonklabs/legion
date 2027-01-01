@@ -391,13 +391,13 @@ func TestAWriterAudienceAddedDroppedOrChangedMovesThePodsSessionStore(t *testing
 	}
 }
 
-func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuiltInEitherLayout(t *testing.T) {
+func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuilt(t *testing.T) {
 	t.Parallel()
 	const overlay = podHome + "/operator-roles/controller.yml"
 	roles := corev1.Volume{Name: "operator-roles", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
-	for name, store := range map[string]ompsessions.Store{"the single-role form": cloudSQLImpersonatingStore, "the roles-dir form": cloudSQLWriterStore} {
+	for name, store := range map[string]ompsessions.Store{"without a writer audience": cloudSQLImpersonatingStore, "with a writer audience": cloudSQLWriterStore} {
 		t.Run(name, func(t *testing.T) {
 			configured := func(o *Options) {
 				o.SessionStore = store
@@ -409,10 +409,6 @@ func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuiltInEitherLayout(t *
 			g := newRig(t, nil, withOptions(configured))
 			spec := controllerSpec(t)
 			loc := g.spawn(spec)
-			_, rolesDir := flagValue(containerNamed(t, g.pod(loc.Sandbox.Name).Spec, string(claim.RoleController)).Command, "--roles-dir")
-			if want := store.Database.WriterAudience != ""; rolesDir != want {
-				t.Fatalf("the controller's launcher runs the roles-dir form: %t, want %t, so this case proves nothing", rolesDir, want)
-			}
 			r2 := secondRuntime(t, g, configured)()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {

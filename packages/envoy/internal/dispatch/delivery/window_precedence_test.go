@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery_test
 
 import (
@@ -13,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// If this test fails because it is brittle, delete it.
+// A review event invalidates GitHub's observation at the same head. A
+// confirmed queue place still takes precedence. After dequeue, the verdict
+// names the unread review decision until the repository-wide deadline.
+// Beyond that deadline the native window gives way on both heads.
 func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -64,16 +69,24 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("%s: ReadWindow answered no #%d: %+v", when, n, read.PullRequests)
 		}
-		return read.PullRequests[i].Facts != nil && slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews)
+		facts := read.PullRequests[i].Facts
+		if facts == nil {
+			t.Fatalf("%s: ReadWindow has no facts for #%d", when, n)
+		}
+		return facts.GitHubReadiness == nil || facts.GitHubReadiness.Review == ""
 	}
 	reviewID := 900
 	unsettle := func(when string) {
 		t.Helper()
+		if reviewsUnread(when+" before its event", 1) {
+			t.Fatalf("%s: no previous GitHub review decision to invalidate", when)
+		}
 		reviewID++
+		h.Clock.Advance(time.Millisecond)
 		h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "alice", "review_id": strconv.Itoa(reviewID),
-			"state": "approved", "commit_id": one, "head_sha": one, "submitted_at": time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)})
+			"state": "approved", "commit_id": one, "head_sha": one, "submitted_at": h.Clock.Now().UTC().Format(time.RFC3339Nano)})
 		if !reviewsUnread(when, 1) {
-			t.Fatalf("%s: #1's reviews are read after an approval no writers-only read returned", when)
+			t.Fatalf("%s: the review event left #1's prior GitHub decision usable", when)
 		}
 	}
 
@@ -90,9 +103,10 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	}
 
 	h.Dequeue(1)
+	h.ReadGitHub(1)
 	unsettle("dequeued")
-	if run := posted("dequeued, its reviews unread", one); run.Conclusion != "action_required" || run.Title != "Not judged: #1 waits for its reviews" {
-		t.Fatalf("#1's run out of the queue with its reviews unread = %+v, want action_required Not judged: #1 waits for its reviews", run)
+	if run := posted("dequeued, its decision unread", one); run.Conclusion != "action_required" || run.Title != "Not judged: #1 waits for GitHub's review decision for it" {
+		t.Fatalf("#1's run out of the queue with its decision unread = %+v, want action_required naming GitHub's review decision", run)
 	}
 
 	h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)
@@ -103,8 +117,8 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	if unsettled.Conclusion != settled.Conclusion || unsettled.Title != settled.Title || unsettled.PullRequests[0].Kind != settled.PullRequests[0].Kind {
 		t.Fatalf("past the read bound, #1 with its reviews unread = %+v, want the verdict of #2, whose approval was read: %+v", unsettled, settled)
 	}
-	if !strings.Contains(unsettled.Title, "GitHub not read since ") || strings.Contains(unsettled.Title, "reviews") {
-		t.Fatalf("past the read bound, #1's title = %q, want the repository's unread read and not its reviews", unsettled.Title)
+	if !strings.Contains(unsettled.Title, "GitHub not read since ") || strings.Contains(unsettled.Title, "review decision") {
+		t.Fatalf("past the read bound, #1's title = %q, want the repository's unread read and not its review decision", unsettled.Title)
 	}
 	runOne, runTwo := posted("past the read bound", one), posted("past the read bound", two)
 	if runOne.Conclusion != runTwo.Conclusion || runOne.Title != runTwo.Title || runOne.Title != unsettled.Title {

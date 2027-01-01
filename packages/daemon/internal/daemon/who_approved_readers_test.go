@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -83,6 +87,35 @@ func whoLines(t *testing.T, logs *syncBuffer) []string {
 		lines = append(lines, fmt.Sprintf("v%v %v %v", line["version"], line["actor"], line["review_kind"]))
 	}
 	return lines
+}
+
+func (m whoMaker) listed(state string, version int, at time.Time) map[string]any {
+	review := map[string]any{"id": docID(fmt.Sprint(state, version, m.actor, at)), "version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
+		"created_at": at.Format(time.RFC3339Nano), "reason": nil, "carries_version": nil}
+	if m.kind != nil {
+		review["kind"] = *m.kind
+	}
+	if m.carries != nil {
+		review["carries_version"] = *m.carries
+	}
+	if state == "changes_requested" {
+		review["reason"] = "name the rollback path"
+	}
+	return review
+}
+
+func reviewList(reviews ...map[string]any) string {
+	raw, err := json.Marshal(dispatchtest.Page(nil, reviews))
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
+
+func docID(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	h := hex.EncodeToString(sum[:16])
+	return h[:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
 func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool, record.Store, *workflow.Engine) {
@@ -187,31 +220,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				outcome := opensFor("open", "pending")(m)
 				return outcome, runBasisSeedRow(t, basisSeedRow{waits: 2, approval: m.approval(2, 2), outcome: outcome, reads: -1})
 			}},
-		{name: "the re-parent seed's read of the new parent's approval", version: 7, want: opensFor("R1's path", "today's words"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
-				pool, records, engine := whoStore(t, log, "", "")
-				client := &reparentDispatch{versions: map[string][]dispatch.DocumentBlock{reparentDoc + "@7": reparentRequirement}}
-				client.issue = dispatch.Issue{Key: reparentParent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: reparentDoc}
-				client.approval = m.approval(7, 7)
-				client.approval.IssueKey = reparentParent
-				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-				putOutboxIssue(t, pool, records, record.Issue{Key: reparentParent, Tree: reparentParent, Project: "LEGION", Title: "parent", Phase: phase.Planning,
-					Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
-					DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-				openTree(t, pool, "LEGION", reparentParent)
-				putOutboxIssue(t, pool, records, record.Issue{Key: reparentedRoot, Tree: reparentedRoot, Project: "LEGION", Title: "a tree of its own",
-					Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z", HandedOver: true, TakenBack: true,
-					ToldParent: reparentParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-				if err := runner.execute(context.Background(), mustOutboxRow(t, reparentedRoot,
-					record.ReparentSeed{Parent: reparentParent, Tree: reparentParent, Ran: reparentRan}, time.Now())); err != nil {
-					t.Fatalf("execute the re-parent seed: %v", err)
-				}
-				messages := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id`, reparentedRoot)
-				if len(messages) == 1 && strings.Contains(messages[0], "with register_gate's basis") {
-					return "R1's path", whoLines(t, logs)
-				}
-				return "today's words", whoLines(t, logs)
-			}},
 		{name: "the pending-basis seed's reviews read of a person's carry", version: 5, want: opensFor("open", "open"),
 			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
 				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
@@ -301,10 +309,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			}
 		})
 	}
-	t.Run("register_gate's reads", func(t *testing.T) {
-		t.Parallel()
-		registerGateRows(t, whoMakers())
-	})
 }
 
 func headAgrees(m whoMaker) bool {

@@ -62,7 +62,7 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 	requireNext := func(id string, want uint64) {
 		t.Helper()
 		record, _ := freshSessionRecord(t, client.Conn, id)
-		pull, err := rig.consumers.Pull(ctx, id, record.Current)
+		pull, err := rig.consumers.Pull(ctx, id, record.Current, nil)
 		if err != nil {
 			t.Fatalf("pull the consumer %s of %s: %v", record.Current, id, err)
 		}

@@ -2,8 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -26,23 +32,20 @@ import (
 )
 
 // TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce cuts the report of a worker
-// after its owner records it and before Dispatch has it. The daemon keeps no intent of its own for
-// a worker's report: the launcher in the agent's pod keeps the report the agent saved, as a file,
-// until it has Dispatch's final answer, and the daemon forwards it under the launch it recorded.
+// after its owner records it and before Dispatch has it. The daemon keeps no intent for a worker's
+// report and has no part in its way: the launcher in the agent's pod keeps the report that the agent
+// saved, as a file, and sends it to Dispatch until it has the final answer.
 //
-// One daemon against a real Dispatch launches the worker's task. The daemon stops, the agent saves
-// its report, and the launcher tries to send it while it cannot reach any daemon: the intent is on
-// the launcher's disk, and Dispatch has no report. The launcher stops too. Both start again. The launcher sends
-// the same saved report to the restarted daemon, which forwards it, and Dispatch records it: one
-// accepted receipt on the attempt, one workflow.report.accepted event. Then the launcher loses
-// that answer, and the launcher and the daemon restart once more: the launcher sends the same
-// saved report again, and Dispatch answers with the first receipt and records nothing new.
+// One daemon against a real Dispatch launches the worker's task and stops. The agent saves its report
+// while Dispatch does not answer, and the launcher stops too: the intent is on the disk alone. The
+// launcher starts again, with no daemon up, and Dispatch records the report: one accepted receipt on the
+// attempt, one workflow.report.accepted event. Then the launcher loses that answer and starts once more:
+// it sends the same saved report again, and Dispatch answers with the first receipt and records nothing
+// new. The launcher here has the login of the daemon, because this test runs no login service.
 func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *testing.T) {
 	r := newKeepsRig(t, "Outbox keeps a report")
 	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
 	r.o.runtime = fakeRuntime(agentProgramRuntime{Runtime: r.rt}, r.built).runtime
-	runs := &keepsRuns{}
-	r.o.bootAgentRuns = runs.set
 	issue := r.issue("A worker reports across restarts")
 	r.plan(issue, dispatch.WorkflowTask{ID: "own", Role: "planner", Type: "planning", Agent: "planner", Needs: []string{}, Merges: new(false)})
 	r.boot()
@@ -53,7 +56,7 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 	testwait.Eventually(t, "the daemon to record the session of the worker's launch", func() bool {
 		var found bool
 		var err error
-		launch, found, err = r.built.store.AttemptLaunch(t.Context(), issue, worker.launch.Attempt, worker.launch.Launch)
+		launch, found, err = r.built.store.LatestTaskLaunch(t.Context(), issue, worker.launch.Task, worker.launch.Attempt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,33 +64,32 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 	})
 	saved := launcherwire.SavedReport{
 		Key: uuid.NewString(), Method: http.MethodPut, Path: "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports",
-		Body:  `{"summary":"The own task is planned.","body":"{\"note\":\"The own task is planned.\"}"}`,
+		Body: fmt.Sprintf(`{"summary":"The own task is planned.","body":"{\"note\":\"The own task is planned.\"}","launch":%d,"binding_id":%q,"session":%q}`,
+			launch.Launch, launch.BindingID, worker.session),
 		Issue: issue, Attempt: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID, Session: worker.session,
-		SavedAt: time.Now().UTC().Truncate(time.Second),
+		SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	t.Logf("the daemon recorded launch %d of attempt %s in session %s", launch.Launch, launch.Attempt, launch.Session)
-	launcher := newKeepsLauncher(t, issue, worker.token, runs)
+	launcher := newKeepsLauncher(t, issue, worker.token, r.client)
 
 	r.d.stop()
-	runs.set(nil)
+	launcher.away.Store(true)
 	launcher.save(saved)
 	stop := launcher.start()
-	testwait.Eventually(t, "the launcher to try to send the saved report while no daemon is up", func() bool { return launcher.tries.Load() > 0 })
+	testwait.Eventually(t, "the launcher to try to send the saved report while Dispatch does not answer", func() bool { return launcher.tries.Load() > 0 })
 	stop()
 	if _, err := os.Stat(launcher.answerPath(saved.Key)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the launcher holds an answer to the report although no daemon was up: %v", err)
+		t.Fatalf("the launcher holds an answer to the report although Dispatch gave none: %v", err)
 	}
 	if attempt := keepsAttempt(t, r.client, issue, launch.Attempt); attempt.Report != nil {
-		t.Fatalf("Dispatch holds the report %+v before any daemon forwarded it", attempt.Report)
+		t.Fatalf("Dispatch holds the report %+v before the launcher reached it", attempt.Report)
 	}
 
-	rebindHeldPorts(t, &r.cfg)
-	r.boot()
-	worker.reconnect()
+	launcher.away.Store(false)
 	stop = launcher.start()
-	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "Dispatch to show the worker's report after the daemon and the launcher restarted",
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "Dispatch to show the worker's report after the launcher started again, with no daemon up",
 		func() bool { return keepsAttempt(t, r.client, issue, launch.Attempt).Report != nil })
-	first := launcher.answer(t, saved.Key, "the launcher's first final answer after both restarts")
+	first := launcher.answer(t, saved.Key, "the launcher's first final answer")
 	stop()
 	if first.Status != http.StatusOK || first.receipt.ID == "" || first.receipt.Status != "accepted" {
 		t.Fatalf("Dispatch answered the replayed report with %d %s, want 200 and an accepted receipt", first.Status, first.Body)
@@ -97,8 +99,6 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 	if err := os.Remove(launcher.answerPath(saved.Key)); err != nil {
 		t.Fatal(err)
 	}
-	r.restart(nil)
-	worker.reconnect()
 	stop = launcher.start()
 	again := launcher.answer(t, saved.Key, "the launcher's final answer to the same report after it lost the first")
 	stop()
@@ -106,9 +106,69 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 		t.Fatalf("Dispatch answered the same report again with %d %s, want 200 and the first receipt %s", again.Status, again.Body, first.receipt.ID)
 	}
 	r.recordedOnce(issue, launch.Attempt, first.receipt.ID, "after the same report came again")
-	if tries := launcher.daemonSends.Load(); tries < 2 {
-		t.Fatalf("the launcher sent the saved report to a daemon %d times, want both restarts to send it", tries)
+}
+
+func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
+	r := newKeepsRig(t, "Implementation report during daemon outage")
+	issue := r.issue("Test the work reported during the outage")
+	r.plan(issue,
+		dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation", Agent: "implementer", Merges: new(false)},
+		dispatch.WorkflowTask{ID: "verify", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{"build"}, Attests: []string{"build"}, Merges: new(false)},
+	)
+	r.boot()
+	r.status(issue, "todo")
+	r.answerArchitect(issue)
+	worker := r.startTask(issue, "build")
+	launch := worker.launch
+	facts := report.Facts{Summary: "Implemented the task.", Commit: keepsHead, Body: `{"note":"The change is ready to test."}`}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
+	token := sharedScratchBroker().mint(worker.session, r.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Timeout: 5 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	path := "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports"
+	submission := report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Facts: facts}
+	submit := func(write report.Submission) (int, []byte) {
+		t.Helper()
+		return dispatchAnswerWithClient(t, client, r.board.base, http.MethodPut, path, write, func(request *http.Request) {
+			request.Header.Set("Authorization", "DPoP "+token)
+			request.Header.Set("Idempotency-Key", uuid.NewString())
+		})
+	}
+
+	var accepted report.Receipt
+	r.restart(func() {
+		if response, err := client.Get(r.d.base + "/healthz"); err == nil {
+			response.Body.Close()
+			t.Fatalf("the stopped daemon answered healthz: %s", response.Status)
+		}
+		wrong := submission
+		wrong.BindingID = uuid.NewString()
+		if status, body := submit(wrong); status != http.StatusConflict {
+			t.Fatalf("the wrong binding returned %d %s, want a conflict", status, body)
+		}
+		if source := keepsAttempt(t, r.client, issue, launch.Attempt); source.Report != nil {
+			t.Fatalf("the wrong binding left a report on the implementation: %+v", source.Report)
+		}
+		status, body := submit(submission)
+		if err := json.Unmarshal(body, &accepted); status != http.StatusOK || err != nil ||
+			accepted.Status != report.Accepted || accepted.ID == "" || accepted.HandoffID == "" ||
+			!accepted.ForLaunch(issue, launch.Attempt, launch.Launch, worker.session) || !accepted.Facts.SameAs(facts) {
+			t.Fatalf("report while daemon is down = %d %s (%v), want acceptance for launch %+v", status, body, err, launch.TaskLaunch)
+		}
+		r.recordedOnce(issue, launch.Attempt, accepted.ID, "while the daemon was stopped")
+		if next := typedPlanSlot(t, readTypedPlan(t, r.client, issue), "verify"); !next.Ready || next.Attempt != "" {
+			t.Fatalf("the stopped daemon left the successor %+v, want ready and unstarted", next)
+		}
+	})
+
+	tester := r.startTask(issue, "verify")
+	successor := keepsAttempt(t, r.client, issue, tester.launch.Attempt)
+	if len(successor.Inputs) != 1 || successor.Inputs[0].Attempt != launch.Attempt || !successor.Inputs[0].Attests {
+		t.Fatalf("the tester took inputs %+v, want the implementation attempt %s", successor.Inputs, launch.Attempt)
+	}
+	r.recordedOnce(issue, launch.Attempt, accepted.ID, "after the tester started")
 }
 
 // recordedOnce asserts that Dispatch holds the receipt as the attempt's report and one accepted
@@ -140,38 +200,20 @@ func keepsAttempt(t *testing.T, client *dispatch.HTTPClient, issue, id string) d
 	return dispatch.WorkflowAttempt{}
 }
 
-// keepsRuns holds the agent runs of the daemon that is up, or none while no daemon is up.
-type keepsRuns struct {
-	mu   sync.Mutex
-	runs *taskwayRuns
-}
-
-func (k *keepsRuns) set(runs *taskwayRuns) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.runs = runs
-}
-
-func (k *keepsRuns) current() *taskwayRuns {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.runs
-}
-
 // keepsLauncher is the launcher of the worker's pod: agentrun runs the agent program over one
 // directory, which keeps the saved reports, their answers and the journal across the launcher's
-// restarts, and passes each saved report to the daemon that is up as the launcher's connection does.
+// restarts, and sends each saved report to Dispatch.
 type keepsLauncher struct {
-	t           *testing.T
-	issue       string
-	token       claim.Token
-	runs        *keepsRuns
-	dir         string
-	tries       atomic.Int64
-	daemonSends atomic.Int64
+	t     *testing.T
+	issue string
+	token claim.Token
+	to    reportBodies
+	dir   string
+	tries atomic.Int64
+	away  atomic.Bool
 }
 
-func newKeepsLauncher(t *testing.T, issue string, token claim.Token, runs *keepsRuns) *keepsLauncher {
+func newKeepsLauncher(t *testing.T, issue string, token claim.Token, to reportBodies) *keepsLauncher {
 	t.Helper()
 	dir := testtmp.Dir(t, "agent.sock")
 	for _, name := range []string{"config", "work", "saved"} {
@@ -182,7 +224,7 @@ func newKeepsLauncher(t *testing.T, issue string, token claim.Token, runs *keeps
 	if err := os.WriteFile(filepath.Join(dir, "role.md"), []byte("You are the planner."), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &keepsLauncher{t: t, issue: issue, token: token, runs: runs, dir: dir}
+	return &keepsLauncher{t: t, issue: issue, token: token, to: to, dir: dir}
 }
 
 func (l *keepsLauncher) requestPath(key string) string {
@@ -248,13 +290,13 @@ func (l *keepsLauncher) start() (stop func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := &keepsLink{roleDaemon: &roleDaemon{role: l.token, open: make(chan struct{})}, launcher: l}
+	daemon := &roleDaemon{role: l.token, open: make(chan struct{})}
 	host := &workerHost{agent: &agentruntest.Agent{ConfigDir: filepath.Join(l.dir, "config")}, exited: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
-		_ = agentrun.Run(ctx, settings, program, host, link)
+		_ = agentrun.Run(ctx, settings, program, host, daemon, l)
 	}()
 	stopped := sync.OnceFunc(func() {
 		cancel()
@@ -264,24 +306,14 @@ func (l *keepsLauncher) start() (stop func()) {
 		testwait.Receive(t, "the launcher to stop", over)
 	})
 	t.Cleanup(stopped)
-	testwait.Receive(t, "the launcher's agent program to run", link.open)
+	testwait.Receive(t, "the launcher's agent program to run", daemon.open)
 	return stopped
 }
 
-// keepsLink is the launcher's connection to the daemon. It passes a saved report to the runs of
-// the daemon that is up, as launcherconn does, and fails like a broken connection while no daemon
-// is up.
-type keepsLink struct {
-	*roleDaemon
-	launcher *keepsLauncher
-}
-
-func (k *keepsLink) SendReport(ctx context.Context, file json.RawMessage) (int, string, error) {
-	k.launcher.tries.Add(1)
-	runs := k.launcher.runs.current()
-	if runs == nil {
-		return 0, "", errors.New("the launcher's connection to the daemon is down")
+func (l *keepsLauncher) Send(ctx context.Context, key string, saved launcherwire.SavedRequest) (int, string, error) {
+	l.tries.Add(1)
+	if l.away.Load() {
+		return 0, "", errors.New("Dispatch does not answer")
 	}
-	k.launcher.daemonSends.Add(1)
-	return runs.SendReport(ctx, k.role, file)
+	return workerDispatch{l.to}.Send(ctx, key, saved)
 }

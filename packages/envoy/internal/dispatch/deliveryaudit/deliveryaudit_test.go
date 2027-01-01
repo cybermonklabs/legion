@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,7 +115,9 @@ func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, e
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"
@@ -296,7 +299,7 @@ func (r *rig) publishAll(t *testing.T) {
 	testwait.Until(t, "the outbox to publish every event and settle every delivery intent (unpublished, pending)", func() ([2]int, bool) {
 		var unpublished, pending int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events
+			select (select count(*) from event_delivery
 			        where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
 			       (select count(*) from delivery_intents where state = 'pending')
 		`).Scan(&unpublished, &pending); err != nil {
@@ -478,7 +481,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
 	if err := r.database.Pool.QueryRow(context.Background(),
-		`select published_destinations from events where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
+		`select published_destinations from event_delivery where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
 		t.Fatalf("read event %s's destinations: %v", row["event_id"], err)
 	}
 	sent := r.sent.sent(row["event_id"])
@@ -981,6 +984,7 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 // state that was taken back.
 func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 	r := newRig(t)
+	facts.LetRowsDiffer(t, r.database.Pool)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
 	ctx := context.Background()

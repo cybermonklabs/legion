@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -20,8 +19,9 @@ import (
 )
 
 const (
-	owedDeliveryBatch = 100
-	maxOwedBackoff    = time.Hour
+	owedDeliveryBatch    = 100
+	owedEnvelopeLifetime = 28 * 24 * time.Hour
+	maxOwedBackoff       = time.Hour
 )
 
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
@@ -59,9 +59,10 @@ type expiredDelivery struct {
 func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) error {
 	expired, err := duty.CollectFenced(ctx, r.pool, pgx.RowToStructByPos[expiredDelivery], `
 		delete from delivery_owed_envelopes where delivery_guid in (
-			select delivery_guid from delivery_owed_envelopes where owed_since < $1
+			select delivery_guid from delivery_owed_envelopes
+			where owed_since < $1 and (not $3 or kind = 'pr')
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
+		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, r.pullReplayOnly())
 	for _, delivery := range expired {
 		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
 		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
@@ -84,6 +85,51 @@ type owedAttempt struct {
 	err      error
 }
 
+type owedPullPosition struct {
+	since time.Time
+	guid  string
+}
+
+type owedPullHead struct {
+	GUID       string
+	Payload    []byte
+	ReceivedAt time.Time
+	OwedSince  time.Time
+}
+
+func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
+	defer cancel()
+	rows, err := r.pool.Query(ctx, `
+		select o.delivery_guid, o.payload, o.received_at, o.owed_since from delivery_owed_envelopes o
+		where o.kind = 'pr' and o.owed_since >= $1 and (o.owed_since, o.delivery_guid) > ($2, $3)
+		  and not exists (select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($4, $5))
+		order by o.owed_since, o.delivery_guid limit $6`,
+		now.Add(-BackfillWindow), r.pullReplayAfter.since, r.pullReplayAfter.guid, effectPullRequestEvent, effectPullRequestHead, owedDeliveryBatch)
+	if err != nil {
+		return err
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedPullHead])
+	if err != nil {
+		return err
+	}
+	for _, pull := range owed {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		delivery := owedDelivery{GUID: pull.GUID, Kind: "pr", Payload: pull.Payload, ReceivedAt: pull.ReceivedAt}
+		readCtx := withReceivedAt(withDeliveryID(ctx, pull.GUID), pull.ReceivedAt)
+		if _, _, err := r.replayOwedDelivery(readCtx, nil, delivery); err != nil {
+			r.logger().Warn("dispatch delivery: the saved pull request head is still owed", "delivery_guid", pull.GUID, "error", githubapp.ShownErr(err))
+		}
+		r.pullReplayAfter = owedPullPosition{since: pull.OwedSince, guid: pull.GUID}
+	}
+	if len(owed) < owedDeliveryBatch {
+		r.pullReplayAfter = owedPullPosition{}
+	}
+	return nil
+}
+
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, settingsFollow bool, waiting []owedAttempt) ([]owedAttempt, error) {
 	waitingGUIDs := make([]string, 0, len(waiting))
 	for _, attempt := range waiting {
@@ -93,7 +139,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
 		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
+		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -179,11 +225,8 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 	payload := flatPayload(fields)
 	apply := eventApply{pullRequestWriter: pullRequestWriter{
 		pool: r.pool, github: cmp.Or(r.github, r.withoutApp), events: r.events, attributor: r.attributor,
-		clock: r.clock, deadlines: clock.Real(), log: r.logger(), mergedHeadRecords: r.mergedHeadRecords,
+		clock: r.clock, deadlines: clock.Real(), log: r.logger(),
 	}, pushes: r.pushes}
-	if apply.mergedHeadRecords == nil {
-		apply.mergedHeadRecords = noCIRecords{}
-	}
 	work := keptKinds[delivery.Kind]
 	_, errs := work.apply(apply, ctx, settings, payload)
 	final = true
@@ -191,10 +234,4 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		final = final && fateOf(partFailure{work.part, err}, true) == giveUp
 	}
 	return isMerge(payload), final, errors.Join(errs...)
-}
-
-type noCIRecords struct{}
-
-func (noCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
-	return cistore.State{}, false, errors.New("this server has no reader of the listener's CI records")
 }

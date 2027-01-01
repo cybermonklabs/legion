@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "accessrule",
     srcs = ["access_rule.go"],
@@ -7,6 +9,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -17,10 +20,12 @@ go_test(
     srcs = [
         "lock_waits_test.go",
         "main_test.go",
+        "people_seeing_projects_test.go",
     ],
     embed = [":accessrule"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

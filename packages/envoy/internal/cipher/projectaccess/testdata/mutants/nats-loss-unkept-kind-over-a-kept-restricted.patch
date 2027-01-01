@@ -1,0 +1,14 @@
+# nats-loss-unkept-kind-over-a-kept-restricted: an answer that the broker could not keep stands over a kept restricted, so a limited member counts as something else.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAKeptRestrictedStandsOverALaterNoneThatIsNotKept
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -136,7 +136,7 @@
+ 	c.mu.Unlock()
+ 	var kept string
+ 	switch {
+-	case remembered && member.Kind != MemberRestricted && (readErr != nil || !found || !unkept.asOf.Before(member.AsOf)):
++	case remembered && (readErr != nil || !found || !unkept.asOf.Before(member.AsOf)):
+ 		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.asOf}, keptLabel(unkept.kind)
+ 	case readErr != nil:
+ 		kept = keptUnreadable

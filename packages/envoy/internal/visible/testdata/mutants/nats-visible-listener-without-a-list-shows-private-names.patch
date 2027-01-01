@@ -6,12 +6,12 @@
 # must fail: TestThePrivateRecordVerdictByListingState/no_listing_object
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -25,7 +25,7 @@
+@@ -27,7 +27,7 @@
  	if refusal := frame.Refusal(); refusal != "" {
  		return frameDrops(refusal)
  	}
--	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) {
-+	if m.private == nil {
+-	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
++	if m.private == nil && frame.Text().Login == "" {
  		return framePasses()
  	}
- 	return privateFrameVerdict(m.privateScope(sessionID), m.private.visibilityList(), checkedCopyScope(sessionID, origin, frame))
+ 	held, private := m.privateScope(sessionID), m.private.visibilityList()

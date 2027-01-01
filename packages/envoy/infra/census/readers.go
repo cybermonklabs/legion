@@ -6,14 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/natscensus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -29,13 +25,7 @@ const readersUsage = `usage: envoy-infra census readers --server <name>=<monitor
   answer or its answer leaves something out, and nothing is said of the consumers; 2 usage.
 `
 
-const (
-	readersProgram     = "envoy-infra census readers"
-	readersAnswerLimit = 30 * time.Second
-	readersQuery       = "accounts=true&streams=true&consumers=true&direct-consumers=true&config=true"
-)
-
-type monitoredServer struct{ name, url string }
+const readersProgram = "envoy-infra census readers"
 
 func readers(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(readersProgram, flag.ContinueOnError)
@@ -62,17 +52,21 @@ func readers(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(values) == 0 {
 		return usage("--server is required, once for each server of the hub")
 	}
-	servers := make([]monitoredServer, len(values))
+	servers := make([]natscensus.MonitoredServer, len(values))
 	names := make([]string, len(values))
 	for i, value := range values {
 		server, ok := parseMonitoredServer(value)
 		if !ok {
 			return usage("--server takes <name>=<monitoring URL>, the URL as http://<host>:<port> with nothing after it")
 		}
-		servers[i], names[i] = server, server.name
+		servers[i], names[i] = server, server.Name
 	}
 
-	found, err := natscensus.FindStoredReaders(names, askJetStreams(ctx, servers, stderr), storesAfterDeploy())
+	var found natscensus.StoredReaders
+	answers, err := natscensus.ReadMonitoredStores(ctx, servers, 0)
+	if err == nil {
+		found, err = natscensus.FindStoredReaders(names, answers, storesAfterDeploy())
+	}
 	if err != nil && !errors.Is(err, natscensus.ErrStoredReader) {
 		fmt.Fprintf(stderr, "%s: the reading is not complete, so it says nothing of the consumers: %v\n", readersProgram, err)
 		return 1
@@ -84,57 +78,18 @@ func readers(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func parseMonitoredServer(value string) (monitoredServer, bool) {
+func parseMonitoredServer(value string) (natscensus.MonitoredServer, bool) {
 	name, address, _ := strings.Cut(value, "=")
 	at, err := url.Parse(address)
 	if err != nil || name == "" || at.Scheme != "http" && at.Scheme != "https" || at.Hostname() == "" ||
 		at.User != nil || at.Path != "" && at.Path != "/" || at.RawQuery != "" || at.Fragment != "" {
-		return monitoredServer{}, false
+		return natscensus.MonitoredServer{}, false
 	}
-	return monitoredServer{name: name, url: at.Scheme + "://" + at.Host + "/jsz?" + readersQuery}, true
-}
-
-func askJetStreams(ctx context.Context, servers []monitoredServer, stderr io.Writer) []natscensus.JSZ {
-	client := redirects.Refused(&http.Client{Timeout: readersAnswerLimit})
-	data, errs := make([][]byte, len(servers)), make([]error, len(servers))
-	var asks sync.WaitGroup
-	for i, server := range servers {
-		asks.Go(func() { data[i], errs[i] = server.jsz(ctx, client) })
-	}
-	asks.Wait()
-	answers := make([]natscensus.JSZ, 0, len(servers))
-	for i, server := range servers {
-		if errs[i] != nil {
-			fmt.Fprintf(stderr, "%s: %q did not answer: %v\n", readersProgram, server.name, errs[i])
-			continue
-		}
-		answers = append(answers, natscensus.JSZ{Server: server.name, Data: data[i]})
-	}
-	return answers
-}
-
-func (s monitoredServer) jsz(ctx context.Context, client *http.Client) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", s.url, response.Status)
-	}
-	data, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", s.url, err)
-	}
-	return data, nil
+	return natscensus.MonitoredServer{Name: name, URL: at.Scheme + "://" + at.Host}, true
 }
 
 func storesAfterDeploy() []natscensus.Store {
-	stores := []natscensus.Store{{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects()}}
+	stores := []natscensus.Store{{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), OnlyWhereHeld: true}}
 	for _, store := range topology.Declared() {
 		stores = append(stores, natscensus.Store{Name: store.Name(), Subjects: store.Config().Subjects})
 	}
