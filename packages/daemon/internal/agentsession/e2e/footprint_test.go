@@ -1102,6 +1102,9 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		s.fatalf("read seed registration from %s: %v", source, err)
 	}
 	removeSeed := seedHistoricalExecutor(t, r, tx, id, incarnation)
+	if _, err := tx.Exec(s.ctx, `alter table events disable trigger events_start_reaper`); err != nil {
+		s.fatalf("disable the reaper trigger for the copies: %v", err)
+	}
 	for _, copy := range []struct {
 		table, sql string
 		args       []any
@@ -1121,7 +1124,7 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		{"output_chunks", `insert into output_chunks (session_id, call_id, n, bytes)
 			select id_copy, call_id, n, bytes
 			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, chunks},
-		{"workspace", `update sessions as copied set workspace = src.workspace from sessions as src
+		{"workspace and reapers", `update sessions as copied set workspace = src.workspace, reapers = src.reapers from sessions as src
 			where src.id = $1 and copied.id = any($2::uuid[])`, []any{source, copies}, 1},
 	} {
 		result, err := tx.Exec(s.ctx, copy.sql, copy.args...)
@@ -1131,6 +1134,9 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		if want := copy.rows * int64(len(copies)); result.RowsAffected() != want {
 			t.Fatalf("copied %d history fixture rows into %s, want %d", result.RowsAffected(), copy.table, want)
 		}
+	}
+	if _, err := tx.Exec(s.ctx, `alter table events enable trigger events_start_reaper`); err != nil {
+		s.fatalf("enable the reaper trigger after the copies: %v", err)
 	}
 	removeSeed()
 	if err := tx.Commit(s.ctx); err != nil {
