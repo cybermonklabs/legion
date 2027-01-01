@@ -29,6 +29,7 @@ DEFAULT_TOKEN_FILE = "/var/run/operator/token"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-6"
+LEFT_OUT = "left out by rule"
 
 
 
@@ -143,6 +144,73 @@ def add_judge_arguments(parser):
     parser.add_argument("--gateway-token-file", metavar="PATH", help=f"default: {DEFAULT_TOKEN_FILE}")
     parser.add_argument("--judge-workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--no-judge", action="store_true", help="score known grades only, without calling the gateway")
+    parser.add_argument("--left-out-items", type=Path, metavar="PATH",
+                        help="file of item keys, one per line, whose text is sent to no model; a pair of such an "
+                             f"item that has no grade stays ungraded, '{LEFT_OUT}', and scores as a miss")
+    parser.add_argument("--asked-items", type=Path, metavar="PATH",
+                        help="with --left-out-items: file of the item keys that the check which made the list was "
+                             "asked about; an item not in it is left out too")
+
+
+def read_left_out(path, asked_path=None):
+    """The keys of a --left-out-items file and of its --asked-items file, or (None, None) without a list."""
+    if path is None:
+        if asked_path is not None:
+            raise with_diagnostics(ScoreRefused("--asked-items needs --left-out-items"),
+                                   Diagnostic("--asked-items", "needs --left-out-items"))
+        return None, None
+    left_out = _item_keys(path, "--left-out-items")
+    if asked_path is None:
+        raise with_diagnostics(ScoreRefused("--left-out-items needs --asked-items"),
+                               Diagnostic("--left-out-items", "needs --asked-items"))
+    asked = _item_keys(asked_path, "--asked-items")
+    if not left_out <= asked:
+        raise with_diagnostics(ScoreRefused("--left-out-items names an item that was not asked"),
+                               Diagnostic("--left-out-items", "names an item that was not asked"))
+    return left_out, asked
+
+
+def _item_keys(path, option):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise with_diagnostics(ScoreRefused(f"{option}: cannot read {path}: {error.__class__.__name__}"),
+                               Diagnostic(option, "cannot read the file")) from None
+    keys = set()
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            keys.add(str(checked_item_key(line.strip())))
+        except OutputRefused:
+            raise with_diagnostics(ScoreRefused(f"{option} line {number}: expected an item key"),
+                                   Diagnostic(option, "expected an item key", row=number)) from None
+    return frozenset(keys)
+
+
+def _withheld(items, key, left_out, asked):
+    """Why no text of key may go to a model under left_out and asked, or None."""
+    if left_out is None:
+        return None
+    if _normal_key(key) in left_out or _normal_key(key) not in asked:
+        return LEFT_OUT
+    sources = items.text_sources(key)
+    if sources is None:
+        return "item unavailable"
+    return LEFT_OUT if any(_normal_key(source) in left_out for source in sources) else None
+
+
+def _with_ask_documents(items, left_out):
+    """left_out and the document of each listed ask: a document's text holds its asks."""
+    documents = {items.holding_document(key) for key in left_out if key.startswith("ask:")} - {None}
+    return left_out | {_normal_key(key) for key in documents} - {None}
+
+
+def _normal_key(key):
+    try:
+        return str(checked_item_key(key))
+    except OutputRefused:
+        return None
 
 
 @dataclass(frozen=True)
@@ -422,6 +490,8 @@ class JudgingSetup:
     store: IssueJudgments | KeptJudgments = field(repr=False)
     inputs: dict | None = field(default=None, repr=False)
     blind_gate: bool = False
+    left_out: frozenset | None = None
+    asked: frozenset | None = None
 
 
 def _known_judge(value, field):
@@ -433,13 +503,14 @@ def _known_judge(value, field):
 
 def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
                   no_judge=False, gateway_url=None, gateway_token_file=None, workers=DEFAULT_WORKERS,
-                  sample_data=None, set_issue=None, blind_gate=False):
+                  sample_data=None, set_issue=None, blind_gate=False, left_out=None, asked=None):
     """Resolve judging before a search, item read, or write.
 
     models_under_test is the tuple from parse_models_under_test.
     Pass artifacts=None only for promptless scoring with no_judge=True.
     Pass set_issue to identify the set when artifacts is None.
     Pass sample_data for a local sample or a Dispatch sample with no published prompt.
+    Pass left_out and asked, the keys of read_left_out, for the items whose text is sent to no model.
     """
     meta = query_set.meta
     issue = artifacts.issue if artifacts is not None else set_issue
@@ -483,7 +554,8 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     sample = _selected_pairs(query_set, sample) if set_judge and second_model == sample_model else None
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_token_file)
     return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers,
-                        IssueJudgments(artifacts, blind_gate=blind_gate), blind_gate=blind_gate)
+                        IssueJudgments(artifacts, blind_gate=blind_gate), blind_gate=blind_gate, left_out=left_out,
+                        asked=asked)
 
 
 def _gateway_grade(judge, user, gateway_url, key):
@@ -538,6 +610,7 @@ class JudgingResult:
     second_model: str
     agreement: str
     agreement_pairs: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
+    listed: int | None = None
 
     def public_id(self):
         model_name, _, digest = self.judge_id.partition("@")
@@ -561,6 +634,9 @@ class JudgingResult:
             out.line(message("Judge {}: {} judge calls; {} unjudged pairs; {} refused pairs",
                              self.public_id(), self.calls,
                              len(reasons["unjudged"]), len(reasons["refused"])))
+            if self.listed is not None:
+                out.line(message("  left out by rule: {} pairs, {} items listed",
+                                 sum(reason == LEFT_OUT for reason in reasons["unjudged"].values()), self.listed))
             tuning = {query.id for query in query_set.queries if not query.held_out}
             for category, rows in reasons.items():
                 label = choice(category, ("unjudged", "refused"), "judgment result")
@@ -577,6 +653,9 @@ class JudgingResult:
             return
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "
               f"{len(reasons['unjudged'])} unjudged pairs; {len(reasons['refused'])} refused pairs")
+        if self.listed is not None:
+            print(f"  left out by rule: {sum(reason == LEFT_OUT for reason in reasons['unjudged'].values())} pairs, "
+                  f"{self.listed} items listed")
         tuning = {query.id for query in query_set.queries if not query.held_out}
         for label, rows in reasons.items():
             if not production:
@@ -622,7 +701,8 @@ def _selected_pairs(query_set, pairs):
     return {pair: value for pair, value in pairs.items() if pair[0] in query_ids}
 
 
-def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *, inputs, query_set=None):
+def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *, inputs, query_set=None,
+           left_out=None, asked=None):
     local, judgments, token = inputs
     rows = _selected_pairs(query_set, _merge_judgments(local, judgments))
 
@@ -635,8 +715,9 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
     def grade(pair):
         qid, key = pair
         hit = candidates[pair] or {}
-        text = items.ranked_text(key, hit)
-        if text is None:
+        if withheld := _withheld(items, key, left_out, asked):
+            verdict, calls = {"grade": None, "unjudged": withheld}, 0
+        elif (text := items.ranked_text(key, hit, fresh=left_out is not None)) is None:
             verdict, calls = {"grade": None, "unjudged": "item unavailable"}, 0
         else:
             prompt = judge.prompt.fill(queries[qid], text)
@@ -723,7 +804,8 @@ def read_known_grades(query_set, setup):
         sample = {pair: second_grades.get(pair) for pair in pairs}
     agreement_pairs = frozenset(sample) if query_set.version >= 3 else frozenset()
     return JudgingResult(judge_id, grades, 0, unjudged, refused, setup.second_model,
-                         kappa_text(original if setup.set_judge else grades, sample), agreement_pairs)
+                         kappa_text(original if setup.set_judge else grades, sample), agreement_pairs,
+                         listed=None if setup.left_out is None else len(setup.left_out))
 
 
 def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
@@ -734,6 +816,7 @@ def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
     sample = setup.sample
     candidates = _selected_pairs(query_set, candidates)
     queries = {query.id: query for query in query_set.queries}
+    left_out = _with_ask_documents(items, setup.left_out) if setup.left_out else setup.left_out
     if not use_stored:
         candidates = dict.fromkeys(original) | candidates
         for run in baseline_runs:
@@ -746,7 +829,8 @@ def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
                         merge_candidate(candidates, pair, hit)
     grades, calls, unjudged, refused = _grade(judge, setup.store, items, queries, candidates,
                                              original if use_stored else {}, setup.gateway, setup.workers,
-                                             inputs=setup.inputs[setup.model], query_set=query_set)
+                                             inputs=setup.inputs[setup.model], query_set=query_set,
+                                             left_out=left_out, asked=setup.asked)
     if sample is None:
         pairs = _sample_pairs(original)
         if setup.second_uses_pool:
@@ -755,11 +839,13 @@ def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
             candidates = {pair: candidates.get(pair) for pair in pairs}
             second_grades, count, failures, refusals = _grade(
                 Judge(setup.second_model, setup.prompt), setup.store, items, queries, candidates, {},
-                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model], query_set=query_set)
+                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model], query_set=query_set,
+                left_out=left_out, asked=setup.asked)
             sample = {pair: second_grades[pair] for pair in pairs}
             calls += count
             unjudged.update(failures)
             refused.update(refusals)
 
     agreement = kappa_text(original if use_stored else grades, sample)
-    return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement)
+    return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement,
+                         listed=None if setup.left_out is None else len(setup.left_out))
