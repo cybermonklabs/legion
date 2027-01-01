@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -464,6 +465,25 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	w.walked, w.last = walked+hooks, "its writes"
 	w.walkWrites(part, seenHub)
+	const eventDetail = "GET /api/v2/events/{id}"
+	if mine[eventDetail] {
+		if len(f.WalkCalls[eventDetail]) != 1 {
+			t.Fatalf("sight walk has %d planted event requests, want one", len(f.WalkCalls[eventDetail]))
+		}
+		call := f.WalkCalls[eventDetail][0]
+		read := func(call apitest.SightCall) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, call.Target, nil, apitest.SightControl)
+		}
+		apitest.RequireTaken(t, "read the hidden event as its listed assignee", read(call), http.StatusOK)
+		apitest.RequireTaken(t, "remove the assignee's project access", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete,
+			"/api/v2/projects/"+apitest.SightHidden+"/access/persons/"+apitest.SightControl, nil, "alice"), http.StatusOK)
+		hidden, missing := read(call), read(f.NobodysCall(call))
+		apitest.RequireRefused(t, hidden, http.StatusNotFound, apicode.NotFound.Name())
+		if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("the unlisted assignee reads %d %s at the hidden event and %d %s at a missing event",
+				hidden.Code, hidden.Body, missing.Code, missing.Body)
+		}
+	}
 	w.sound("its last requests")
 	w.ended = true
 	w.judge.words(part, mine)
