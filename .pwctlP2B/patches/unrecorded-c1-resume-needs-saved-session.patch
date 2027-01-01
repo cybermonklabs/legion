@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 9b7280aa980..f5454d3f78b 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1199,7 +1199,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	// or the write after it failed), so the session is recorded once Dispatch confirms it again below.
+ 	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
+ 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && heldSession != "" &&
+-		(launch.Session == "" || launch.Session == heldSession) && c.HoldsSession(heldSession)
++		launch.Session != "" && launch.Session == heldSession && c.HoldsSession(heldSession)
+ 	if resumeHeldSession {
+ 		binding.Session = heldSession
+ 	}

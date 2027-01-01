@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fed7ace33c5..b8ab58cc1ca 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -755,7 +755,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 				go w.wakeTaskClaimSlot(w.life, c)
+ 			}
+ 		}
+-		if found && launch.EndedAt == nil && claimLeftLaunchProcess(c, launch) {
++		if found && launch.EndedAt == nil && false && claimLeftLaunchProcess(c, launch) {
+ 			observed, err := sup.deps.Runtime.Probe(ctx, *launch.ProcessLocator)
+ 			if err != nil {
+ 				return err
