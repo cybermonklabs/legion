@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,11 +33,12 @@ const (
 	callerCapturePackage = "./internal/dispatch/api/tests/routes/"
 	callerCaptureFlag    = " -args -capture-caller-answers"
 	callerModuleFlag     = " -capture-caller-module="
+	callerMountsFlag     = " -capture-caller-mounts="
 	callerAnswersPath    = "../../testdata/caller_answers"
 )
 
 var callerCaptureRun = regexp.MustCompile(`^` + regexp.QuoteMeta(callerCaptureTest) + `\./internal/dispatch/api/(?:\w+/)*` +
-	regexp.QuoteMeta(callerCaptureFlag) + `(?:` + regexp.QuoteMeta(callerModuleFlag) + `(\S+))?$`)
+	regexp.QuoteMeta(callerCaptureFlag) + `(?:` + regexp.QuoteMeta(callerModuleFlag) + `(\S+)|` + regexp.QuoteMeta(callerMountsFlag) + `'[^']+')?$`)
 
 var callerCaptureCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -46,6 +48,14 @@ func callerCaptureCommand(module string) string {
 		command += callerModuleFlag + module
 	}
 	return command
+}
+
+func callerMountsCommand(names []string) string {
+	return callerCaptureCommand("") + callerMountsFlag + "'" + strings.Join(names, ",") + "'"
+}
+
+func callerRowsCommand(names []string) string {
+	return "; commit the product code, and then record the rows with this command in packages/envoy:\n\t" + callerMountsCommand(names)
 }
 
 type callerReply struct {
@@ -241,7 +251,7 @@ func (fragment callerFragment) module() string {
 
 func (fragment callerFragment) provenance() error {
 	if !callerCaptureCommit.MatchString(fragment.BaseCommit) || strings.Trim(fragment.BaseCommit, "0") == "" {
-		return fmt.Errorf("%s names the base commit %q, want the whole hash of the commit its answers were captured at", fragment.path, fragment.BaseCommit)
+		return fmt.Errorf("%s names the base commit %q, want a commit's whole hash", fragment.path, fragment.BaseCommit)
 	}
 	if ran := callerCaptureRun.FindStringSubmatch(fragment.Command); ran == nil || ran[1] != "" && ran[1] != fragment.module() {
 		return fmt.Errorf("%s names the command %q, want that of a capture of every file or of %s", fragment.path, fragment.Command, fragment.module())
@@ -332,13 +342,45 @@ func (table callerAnswers) divided(recording callerRecording, module string) (ca
 	}
 	if len(unheld) > 0 {
 		return nil, fmt.Errorf("no file of %s holds these mounts. Add each to the \"mounts\" of its module's file, <module>.json, "+
-			"which {\"mounts\": []} starts for a new module, and capture that module (-capture-caller-module=<module>):\n\t%s",
+			"which {\"mounts\": []} starts for a new module, and run the capture again:\n\t%s",
 			callerAnswersPath, strings.Join(unheld, "\n\t"))
 	}
 	if module != "" && len(divided) == 0 {
 		return nil, fmt.Errorf("%s has no %s.json, the file of the module to capture", callerAnswersPath, module)
 	}
 	return divided, nil
+}
+
+func (table callerAnswers) recorded(recording callerRecording, owed callerAnswers) callerRecording {
+	captured, mounted := map[callerMounted]callerMountAnswers{}, map[string]bool{}
+	for _, mount := range table.Mounts {
+		captured[mount.mounted()] = mount
+	}
+	for _, mount := range owed.Mounts {
+		mounted[mount.mounted().mount] = true
+	}
+	var changed callerRecording
+	for _, fragment := range recording {
+		held := fragment.Mounts
+		fragment.Mounts = nil
+		for _, mount := range held {
+			if answers, ok := captured[mount.mounted()]; ok {
+				mount = answers
+			}
+			if mounted[mount.mounted().mount] {
+				fragment.Mounts = append(fragment.Mounts, mount)
+			}
+		}
+		if reflect.DeepEqual(fragment.Mounts, held) {
+			continue
+		}
+		fragment.Callers = table.Callers
+		if fragment.BaseCommit == "" {
+			fragment.BaseCommit, fragment.Command = table.BaseCommit, table.Command
+		}
+		changed = append(changed, fragment)
+	}
+	return changed
 }
 
 func (fragment callerFragment) Rows(t *testing.T) []callerAnswer {
@@ -409,7 +451,12 @@ func (table callerAnswers) Write(t *testing.T, recording callerRecording, module
 	if err != nil {
 		t.Fatalf("the table is not written: %v", err)
 	}
-	for _, fragment := range divided {
+	divided.Write(t)
+}
+
+func (recording callerRecording) Write(t *testing.T) {
+	t.Helper()
+	for _, fragment := range recording {
 		if err := os.WriteFile(fragment.path, fragment.encoded(t), 0o644); err != nil {
 			t.Fatalf("write %s: %v", fragment.path, err)
 		}
