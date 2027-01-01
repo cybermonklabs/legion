@@ -45,16 +45,35 @@ type dispatchStagingMember struct {
 
 type dispatchStagingPush struct {
 	closedObject
-	N          int                 `json:"n"`
-	Ref        string              `json:"ref"`
-	Reason     string              `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
-	IntendedAt time.Time           `json:"intended_at"`
-	SentAt     *time.Time          `json:"sent_at"`
-	Run        int64               `json:"run"`
-	RunURL     string              `json:"run_url"`
-	Retry      []dispatchRetryPair `json:"retry"`
-	BaseRuns   []dispatchBaseRun   `json:"base_runs"`
-	Build      *dispatchBuildRun   `json:"build,omitempty"`
+	N           int                        `json:"n"`
+	Ref         string                     `json:"ref"`
+	Reason      string                     `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
+	IntendedAt  time.Time                  `json:"intended_at"`
+	SentAt      *time.Time                 `json:"sent_at"`
+	CompletedAt *time.Time                 `json:"completed_at"`
+	Run         int64                      `json:"run"`
+	RunURL      string                     `json:"run_url"`
+	Retry       []dispatchRetryPair        `json:"retry"`
+	BaseRuns    []dispatchBaseRun          `json:"base_runs"`
+	TimedOut    []string                   `json:"timed_out"`
+	Cancel      *dispatchStagingPushCancel `json:"cancel"`
+	Build       *dispatchBuildRun          `json:"build,omitempty"`
+}
+
+// A dispatchStagingPushCancel is the lost work Dispatch stored for a push: the reason of the push
+// after it, the pull requests its departures name, and each lost work, ordered by work.
+type dispatchStagingPushCancel struct {
+	closedObject
+	Reason string                          `json:"reason"`
+	Named  []int                           `json:"named"`
+	Works  []dispatchStagingPushCancelWork `json:"works"`
+}
+
+type dispatchStagingPushCancelWork struct {
+	closedObject
+	Work       string    `json:"work"`
+	Run        int64     `json:"run"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type dispatchMainRun struct {
