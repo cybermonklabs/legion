@@ -866,6 +866,38 @@ func TestAnExternalVolumeTemplateNeedsThePreviewHeader(t *testing.T) {
 	}
 }
 
+func TestAResumeThatFindsNoWorkerRecordsTheVolume(t *testing.T) {
+	s, c := fixture(t, Config{
+		Templates: map[string]Template{"issue": {Command: []string{"sleep", "60"}, WorkerSelector: map[string]string{"class": "vm"}, ExternalVolume: true}},
+		Workers:   map[string]map[string]string{"slot": nil},
+	})
+	created, err := createFrom(optIn(t.Context()), c, "worker", "issue")
+	must(t, err)
+	ref := &ateapi.ObjectRef{Atespace: "test", Name: "worker"}
+	uid := created.GetMetadata().GetUid()
+	_, err = resume(t.Context(), c, ref, uid)
+	code(t, err, codes.ResourceExhausted)
+	refused := readActor(t, c, ref)
+	got := refused.GetStatus().GetExternalVolumes()
+	if len(got) != 1 || got[0].GetExternalVolume().GetAtespace() != "test" || got[0].GetExternalVolume().GetName() != uid {
+		t.Fatalf("a resume that found no worker left external_volumes %v, want the volume recorded as the fork records it before it looks for a worker", got)
+	}
+	if v, want := refused.GetMetadata().GetVersion(), created.GetMetadata().GetVersion()+1; v != want || refused.GetStatus().GetState() != suspended {
+		t.Fatalf("a resume that found no worker left version %d in %s, want version %d in SUSPENDED: one step for the volume record", v, refused.GetStatus().GetState(), want)
+	}
+	_, err = resume(t.Context(), c, ref, uid)
+	code(t, err, codes.ResourceExhausted)
+	if again := readActor(t, c, ref); !proto.Equal(again, refused) {
+		t.Fatalf("a second resume that found no worker changed the actor from %v to %v", refused, again)
+	}
+	must(t, s.SetWorkerLabels("slot", map[string]string{"class": "vm"}))
+	resumed, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if after := resumed.GetActor().GetStatus().GetExternalVolumes(); len(after) != 1 || !proto.Equal(after[0], got[0]) {
+		t.Fatalf("the resume that found a worker gave external_volumes %v, want the recorded %v", after, got)
+	}
+}
+
 func TestATemplateWithNoExternalVolumeNeedsNoHeaderAndGetsNoVolume(t *testing.T) {
 	c := externalFixture(t)
 	a, err := createFrom(t.Context(), c, "plain", "test")

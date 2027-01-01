@@ -840,11 +840,7 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 			if recorded == test.unrecorded {
 				t.Fatalf("the default repository write recorded a repository id = %t, want %t", recorded, !test.unrecorded)
 			}
-			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
-			apitest.SeedExec(t, rig.Database, "store a read head of the pull request holding no GitHub ids", `
-				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
-					verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
-				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3)`, repo, apitest.TaskWorkflowHead, at)
+			storeOpenHead(t, rig.Database, repo, 73)
 			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
 			before := testserver.ReadOriginalPullWorkflow(t, rig)
 			calls := testserver.ServeOriginalPull(t, rig, test.github, repo)
@@ -926,6 +922,41 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 	apitest.WantStatus(t, "save the plan once the default branch is written", apitest.AwaitResponse(t, answers), http.StatusOK)
 }
 
+// A plan that takes over a pull request whose stored head has GitHub's ids reads nothing from GitHub, and keeps the
+// author of the stored head. Where the head has none, it keeps none, also where the delivery record has one.
+func TestAPlanBindingKeepsTheStoredAuthorOfAPullRequest(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct{ name, ofHead, want string }{
+		{name: "the stored head has one", ofHead: "renovate[bot]", want: "renovate[bot]"},
+		{name: "only the delivery record has one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			repositoryID, pullID := apitest.TestPullIDs(repo, 73)
+			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+			apitest.SeedExec(t, rig.Database, "store a read head with GitHub's ids", `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, pull_request_author,
+					verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
+				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, nullif($4, ''), $1, $2, $3, $5, $6)`,
+				repo, apitest.TaskWorkflowHead, at, tc.ofHead, repositoryID, pullID)
+			apitest.SeedExec(t, rig.Database, "store its row of the delivery record", `
+				insert into delivery_pull_requests (repo, number, title, url, author, created_at)
+				values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'octocat', $2)`, repo, at)
+			calls := testserver.ServeOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
+
+			rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+			pulls := testserver.ReadOriginalPullWorkflow(t, rig).PullRequests
+			if len(pulls) != 1 || pulls[0].OriginalAuthor != tc.want || calls.Load() != 0 {
+				t.Errorf("the plan assigns %+v after %d reads of GitHub, want the author %q and no read", pulls, calls.Load(), tc.want)
+			}
+		})
+	}
+}
+
 // The number of a bound pull request can be one of an earlier repository of the same name. Its row
 // then credits another pull request, and the binding's own read of GitHub takes that issue away.
 func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
@@ -948,10 +979,9 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 			_, pullID := apitest.TestPullIDs(repo, 73)
 			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
 			if !tc.deliveryOnly {
-				apitest.SeedExec(t, rig.Database, "store another pull request of this name and number, without its repository's id", `
-					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
-						verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_id)
-					values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3, $4)`, repo, apitest.TaskWorkflowHead, at, pullID+1)
+				storeOpenHead(t, rig.Database, repo, 73)
+				apitest.SeedExec(t, rig.Database, "make it another pull request, without its repository's id", `
+					update pull_request_heads set pull_request_id = $1 where number = 73`, pullID+1)
 			}
 			credit := func(issue string) {
 				t.Helper()
