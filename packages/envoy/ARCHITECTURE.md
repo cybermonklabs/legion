@@ -3954,6 +3954,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   On the same condition, a frame leaves out the `attempt` of a `step.recorded`, because the listener cannot count the runs that the session sees.
   `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
   Dispatch's event lists and its live socket leave out the entry of each holder that the reader does not see, so a role that only such an agent holds reads as vacant there, as in the reads of the holders.
+  The event stores one holder for each role, so a role with a hidden holder and a visible one can have no holder in the event, while the reads name the visible one.
   A session that a post's own text or address names stays.
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title, directory or token, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
   `dispatch` there says that the frame does not tell the agent; Dispatch's API tells it to a reader who may see it.

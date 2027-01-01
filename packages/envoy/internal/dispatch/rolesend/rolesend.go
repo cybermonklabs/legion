@@ -206,14 +206,14 @@ var plainWords = map[string]string{
 }
 
 const (
-	unexplained    = "Envoy could not take it"
-	sessionStopped = "the session that it went to has ended"
+	unexplained = "Envoy could not take it"
+	holderEnded = "the session that it went to has ended"
 )
 
 // ownSentences are what Words says of each reason that it knows, and of none, and what Tell says of a session
 // that has ended.
 var ownSentences = func() map[string]bool {
-	own := map[string]bool{unexplained: true, sessionStopped: true}
+	own := map[string]bool{unexplained: true, holderEnded: true}
 	for reason, plain := range plainWords {
 		own[withReason(plain, reason)] = true
 	}
@@ -414,7 +414,7 @@ func ownSentence(failure string) string {
 	case strings.Contains(failure, " does not advertise "):
 		return Words(ForbiddenMode)
 	case strings.HasPrefix(failure, contracts.NoLiveSession):
-		return sessionStopped
+		return holderEnded
 	}
 	return failure
 }

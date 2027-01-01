@@ -242,10 +242,24 @@ func TestAWriteNamesEachRecipientOnlyToWhoSeesIt(t *testing.T) {
 func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 	t.Parallel()
 	w := newRecipientWorld(t)
-	const outsidersRole, membersRole = "a-role-of-the-outsiders-agent", "a-role-of-the-members-agent"
+	const (
+		outsidersRole, membersRole = "a-role-of-the-outsiders-agent", "a-role-of-the-members-agent"
+		silentAgent, silentRole    = "session-of-SEEN-that-is-silent", "a-role-of-a-silent-agent"
+		unrecorded, unrecordedRole = "session-of-SEEN-without-a-record", "a-role-of-an-agent-without-a-record"
+	)
 	w.roles.Hold(outsidersRole, agentOfSeen)
 	w.roles.Hold(membersRole, agentOfHidden)
-	for session, used := range map[string][2]string{agentOfSeen: {apitest.SightOutsider, apitest.SightSeen}, agentOfHidden: {apitest.SightControl, apitest.SightHidden}} {
+	w.roles.Hold(silentRole, silentAgent)
+	w.roles.Silence(silentAgent, time.Now().Add(-30*time.Minute).UnixMilli())
+	w.roles.Hold(unrecordedRole, unrecorded)
+	w.roles.Silence(unrecorded, 0)
+	outsiders := []string{agentOfSeen, silentAgent, unrecorded}
+	apitest.SeedExec(t, w.Rig.Database, "place the outsider's agents in SEEN",
+		`insert into session_projects (session_id, project_key) select unnest($1::text[]), $2 on conflict do nothing`, outsiders, apitest.SightSeen)
+	for session, used := range map[string][2]string{
+		agentOfSeen: {apitest.SightOutsider, apitest.SightSeen}, silentAgent: {apitest.SightOutsider, apitest.SightSeen},
+		unrecorded: {apitest.SightOutsider, apitest.SightSeen}, agentOfHidden: {apitest.SightControl, apitest.SightHidden},
+	} {
 		if _, err := access.TieSession(t.Context(), w.Rig.Database.Pool, session, used[0], access.ProofHeld); err != nil {
 			t.Fatal(err)
 		}
@@ -262,6 +276,10 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 			want: model.WriteRecipient{Kind: "session", ID: agentOfHidden, State: "subscribed"}},
 		{name: "a comment on an issue with a route to a role of the outsider's agent", route: "role:" + outsidersRole,
 			want: model.WriteRecipient{Kind: "role", ID: outsidersRole, State: "will_keep"}},
+		{name: "a comment on an issue with a route to a role of an outsider's agent that does not answer", route: "role:" + silentRole,
+			want: model.WriteRecipient{Kind: "role", ID: silentRole, State: "will_keep"}},
+		{name: "a comment on an issue with a route to a role of an outsider's agent without a record", route: "role:" + unrecordedRole,
+			want: model.WriteRecipient{Kind: "role", ID: unrecordedRole, State: "will_keep"}},
 		{name: "a comment on an issue with a route to a role of the member's own agent", route: "role:" + membersRole,
 			want: model.WriteRecipient{Kind: "role", ID: membersRole, State: "routed", SessionID: new(agentOfHidden)}},
 		{name: "a mention of both agents", targets: []string{"session:" + agentOfSeen, "session:" + agentOfHidden}},
@@ -281,7 +299,7 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 			answer = recipientsOf(t, apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, apitest.SightControl, uuid.NewString()))
 			for _, item := range answer.Items {
 				if item.ID == agentOfSeen && (item.State == "subscribed" || item.State == "routed") ||
-					item.Kind == model.RecipientKindRole && item.SessionID != nil && *item.SessionID == agentOfSeen {
+					item.Kind == model.RecipientKindRole && item.SessionID != nil && slices.Contains(outsiders, *item.SessionID) {
 					reached = append(reached, item.ID+" "+item.State)
 				}
 			}

@@ -167,10 +167,10 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				recipient.State = "will_keep"
 			case forward.skip != "":
 				recipient.State = "skipped"
-			case forward.err != nil:
-				recipient.State = "pending"
 			case unseen:
 				recipient.State = "will_keep"
+			case forward.err != nil:
+				recipient.State = "pending"
 			}
 			answer.Items = append(answer.Items, recipient)
 		}
