@@ -38,7 +38,7 @@ func cannotDo(ctx context.Context, source Source, request Request, catalogue goi
 		return Outcome{}, err
 	}
 	if len(c.writes) != 0 {
-		found, err := c.decide(map[string]agentloop.Question{"near": choice(c.options(nil, noWrite, nearNone), nearQuestion, askedOn)})
+		found, err := c.decide(map[string]agentloop.Question{"near": c.choice(c.options(nil, noWrite, nearNone), nearQuestion, askedOn)})
 		if err != nil {
 			return Outcome{}, err
 		}

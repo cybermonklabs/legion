@@ -399,3 +399,26 @@ func TestACatalogueWithNoWriteChoosesNothingWithoutAsking(t *testing.T) {
 		t.Fatalf("chosen = %v, %v after %d calls; want nothing and no call", chosen, err, len(calls))
 	}
 }
+
+func TestNearWritesThatShareTheLikelihoodAreWeighedTogetherAgainstNone(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		odds map[string]float64
+		want []string
+	}{
+		"two near writes outweigh none":   {map[string]float64{noWrite: 0.38, changeIssue: 0.35, createIssue: 0.27}, []string{changeIssue}},
+		"none outweighs the writes":       {map[string]float64{noWrite: 0.5, changeIssue: 0.3, createIssue: 0.2}, nil},
+		"one write outweighs a weak none": {map[string]float64{noWrite: 0.2, createIssue: 0.8}, []string{createIssue}},
+	} {
+		route := agentloop.Decision{Type: "choice", Choice: noWrite, Probabilities: tc.odds}
+		for option, p := range tc.odds {
+			if p > tc.odds[route.Choice] {
+				route.Choice = option
+			}
+		}
+		chosen, _, err := choose(t, answering(route, false), Request{Words: "the export times out, set it so"})
+		if err != nil || !slices.Equal(chosen, tc.want) {
+			t.Errorf("%s: chosen = %v, %v; want %v", name, chosen, err, tc.want)
+		}
+	}
+}
