@@ -1,13 +1,4 @@
-import {
-  createContext,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 
 import type { OutlineRequest } from "./IssueTree";
 
@@ -16,7 +7,7 @@ interface OutlineRequests {
   readonly focusBranch: boolean;
   readonly request: OutlineRequest | undefined;
   readonly setFocusBranch: (next: boolean) => void;
-  readonly taken: RefObject<number>;
+  readonly take: (request: OutlineRequest) => boolean;
 }
 
 const OutlineRequestContext = createContext<OutlineRequests | undefined>(undefined);
@@ -24,15 +15,15 @@ const OutlineRequestContext = createContext<OutlineRequests | undefined>(undefin
 export function OutlineRequestProvider({ children }: { children: ReactNode }): ReactNode {
   const [request, setRequest] = useState<OutlineRequest | undefined>(undefined);
   const [focusBranch, setFocusBranch] = useState(false);
-  const taken = useRef(0);
+  const [take] = useState(takeOnce);
   const ask = useCallback(
     (id: string | undefined, branch: boolean) =>
       setRequest((held) => ({ focusBranch: branch, id, seq: (held?.seq ?? 0) + 1 })),
     []
   );
   const value = useMemo(
-    () => ({ ask, focusBranch, request, setFocusBranch, taken }),
-    [ask, focusBranch, request]
+    () => ({ ask, focusBranch, request, setFocusBranch, take }),
+    [ask, focusBranch, request, take]
   );
   return <OutlineRequestContext.Provider value={value}>{children}</OutlineRequestContext.Provider>;
 }
@@ -51,16 +42,17 @@ export function useFocusBranch(): readonly [boolean, (next: boolean) => void] {
 }
 
 export function useTakeOutlineRequest(): (request: OutlineRequest) => boolean {
-  const own = useRef(0);
-  const taken = useContext(OutlineRequestContext)?.taken ?? own;
-  return useCallback(
-    (request: OutlineRequest) => {
-      if (request.seq <= taken.current) return false;
-      taken.current = request.seq;
-      return true;
-    },
-    [taken]
-  );
+  const [own] = useState(takeOnce);
+  return useContext(OutlineRequestContext)?.take ?? own;
+}
+
+function takeOnce(): (request: OutlineRequest) => boolean {
+  let taken = 0;
+  return (request) => {
+    if (request.seq <= taken) return false;
+    taken = request.seq;
+    return true;
+  };
 }
 
 function askNothing(): void {}
