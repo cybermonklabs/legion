@@ -406,7 +406,7 @@ const planTaskSizeCreatableSince = 19
 // and TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold its writes).
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	t.Parallel()
-	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
+	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]\""
 	corpus := minutesTestCorpus(t)
 	for name, values := range map[string][]string{
 		"size":   corpus.Invalid,
@@ -479,7 +479,7 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 				t.Errorf("size = %v (%T), want numeric minutes %v", attrs["size"], attrs["size"], minutes)
 			}
 			for name, want := range map[string][]string{
-				"skills": {"developing-ci"}, "docs": {"README.md", "docs/testing.md"},
+				"skills": {"developing-ci"}, "docs": {"README.md", "CONTRIBUTING.md"},
 			} {
 				got, ok := attrs[name].([]string)
 				if !ok || !slices.Equal(got, want) {

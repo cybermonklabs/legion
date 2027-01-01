@@ -885,7 +885,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if retiredGraphPresent {
 		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 	}
-	if _, err := database.Pool.Exec(ctx, `do $$
+	if err := storetest.RunScript(ctx, database.Pool, `do $$
 		declare
 			r record;
 		begin
@@ -1096,7 +1096,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
-	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	results, err := store.ConnForTest(tx).PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}

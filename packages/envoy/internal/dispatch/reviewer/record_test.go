@@ -205,7 +205,7 @@ func TestTheReaderWordsOfAPrivateProjectReachItsOwnTextsAlone(t *testing.T) {
 			subject Subject
 			want    []string
 		}{
-			"a message of no project": {Subject{InReplyTo: s.directReply}, state.none},
+			"a message of no project": {Subject{ReplyTo: s.directReply}, state.none},
 			"an issue of PRJ":         {Subject{IssueKey: "PRJ-1"}, state.prj},
 			"a document of PRJ":       {Subject{DocumentID: s.handbook}, state.prj},
 			"an issue of HID":         {Subject{IssueKey: "HID-1"}, state.hid},

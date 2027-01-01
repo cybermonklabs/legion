@@ -139,7 +139,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	if err != nil {
 		t.Fatalf("begin the window arm's transaction: %v", err)
 	}
-	armPID := tx.Conn().PgConn().PID()
+	armPID := store.BackendPID(tx)
 	windowed := make(chan error, 1)
 	go func() {
 		windowed <- func() error {

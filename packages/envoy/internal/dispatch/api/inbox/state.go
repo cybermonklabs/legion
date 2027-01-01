@@ -349,6 +349,13 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
+func requireMarkableAgent(ctx context.Context, q core.Queryer, sessionID string, readReplies []string) error {
+	if err := requireMarkableSession(ctx, q, sessionID); err != nil {
+		return err
+	}
+	return requireOwnReplies(ctx, q, sessionID, readReplies)
+}
+
 func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID string) error {
 	viewer, _ := core.ViewerFrom(ctx)
 	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
@@ -362,8 +369,26 @@ func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID strin
 		"this request's credential does not reach session %s; the person writes their mark on it at their own sign-in", sessionID)
 }
 
+func requireOwnReplies(ctx context.Context, q core.Queryer, sessionID string, replies []string) error {
+	if len(replies) == 0 {
+		return nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
+		foreignReplySQL(" and "+access.PostClause("comments", "$3")), replies, sessionID)
+	var foreign string
+	err := q.QueryRow(ctx, statement, args...).Scan(&foreign)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return core.Errorf(apicode.InvalidState, "read_replies: %s is not a message session %s wrote", foreign, sessionID)
+}
+
 func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, sessionID string, write userAgentStateWrite) (bool, error) {
-	if err := requireMarkableSession(ctx, tx, sessionID); err != nil {
+	if err := requireMarkableAgent(ctx, tx, sessionID, write.readReplies); err != nil {
 		return false, err
 	}
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
@@ -401,17 +426,6 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	if len(readReplies) > 0 {
-		var foreign string
-		statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
-			foreignReplySQL(" and "+access.PostClause("comments", "$3")), readReplies, sessionID)
-		err := tx.QueryRow(ctx, statement, args...).Scan(&foreign)
-		if err == nil {
-			return false, core.Errorf(apicode.InvalidState,
-				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return false, err
-		}
 		inserted, err := tx.Exec(ctx, `
 			insert into user_agent_reply_read (login, session_id, reply_id)
 			select $1, $2, wanted.id

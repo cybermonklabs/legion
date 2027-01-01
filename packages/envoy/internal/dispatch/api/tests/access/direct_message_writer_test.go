@@ -54,7 +54,9 @@ const (
 
 // TestADirectMessageIsHiddenWithTheAgentThatWroteIt: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
-// again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone.
+// again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone. An agent
+// that answered in a conversation that the hidden agent began reads that conversation by its own answer only while the project is
+// public. The history, blocks and corrections of a comment answer the agent's own words alone, so no row asks for them there.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
@@ -441,16 +443,29 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	readAnswers("control: once HIDDEN is public", true, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
 
 	ownAnswer := post(asking, visibleAgent, "I know it too.", begun)
-	readOwn := func(version, id string) *httptest.ResponseRecorder {
-		return serve(asking.request(t, http.MethodGet, "/api/"+version+"/messages/"+id, nil))
+	readOwn := func(route, id string) *httptest.ResponseRecorder {
+		return serve(asking.request(t, http.MethodGet, "/api/"+strings.Replace(route, "{id}", id, 1), nil))
 	}
-	if response := readOwn("v1", ownAnswer); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), begunByHidden.word) {
+	if response := readOwn("v1/messages/{id}", ownAnswer); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), begunByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, an agent that answered in the hidden agent's conversation reads %d %s there", response.Code, response.Body.String())
 	}
+	followers := []string{"v1/comments/{id}/followers", "v2/comments/{id}/followers"}
+	ofTheConversation := append([]string{"v1/messages/{id}", "v2/messages/{id}", "v2/messages/{id}?include=blocks", "v1/messages/{id}/blocks",
+		"v1/messages/{id}/history", "v2/messages/{id}/corrections"}, followers...)
+	for _, route := range ofTheConversation {
+		if response := readOwn(route, ownAnswer); response.Code != http.StatusOK {
+			t.Errorf("control: once HIDDEN is public, by its own answer there an agent gets %d %s at %s, want 200", response.Code, response.Body.String(), route)
+		}
+	}
 	setVisibility(model.ProjectPrivate)
-	for _, version := range []string{"v1", "v2"} {
-		if response, missing := readOwn(version, ownAnswer), readOwn(version, uuid.NewString()); response.Code != missing.Code || response.Body.String() != missing.Body.String() {
-			t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation by %s: %d %s, want %d %s", version, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+	for _, route := range ofTheConversation {
+		response, missing := readOwn(route, ownAnswer), readOwn(route, uuid.NewString())
+		same := response.Body.String() == missing.Body.String()
+		if slices.Contains(followers, route) {
+			same = apitest.GateRefusalOf(response).Code == apitest.GateRefusalOf(missing).Code
+		}
+		if response.Code != http.StatusNotFound || response.Code != missing.Code || !same {
+			t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation at %s: %d %s, want %d %s", route, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 		}
 	}
 	if response := reportAgain("while-hidden-is-public"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {

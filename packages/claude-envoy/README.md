@@ -701,7 +701,7 @@ its log names the file.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
   A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
-  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
+  tools its role uses.
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
@@ -1017,7 +1017,7 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+under either runtime. The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
@@ -1262,6 +1262,7 @@ A server that shares its session's socket hands out requests only while the sess
 It knows that it shares once another server has asked for its socket or had the one that it wanted, or another mod has posted to it while it had one; before that it compares nothing, so a terminal that is alone with its session gets its messages whatever its mod names.
 While a request waits for the two sessions to be the same, the server reads the file every 250 ms (`MOD_APART_READ_MS`), so the request goes out soon after a slow start hook has written it.
 After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`src/mod-holder.ts`).
+A request that still waits then goes out when the mod connects again or at the next of the reads every 5 s, so up to a few seconds after a start hook that ran longer than that.
 Only a post that names a session gives a mod the server: while no mod has it, every other post gets 428 (`MOD_STATUS_UNNAMED`), a result and a save of a line aside, and the mod then connects again and names its session.
 A server gives a mod up that two looks in a row find gone, which is 15 to 20 s after its last request, as where a terminal was closed.
 One such look is not enough, and each request of the mod starts the count again, so a mod keeps its server after the computer slept.

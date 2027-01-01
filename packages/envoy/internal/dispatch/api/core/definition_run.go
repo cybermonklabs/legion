@@ -243,7 +243,7 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 	waiting, stopWaiting := context.WithCancel(claiming)
 	defer stopWaiting()
 	defer context.AfterFunc(ctx, stopWaiting)()
-	conn, err := s.Deps.Store.Pool.Acquire(waiting)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(waiting)
 	if err == nil {
 		defer conn.Release()
 		if SweepStopped(ctx) {

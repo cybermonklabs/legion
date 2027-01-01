@@ -664,7 +664,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 // TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves plants, on a visible issue, what tells of a hidden one in an event that
 // the issue's own list keeps: a result that the hidden issue recorded for the visible issue's check, its retraction and its successor,
 // and a pull request whose attribution was decided by a text that names the hidden issue. An outsider, a limited member and an agent on
-// another project get the check and the ids of the results without what the results say, and the attribution without its reason. An event that reached no holder of a role
+// another project get the check and the ids of the results and no other member, one that no rule names included, and the attribution without its reason. An event that reached no holder of a role
 // shows nobody which projects were in it. Controls: a member on the hidden project's list gets each payload as it was written, an agent
 // of theirs on it does too, and everyone gets the visible issue's own result whole.
 func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
@@ -685,13 +685,17 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 		}
 		return string(encoded)
 	}
-	own := with(check, map[string]any{"result_id": uuid.NewString(), "issue": f.Seen.Issue, "verdict": "pass", "role": "tester", "commit_sha": commit})
+	attempt := map[string]any{"request_id": "step/one", "attempt_id": "step/one/" + f.Seen.Issue + "/b-unit/1", "ran": false, "a_later_member": "Words of its issue"}
+	recorded := func(result, issue string) map[string]any {
+		return with(with(check, attempt), map[string]any{"result_id": result, "issue": issue, "verdict": "fail", "role": "tester", "commit_sha": commit})
+	}
+	own := recorded(uuid.NewString(), f.Seen.Issue)
 	undelivered := map[string]any{"event_id": 902, "event_type": "issue.updated", "role": "a-role", "reason": "copy_gone"}
 	rows := []struct {
 		plantedEvent
 		shown map[string]any
 	}{
-		{plantedEvent{kind: "result.recorded", payload: with(check, map[string]any{"result_id": f.Hidden.Result, "issue": f.Hidden.Issue, "verdict": "fail", "role": "tester", "commit_sha": commit})}, with(check, map[string]any{"result_id": f.Hidden.Result})},
+		{plantedEvent{kind: "result.recorded", payload: recorded(f.Hidden.Result, f.Hidden.Issue)}, with(check, map[string]any{"result_id": f.Hidden.Result})},
 		{plantedEvent{kind: "result.retracted", payload: with(check, map[string]any{"result_id": f.Hidden.Result, "issue": f.Hidden.Issue, "commit_sha": commit, "reason": "Words of the hidden issue"})}, with(check, map[string]any{"result_id": f.Hidden.Result})},
 		{plantedEvent{kind: "result.superseded", payload: with(check, map[string]any{"result_id": f.Hidden.Result, "supersedes": f.Hidden.Result, "commit_sha": commit})},
 			with(check, map[string]any{"result_id": f.Hidden.Result, "supersedes": f.Hidden.Result})},

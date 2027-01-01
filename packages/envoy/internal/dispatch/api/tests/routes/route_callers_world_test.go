@@ -563,7 +563,6 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	t.Helper()
 	results := &apitest.SpecGitHub{
-		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
 		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
 		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
 	}

@@ -319,7 +319,7 @@ func (r *StoreReport) Refused() bool {
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
 // then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
 func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	conn, err := store.Connect(ctx, databaseURL, applicationName)
+	conn, err := store.ConnectSnapshots(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
 	}

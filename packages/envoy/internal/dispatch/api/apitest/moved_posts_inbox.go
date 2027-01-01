@@ -19,6 +19,6 @@ func OpenMovedPostsBase(t *testing.T) *store.Store {
 			return err
 		}
 		defer earlier.Pool.Close()
-		return earlier.MigrateThrough(ctx, storetest.MovedPostsBaseMigration)
+		return storetest.MigrateThrough(ctx, earlier, storetest.MovedPostsBaseMigration)
 	})
 }

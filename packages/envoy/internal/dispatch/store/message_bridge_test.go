@@ -514,7 +514,7 @@ func TestADismissalOfTheReleaseBeforeHidesOnlyWhatItsPageShowed(t *testing.T) {
 		_, err := b.database.Pool.Exec(ctx, olderDismissal, raced, early)
 		pressed <- err
 	}()
-	answeringPID := int32(answering.Conn().PgConn().PID())
+	answeringPID := int32(store.BackendPID(answering))
 	testwait.UntilBeforeAnswer(t, "the dismissal to wait for the open answer", "the dismissal", pressed, func() (bool, bool) {
 		waits := queryOne[bool](t, ctx, b.database, "who waits for the open answer",
 			`select exists (select from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, answeringPID)

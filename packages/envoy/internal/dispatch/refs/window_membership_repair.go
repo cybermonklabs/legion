@@ -40,7 +40,7 @@ type WindowMembershipBarrier struct {
 //
 // kept for one release: window-membership-repair
 func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier *WindowMembershipBarrier, logger *slog.Logger) (bool, error) {
-	tx, err := pool.BeginTx(ctx, WindowMembershipTransaction)
+	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, WindowMembershipSettings)
 	if err != nil {
 		return false, err
 	}
@@ -77,11 +77,11 @@ func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier
 	return true, tx.Commit(ctx)
 }
 
-// WindowMembershipTransaction begins each transaction of the repair. It waits at most 100 ms for a lock that another
-// session holds, since a later write of the same rows queues behind it for that time.
+// WindowMembershipSettings goes with the begin of each transaction of the repair. The transaction waits at most 100 ms
+// for a lock that another session holds, since a later write of the same rows queues behind it for that time.
 //
 // kept for one release: window-membership-repair
-var WindowMembershipTransaction = pgx.TxOptions{BeginQuery: `begin isolation level read committed; set local lock_timeout = '100ms'`}
+const WindowMembershipSettings = `set local lock_timeout = '100ms'`
 
 // WindowMembershipSeedBatch describes one committed keyset page, not owner reconciliation.
 //
@@ -102,7 +102,7 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 	}
 	started := time.Now()
 	var batch WindowMembershipSeedBatch
-	tx, err := pool.BeginTx(ctx, WindowMembershipTransaction)
+	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, WindowMembershipSettings)
 	if err != nil {
 		return batch, err
 	}
@@ -229,7 +229,7 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 //
 // kept for one release: window-membership-repair
 func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, error) {
-	tx, err := pool.BeginTx(ctx, WindowMembershipTransaction)
+	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, WindowMembershipSettings)
 	if err != nil {
 		return false, err
 	}

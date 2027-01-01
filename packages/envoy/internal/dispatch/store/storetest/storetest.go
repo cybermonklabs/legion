@@ -23,8 +23,7 @@
 // that no running process holds, so a server that outlives runs keeps the templates in use plus
 // the newest. And a maker drops, under the build lock, a database of its template's name that a
 // cut-off drop left invalid, which no process can clone, before it builds the template again
-// (buildUnderLock). docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates",
-// says how to drop one by hand.
+// (buildUnderLock).
 // Every other template is the test binary's own, made once per key (makeTemplate) and dropped by
 // Run: each OpenFrom caller's, and each filled template (Filled), a copy of Open's, or of another
 // filled template's (Filled.From), into which a Fill writes rows once, for tests that each need
@@ -46,7 +45,7 @@
 // (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
 // at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
 // binaries that run at once wait for each other's slots rather than spend the server's
-// max_connections. docs/testing/the-test-connection-budget.md, "The test connection budget", says how it is counted.
+// max_connections.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -348,7 +347,7 @@ func migrateTemplate(ctx context.Context, database *store.Store) error {
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
 	for _, step := range templateSteps {
-		if _, err := database.Pool.Exec(ctx, step); err != nil {
+		if err := RunScript(ctx, database.Pool, step); err != nil {
 			return fmt.Errorf("run the template step %q: %w", step, err)
 		}
 	}
@@ -1551,6 +1550,8 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
 // MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
+// The tests run under the write oracle (UnderWriteOracle).
+//
 // Before run, unless TemplatesOnDemandEnv is set, it finds or makes Open's template on the server
 // DISPATCH_TEST_DATABASE_URL names (resolveOpen), so no test pays for it, and writes one line to
 // stderr, naming the server by the URL's host and port alone: `storetest: Open's template <name> on
@@ -1719,7 +1720,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	shared.dropMu.Lock()
 	shared.teardownEnd = testdb.TeardownDeadline(started)
 	shared.dropMu.Unlock()
-	code := run(processes)
+	code := UnderWriteOracle(func() int { return run(processes) })
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	ended := true

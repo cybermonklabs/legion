@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -19,9 +20,37 @@ import (
 )
 
 // DirectSendReceiptWait is how long the accept of a direct Send older than a minute waits for the
-// listener's records of it. It is exported because a test whose server runs on a held clock moves
-// that clock past the wait to make an accept find no record.
+// listener's records of it, where the session does not say how long it waits for the answer
+// (receiptEnd). It is exported because a test whose server runs on a held clock moves that clock
+// past the wait to make an accept find no record.
 const DirectSendReceiptWait = 750 * time.Millisecond
+
+const receiptAnswerMargin = time.Second
+
+const acceptWaitDescription = "The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. "
+
+func receiptEnd(r *http.Request) (end time.Time, said bool) {
+	arrived, known := accesslog.Arrived(r.Context())
+	if !known {
+		return time.Time{}, false
+	}
+	for _, value := range r.Header.Values("Prefer") {
+		for _, preference := range strings.Split(value, ",") {
+			name, seconds, _ := strings.Cut(strings.TrimSpace(preference), "=")
+			if !strings.EqualFold(strings.TrimSpace(name), "wait") {
+				continue
+			}
+			wait, err := strconv.ParseUint(strings.TrimSpace(seconds), 10, 31)
+			if err != nil {
+				return time.Time{}, false
+			}
+			return arrived.Add(min(time.Duration(wait)*time.Second, contracts.UserTurnAcceptLongest) - receiptAnswerMargin), true
+		}
+	}
+	return time.Time{}, false
+}
 
 const acceptForbiddenSession = "session may accept only its own delivery"
 
@@ -33,6 +62,7 @@ type acceptReceipt struct {
 	token      string
 	receivedAt time.Time
 	eventID    string
+	acceptBy   time.Time
 }
 
 type commentTake struct {
@@ -220,17 +250,25 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			proofCtx, cancel := s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
+			end, said := receiptEnd(r)
+			var proofCtx context.Context
+			var cancel context.CancelFunc
+			if said {
+				proofCtx, cancel = s.Clock().WithDeadline(ctx, end)
+			} else {
+				proofCtx, cancel = s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
+			}
 			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, number, claim.Logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()
 				return
 			}
-			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID})
+			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end})
 			return
 		}
-		if attempt.EnvelopeID != nil && *attempt.EnvelopeID != receipt.eventID {
+		if attempt.EnvelopeID != nil && *attempt.EnvelopeID != receipt.eventID ||
+			!receipt.acceptBy.IsZero() && !s.Clock().Now().Before(receipt.acceptBy) {
 			stale()
 			return
 		}

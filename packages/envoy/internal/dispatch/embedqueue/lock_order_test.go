@@ -196,14 +196,16 @@ func seedStaleIssues(t *testing.T, database *store.Store) []pendingRow {
 
 func storedLastKeyFirst(t *testing.T, database *store.Store, kind string) []pendingRow {
 	t.Helper()
-	mustExec(t, database.Pool, `do $$
+	if err := storetest.RunScript(context.Background(), database.Pool, `do $$
 		declare moved record;
 		begin
 			for moved in select e.kind, e.id from embeddings e order by e.kind, e.id desc loop
 				update embeddings e set next_attempt_at = e.next_attempt_at - interval '1 second'
 				where e.kind = moved.kind and e.id = moved.id;
 			end loop;
-		end $$`)
+		end $$`); err != nil {
+		t.Fatalf("store the last key first: %v", err)
+	}
 	found, err := database.Pool.Query(context.Background(),
 		`select kind, id, text_snapshot, content_hash from embeddings where kind = $1 order by ctid`, kind)
 	if err != nil {

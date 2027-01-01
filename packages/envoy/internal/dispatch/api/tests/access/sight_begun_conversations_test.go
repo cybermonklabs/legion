@@ -309,7 +309,7 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 // thread with and without its blocks, who follows it, the repeat of the write, one more attempt and the event lists. A repeated
 // attempt whose kept answer names the hidden agent gives it as it was committed. The member reads what became of it, and once HIDDEN is
 // public everybody does. An agent of HIDDEN also writes into a visible agent's conversation, and an event list gives the outsider nothing
-// of that message.
+// of that message. The shared token that names that agent's session at the conversation is refused as with a session that is not in it.
 func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
@@ -395,6 +395,12 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		if err != nil || stored.RowsAffected() != 3 {
 			t.Fatalf("write what became of message %s: %s, %v, want three events", message.id, stored, err)
 		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered in the visible agent's conversation as itself", `
+		insert into comments (direct_session_id, author, body, reply_to, answers)
+		values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'This way too.', $3::uuid, $3::uuid)`, askingAgent, apitest.SightHiddenSession, begun.id)
+	readAs := func(session string) *httptest.ResponseRecorder {
+		return apitest.BearerRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/messages/"+begun.id+"?session="+session, nil)
 	}
 
 	times := regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+Z`)
@@ -491,6 +497,13 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	alike("the read by v1")
 
+	asHidden, asNobody := readAs(apitest.SightHiddenSession), readAs(unknownAgent)
+	if asHidden.Code != http.StatusForbidden || apitest.GateRefusalOf(asHidden).Code != "THREAD_FORBIDDEN" || asHidden.Code != asNobody.Code ||
+		strings.ReplaceAll(asHidden.Body.String(), apitest.SightHiddenSession, "<session>") != strings.ReplaceAll(asNobody.Body.String(), unknownAgent, "<session>") {
+		t.Errorf("the shared token reads the visible agent's conversation as the hidden agent that wrote in it: %d %s\nand as one that nobody knows: %d %s, want 403 THREAD_FORBIDDEN for both",
+			asHidden.Code, asHidden.Body.String(), asNobody.Code, asNobody.Body.String())
+	}
+
 	turn := func(visibility string) {
 		t.Helper()
 		if err := pgx.BeginFunc(t.Context(), f.Rig.Database.Pool, func(tx pgx.Tx) error {
@@ -502,6 +515,9 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	}
 	turn(model.ProjectPublic)
 	readWhole("once HIDDEN is public, the agent", asking(http.MethodGet, "/api/v1/messages/"+toHidden.id, "", nil))
+	if response := readAs(apitest.SightHiddenSession); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "This way too.") {
+		t.Errorf("once HIDDEN is public, the shared token reads the conversation as the agent that wrote in it: %d %s, want 200 and its words", response.Code, response.Body.String())
+	}
 	for _, path := range logs {
 		got := eventsOf(asking(http.MethodGet, path, "", nil), path, toHidden)
 		for _, kind := range became {

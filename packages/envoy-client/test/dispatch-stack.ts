@@ -66,12 +66,12 @@ export interface DispatchStackOptions {
   readonly identity?: DispatchIdentity;
   readonly binary?: string;
   readonly webDist?: string;
-  readonly nats?: string;
   readonly checkout?: string;
   readonly server?: string;
   readonly buildEnv?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly natsUrl?: string;
   readonly portChosen?: PortChosen;
   readonly reportStartFailure?: StartFailureReporter;
 }
@@ -186,7 +186,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           port,
           webDist,
           identity,
-          nats: options.nats,
+          natsUrl: options.natsUrl,
         });
         for (const [name, value] of Object.entries(env)) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
@@ -216,6 +216,14 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
     return { child: started.child, url, log };
   };
+  const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
+    const connection = new SQL(database.url);
+    try {
+      return await use(connection);
+    } finally {
+      await connection.close();
+    }
+  };
   try {
     const server =
       prebuilt ??
@@ -233,14 +241,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       url: first.url,
       token,
       log: first.log,
-      async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
-        const connection = new SQL(database.url);
-        try {
-          return await read(connection);
-        } finally {
-          await connection.close();
-        }
-      },
+      readDatabase: withDatabase,
       async startProcess(added: DispatchProcessOptions): Promise<DispatchProcess> {
         processes += 1;
         const started = await serve(

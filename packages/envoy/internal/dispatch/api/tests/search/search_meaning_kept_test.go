@@ -832,8 +832,10 @@ func TestAFilterPastTheBoundReadsNoVectorOfItsItems(t *testing.T) {
 
 func keepItemsWithoutWords(t *testing.T, database *store.Store) {
 	t.Helper()
-	apitest.SeedExec(t, database, "drop the word indexes, which no read of items takes", `do $$ declare i record; begin
-		for i in select indexname from pg_indexes where tablename = 'search_items' and indexdef ~ 'USING (bm25|gin)' loop execute format('drop index public.%I', i.indexname); end loop; end $$`)
+	if err := storetest.RunScript(t.Context(), database.Pool, `do $$ declare i record; begin
+		for i in select indexname from pg_indexes where tablename = 'search_items' and indexdef ~ 'USING (bm25|gin)' loop execute format('drop index public.%I', i.indexname); end loop; end $$`); err != nil {
+		t.Fatalf("drop the word indexes, which no read of items takes: %v", err)
+	}
 	for _, table := range []string{"issues", "search_items", "artifacts", "comments"} {
 		apitest.SeedExec(t, database, "write "+table+" without its triggers", `alter table `+table+` disable trigger user`)
 	}
@@ -844,9 +846,11 @@ func requireNoItemOfAnotherProjectVisited(t *testing.T, database *store.Store, k
 	const own, hidden = 500, 12_000
 	const mostRows, mostPages = 4 * own, 3 * own / 20
 	keepItemsWithoutWords(t, database)
-	apitest.SeedExec(t, database, "leave room in the indexes that start with the project", `do $$ declare i record; begin
+	if err := storetest.RunScript(t.Context(), database.Pool, `do $$ declare i record; begin
 		for i in select indexname from pg_indexes where tablename in ('issues', 'search_items') and indexdef ~ 'USING btree \(project_key' and indexdef !~ 'WHERE' loop
-			execute format('alter index public.%I set (fillfactor = 10)', i.indexname); end loop; end $$`)
+			execute format('alter index public.%I set (fillfactor = 10)', i.indexname); end loop; end $$`); err != nil {
+		t.Fatalf("leave room in the indexes that start with the project: %v", err)
+	}
 	addItems(t, database, kinds, home, 100_000, own, "z", "alice", "triage", keptMadeAt)
 	apitest.SeedExec(t, database, "build the indexes of issues with that room", `reindex table issues`)
 	apitest.SeedExec(t, database, "build the indexes of items with that room", `reindex table search_items`)

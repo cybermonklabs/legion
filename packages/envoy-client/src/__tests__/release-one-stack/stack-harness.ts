@@ -727,7 +727,7 @@ export function createStackHarness(lane: Lane) {
     const base = await startDispatchStack({
       work,
       binary,
-      nats: running(envoy, "the Envoy stack").natsUrl,
+      natsUrl: running(envoy, "the Envoy stack").natsUrl,
       ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
       env: {
         ENVOY_URL: listenerUrl,
@@ -995,7 +995,7 @@ export function createStackHarness(lane: Lane) {
         work: directories.stack,
         server,
         identity: "cookie-dev-signin",
-        nats: running(envoy, "the Envoy stack").natsUrl,
+        natsUrl: running(envoy, "the Envoy stack").natsUrl,
         ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
         env: {
           ENVOY_URL: envoyProxy?.url ?? listenerUrl,

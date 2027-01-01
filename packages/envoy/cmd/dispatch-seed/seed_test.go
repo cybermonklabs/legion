@@ -1523,12 +1523,10 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 		t.Fatalf("hold the search items queue: %v", err)
 	}
-	connection, err := run.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the settle's connection: %v", err)
+	var pid uint32
+	if err := run.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the settle's connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	drained := make(chan error, 1)
 	go func() { drained <- run.settleSearchItems(ctx) }()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {

@@ -39,7 +39,7 @@ const releaseOneTemplateRowsVariable = "DISPATCH_RELEASE_ONE_TEMPLATE_ROWS"
 
 func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExecutable) (alone, migrated storetest.Built) {
 	t.Helper()
-	migrations, err := store.MigrationsDigest()
+	migrations, err := storetest.MigrationsDigest()
 	if err != nil {
 		t.Fatalf("digest this tree's migration set: %v", err)
 	}

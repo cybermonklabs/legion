@@ -558,5 +558,5 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.
-Run the [native-cost reader's binary](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/githubrate/native-cost.md) directly, not through `go run`, which replaces its nonzero statuses with exit 1.
+Run the native-cost reader's binary directly, not through `go run`, which replaces its nonzero statuses with exit 1.
 Do not treat sampled installation usage as a caller's charge or reading-only historical inputs as prospective evidence.

@@ -1331,7 +1331,7 @@ const withoutVersionForm = `
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.Open(t), storetest.Open(t)
-	if _, err := before.Pool.Exec(ctx, withoutVersionForm); err != nil {
+	if err := storetest.RunScript(ctx, before.Pool, withoutVersionForm); err != nil {
 		t.Fatalf("take the version form away: %v", err)
 	}
 	for _, c := range []struct {

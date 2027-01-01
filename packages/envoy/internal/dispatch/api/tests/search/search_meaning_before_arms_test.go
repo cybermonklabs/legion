@@ -337,7 +337,7 @@ func beforeArmsBound(statement string, arguments []any) []any {
 func beforeArmsQuery[T any](t *testing.T, database *store.Store, what, statement string, arguments []any, settings []string, read func(rows pgx.Rows) (T, error)) T {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.BeginTx(ctx, core.PresentSearchTxForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", what, err)
 	}

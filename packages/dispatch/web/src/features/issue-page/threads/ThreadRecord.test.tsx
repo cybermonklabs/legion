@@ -170,7 +170,7 @@ describe("the read mark (R9)", () => {
       }
       await jump(2_000);
       expect(mark).not.toHaveBeenCalled();
-      expect(control.observed(), "a row drawn is watched for a read mark").toEqual([]);
+      expect(control.observed().length, "a row drawn is watched for a read mark").toBe(0);
     } finally {
       restoreClock();
       drawn.done();

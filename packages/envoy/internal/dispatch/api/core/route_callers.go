@@ -394,7 +394,7 @@ var ErrNoAdmittedCaller = errors.New("api: the request reached a layer behind th
 type admittedCallerKey struct{}
 
 func AdmittedCallerOf(r *http.Request) (actor model.Actor, human, ok bool) {
-	return admittedCallerIn(r.Context())
+	return AdmittedCallerIn(r.Context())
 }
 
 func AdmitCaller(r *http.Request, caller ResolvedCaller) *http.Request {
@@ -406,7 +406,7 @@ func AdmitCaller(r *http.Request, caller ResolvedCaller) *http.Request {
 	return r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller))
 }
 
-func admittedCallerIn(ctx context.Context) (actor model.Actor, human, ok bool) {
+func AdmittedCallerIn(ctx context.Context) (actor model.Actor, human, ok bool) {
 	caller, ok := ctx.Value(admittedCallerKey{}).(ResolvedCaller)
 	return caller.Actor, caller.Human, ok
 }

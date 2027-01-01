@@ -321,10 +321,10 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, oneSourceSeedSample); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, oneSourceSeedSample); err != nil {
 		t.Fatalf("run the sample file whole: %v", err)
 	}
-	_, err := database.Pool.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
+	err := storetest.RunScript(ctx, database.Pool, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
 	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
 		t.Fatalf("a write in a read-only transaction answered %v, want it refused (%s)", err, pgerrcode.ReadOnlySQLTransaction)
 	}

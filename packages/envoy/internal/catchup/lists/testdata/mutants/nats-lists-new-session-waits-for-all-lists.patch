@@ -1,0 +1,14 @@
+# nats-lists-new-session-waits-for-all-lists: a session without a copy waits until all lists were compared, and not only those without a copy.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot
+--- a/packages/envoy/internal/catchup/lists/last.go
++++ b/packages/envoy/internal/catchup/lists/last.go
+@@ -65,7 +65,7 @@
+ }
+ 
+ func (d *dutyFacts) withoutCopy() error {
+-	if d.done || d.uncopiedDone {
++	if d.done {
+ 		return nil
+ 	}
+ 	return &TryAgain{Why: "the lists have not been compared since a store is new"}

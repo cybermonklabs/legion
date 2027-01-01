@@ -87,7 +87,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 		outbox.Run(workerCtx)
 	}()
 
-	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", claimGate.Conn().PgConn().PID(), nil)
+	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", store.BackendPID(claimGate), nil)
 	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/messages/"+message, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	deleteStarted = true
@@ -115,7 +115,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	}
 	t.Logf("actual relay worker backend %d lost SQLSTATE %s to delete backend %d: %s; %s", workerPID, deadlock.Code, deletePID, deadlock.Detail, deadlock.Where)
 
-	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", deleteGate.Conn().PgConn().PID(), deleteDone)
+	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", store.BackendPID(deleteGate), deleteDone)
 	var attemptAfter string
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select to_jsonb(d)::text from comment_deliveries d where comment_id = $1 and attempt = 1

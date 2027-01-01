@@ -316,8 +316,6 @@ select l.lexeme, case when l.lexeme is null then (
   end
   from unnest(array_append($1::text[], null)) l(lexeme)`
 
-var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-
 func relatedTermPickedOf(lexemes string) string {
 	const picked = `array_to_tsvector($1::text[])`
 	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`

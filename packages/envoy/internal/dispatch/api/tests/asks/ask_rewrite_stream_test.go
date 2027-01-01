@@ -145,6 +145,35 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 	}
 }
 
+// While a Rewrite runs, its stream carries the words of the ask. A caller who does not read the
+// ask's project gets what an ask that does not exist answers, and the project's owner gets the draft.
+func TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
+	t.Parallel()
+	rest, release := apitest.HeldReply(t)
+	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
+	})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.Rewrite(id)
+	if _, err := rig.Database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)`,
+		rig.Issue); err != nil {
+		t.Fatalf("make the ask's project private: %v", err)
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	absent := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+missing+"/rewrites/stream", nil, "bob")
+	hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "bob")
+	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
+		hidden.Code != absent.Code || hidden.Body.String() != want {
+		t.Errorf("the running stream of an ask bob cannot read: %d %s, want what a missing ask answers: %d %s",
+			hidden.Code, hidden.Body.String(), absent.Code, want)
+	}
+	owner := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
+	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") {
+		t.Fatalf("the owner's running stream answered %d with frames %q, want a draft first", owner.Code, frames)
+	}
+}
+
 // A Rewrite records when its first words were stored for the page: its first draft's time, which
 // comes before the whole rewrite while the model still writes it. Its run record says when the
 // model's own first piece came, at or before those first words, so a reader of the records sees

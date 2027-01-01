@@ -6,7 +6,8 @@ import os
 import re
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -226,6 +227,7 @@ class ItemReads:
         self.cache = Path(cache)
         self._known = {}
         self._rows = {}
+        self._rows_lock = threading.Lock()
         self._gone = {}
 
 
@@ -303,9 +305,28 @@ class ItemReads:
         return self.cache / f"{digest}.json"
 
     def _row(self, path):
-        if path not in self._rows:
-            self._rows[path] = self.client.get(path)
-        return self._rows[path]
+        """The answer at path, read once for the whole run. Threads that ask for one path while it is
+        read wait for that read and share its answer or failure. A refusal that means the item is
+        unavailable is kept for the run, and each later caller gets a copy of it; after any other
+        failure the next caller reads again."""
+        with self._rows_lock:
+            row = self._rows.get(path)
+            reader = row is None
+            if reader:
+                row = self._rows[path] = Future()
+        if reader:
+            try:
+                row.set_result(self.client.get(path))
+            except BaseException as error:
+                if not (isinstance(error, DispatchRefused) and _item_unavailable(error)):
+                    with self._rows_lock:
+                        del self._rows[path]
+                row.set_exception(error)
+                raise
+        error = row.exception()
+        if isinstance(error, DispatchRefused):
+            raise DispatchRefused(error.status, error.body, error.code) from error
+        return row.result()
 
     def _load(self, key):
         kind, _, identifier = key.partition(":")

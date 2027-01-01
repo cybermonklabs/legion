@@ -1028,8 +1028,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
           from: 11,
           kind: "ask",
           markId: "m-11",
-          placement: null,
-          quote: "brown",
+          placement: "apart",
+          quote: "brown\nfox",
           to: 16,
         })
       );
@@ -1038,12 +1038,44 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (ask === undefined) {
       throw new Error("The ask action did not return a promise.");
     }
-    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
+    const asked = margin.current?.composes.get(artifact.id)?.open;
+    expect(asked?.kind).toBe("ask");
+    expect(asked?.anchor).toEqual({
+      apart: true,
+      artifact: artifact.id,
+      mark_id: "m-11",
+      quote: "brown\nfox",
+    });
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("the caret of a comment on several cells goes back by its mark alone, and that of another comment by its place", async () => {
+  const fake = fakeDocumentRuntime({ text: "brown fox" });
+  const createEditor = fake.runtime.createEditor;
+  const placements: unknown[] = [];
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.focusComment = ({ placement }) => void placements.push(placement);
+    return handle;
+  };
+  const { editors, margin, sync, view } = renderProofDocument({ fake });
+  const placement = { blockId: "b-1", prefix: "", readings: 1, suffix: " fox" };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const bridge = margin.current?.documentBridge;
+    const at = { artifact: artifact.id, mark_id: "m-9", quote: "brown" };
+    bridge?.focusComment?.({ ...at, apart: true });
+    bridge?.focusComment?.({ ...at, placement });
+    expect(placements).toEqual(["apart", placement]);
+  } finally {
+    view.unmount();
   }
 });
 

@@ -116,6 +116,30 @@ describe("the widths (R2)", () => {
     }
   });
 
+  test("at 390 px the control back to the list gives the focus to the entry that was pressed in the list", async () => {
+    const user = userEvent.setup();
+    const window = stubWindow(PHONE_WIDTH);
+    answerThreads();
+    const drawn = drawThreads(listPath);
+    try {
+      await waitFor(() => expect(rows().length, "the list draws no row at 390 px").toBe(20));
+      const pressed = rows()[2];
+      const link = pressed?.querySelector("a");
+      if (link == null) throw new Error("the third row has no link");
+      await user.click(link);
+      await waitFor(() => expect(record(), "the pressed row opens no record").not.toBeNull());
+      const back = backToList();
+      if (back !== null) await user.click(back);
+      await waitFor(() => expect(rows().length, "the list did not return").toBe(20));
+      expect(
+        document.activeElement?.closest("[data-thread-row]")?.getAttribute("data-thread-row")
+      ).toBe(pressed?.getAttribute("data-thread-row") ?? "");
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("at 390 px the control back to the list gives the focus to New thread after a new thread left unsent", async () => {
     const user = userEvent.setup();
     const window = stubWindow(PHONE_WIDTH);

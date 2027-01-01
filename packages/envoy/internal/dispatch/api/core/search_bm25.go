@@ -824,7 +824,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read
 	if !parameters.countsAfter(read) {
 		return read, nil
 	}
-	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline)
+	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline, read.plansAfter)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
@@ -847,8 +847,8 @@ func countBM25Recorded(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	return read, err
 }
 
-func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (*int64, error) {
-	scan, reset := parameters.countScan()
+func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time, plansAfter string) (*int64, error) {
+	scan, reset := parameters.countScan(plansAfter)
 	batch := &pgx.Batch{}
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
@@ -857,8 +857,8 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 	batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&matched)
 	})
-	if reset != "" {
-		store.QueueExec(batch, "set the capped count's settings back", reset)
+	for _, setting := range reset {
+		store.QueueExec(batch, "set the capped count's settings back", setting)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
@@ -1022,6 +1022,7 @@ type searchBM25Read struct {
 	matched           *int64
 	broadened         bool
 	path              string
+	plansAfter        string
 }
 
 func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) []any {
