@@ -998,7 +998,10 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if err != nil || create != nil || start.Created || stands {
 			return err
 		}
-		owed, err := m.owedBefore(ctx, d, body.SessionID, streamID, start, startSeq)
+		owed := asked.lastPass.owedOf(start, startSeq)
+		if owed == 0 {
+			owed, err = m.owedBefore(ctx, d, body.SessionID, streamID, start, startSeq)
+		}
 		if err == nil && owed > 0 {
 			start, err = m.consumers.EnsureNoLater(ctx, body.SessionID, filter, owed)
 			look.by, look.steps = lookRepair, append(look.steps, start.Steps...)

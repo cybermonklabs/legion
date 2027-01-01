@@ -245,6 +245,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The promise ends with the record, at the session's stop.
   Both checks tell the consumers of a session apart by their creation time (`session.SessionEntry.ConsumerOrder`), as a late delete's repair does.
   A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it or one with such a mark, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
+  A registration can take more than one pass, and that check of a later pass reads the record that an earlier pass wrote.
+  So the registration remembers the consumer that its last pass left and the place of it, and a later pass that finds another consumer makes it again where it starts after both that place and the start that the session asks for (`passPlace`).
   A session that returns with no resume point, while the bucket holds no registration of it, asks for the start after its resume record's floor, so that neither a create that is still to be made nor a consumer that was made after its stop skips what it has not confirmed (`sessionDelivery.returnStart`).
   A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
   The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
@@ -2556,7 +2558,7 @@ The `reason` is one of these:
   It counts one, also where another process had made the consumer again before the restart made its own.
   With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
 
-- `repair`: this listener's repair made the consumer, or a registration made a consumer again that starts later than the session asks or its resume record says (`owedBefore`).
+- `repair`: this listener's repair made the consumer, or a registration made a consumer again that starts later than the session asks, than its resume record says or than the registration's last pass left the session (`owedBefore`, `passPlace`).
 
 - `other`: a restart of the relay began to replace a consumer with nothing awaiting, such as one whose next sequence was past the stream's end or one with a waiting pull request of a lost connection (`RestartAtFloorDroppingRequests`), or something else than this listener replaced it, as at a hand-over between two processes.
   A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer, and where the call is a pass of the relay, the record names that pass.

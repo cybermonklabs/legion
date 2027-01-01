@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -720,6 +721,64 @@ func TestAReturnUsesTheConsumerThatStandsBesideACreateWhoseStartItsMoveTook(t *t
 	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
 	if slices.ContainsFunc(again.Warnings, warnsStarting) {
 		t.Errorf("the return that found the consumer of %s warned %q", c.sessionID, again.Warnings)
+	}
+}
+
+func TestARegistrationWhoseConsumerIsReplacedBetweenItsPassesKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		asks            bool
+	}{
+		{name: "the start that it asks for", sessionID: "ses_replaced_between_passes_asks", asks: true},
+		{name: "the place of the consumer that its first pass found", sessionID: "ses_replaced_between_passes"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			const followed = "notifications.dispatch.issue.PASSES-1.>"
+			agent, name := contracts.LegacyAgentSubject(row.sessionID), fixedConsumerName(t, row.sessionID)
+			rig.store(t, contracts.LegacyAgentSubject(row.sessionID+"_bystander"))
+			first, asked, later := rig.store(t, agent), rig.store(t, agent), rig.store(t, agent)
+			if _, err := rig.consumers.Ensure(testwait.Context(t), row.sessionID, []string{agent}, first); err != nil {
+				t.Fatalf("make the consumer that the first pass finds: %v", err)
+			}
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, row.sessionID)
+			makeLater := rig.anotherConsumerAt(t, row.sessionID, later)
+			registration, want := consumerRegistration(row.sessionID, "epoch-1", followed), first
+			if row.asks {
+				registration, want = consumerResumeRegistration(row.sessionID, "epoch-1", rig.streamID(t), asked-1, followed), asked
+			}
+
+			freezeRegistrationBudgets(rig.deps)
+			passes := 0
+			rig.deps.consumers.beforeRegister = func() {
+				if passes++; passes != 2 {
+					return
+				}
+				if recorded := rig.entry(t, row.sessionID).ConsumerStart; recorded != first {
+					t.Errorf("control: the first pass recorded the start %d, want %d", recorded, first)
+				}
+				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+					t.Fatalf("delete the consumer that the first pass found: %v", err)
+				}
+				makeLater()
+			}
+			rig.deps.consumers.beforeRepairPlan = sync.OnceFunc(func() {
+				if _, err := rig.harness.registry.Remove(testwait.Context(t), row.sessionID, []string{followed}, store.RoleReleaseAuthority{}, nil); err != nil {
+					t.Errorf("take %s out of the row that the first pass stored: %v", followed, err)
+				}
+			})
+			answer := rig.subscribe(t, registration)
+			rig.deps.consumers.beforeRegister, rig.deps.consumers.beforeRepairPlan = nil, nil
+			if passes != 2 {
+				t.Fatalf("control: the registration made %d passes, want 2", passes)
+			}
+			requireLateCreateAnswer(t, answer, row.sessionID, rig.streamID(t), want)
+			if start, recorded := rig.startSeq(t, row.sessionID), rig.entry(t, row.sessionID).ConsumerStart; start != want || recorded != want {
+				t.Errorf("the consumer of %s starts at %d and its record names %d, want %d", row.sessionID, start, recorded, want)
+			}
+		})
 	}
 }
 

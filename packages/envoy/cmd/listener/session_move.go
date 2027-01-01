@@ -43,6 +43,28 @@ type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
 	knownBefore bool
+	lastPass    *passPlace
+}
+
+type passPlace struct {
+	created time.Time
+	next    uint64
+}
+
+func (p *passPlace) take(outcome sessionDeliveryOutcome) {
+	if p != nil && outcome.relayed() {
+		*p = passPlace{created: outcome.consumerCreatedAt, next: max(outcome.consumerStart, outcome.ackFloor+1)}
+	}
+}
+
+func (p *passPlace) owedOf(found bus.SessionConsumerStart, asked uint64) uint64 {
+	if p == nil || p.next == 0 || found.CreatedAt.Equal(p.created) {
+		return 0
+	}
+	if next := max(p.next, asked); found.StartSeq > next {
+		return next
+	}
+	return 0
 }
 
 func askedBy(caller ciphertoken.Caller, admitted bool, sessionID string) sessionAsked {
