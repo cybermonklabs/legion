@@ -235,6 +235,9 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 			return left
 		}
 	}
+	if d.recorded.subject != "" && d.name == "legion-state-events" {
+		return 0
+	}
 	info, err := d.lookupDurable(ctx)
 	if err == nil && d.boundElsewhere(info) {
 		return 0
