@@ -1708,6 +1708,86 @@ test("the live view attributes other people's messages to the session to their a
   );
 });
 
+function announcedCard(post: string, type: string): string {
+  return [
+    "envoy:",
+    `  to: you (${SESSION})`,
+    "  from: dispatch",
+    "  reply_with:",
+    `    command: dispatch comment --issue CORE-1 --body ... --reply-to ${post}`,
+    "  dispatch:",
+    "    owner: CORE-1",
+    `    type: ${type}`,
+    "    attempt: 1",
+    "    actor:",
+    "      kind: user",
+    "      id: bob",
+    "    payload:",
+    `      id: ${post}`,
+    "      body: Ship it today?",
+  ].join("\n");
+}
+
+const PI_CARD = (at: number, card: string) => ({
+  id: `c${at}:delivery`,
+  texts: [`Envoy message from dispatch:\n\n\`\`\`\n${card}\n\`\`\``],
+});
+const CLAUDE_CARD = (at: number, card: string) => ({
+  id: `e:${at}`,
+  texts: ["Envoy message from dispatch:", card],
+});
+
+test.each([
+  ["Oh My Pi's card", PI_CARD],
+  ["Claude Code's card", CLAUDE_CARD],
+])("a post on an issue stands once, where %s of it reached the agent", async (_, cardAt) => {
+  const at = Date.parse("2026-09-28T09:00:00Z");
+  const frame = (seq: number, { id, texts }: { id: string; texts: string[] }) => {
+    const { message: turn, ...rest } = userFrame(seq, at + seq, "");
+    const parts = texts.map((text) => ({ text, type: "text" as const }));
+    return { ...rest, message: { ...turn, id, parts } } satisfies AgentStreamFrame;
+  };
+  const onIssue = { author: { id: "bob", kind: "user" }, issue_key: "CORE-1" } as const;
+  renderLiveView({
+    agentState: {},
+    messages: [
+      { message: message("m1", "Ship it today?", onIssue), replies: [] },
+      {
+        message: message("m2", "Never delivered.", {
+          ...onIssue,
+          created_at: "2026-09-27T21:16:16Z",
+        }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at + 1, "Typed before it."),
+      frame(2, cardAt(at + 2, announcedCard("m1", "comment.created"))),
+      frame(3, cardAt(at + 3, announcedCard("m2", "comment.resolved"))),
+      frame(4, cardAt(at + 4, announcedCard("m3", "comment.created"))),
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText("Typed before it.");
+  await thread.findByText("Never delivered.");
+  const rows = [...document.querySelectorAll("[data-message-id]")];
+  expect(rows.map((row) => row.getAttribute("data-message-id"))).toEqual([
+    "dispatch:m2",
+    `u${at + 1}`,
+    "dispatch:m1",
+    cardAt(at + 3, "").id,
+    cardAt(at + 4, "").id,
+  ]);
+  expect(rows[2]).toHaveAttribute("data-testid", "agent-message-other");
+  expect(rows[2]).toHaveTextContent("bob · CORE-1Ship it today?");
+  expect(rows.slice(3).map((row) => row.getAttribute("data-testid"))).toEqual([
+    "agent-message-event",
+    "agent-message-event",
+  ]);
+});
+
 test("the live view's header names the agent with its running state and no link", async () => {
   renderLiveView({
     agentState: {},
