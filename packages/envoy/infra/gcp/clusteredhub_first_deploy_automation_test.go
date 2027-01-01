@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -143,6 +144,10 @@ func serveEnvoyInfra(t *testing.T) (port int) {
 	return served.Port
 }
 
+type hubInputs gcp.ClusteredNatsHubArgs
+
+func (hubInputs) ElementType() reflect.Type { return reflect.TypeFor[hubInputs]() }
+
 type newHub struct {
 	*hubStack
 	hub                       *accountgatetest.Hub
@@ -154,11 +159,15 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
-	hub, err := gcp.NewClusteredNatsHub(ctx, accountgatetest.StatefulSet, h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait}))
-	if err != nil {
+	if err := ctx.RegisterResourceTransform(withoutAwait); err != nil {
 		return err
 	}
-	needed := []pulumi.Resource{hub}
+	plugin := pulumi.Version("0.0.1")
+	var hub gcp.ClusteredNatsHub
+	if err := ctx.RegisterRemoteComponentResource("envoy-infra:gcp:ClusteredNatsHub", accountgatetest.StatefulSet, hubInputs(*h.args), &hub, plugin); err != nil {
+		return err
+	}
+	needed := []pulumi.Resource{&hub}
 	if h.withConfigMap {
 		proofs, err := corev1.NewConfigMap(ctx, natsproof.ProofsConfigMap, &corev1.ConfigMapArgs{Metadata: &metav1.ObjectMetaArgs{
 			Name: pulumi.String(natsproof.ProofsConfigMap), Namespace: pulumi.String(accountgatetest.Namespace),
@@ -182,14 +191,11 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 		inputs["storesJob"] = pulumi.Map{"namespace": pulumi.String(accountgatetest.Namespace), "name": stores.name, "hash": stores.hash}
 	}
 	var compared pulumi.CustomResourceState
-	if err := ctx.RegisterResource("envoy-infra:index:AccountGate", "accounts", inputs, &compared, pulumi.Version("0.0.1"), pulumi.DependsOn(needed)); err != nil || !h.withStores {
+	if err := ctx.RegisterResource("envoy-infra:index:AccountGate", "accounts", inputs, &compared, plugin, pulumi.DependsOn(needed)); err != nil || !h.withStores {
 		return err
 	}
 	_, err = batchv1.NewJob(ctx, string(stores.name), &batchv1.JobArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name: stores.name, Namespace: pulumi.String(accountgatetest.Namespace),
-			Annotations: pulumi.StringMap{"pulumi.com/skipAwait": pulumi.String("true")},
-		},
+		Metadata: &metav1.ObjectMetaArgs{Name: stores.name, Namespace: pulumi.String(accountgatetest.Namespace)},
 		Spec: &batchv1.JobSpecArgs{Template: &corev1.PodTemplateSpecArgs{
 			Metadata: &metav1.ObjectMetaArgs{Annotations: pulumi.StringMap{accountgate.StoresHashAnnotation: stores.hash}},
 			Spec: &corev1.PodSpecArgs{RestartPolicy: pulumi.String("Never"), Containers: corev1.ContainerArray{&corev1.ContainerArgs{
@@ -239,6 +245,9 @@ func (h *newHub) servers() {
 // first update has no such Job, it compares too, and the one that brings the Job compares once more before the
 // Job starts. Where the stack does not make the ConfigMap, the update fails and names it, and that Job does
 // not start.
+//
+// The stack takes the hub's component from the plugin, as each real stack does. Pulumi then starts what depends
+// on the hub only once each object of it is there. With the component inside the program, it does not wait.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
