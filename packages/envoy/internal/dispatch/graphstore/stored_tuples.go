@@ -49,7 +49,7 @@ func readFromPlacement(row, node string) string {
 			when ` + node + `.source_event is null then false
 			when ` + node + `.source_event < 0 and ` + markAttributes(node) + ` & ` + strconv.Itoa(markNew) + ` <> 0
 			then ` + markAttributes(node) + ` & ` + strconv.Itoa(markPlaced) + ` <> 0
-			     and (` + row + `.kind = '` + AttributeState + `' or ` + row + `.at = ` + node + `.made_at and ` + row + `.who = ` + node + `.made_by)
+			     and (` + row + `.kind = '` + AttributeState + `' or ` + row + `.who = ` + node + `.made_by)
 			when ` + row + `.source_event = (
 				select first.source_event from graph_tuples first
 				where first.from_kind = '` + blockKind + `' and first.from_id = ` + row + `.from_id and first.kind = '` + TuplePartOf + `' and first.to_kind <> '` + KindValue + `'

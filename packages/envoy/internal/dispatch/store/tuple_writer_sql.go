@@ -34,7 +34,7 @@ func TupleCausesSQL(rows string) string {
 // a reader can be allowed to see such a row and not its event, and row security can take the row's owner from its who.
 func TupleWriterLeftOutSQL(alias, causes, project string) string {
 	cause := `(select held from ` + causes + `) -> ` + alias + `.source_event::text`
-	return `((` + cause + ` -> 'actor' = ` + alias + `.who) is true and ` + project + ` = ` + cause + ` ->> 'project'
+	return `((` + cause + ` -> 'actor' = ` + alias + `.who) is true
 			and (` + alias + `.to_kind = 'value' or ` + NodeProjectSQL(alias+`.to_kind`, alias+`.to_id`) + ` = ` + cause + ` ->> 'project'))`
 }
 
