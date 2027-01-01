@@ -382,10 +382,9 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 	if stagingsErr != nil {
 		s.unread(stagingsErr)
 	}
-	journal, err := v.journal()
-	if err != nil {
-		s.unread(err)
-		return
+	journal, journalErr := v.journal()
+	if journalErr != nil {
+		s.unread(journalErr)
 	}
 	byID := map[string]rehearsalStaging{}
 	for _, st := range stagings {
@@ -1086,6 +1085,17 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 	s.unread(fmt.Errorf(secondRunRecord, runID, first.SHA))
 }
 
+func beforeSecond(github, t time.Time) (before, known bool) {
+	whole := t.Truncate(time.Second)
+	switch {
+	case github.Before(whole):
+		return true, true
+	case github.Equal(whole):
+		return false, false
+	}
+	return false, true
+}
+
 func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID int64, split time.Time) {
 	run, err := v.run(runID)
 	if err != nil {
@@ -1103,34 +1113,55 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 			s.unread(err)
 		case split.IsZero():
 			s.unread(fmt.Errorf("run %d attempt %d started at %s, and the time the group split is unknown, so whether the run ran a third time before the split is unknown", runID, n, utcText(later.RunStartedAt)))
-		case later.RunStartedAt.Before(split):
-			s.fail("run %d attempt %d started at %s, before the group split at %s: the run ran a third time before the split, not once more", runID, n, utcText(later.RunStartedAt), utcText(split))
+		default:
+			switch before, known := beforeSecond(later.RunStartedAt, split); {
+			case !known:
+				s.unread(fmt.Errorf("run %d attempt %d started at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether the run ran a third time before the split is unknown", runID, n, utcText(later.RunStartedAt), utcText(split)))
+			case before:
+				s.fail("run %d attempt %d started at %s, before the group split at %s: the run ran a third time before the split, not once more", runID, n, utcText(later.RunStartedAt), utcText(split))
+			}
 		}
 	}
 	one, oneErr := v.attempt(runID, 1)
 	two, twoErr := v.attempt(runID, 2)
 	oneJobs, oneJobsErr := v.jobs(runID, 1)
 	twoJobs, twoJobsErr := v.jobs(runID, 2)
-	if err := cmp.Or(oneErr, twoErr, oneJobsErr, twoJobsErr); err != nil {
+	before := s.failed()
+	unsure := false
+	conclusion := "none"
+	if oneErr != nil {
+		unsure = true
+		s.unread(oneErr)
+	} else {
+		if one.Conclusion != nil {
+			conclusion = *one.Conclusion
+		}
+		switch {
+		case one.HeadSHA != first.SHA:
+			s.fail("attempt 1 of run %d ran at another staging commit, %s, not %s", runID, one.HeadSHA, first.SHA)
+		case conclusion != "failure":
+			s.fail("attempt 1 of run %d concluded %s, not failure, so no failed job could run again", runID, conclusion)
+		}
+	}
+	if twoErr != nil {
+		unsure = true
+		s.unread(twoErr)
+	} else {
+		earlier, known := beforeSecond(two.RunStartedAt, split)
+		switch {
+		case two.HeadSHA != first.SHA:
+			s.fail("attempt 2 of run %d ran at another staging commit, %s, not %s", runID, two.HeadSHA, first.SHA)
+		case split.IsZero():
+		case !known:
+			unsure = true
+			s.unread(fmt.Errorf("attempt 2 of run %d started at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether it started before the split is unknown", runID, utcText(two.RunStartedAt), utcText(split)))
+		case !earlier:
+			s.fail("attempt 2 of run %d started at %s, after the group split at %s", runID, utcText(two.RunStartedAt), utcText(split))
+		}
+	}
+	if err := cmp.Or(oneJobsErr, twoJobsErr); err != nil {
 		s.unread(err)
 		return
-	}
-	before := s.failed()
-	conclusion := "none"
-	if one.Conclusion != nil {
-		conclusion = *one.Conclusion
-	}
-	switch {
-	case one.HeadSHA != first.SHA:
-		s.fail("attempt 1 of run %d ran at another staging commit, %s, not %s", runID, one.HeadSHA, first.SHA)
-	case conclusion != "failure":
-		s.fail("attempt 1 of run %d concluded %s, not failure, so no failed job could run again", runID, conclusion)
-	}
-	switch {
-	case two.HeadSHA != first.SHA:
-		s.fail("attempt 2 of run %d ran at another staging commit, %s, not %s", runID, two.HeadSHA, first.SHA)
-	case !split.IsZero() && !two.RunStartedAt.Before(split):
-		s.fail("attempt 2 of run %d started at %s, after the group split at %s", runID, utcText(two.RunStartedAt), utcText(split))
 	}
 	failedNames := map[string]int{}
 	for _, job := range oneJobs {
@@ -1138,7 +1169,6 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 			failedNames[job.Name]++
 		}
 	}
-	unsure := false
 	for _, name := range slices.Sorted(maps.Keys(failedNames)) {
 		if count := failedNames[name]; count > 1 {
 			unsure = true
@@ -1185,17 +1215,26 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		case rerun.CompletedAt == nil:
 			unsure = true
 			s.unread(fmt.Errorf("attempt 2 of run %d lists job %s as completed with no completion time", runID, name))
-		case !split.IsZero() && !rerun.CompletedAt.Before(split):
-			s.fail("attempt 2 of run %d ended job %s at %s, after the group split at %s", runID, name, utcText(*rerun.CompletedAt), utcText(split))
-		case rerun.CompletedAt.After(ended):
-			ended = *rerun.CompletedAt
+		default:
+			earlier, known := beforeSecond(*rerun.CompletedAt, split)
+			switch {
+			case split.IsZero():
+			case !known:
+				unsure = true
+				s.unread(fmt.Errorf("attempt 2 of run %d ended job %s at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether it ended before the split is unknown", runID, name, utcText(*rerun.CompletedAt), utcText(split)))
+			case !earlier:
+				s.fail("attempt 2 of run %d ended job %s at %s, after the group split at %s", runID, name, utcText(*rerun.CompletedAt), utcText(split))
+			}
+			if rerun.CompletedAt.After(ended) {
+				ended = *rerun.CompletedAt
+			}
 		}
 	}
-	if len(failedNames) == 0 && conclusion == "failure" {
+	if oneErr == nil && len(failedNames) == 0 && conclusion == "failure" {
 		s.unread(fmt.Errorf("attempt 1 of run %d failed, and its jobs list no failed job", runID))
 		return
 	}
-	if s.failed() == before && !unsure && !ended.IsZero() && !split.IsZero() {
+	if s.failed() == before && !unsure && twoErr == nil && !ended.IsZero() && !split.IsZero() {
 		s.note("run %d ran its failed jobs again at staging commit %s, attempt 2 from %s, the last of them ending at %s, before the split at %s", runID, first.SHA, utcText(two.RunStartedAt), utcText(ended), utcText(split))
 	}
 }
@@ -1685,7 +1724,11 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		s.unread(err)
 		return
 	}
-	processes := v.processes(lines)
+	processes := slices.DeleteFunc(v.processes(lines), func(p rehearsalProcess) bool {
+		return !slices.ContainsFunc(p.lines, func(l rehearsalLine) bool {
+			return l.message != rehearsalStarting && l.message != rehearsalShuttingDown
+		})
+	})
 	judged := false
 	var details []string
 	for _, st := range stagings {
@@ -1724,8 +1767,14 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 			}
 		}
 		if !stopped {
+			if len(unsure) > 0 {
+				judged = true
+				s.unread(errors.New(unsure[0]))
+				v.mergedOnce(s, st, journal)
+			}
 			continue
 		}
+		v.mergedOnce(s, st, journal)
 		var ranOn []string
 		var last time.Time
 		for _, p := range old {
@@ -1903,7 +1952,7 @@ func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]r
 	return out, nil
 }
 
-func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, restart time.Time, journal []rehearsalEntry, remaining []rehearsalMember) {
+func (v *rehearsalView) mergedOnce(s rehearsalStep, st rehearsalStaging, journal []rehearsalEntry) {
 	merges, unknown := v.mergesFrom(journal, st.ID)
 	for _, m := range st.Members {
 		found := merges[m.Number]
@@ -1912,21 +1961,40 @@ func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, r
 		}
 		if len(found) > 1 {
 			s.fail("#%d merged twice: journal rows %d and %d name merge commits %s and %s", m.Number, found[0].row.ID, found[1].row.ID, found[0].layer.Commit, found[1].layer.Commit)
+		} else if err := unknown[m.Number]; err != nil {
+			s.unread(fmt.Errorf("#%d merged from journal row %d, and another of its rows is unknown (%w), so whether it merged twice is unknown", m.Number, found[0].row.ID, err))
 		}
 		landed := *found[0].layer.LandedAt
 		for _, e := range journal {
-			if e.Staging != st.ID || !e.IntendedAt.After(landed) || e.sent().After(v.until) || !slices.ContainsFunc(e.Layers, func(l rehearsalLayer) bool { return l.Number == m.Number }) {
+			posted := e.sent()
+			if e.Staging != st.ID || posted.After(v.until) || !slices.ContainsFunc(e.Layers, func(l rehearsalLayer) bool { return l.Number == m.Number }) ||
+				slices.ContainsFunc(found, func(f journalMerge) bool { return f.row.ID == e.ID }) {
+				continue
+			}
+			refused := e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed"
+			if !posted.After(landed) {
+				if refused && (e.RefusedAt == nil || e.RefusedAt.After(landed)) {
+					answered := "at no recorded time"
+					if e.RefusedAt != nil {
+						answered = "at " + utcText(*e.RefusedAt)
+					}
+					s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, and GitHub refused the row's call (%s) %s, and #%d merged at %s between them, so whether the call came after the merge is unknown", m.Number, e.ID, utcText(posted), e.RefusedKind, answered, m.Number, utcText(landed)))
+				}
 				continue
 			}
 			switch {
-			case e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed":
-				s.fail("#%d had a merge call after it merged at %s: journal row %d, intended at %s, which GitHub refused (%s)", m.Number, utcText(landed), e.ID, utcText(e.IntendedAt), e.RefusedKind)
+			case refused:
+				s.fail("#%d had a merge call after it merged at %s: journal row %d posted its status at %s, before its call, which GitHub refused (%s)", m.Number, utcText(landed), e.ID, utcText(posted), e.RefusedKind)
 			case e.Action == "found_done" || e.PostedAt == nil || (e.Action == "success_posted" && e.ConfirmedAt != nil):
 			case e.RefusedKind == "merged_outside_landing" || e.Action == "failure_posted" || e.Action == "success_posted":
-				s.unread(fmt.Errorf("#%d's journal row %d, intended at %s after it merged at %s, is a status post (%s %s) that GitHub did not answer as a call: the journal cannot tell whether it sent a merge call", m.Number, e.ID, utcText(e.IntendedAt), utcText(landed), e.Action, e.RefusedKind))
+				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, after it merged at %s, and GitHub did not answer it as a call (%s %s): the journal cannot tell whether it sent a merge call", m.Number, e.ID, utcText(posted), utcText(landed), e.Action, e.RefusedKind))
 			}
 		}
 	}
+}
+
+func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, restart time.Time, journal []rehearsalEntry, remaining []rehearsalMember) {
+	merges, unknown := v.mergesFrom(journal, st.ID)
 	for _, m := range remaining {
 		if _, left := departure(st, m.Number); left {
 			s.fail("#%d left staging %s after the restart at %s, and did not merge", m.Number, st.ID, utcText(restart))

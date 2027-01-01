@@ -55,6 +55,7 @@ type subcommand struct {
 	prepare      func(any, options, *flag.FlagSet) error
 	check        func(any, options) result
 	failFirst    bool
+	judgePartial bool
 }
 
 func failingFirst(command subcommand) subcommand {
@@ -229,7 +230,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if collection.ReadError != "" {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+collection.ReadError)
-		return 3
+		if !command.judgePartial {
+			return 3
+		}
 	}
 	r := command.check(data, o)
 	for _, summary := range r.summary {
@@ -244,7 +247,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if (command.failFirst || r.decisiveFailure) && len(r.failures) > 0 {
 		return 1
 	}
-	if len(r.unknown) > 0 {
+	if len(r.unknown) > 0 || collection.ReadError != "" {
 		return 3
 	}
 	if len(r.failures) > 0 {

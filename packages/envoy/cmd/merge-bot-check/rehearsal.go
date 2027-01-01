@@ -29,14 +29,16 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
               the merge is on main; a file main and the staging both changed, a file both removed while
               each added others (two renames), a path that is a file on one side and a directory on the
-              other, and a path one side added in a directory the other removed whole read UNKNOWN
+              other, and a path one side added in a directory the other removed whole read UNKNOWN; the
+              step judges each merge whose staging and journal rows it read, where other reads failed
   planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
               in one comment of the bot's on its Dispatch issue, and the others ran again at their heads
               and merged after their run at its staging commit passed; a comment in the window on the pull
               request that tells the departure with a reason reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split,
-              and no later attempt of the run started before the split; the bot's record of both runs is
-              t-second-run's, so that part reads UNKNOWN
+              and no later attempt of the run started before the split; GitHub gives whole seconds, so a
+              time in the second of the split reads UNKNOWN; each attempt read is judged where others
+              are unread; the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
               the bot made no third call; a call is in the window where its status post is
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
@@ -44,15 +46,20 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               the line's pod in 5 minutes, and the others merged from the same staging after it left; an
               alert 5 to 10 minutes after the line, one that does not name the bot's container, the line's
               pod, the repository and the resource type, and an alert of the policy that was open at the
-              line (Cloud Monitoring can notify again for it) read UNKNOWN
+              line (Cloud Monitoring can notify again for it) read UNKNOWN; so does an alert that names the
+              repository from a policy whose condition does not match the line now (it can have changed)
   restart     the bot restarted during a landing: each process that ran the merge window when the
               landing began stopped, and a process that started after it logged the merge window on for
-              the repository by the journal's first merge intent of a member that remained; an intent
+              the repository by the journal's first merge intent of a member that remained; a process
+              that logs only its start and its shutdown (an API pod's) is not the bot's; an intent
               written before one of those processes could last write the journal (its last line, and 30
               seconds after its shutdown line, as a merge unit it began before then runs on), or a process
               whose start the log does not hold and whose first line is after the landing began, reads
-              UNKNOWN; no member had a merge call after it merged, no member merged twice, and each
-              member that remained then merged once, at its tested head
+              UNKNOWN, as does a process that may have run the landing and whose stop the log does not
+              show; in each staging where a process stopped or may have, no member merged twice or had
+              a merge call after it merged (a call comes after its journal row's status post; a post before
+              the merge that GitHub refused after it reads UNKNOWN); and each member that remained then
+              merged once, at its tested head
 A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
 staging in the window that Dispatch's staging routes do not list.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
@@ -61,8 +68,10 @@ the silent member unanswered while it answered the others (the fault proxy's log
 page reached Slack past the channel's Pub/Sub topic (the alert sink's log).
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
 answer or error, and --from-file judges that record again; --repo, where given with --from-file,
-must name the record's repository. A live run needs DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a
-Google token for the logs, the alert policies and the alerts.
+must name the record's repository. Where a live run stops on a read, the record holds the error, and
+the steps still judge the reads made: a FAIL exits 1, and otherwise the run exits 3. A live run needs
+DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a Google token for the logs, the alert policies and the
+alerts.
 Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
 const rehearsalRounds = 64
@@ -139,6 +148,7 @@ func rehearsalCommand() subcommand {
 		*data.(*rehearsalRecord) = file.rehearsalRecord
 		return file.ReadError, nil
 	}
+	command.judgePartial = true
 	return failingFirst(command)
 }
 

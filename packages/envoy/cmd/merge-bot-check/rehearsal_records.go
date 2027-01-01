@@ -467,9 +467,6 @@ func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 	id := func(s rehearsalStaging) string { return s.ID }
 	started, startedErr := dayRows(v, "staging", rehearsalDays(v.since.AddDate(0, 0, -1), v.until), rows, id)
 	ended, endedErr := dayRows(v, rehearsalStagingEnded, v.days, rows, id)
-	if err := cmp.Or(startedErr, endedErr); err != nil {
-		return nil, err
-	}
 	byID := map[string]rehearsalStaging{}
 	var out []rehearsalStaging
 	for _, s := range slices.Concat(started, ended) {
@@ -485,7 +482,7 @@ func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b rehearsalStaging) int { return a.StartedAt.Compare(b.StartedAt) })
-	return out, nil
+	return out, cmp.Or(startedErr, endedErr)
 }
 
 func (v *rehearsalView) journal() ([]rehearsalEntry, error) {
@@ -857,7 +854,8 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
 		same := a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value })
 		otherValue := !same && a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] != "" })
-		if matching[a.Policy.Name] && !otherValue && a.OpenTime.Before(line.at) && (a.CloseTime == nil || a.CloseTime.After(line.at)) {
+		changed := !known[a.Policy.Name] && same
+		if ((matching[a.Policy.Name] && !otherValue) || changed) && a.OpenTime.Before(line.at) && (a.CloseTime == nil || a.CloseTime.After(line.at)) {
 			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s, before the line, and was open at it; Cloud Monitoring sends an additional notification of an open alert when a log entry matches it again, unless the policy's notification rate limit holds it back, and the check reads no notification, so whether the line paged is unknown",
 				id, a.Policy.Name, utcText(a.OpenTime)))
 			continue
@@ -886,7 +884,7 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		if !same {
 			missing = append(missing, strings.Join(labels, " or "))
 		}
-		if len(missing) > 0 && !matching[a.Policy.Name] {
+		if len(missing) > 0 && !matching[a.Policy.Name] && !changed {
 			continue
 		}
 		opened := !a.OpenTime.Before(line.at) && !a.OpenTime.After(until)

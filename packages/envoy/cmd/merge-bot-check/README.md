@@ -22,12 +22,15 @@ with the token that `--google-token-command` prints (default `gcloud auth print-
 The record of the alerts holds the time the check asked for them (`read_at`): an alert can open up to 5 minutes after its line, an alert that opens 5 to 10 minutes after it reads UNKNOWN, and a later one is not the line's page.
 The check reads the alerts in three lists: those that opened from 12 minutes before `--since` to 10 minutes after `--until`, those that opened before and are still open, and those that opened before and closed after that start.
 An alert of the policy that was open at the line reads UNKNOWN, as Cloud Monitoring can notify again for an open alert and the check reads no notification.
+An alert that names the repository from a policy whose condition does not match the line now also reads UNKNOWN, as the policy can have changed since the line.
 The check finds a line has no page only where `read_at` is 10 minutes or more after the line.
 From the bot's log it reads each process's start, its `dispatch: merge window on` and `dispatch: shutting down` lines, the merge window's pass lines, the two lines that page, and each member's departure line.
+The API pods share the bot's container and log only their start and shutdown in this read, so a process with no other line is not one of the bot's.
 From Dispatch it reads the stagings by the day each started, from the day before the window, and by the day each ended (`by=ended`).
 From GitHub it reads each staging's chain of commits and their trees for the planted file, and each pull request's issue events (base branch changes) and comments.
 `--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log (defaults `theorem-agent-infra`, `dispatch`, `dispatch`, `envoy-dispatch`).
 Run `rehearsal` as a built binary: `go run` exits 1 where the binary exits 3, so it cannot tell UNKNOWN from FAIL.
+Where a live read stops on an error, `rehearsal` records the error (`read_error`) and still judges the reads it made: a FAIL exits 1, and otherwise the command exits 3.
 GitHub reads use `GH_TOKEN` when set.
 `goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times; with `--github-token-command`, a 401 adds one more try with a new token.
 They send no refused read again more than 30 minutes after the first refusal since GitHub last answered one of the command's reads (a 401 is not an answer), so a limit that lifts later stops the command at once.
