@@ -32,6 +32,18 @@ func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid
 		sameTime(read, expected.BuildReadAt) && lost == expected.Lost && timedOut == expected.TimedOut, nil
 }
 
+// rowLockKeyShare is the row lock that a start of a Job and a read stamp take on the row of their
+// staging in flight (lockInFlightStaging): it waits for a stalled end's FOR UPDATE (transition) and
+// for no other start or stamp.
+const rowLockKeyShare = "key share"
+
+// lockInFlightStaging takes the row of staging id of repo, while the staging is in flight, in tx with
+// the row lock mode, and answers whether it took it.
+func lockInFlightStaging(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, mode string) (bool, error) {
+	tag, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for `+mode, repo, id)
+	return tag.RowsAffected() > 0, err
+}
+
 // sameTime says whether a nullable stored time is at, where a null is the zero time.
 func sameTime(stored *time.Time, at time.Time) bool {
 	if stored == nil {
@@ -48,8 +60,8 @@ func sameTime(stored *time.Time, at time.Time) bool {
 // A stamp within mergebot.BuildReadStampEvery of the push's last one keeps it.
 func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for key share`, repo, id)
-		if err != nil || tag.RowsAffected() == 0 {
+		took, err := lockInFlightStaging(ctx, tx, repo, id, rowLockKeyShare)
+		if err != nil || !took {
 			return err
 		}
 		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null

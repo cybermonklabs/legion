@@ -45,7 +45,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	}
 	if staging != nil && slices.Contains(mergebot.BuildStartKinds, e.Kind) {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for key share`, e.Repo, e.Staging); err != nil {
+			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, rowLockKeyShare); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
