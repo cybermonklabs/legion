@@ -65,10 +65,14 @@ func (l *mixWeighedLoad) uploads(ctx context.Context, project bool) (mixKindDraw
 		return nil, fmt.Errorf("the day's new versions: %w", err)
 	}
 	files := newFiles + fileVersions
+	uploaded := mixUploadedVersions(documentVersions, files+newDocuments, l.setup.editsPerUpload())
+	if in := l.setup.opt.editDocuments; in != nil {
+		files, newDocuments, uploaded = in.File.uploads(project, l.setup.acceptedPerHour(l.entry.Method+" "+l.entry.Route))
+	}
 	kinds := mixKindDraw{
 		{name: mixKindFile, day: files, write: func(d *mixDrawer, r *rand.Rand, in mixBodyIn, _ mixTarget) any { return d.s.fileUpload(r, in) }},
 		{name: mixKindNewDocument, day: newDocuments},
-		{name: mixKindNewVersion, day: mixUploadedVersions(documentVersions, files+newDocuments, l.setup.editsPerUpload())},
+		{name: mixKindNewVersion, day: uploaded},
 	}
 	if len(l.pools.uploadSizes) == 0 {
 		kinds[0].notSent = "the copy holds no file version of that day"
@@ -216,10 +220,11 @@ func (l *mixWeighedLoad) newVersions(ctx context.Context, kind *mixWeighedKind, 
 }
 
 type mixNewVersion struct {
-	walks  *mixEditWalks
-	id     string
-	upload mixUpload
-	unsent func()
+	walks    *mixEditWalks
+	id       string
+	upload   mixUpload
+	unsent   func()
+	question editQuestionState
 }
 
 func (v *mixNewVersion) eventType() string { return evArtifactVersion }
@@ -239,6 +244,7 @@ func (v *mixNewVersion) write(ctx context.Context, call func(body any) callResul
 	}
 	v.upload.Text, v.upload.Size, v.upload.Deletes = text, len(text), slot.deletes
 	slot.token = ""
+	v.question = v.walks.questionState(ctx, v.id)
 	res := call(v.upload)
 	switch {
 	case res.mayHaveLanded():
