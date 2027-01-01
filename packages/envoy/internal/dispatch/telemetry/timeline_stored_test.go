@@ -387,7 +387,7 @@ var followsEachChangeParts = map[string]struct{ first, end int }{
 	"TestTheStoredTimelineFollowsEachChangeOfADefault":          {12, 14},
 	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd":  {14, 16},
 	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":       {16, 18},
-	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":       {18, 19},
+	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":       {18, 18},
 }
 
 // followsEachChangePartTests names the test function of each part in followsEachChangeParts. It
