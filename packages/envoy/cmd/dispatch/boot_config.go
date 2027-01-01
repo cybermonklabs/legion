@@ -55,6 +55,7 @@ type bootConfig struct {
 	HNSWFreezeInterval       time.Duration
 	HNSWFreezeLockTimeout    time.Duration
 	ProcessHeartbeat         time.Duration
+	SchemaAdmissionInterval  time.Duration
 	SearchFillReadTimeout    time.Duration
 	SearchFillLockTimeout    time.Duration
 	BootRepairRetry          time.Duration
