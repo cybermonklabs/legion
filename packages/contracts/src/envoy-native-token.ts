@@ -36,11 +36,9 @@ export const TOKEN_ANSWER_LIMITS = {
  *
  * `member` says whether the person behind the token sees every public project (`full`) or only the
  * projects that name them (`limited`). It is absent where the token's request did not ask for it or
- * where nobody can tell, and a reader then takes the person for limited. The word is no proof, since a
- * person can become limited while the token lives. Where the token names a person, nobody acts on `full`
- * before a sign-in at the hub has compared it with what the auth service finds about the person then, and
- * whoever takes it straight from the check of a token compares it himself. A token that names no person
- * keeps its word until it expires.
+ * where nobody can tell, and a reader then takes the person for limited. The word is what the auth
+ * service found about the person when it gave the token, and it stands until the token ends: when it
+ * expires, or as soon as Dispatch tells the auth service that the person became limited.
  */
 export interface TokenAnswer {
   readonly scope: string;

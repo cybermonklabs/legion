@@ -85,6 +85,7 @@ export async function pendingDispatchCreates(path: string): Promise<PendingDispa
 
 export interface DispatchCreateAttempt {
   key: string;
+  endpoint: string;
   body: Record<string, unknown>;
   actor: { kind: "session"; id: string };
   started: boolean;
@@ -103,7 +104,9 @@ export interface DispatchCreateAttempt {
 export async function dispatchCreateAttempt(
   path: string,
   key: string,
-  proposed: CreateBody
+  proposed: CreateBody,
+  endpoint = path,
+  refreshUnstartedComment = false
 ): Promise<DispatchCreateAttempt> {
   const origin = process.env.DISPATCH_URL ?? "";
   const journal = createJournalPath();
@@ -114,21 +117,30 @@ export async function dispatchCreateAttempt(
       async (file) => {
         const state = (await attemptsByKey(file, origin, path)).get(key);
         const session = state?.request?.session ?? proxySession();
-        const body: Record<string, unknown> = state?.request?.body ?? proposed;
+        const replan =
+          refreshUnstartedComment &&
+          state?.firstPostAt === undefined &&
+          state?.request &&
+          "body" in proposed &&
+          typeof state.request.body.body === "string" &&
+          state.request.body.body !== proposed.body;
+        const body: Record<string, unknown> = replan
+          ? proposed
+          : (state?.request?.body ?? proposed);
         const expected = createBodyKind(proposed);
         if (!expected || createBodyKind(body) !== expected) {
           throw new Error("Invalid saved Dispatch create request");
         }
-        if (!state?.request) {
-          await file.writeFile(
-            `${JSON.stringify({ type: "dispatch_create_attempt", ...identity, session, body })}\n`
-          );
+        if (!state?.request || replan) {
+          const type = replan ? "dispatch_create_replanned" : "dispatch_create_attempt";
+          await file.writeFile(`${JSON.stringify({ type, ...identity, session, body })}\n`);
           await file.sync();
         }
         return {
           session,
           body,
           firstPostAt: state?.firstPostAt,
+          endpoint: state?.firstPostAt === undefined ? endpoint : (state.endpoint ?? path),
           refusal: state?.refusal,
           committed: state?.committed ?? false,
           confirmed: state?.confirmed ?? false,
@@ -160,6 +172,7 @@ export async function dispatchCreateAttempt(
   const saved = await read();
   return {
     key,
+    endpoint: saved.endpoint,
     body: saved.body,
     actor: { kind: "session" as const, id: saved.session },
     started: saved.firstPostAt !== undefined,
@@ -179,13 +192,20 @@ export async function dispatchCreateAttempt(
           if (state?.refusal) throw new DispatchCreateRefused(state.refusal);
           if (!state?.request) throw new Error("Missing saved Dispatch create request");
           if (state.firstPostAt !== undefined) {
+            if ((state.endpoint ?? path) !== saved.endpoint) {
+              throw new Error("The Dispatch create endpoint changed before its replay");
+            }
             if (!isDispatchCreateReplayable(state.firstPostAt)) {
               throw new Error("The Dispatch create replay window has expired");
             }
           } else {
-            await file.writeFile(
-              `${JSON.stringify({ type: "dispatch_create_started", ...identity, at: Date.now() })}\n`
-            );
+            const record = {
+              type: "dispatch_create_started",
+              ...identity,
+              at: Date.now(),
+              ...(saved.endpoint !== path && { endpoint: saved.endpoint }),
+            };
+            await file.writeFile(`${JSON.stringify(record)}\n`);
             await file.sync();
           }
         },
@@ -205,11 +225,13 @@ interface DispatchCreateRecovery {
   directReceipt?(receipt: unknown, attempt: DispatchCreateAttempt): string;
   readConfirmed?: boolean;
   reserveReplacement?(): boolean;
+  replacementEndpoint?: string;
+  prepareReplacement?(endpoint: string): Promise<CreateBody>;
 }
 
 type RecoveredCreate =
   | { status: "confirmed" }
-  | { status: "sent"; receipt: string }
+  | { status: "sent"; receipt: string; endpoint: string }
   | { status: "unknown"; committed: boolean; detail: string }
   | { status: "pending"; detail: string };
 
@@ -219,8 +241,19 @@ export function recoverDispatchCreate(
   body: CreateBody,
   recovery: DispatchCreateRecovery
 ): Promise<RecoveredCreate> {
-  async function load(key: string, request = body) {
-    const attempt = await dispatchCreateAttempt(path, key, request);
+  async function load(
+    key: string,
+    request = body,
+    endpoint?: string,
+    refreshUnstartedComment = false
+  ) {
+    const attempt = await dispatchCreateAttempt(
+      path,
+      key,
+      request,
+      endpoint,
+      refreshUnstartedComment
+    );
     if (
       "name" in body &&
       (attempt.body.name !== body.name || attempt.body.content !== body.content)
@@ -237,7 +270,7 @@ export function recoverDispatchCreate(
     const receipt = await recovery.readReceipt(attempt);
     if (receipt) {
       await attempt.recordConfirmed();
-      return { status: "sent", receipt } as const;
+      return { status: "sent", receipt, endpoint: attempt.endpoint } as const;
     }
     const committed = attempt.committed || attempt.confirmed;
     if (committed || receipt === null) {
@@ -255,14 +288,25 @@ export function recoverDispatchCreate(
     // A replacement saved before a wake ran out of room must still check the old request.
     const previous = saved?.get(latest)?.firstPostAt === undefined ? keys.at(-2) : undefined;
     let attempt = await load(previous ?? latest);
+    let replacementReserved = false;
     if (attempt.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
     if (attempt.started || attempt.confirmed) {
       const found = await readReceipt(attempt);
       if (found.status !== "missing") return found;
       if (!post) return { status: "pending", detail: "The saved create is absent" };
       if (attempt.expired) {
-        const request = "body" in body ? { body: stringField(attempt.body, "body") } : body;
-        attempt = await load(replacementDispatchCreateKey(path, attempt.key), request);
+        const endpoint = recovery.replacementEndpoint ?? path;
+        const key = replacementDispatchCreateKey(path, attempt.key);
+        if (recovery.prepareReplacement && saved?.get(key)?.firstPostAt === undefined) {
+          if (recovery.reserveReplacement?.() === false)
+            return { status: "pending", detail: "The report resend is queued for a later wake" };
+          const request = await recovery.prepareReplacement(endpoint);
+          attempt = await load(key, request, endpoint, true);
+          replacementReserved = true;
+        } else {
+          const request = "body" in body ? { body: stringField(attempt.body, "body") } : body;
+          attempt = await load(key, request, endpoint);
+        }
       } else if (!attempt.replayable) {
         return {
           status: "pending",
@@ -274,6 +318,7 @@ export function recoverDispatchCreate(
     if (
       attempt.key !== logicalKey &&
       !attempt.started &&
+      !replacementReserved &&
       recovery.reserveReplacement?.() === false
     ) {
       return { status: "pending", detail: "The report resend is queued for a later wake" };
@@ -296,7 +341,7 @@ export function recoverDispatchCreate(
       await attempt.recordCommitted();
       if ("receipt" in outcome) {
         const receipt = recovery.directReceipt?.(outcome.receipt, attempt);
-        if (receipt) return { status: "sent", receipt };
+        if (receipt) return { status: "sent", receipt, endpoint: attempt.endpoint };
       }
     }
 

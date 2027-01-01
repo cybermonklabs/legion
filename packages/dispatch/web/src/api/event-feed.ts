@@ -27,6 +27,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { backgroundRead, readingAs } from "./read-purpose";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
@@ -197,6 +198,17 @@ export function useEventFeed({
         if (missedReplay) {
           refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
+        } else if (afterGap) {
+          // `onGap` dropped these answers and read them again while Dispatch may have been out of
+          // reach. A read with no answer since then is sent again. A read that has one is not.
+          refreshQueries(
+            queryClient,
+            accessSensitiveReads.map((target) => ({
+              ...target,
+              matchesKey: (key) =>
+                target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
+            }))
+          );
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
@@ -244,7 +256,7 @@ export function useEventFeed({
           ) {
             queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
           }
-          markCorrectedPost(queryClient, event, viewer);
+          readingAs(backgroundRead(), () => markCorrectedPost(queryClient, event, viewer));
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);

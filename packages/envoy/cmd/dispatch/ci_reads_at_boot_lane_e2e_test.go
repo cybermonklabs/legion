@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -10,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,6 +36,13 @@ func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, work
 	workflowRun = bootReadsWorkflowRunObject(head, runID, suiteID, 1, "success", base, base.Add(6*time.Minute))
 	workflowRun["event"], workflowRun["head_branch"] = "merge_group", branch
 	return run, suite, workflowRun
+}
+
+func bootReadsWhole(head string, number int, n int64, base time.Time) (run, suite, workflowRun map[string]any) {
+	suiteID, runID := n*1000+101, n*1000+201
+	run = bootReadsRunObject(head, n*1000+1, suiteID, runID, "whole", base, base.Add(5*time.Minute), "success")
+	suite = bootReadsSuiteObject(head, number, suiteID, 1, "success", base, base.Add(6*time.Minute))
+	return run, suite, bootReadsWorkflowRunObject(head, runID, suiteID, 1, "success", base, base.Add(6*time.Minute))
 }
 
 func (l *bootReadsLane) publishWhole(runs []map[string]any, suite, workflowRun map[string]any) uint64 {
@@ -355,7 +359,6 @@ func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Poo
 
 func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databaseURL, natsURL, op string, generation int64, id string) time.Time {
 	t.Helper()
-	home := t.TempDir()
 	args := []string{"ci-lane", op, "--generation", strconv.FormatInt(generation, 10), "--id", id}
 	if op == contracts.LaneActivate {
 		evidence, err := json.Marshal(contracts.LaneEvidence{ObservedAt: time.Now().UTC(), Receivers: []contracts.LaneReceiver{{
@@ -364,16 +367,13 @@ func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databas
 		if err != nil {
 			t.Fatal(err)
 		}
-		file := filepath.Join(home, "evidence.json")
+		file := filepath.Join(t.TempDir(), "evidence.json")
 		if err := os.WriteFile(file, evidence, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		args = append(args, "--evidence", file)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURL, "NATS_URLS=" + natsURL}
-	output, err := cmd.CombinedOutput()
+	output, err := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURL, "NATS_URLS": natsURL}, args...).CombinedOutput()
 	t.Logf("envoy-dispatch %s: %v\n%s", strings.Join(args, " "), err, output)
 	if err != nil {
 		t.Fatalf("envoy-dispatch %s: %v", strings.Join(args, " "), err)

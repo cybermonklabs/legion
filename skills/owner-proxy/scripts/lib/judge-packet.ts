@@ -98,6 +98,8 @@ export async function dispatchFacts(
       });
     } else if (!document) {
       const issue = await get(path, cut);
+      if (stringField(issue, "key") !== work.issue)
+        throw new UnreadableDispatchFact(`Dispatch returned no matching issue at ${path}`);
       const keys = ["title", "status", "parent", "labels", "primary_artifact_id", "resolved_repo"];
       const fields = Object.fromEntries(keys.map((key) => [key, field(issue, key)]));
       if (Object.values(fields).every((value) => value == null))

@@ -39,7 +39,6 @@ type Ledger struct {
 	schemas         map[string]pmdoc.Schema
 	pinned          bool
 	stepping        bool
-	fixed           bool
 	staged          stagedWrites
 	events          []model.Event
 	afterPublish    []func()
@@ -55,6 +54,7 @@ type Ledger struct {
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
+	leftIndexes     []leftIndexSeries
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
@@ -104,6 +104,20 @@ func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.After
 func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
 
 func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }
+
+func (l *Ledger) changedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.live)), maps.Keys(l.owedRows))
+}
+
+func (l *Ledger) versionedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.latest)), maps.Keys(l.reviews))
+}
 
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes.Holds(tx) {
@@ -416,6 +430,10 @@ func (l *Ledger) PendingIssue(key string) bool {
 	return pending
 }
 
+func (l *Ledger) createsIssueOf(artifactID string) bool {
+	return l != nil && l.PendingIssue(l.artifacts[artifactID].IssueKey)
+}
+
 func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
 	if l == nil {
 		return "", "", false
@@ -582,14 +600,12 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // Join opens a request's write on tx, under the block schema served now. Each schema-dependent
 // step of the write stages everything it decides and changes nothing shared before its check
 // (UnderWriteSchema); where the served schema is no longer the one the step's document was last
-// written under, the whole step runs once more under the served schema and its second result
-// replaces the first, so no step stores what it read or decided under two schemas. A second
-// install during that run answers ErrSchemaChangedDuringWrite, and so does one install that moved a
-// default under a version (pmdoc.KeptDefaultsSince), except in an issue close, which reads its
-// document again. Across steps, each row the write
-// stores is spelled whole under the one schema its step ran under, and the commit refuses no
-// install on its own: a row made before an install keeps its spelling, and the next writer that
-// meets it runs whole once. A read inside the write runs under its own schema (underOneSchema).
+// written under, the whole step runs again under the served schema, as often as an install
+// overtakes it, and only its last run is kept, so no step stores what it read or decided under
+// two schemas. Across steps, the write stores its rows in the order its steps made them, each
+// spelled whole under the one schema its step ran under, and the commit refuses no install on its
+// own: a row made before an install keeps its spelling, and the next writer that meets it runs
+// whole. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
@@ -710,7 +726,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}()
 	l.takeRoomCursors()
 	err := l.service.commitConsuming(ctx, commit, captures, func(err error) []roomFailure {
-		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
+		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
 			l.forgetOwnerTakes()
 		}
 		l.ownerTakes = nil
@@ -743,6 +759,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.noteAppended()
 	l.publishSignals()
+	l.countLeftIndexes()
 	l.flushes = nil
 	l.creditRooms()
 	l.logUploads()

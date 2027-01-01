@@ -37,6 +37,7 @@ export {
 } from "./editor/schema/block-ids";
 export { linkedImageAnchor } from "./editor/schema/linked-image";
 export type { RawHtml, SoftBreaks } from "./markdown-policies";
+export { paragraphSource } from "./paragraph-source";
 export {
   createDisplaySchema,
   DISPLAY_HIGHLIGHT_MARK,

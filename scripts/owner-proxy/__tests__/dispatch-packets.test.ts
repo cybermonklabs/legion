@@ -501,7 +501,7 @@ function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial
       case `/api/v2/issues/${issue}/events`:
         throw new Error("Scoped approval history is unavailable");
       case `/api/v1/issues/${issue}`:
-        return { title: "The notes" };
+        return { key: issue, title: "The notes" };
       case `/api/v1/issues/${issue}/comments`:
         return [];
       case `/api/v1/artifacts/${artifact}/versions/2`:

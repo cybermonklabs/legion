@@ -189,6 +189,8 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 		{"a list of references that was cut", "issue.updated", cutList, naming("ACME"), listed + `}`},
 		{"the same list, for a reader of everything", "issue.updated", cutList, everything, cutList},
 		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, naming("ACME"), `{"step":"spec","session":""}`},
+		{"the attempt of a run", "step.recorded", `{"step":"spec","attempt":2}`, naming("ACME"), `{"step":"spec"}`},
+		{"an attempt, for a reader of everything", "step.recorded", `{"step":"spec","attempt":2}`, everything, `{"step":"spec","attempt":2}`},
 		{"the reader's own id", "step.recorded", `{"step":"spec","session":"` + sessionA + `"}`, naming("ACME"), `{"step":"spec","session":"` + sessionA + `"}`},
 	} {
 		t.Run(row.what, func(t *testing.T) {

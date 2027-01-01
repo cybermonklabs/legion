@@ -1,7 +1,8 @@
-import { appendFile, readFile, rm } from "node:fs/promises";
+import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { effectiveMode } from "./config.ts";
-import { newEntry } from "./entry.ts";
+import { effectiveMode, type ProxyConfig } from "./config.ts";
+import { dispatchGet } from "./dispatch-ask.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
 import {
   type InstructionSeal,
   instructionSealMatches,
@@ -9,9 +10,11 @@ import {
 } from "./instruction-seal.ts";
 import { field, isStrings, stringField } from "./json.ts";
 import {
+  type DecisionMainRevision,
   instructionDecisionRead,
   latestDecisionRead,
   resolveVerdictCitations,
+  sealDecisionMainRevision,
   setDecisionReadTime,
 } from "./judge-citation-reads.ts";
 import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
@@ -23,7 +26,12 @@ import {
   requireSavedQuestionFacts,
 } from "./judge-files.ts";
 import { rereadInstructionDecisions } from "./judge-instruction-decisions.ts";
-import { finalJudgeMode } from "./judge-instructions.ts";
+import { finalJudgeMode, JudgeInstructionsChanged } from "./judge-instructions.ts";
+import {
+  judgeKindPolicy,
+  type RevisionJudgeContext,
+  type UnreadableVerdict,
+} from "./judge-kind-policy.ts";
 import {
   FIRST_PROMPT,
   type JudgeModelSession,
@@ -32,8 +40,13 @@ import {
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { decisionEvidenceCut } from "./judge-packet.ts";
-import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
-import { finalJudgeEntry, recordJudgeRetry } from "./judge-records.ts";
+import { preloadJudgePolicies } from "./judge-policy-preload.ts";
+import {
+  PersistentJudgeReadFailure,
+  UnreadableJudgeFact,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
+import { recordedJudgeSample, recordJudgeRetry } from "./judge-records.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
 import {
   type JudgeVerdict,
@@ -41,10 +54,17 @@ import {
   LateStageUnavailable,
   REVISION_PROMPT,
 } from "./judge-stages.ts";
-import { readFirstJudgement } from "./judge-verdict.ts";
+import {
+  InvalidJudgement,
+  JUDGE_FAILURE_FILE,
+  type JudgeFailureReceipt,
+  readFirstJudgement,
+  withAttribution,
+} from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
+  judgeDue,
   judgeFields,
   matchesWork,
   stopIsCurrent,
@@ -52,7 +72,9 @@ import {
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 import { appendVerdict } from "./record.ts";
 
-function unreadableCitation(error: unknown): Extract<JudgeVerdict, { verdict: "cannot_judge" }> {
+class FinalAppendCancelled extends Error {}
+
+function unreadableJudgement(error: unknown): UnreadableVerdict {
   if (!(error instanceof UnreadableJudgeFact || error instanceof PersistentJudgeReadFailure))
     throw error;
   return { verdict: "cannot_judge", cannot_judge_reason: error.message, evidence: [] };
@@ -60,6 +82,7 @@ function unreadableCitation(error: unknown): Extract<JudgeVerdict, { verdict: "c
 
 export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
   const { session, work } = job;
+  const policy = judgeKindPolicy(work.kind);
   const readActiveConfig = () => loadActiveJudgeConfig(job);
   const config = readActiveConfig();
   const ledger = openLedger(job.ledger);
@@ -70,6 +93,7 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
   const directory = judgeDirectory(session);
   const fields = judgeFields(job);
   const logPath = join(directory, "reads.jsonl");
+  const failurePath = join(directory, JUDGE_FAILURE_FILE);
   const records = await readRecords();
   const claim = records.findLast((entry) => matchesWork(entry, work));
   if (
@@ -94,19 +118,21 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
     }
     return next;
   }
-  const cancel = () => {
+  const cancel = (reason?: string) => {
     readActiveConfig();
     return ledger.append(
       newEntry({
         ...fields,
         type: "cancelled",
         state: "final",
+        reason,
         finished: finished ?? new Date().toISOString(),
       }),
       { ifLatest: latest.id }
     );
   };
   try {
+    await rm(failurePath, { force: true });
     if (stopIsCurrent(records)) {
       await cancel();
       return;
@@ -118,19 +144,21 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
     }
     requireTime();
     let initialReads = stringField(first, "initial_reads");
-    if (
-      first &&
-      work.kind === "questions" &&
-      stringField(first.verdict_before, "verdict") !== "cannot_judge"
-    ) {
+    const firstVerdict = stringField(first?.verdict_before, "verdict");
+    if (first && work.kind === "questions" && firstVerdict !== "cannot_judge") {
       const arrived = work.revision_arrived ?? work.arrived;
       if (!arrived) throw new Error("The saved question has no readable arrival");
       requireSavedQuestionFacts(initialReads, arrived);
     }
-    const mayPrompt = !first || stringField(first.verdict_before, "verdict") === "act";
+    const mayPrompt = !first || firstVerdict === "act";
+    const refreshReplay = first && policy.refreshReplayGuidance?.({ job, config, saved: first });
+    const needsInstructions =
+      mayPrompt ||
+      (first?.instructions_revision !== undefined && firstVerdict === "hold") ||
+      refreshReplay;
     const inputs = work.packetDir
-      ? await (mayPrompt
-          ? prepareJudgeInputs(directory, job, config, records, qualify)
+      ? await (needsInstructions
+          ? prepareJudgeInputs(directory, job, config, records, qualify ?? policy.qualify)
           : readJudgeFacts(job))
       : undefined;
     const savedMissing = first?.missing_approved_specs;
@@ -139,6 +167,7 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
       (inputs && "guidanceReceipt" in inputs ? inputs.guidanceReceipt : undefined) ?? {};
     const guidanceReceipt = {
       ...readReceipt,
+      ...(first?.no_configured_specs === true ? { no_configured_specs: true } : {}),
       ...(isStrings(savedMissing) ? { missing_approved_specs: savedMissing } : {}),
       ...(typeof savedArchitecture === "string" ? { missing_architecture: savedArchitecture } : {}),
     };
@@ -152,15 +181,51 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
       : sealInstructions(guidanceRevision, []);
     const replayCut =
       job.replayGuidance !== undefined && inputs ? decisionEvidenceCut(inputs.item) : undefined;
-    const readCurrent = (sources: readonly string[]) =>
-      rereadInstructionDecisions(
+    const readCurrent = (
+      sources: readonly string[],
+      finalRead = false,
+      active = readActiveConfig()
+    ) => {
+      const reader = instructionDecisionRead(active, work, replayCut);
+      return rereadInstructionDecisions(
         sources,
-        instructionDecisionRead(readActiveConfig(), work, replayCut)
+        finalRead
+          ? {
+              ...reader,
+              readDispatch: (path, cut) =>
+                withJudgeRead(active, work, `Final cited decision ${path}`, () =>
+                  dispatchGet(path, cut)
+                ),
+            }
+          : reader
       );
+    };
     let firstDecision = latestDecisionRead(initialReads);
     let revisedDecision: ReturnType<typeof latestDecisionRead>;
     let revisedVerdict: JudgeVerdict | undefined;
-    const useModel = mayPrompt && inputs && !inputs.facts.cannotRead;
+    let unreadableFact = inputs?.facts.cannotRead;
+    let mainRevision: DecisionMainRevision | undefined;
+    if (
+      mayPrompt &&
+      inputs &&
+      !unreadableFact &&
+      (work.kind === "approvals" || work.kind === "questions")
+    ) {
+      try {
+        mainRevision = await sealDecisionMainRevision(
+          directory,
+          job.checkout,
+          replayCut ?? job.started,
+          !first,
+          config,
+          work,
+          "scope" in inputs ? inputs.scope?.repository : undefined
+        );
+      } catch (error) {
+        unreadableFact = unreadableJudgement(error).cannot_judge_reason;
+      }
+    }
+    const useModel = mayPrompt && inputs && !unreadableFact;
     const decisionFailurePath = join(directory, DECISION_READ_FAILURE_FILE);
     if (useModel) await rm(decisionFailurePath, { force: true });
     requireTime();
@@ -185,19 +250,37 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
           hash: stringField(first, "verdict_before_hash"),
         }
       : undefined;
+    const firstContext = inputs && { job, config, facts: inputs.facts };
+    let firstPrompt: string | undefined;
+    const effectiveFirstPrompt = () =>
+      (firstPrompt ??= (firstContext && policy.firstPrompt?.(firstContext)) ?? FIRST_PROMPT);
+    const {
+      decodeFirst,
+      decodeRevision,
+      unreadableFirstVerdict,
+      unreadableLateVerdict,
+      validateFinalAppend,
+    } = policy;
+    let finishAfterFirst =
+      unreadableFirstVerdict !== undefined && firstVerdict === "act" && initialReads === "";
     const result = await judgeInStages({
       initial: async () => {
         const prompt = () => {
           if (!useModel) throw new Error("The judgement has no readable facts packet");
-          return startModel().prompt(FIRST_PROMPT);
+          const message = effectiveFirstPrompt();
+          return startModel().prompt(message);
         };
         const read = (unreadableFact?: string) =>
           readFirstJudgement(logPath, prompt, config.always_ask, {
             kind: work.kind,
             unreadableFact,
+            decode:
+              firstContext &&
+              decodeFirst &&
+              ((output: unknown) => decodeFirst(output, firstContext)),
           });
-        if (useModel) await setDecisionReadTime(directory, replayCut);
-        const { verdict, reads } = await read(inputs?.facts.cannotRead)
+        if (useModel) await setDecisionReadTime(directory, replayCut, mainRevision);
+        const { verdict: decoded, reads } = await read(unreadableFact)
           .finally(checkDecisionRead)
           .catch((error: unknown) => {
             if (!(error instanceof LateStageUnavailable)) throw error;
@@ -205,19 +288,35 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
           });
         initialReads = reads;
         firstDecision = latestDecisionRead(reads);
+        let verdict = decoded;
+        if (
+          firstContext &&
+          unreadableFirstVerdict &&
+          !reads &&
+          decoded.verdict === "cannot_judge"
+        ) {
+          verdict = unreadableFirstVerdict(decoded, firstContext);
+          finishAfterFirst = true;
+        }
         try {
           firstSeal = sealInstructions(
             guidanceRevision,
             await resolveVerdictCitations(verdict.evidence, firstDecision, config, work)
           );
         } catch (error) {
-          return unreadableCitation(error);
+          return unreadableJudgement(error);
         }
         return verdict;
       },
       initialReads: () => initialReads,
       resume: fixed,
-      unreadableFact: inputs?.facts.cannotRead,
+      unreadableFact,
+      unreadableLateVerdict:
+        firstContext &&
+        unreadableLateVerdict &&
+        ((fallback, before) => unreadableLateVerdict(fallback, before, firstContext)),
+      finishAfterFirst: () => finishAfterFirst,
+      skipEmptyLateArgument: policy.skipEmptyLateArgument,
       persistBefore: async (verdict, hash, at) => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before the first verdict");
@@ -256,17 +355,20 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
       },
       final: async (argument, before) => {
         requireTime();
-        if (!useModel) throw new Error("The late judgement response did not complete");
+        if (!useModel || !firstContext)
+          throw new Error("The late judgement response did not complete");
         if (firstSeal.instructions_revision && guidanceRevision) {
           const current = await instructionSealMatches(
             firstSeal,
             guidanceRevision,
             readCurrent
           ).catch((error: unknown) => {
-            throw new LateStageUnavailable(unreadableCitation(error).cannot_judge_reason);
+            throw new LateStageUnavailable(unreadableJudgement(error).cannot_judge_reason);
           });
           if (!current)
-            throw new LateStageUnavailable("The instructions changed after the first judgement");
+            throw new JudgeInstructionsChanged(
+              "The instructions changed after the first judgement"
+            );
         }
         if (
           firstDecision?.records.some(
@@ -275,18 +377,30 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
           ) &&
           !firstSeal.cited_decisions?.length
         ) {
-          throw new LateStageUnavailable("The saved verdict did not seal its cited decision");
+          throw new JudgeInstructionsChanged("The saved verdict did not seal its cited decision");
         }
         const file = Bun.file(logPath);
         const previous = (await file.exists()) ? (await file.text()).length : 0;
-        await setDecisionReadTime(directory, replayCut);
+        await setDecisionReadTime(directory, replayCut, mainRevision);
+        const context: RevisionJudgeContext = {
+          ...firstContext,
+          before,
+          argument,
+          link: work.item,
+          replaying: fixed !== undefined,
+          firstPrompt: effectiveFirstPrompt(),
+          optionLabels,
+          multiple,
+        };
         const revised = await readRevisionJudgement(
           () =>
             startModel().prompt(
-              `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : "Call dispatch_decision_support again for this verdict. "}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
+              policy.revisionPrompt?.(context) ??
+                `${fixed ? `${context.firstPrompt}\nReread the tools before the revised judgement. ` : "Call dispatch_decision_support again for this verdict. "}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
           config.always_ask,
-          { argument, item: work.item, kind: work.kind, option_labels: optionLabels, multiple }
+          { argument, item: work.item, kind: work.kind, option_labels: optionLabels, multiple },
+          decodeRevision && ((output: unknown) => decodeRevision(output, context))
         ).finally(checkDecisionRead);
         revisedDecision = latestDecisionRead((await readFile(logPath, "utf8")).slice(previous));
         if (
@@ -321,9 +435,10 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
       await cancel();
       return;
     }
-    let verdict = result.verdict;
+    const { verdict: proposed, ...prior } = result;
+    let verdict = proposed;
     let seal = firstSeal;
-    if (revisedVerdict && verdict === revisedVerdict) {
+    if (revisedVerdict && (verdict === revisedVerdict || result.new_fact)) {
       try {
         const revisions = await resolveVerdictCitations(
           verdict.evidence,
@@ -336,38 +451,91 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
           ...revisions,
         ]);
       } catch (error) {
-        verdict = unreadableCitation(error);
+        verdict = unreadableJudgement(error);
       }
     }
-    const mode = await finalJudgeMode(
-      activeConfig,
-      work,
-      latestRecords,
-      seal.instructions_revision,
-      guidanceRevision,
-      inputs && "scope" in inputs ? inputs.scope : undefined,
-      { seal, readCurrent }
-    );
+    const modeFor = (
+      config: ProxyConfig,
+      records: readonly ProxyEntry[],
+      readCited = (sources: readonly string[]) => readCurrent(sources, true)
+    ) =>
+      finalJudgeMode(
+        config,
+        work,
+        records,
+        seal.instructions_revision,
+        guidanceRevision,
+        inputs && "scope" in inputs ? inputs.scope : undefined,
+        { seal, readCurrent: readCited },
+        job.replayGuidance ? { asOf: replayCut, guidance: job.replayGuidance } : undefined
+      );
+    let mode = seal.instructions_revision
+      ? effectiveMode(activeConfig, latestRecords, work.kind, work.project)
+      : "shadow";
+    if (verdict.verdict !== "cannot_judge") {
+      try {
+        mode = await modeFor(activeConfig, latestRecords);
+      } catch (error) {
+        verdict = unreadableJudgement(error);
+      }
+    }
     if (mode === "off") {
       await cancel();
       return;
     }
+    const finalVerdict =
+      verdict.verdict === "act"
+        ? { ...verdict, act_text: withAttribution(verdict.act_text) }
+        : verdict;
     requireTime();
-    latest = await appendVerdict(
-      ledger,
-      finalJudgeEntry({
-        job,
-        config,
-        records: latestRecords,
-        result: { ...result, verdict },
-        mode: work.mode === "shadow" ? "shadow" : mode,
-        seal,
-        guidanceReceipt,
-        finished,
-        cost: (completedModel?.cost() ?? 0) + verificationCost,
-      }),
-      latestRecords
-    );
+    const entry = newEntry({
+      ...fields,
+      ...prior,
+      ...guidanceReceipt,
+      ...seal,
+      ...finalVerdict,
+      type: "verdict",
+      state: "final",
+      mode: work.mode === "shadow" ? "shadow" : mode,
+      finished,
+      due: judgeDue(work),
+      sample: recordedJudgeSample(latestRecords, work),
+      model: config.model,
+      cost: (completedModel?.cost() ?? 0) + verificationCost,
+      ...(verdict.verdict === "hold" &&
+        result.verdict_before.verdict !== "hold" &&
+        verdict.evidence.length === 0 && {
+          reason: "No hold quotation could be confirmed in the late argument",
+        }),
+      new_fact_link: result.new_fact ? work.item : undefined,
+    });
+    try {
+      latest = await appendVerdict(
+        ledger,
+        entry,
+        latestRecords,
+        validateFinalAppend &&
+          (async (records) => {
+            const config = readActiveConfig();
+            const refusal = await validateFinalAppend({
+              job,
+              entry,
+              seal,
+              config,
+              records,
+              canDecide: async () =>
+                (await modeFor(config, records, (sources) =>
+                  readCurrent(sources, true, config)
+                )) === "decide",
+            });
+            if (refusal) throw new FinalAppendCancelled(refusal.reason);
+          })
+      );
+    } catch (error) {
+      if (!(error instanceof FinalAppendCancelled)) throw error;
+      await cancel(error.message);
+      return;
+    }
     if (stopIsCurrent(await readRecords())) await cancel();
   } catch (error) {
     if (model) finished = await model.close();
@@ -377,6 +545,19 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
       return;
     }
     readActiveConfig();
+    if (error instanceof JudgeInstructionsChanged) {
+      await recordJudgeRetry(ledger, job, latest, records, error, finished);
+      return;
+    }
+    const failure: JudgeFailureReceipt = {
+      failure_class: error instanceof InvalidJudgement ? "invalid_judgement" : "transient",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+    await writeFile(failurePath, JSON.stringify(failure), { mode: 0o600 }).catch(
+      (receiptError: unknown) => {
+        console.error("Could not save the judge failure receipt:", receiptError);
+      }
+    );
     await recordJudgeRetry(ledger, job, latest, records, error, finished);
     throw error;
   }
@@ -386,6 +567,7 @@ if (import.meta.main) {
   try {
     const session = Bun.argv[2];
     if (!session) throw new Error("The judgement process needs its session id");
+    await preloadJudgePolicies();
     await withJudgeLedger(session, runJudge);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

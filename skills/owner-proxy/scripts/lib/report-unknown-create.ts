@@ -164,7 +164,9 @@ async function sendSavedUnknownNotice(
   if (reportFilePath(config.report_to)) return false;
   const delivery = reportDeliveryTo(saved.destination, { key: saved.key, body: saved.body });
   if (!delivery) throw new Error("Invalid Dispatch create uncertainty notice destination");
-  const receipt = await sendFailure(delivery, () => reserveWakeReportSlot(config));
+  const receipt = await sendFailure({ ...delivery, replacementIssue: config.report_to }, () =>
+    reserveWakeReportSlot(config)
+  );
   await saveNoticeOutcome(journal, saved, { type: "unknown_create_notice_receipt", receipt });
   return receipt;
 }

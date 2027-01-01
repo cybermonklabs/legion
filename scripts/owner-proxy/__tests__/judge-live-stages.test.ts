@@ -1,27 +1,18 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import { Worker } from "node:worker_threads";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import type { LiveStageDispatchRoute } from "./fixtures/live-stage-dispatch.ts";
-import { privateJudgeEnvironment } from "./fixtures/private-judge-environment.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+  stageFixtureProcess,
+} from "./fixtures/private-judge-environment.ts";
 
-const sourceSkills = join(import.meta.dir, "../../../skills");
-const sourceScripts = join(sourceSkills, "owner-proxy", "scripts");
-const sourceLib = join(sourceScripts, "lib");
-const activeQueueWorkers = new Set<() => Promise<number>>();
-afterAll(async () => {
-  await Promise.all([...activeQueueWorkers].map((stop) => stop()));
-});
-const scratch = temporaryDirectory("owner-proxy-live-stage", { root: memoryRoot() });
-const fixtureSkills = join(scratch, "skills");
-const fixtureLib = join(fixtureSkills, "owner-proxy", "scripts", "lib");
-const cli = join(fixtureLib, "owner-proxy.ts");
-const queue = join(fixtureLib, "queue-fixture.ts");
-const dispatchPreload = join(import.meta.dir, "fixtures", "live-stage-dispatch.ts");
+const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
+const cli = join(lib, "../owner-proxy.ts");
+const scratchRoot = memoryRoot();
 const preparationAdvanceMs = 60_000;
 const askId = "01222222-1111-4222-8333-444444444444";
 const issue = "dispatch://TEST-42";
@@ -113,7 +104,7 @@ const hold = {
   evidence: [{ link: item, quote: sensitive }],
 };
 
-const fixtures: {
+interface LiveStageFixture {
   name: string;
   currentTitle: string;
   createdAt?: string;
@@ -126,6 +117,7 @@ const fixtures: {
   alwaysAsk?: string[];
   lateFailureReason?: string;
   retryReason?: string;
+  firstFailure?: "no tools" | "malformed JSON" | "reader SIGKILL";
   wording?: "omitted" | "blank";
   standalone?: boolean;
   changeDuringFacts?: "edit" | "hand-back";
@@ -133,10 +125,12 @@ const fixtures: {
   measurePreparation?: boolean;
   decisionList?: "empty" | "with-answer";
   issueSpec?: "linked" | "missing-link";
-  // These retry rows use an empty decision reader and check the queued packet read sequence.
-  emptyDecisionReader?: boolean;
+  // The queued parent reads these fixtures' packets in memory, without a Dispatch command
+  // or read-history lock for each read.
   inMemoryPacketReads?: boolean;
-}[] = [
+}
+
+const fixtures: LiveStageFixture[] = [
   {
     name: "ordinary question",
     currentTitle: title,
@@ -185,7 +179,6 @@ const fixtures: {
     name: `an approval with ${approvalScenario}`,
     currentTitle: title,
     createdAt: "2026-01-01T23:00:00.000Z",
-    emptyDecisionReader: approvalScenario === "hand-back-after-verdict",
     label: "Keep the existing queue",
     lateHold: false,
     approvalScenario,
@@ -214,6 +207,7 @@ const fixtures: {
     label: "Keep the existing queue",
     lateHold: false,
     measurePreparation: true,
+    inMemoryPacketReads: true,
   },
   { name: "option label", currentTitle: title, label: sensitive, lateHold: false },
   { name: "mandatory hold", currentTitle: title, label: "Keep the existing queue", lateHold: true },
@@ -260,7 +254,6 @@ const fixtures: {
     lateHold: true,
     holdReason: "unfamiliar technology",
     rejectHold: "late",
-    emptyDecisionReader: true,
     inMemoryPacketReads: true,
   },
   {
@@ -279,7 +272,6 @@ const fixtures: {
     alwaysAsk: [alwaysAsk],
     holdReason: "approve a purchase",
     rejectHold: "late",
-    emptyDecisionReader: true,
     inMemoryPacketReads: true,
   },
   {
@@ -289,7 +281,6 @@ const fixtures: {
     lateHold: true,
     holdReason: " ",
     rejectHold: "late",
-    emptyDecisionReader: true,
     inMemoryPacketReads: true,
   },
   {
@@ -299,7 +290,6 @@ const fixtures: {
     lateHold: false,
     holdReason: "unfamiliar technology",
     rejectHold: "first",
-    emptyDecisionReader: true,
     inMemoryPacketReads: true,
   },
   {
@@ -310,7 +300,6 @@ const fixtures: {
     holdReason: "unfamiliar technology",
     rejectHold: "late",
     standalone: true,
-    emptyDecisionReader: true,
   },
   {
     name: "refused late response",
@@ -318,7 +307,6 @@ const fixtures: {
     label: "Keep the existing queue",
     lateHold: false,
     retryReason: "The late judgement response did not complete",
-    emptyDecisionReader: true,
     inMemoryPacketReads: true,
   },
   ...[
@@ -335,6 +323,14 @@ const fixtures: {
     lateHold: false,
     retryReason,
   })),
+  ...(["no tools", "malformed JSON", "reader SIGKILL"] as const).map((firstFailure) => ({
+    name: `first response failure: ${firstFailure}`,
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: false,
+    firstFailure,
+    inMemoryPacketReads: true,
+  })),
   {
     name: "unreadable late packet",
     currentTitle: title,
@@ -344,162 +340,16 @@ const fixtures: {
   },
 ];
 
-beforeAll(async () => {
-  const guidance = [
-    "owner-proxy/SKILL.md",
-    "owner-proxy/references/never-decide.md",
-    "dispatch-decision-support/SKILL.md",
-    "using-dispatch/SKILL.md",
-  ];
-  const queueSource = join(scratch, "queue-fixture.ts");
-  await writeFile(
-    queueSource,
-    `
-import { existsSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { join } from "node:path";
-import { parentPort, workerData as row } from "node:worker_threads";
-import { loadConfig } from ${JSON.stringify(join(sourceLib, "config.ts"))};
-import { openLedger } from ${JSON.stringify(join(sourceLib, "ledger.ts"))};
-import { dispatchGet } from ${JSON.stringify(join(sourceLib, "dispatch-ask.ts"))};
-import { newEntry } from ${JSON.stringify(join(sourceLib, "entry.ts"))};
-import { prepareJudgePacket } from ${JSON.stringify(join(sourceLib, "judge-files.ts"))};
-import { startJudge, judgeDirectory } from ${JSON.stringify(join(sourceLib, "judge-runtime.ts"))};
-import { readWork } from ${JSON.stringify(join(sourceLib, "judge-work.ts"))};
-
-const spawn = Bun.spawn;
-Bun.spawn = (cmd, options) =>
-  Array.isArray(cmd)
-    ? spawn(cmd, { env: process.env, ...options })
-    : spawn({ env: process.env, ...cmd });
-if (row.preparedAt !== undefined) {
-  const now = () => existsSync(row.preparing) ? row.preparedAt : row.preparedAt - ${preparationAdvanceMs};
-  Date.now = now;
-  globalThis.Date = new Proxy(Date, {
-    construct(target, args) {
-      return Reflect.construct(target, args.length ? args : [now()]);
-    },
-  });
-}
-const config = loadConfig(row.config);
-const ledger = openLedger(config.ledger);
-const found = await ledger.append(newEntry({
-  type: "found", kind: "questions", item: ${JSON.stringify(item)}, project: "TEST",
-  revision: row.revision, mode: "shadow", arrived: ${JSON.stringify(arrived)}, state: "open",
-  session: "fixture-session", actor: "fixture-parent",
-}));
-if (row.seededSample) {
-  await ledger.append(newEntry({
-    type: "sample_draw", kind: found.kind, item: found.item, project: found.project,
-    revision: found.revision, mode: "shadow", session: "fixture-session", actor: "fixture-parent",
-    rate: 0.5, sampled: false,
-  }));
-}
-async function preparePacket(work) {
-  const packetRoot = await mkdtemp(join(row.directory, "queued-packet-"));
-  const askPath = "/api/v1/asks/${askId}";
-  const issuePath = "/api/v1/issues/TEST-42";
-  const arrival = ${JSON.stringify(arrived)};
-  const cutoff = ${JSON.stringify(cut)};
-  const reads = [
-    ["facts", askPath, undefined],
-    ["facts", askPath, arrival],
-    ["facts", issuePath, cutoff],
-    ["facts", issuePath + "/comments", cutoff],
-    ["argument", askPath, arrival],
-    ["closing", askPath, undefined],
-  ];
-  const read = (phase) => async (path, asOf) => {
-    const [expectedPhase, expectedPath, expectedCutoff] = reads.shift() ?? [];
-    if (phase !== expectedPhase || path !== expectedPath || asOf !== expectedCutoff) {
-      throw new Error(
-        "Unexpected packet read (" + [phase, path, asOf].join(", ") +
-        "), expected (" + [expectedPhase, expectedPath, expectedCutoff].join(", ") + ")"
-      );
-    }
-    return dispatchGet(path, asOf);
-  };
-  await prepareJudgePacket({
-    work: readWork(work), session: crypto.randomUUID(), configPath: config.path,
-    checkout: process.cwd(), ledger: config.ledger, started: new Date().toISOString(), standalone: false,
-  }, config.owner.email, packetRoot, {
-    readFacts: read("facts"), readArgument: read("argument"), readClosing: read("closing"),
-  });
-  if (reads.length) throw new Error("Missing expected packet reads: " + JSON.stringify(reads));
-  return join(packetRoot, "packet");
-}
-function startClaim(entryId) {
-  const work = { ...found, entry_id: entryId, free_at: null };
-  return startJudge(work, config, row.inMemoryPacketReads ? () => preparePacket(work) : undefined);
-}
-const keepAlive = setTimeout(() => { throw new Error("Judge did not return"); }, 20_000);
-try {
-  const running = await startClaim(found.id);
-  const result = await running.completion;
-  const rows = await ledger.readDays();
-  if (row.wording) {
-    parentPort.postMessage(JSON.stringify({ result, rows }));
-  } else if (row.rejectHold || row.retryReason) {
-    const released = rows.at(-1);
-    let second;
-    if (released?.type === "retry" && row.queuedRetry) {
-      if (row.rejectHold) await Bun.write(row.retried, "starting again");
-      const next = await startClaim(released.id);
-      second = await next.completion;
-    }
-    parentPort.postMessage(JSON.stringify({ result, second, rows: await ledger.readDays() }));
-  } else {
-    const root = judgeDirectory(running.session);
-    const facts = await Bun.file(root + "/packet/facts.json").json();
-    const reads = (await Bun.file(root + "/reads.jsonl").text()).trim().split("\\n").map((line) => JSON.parse(line));
-    parentPort.postMessage(JSON.stringify({ result, facts, reads, rows }));
-  }
-} finally {
-  clearTimeout(keepAlive);
-}
-`
-  );
-  const [build] = await Promise.all([
-    Bun.build({
-      entrypoints: [
-        join(sourceScripts, "owner-proxy.ts"),
-        join(sourceLib, "judge-run.ts"),
-        join(sourceLib, "judge-reader-tools.ts"),
-        join(sourceLib, "judge-tools.ts"),
-        queueSource,
-      ],
-      naming: "[name].js",
-      target: "bun",
-      banner: `import ${JSON.stringify(dispatchPreload)};`,
-    }),
-    mkdir(fixtureLib, { recursive: true }),
-    ...guidance.map(async (file) => {
-      const path = join(fixtureSkills, file);
-      await mkdir(dirname(path), { recursive: true });
-      await copyFile(join(sourceSkills, file), path);
-    }),
-  ]);
-  if (!build.success) throw new Error(build.logs.map(String).join("\n"));
-  await Promise.all(
-    build.outputs.map((output) =>
-      Bun.write(join(fixtureLib, `${basename(output.path, ".js")}.ts`), output)
-    )
-  );
-});
-
-test.concurrent.each(fixtures)(
-  "a real judge saves a sealed verdict before handling $name",
-  async (fixture) => {
-    const directory = join(scratch, crypto.randomUUID());
-    await mkdir(directory, { mode: 0o700 });
+{
+  async function run(fixture: LiveStageFixture) {
+    const directory = await mkdtemp(join(scratchRoot, "owner-proxy-live-stage-"));
+    let stagedHandBack: ReturnType<typeof stageFixtureProcess> | undefined;
     try {
       const config = join(directory, "config.json");
       const ledger = join(directory, "ledger.md");
       const marker = join(directory, "verifier-launched");
       const launcher = join(directory, "omp");
-      const modelLauncher = fixture.emptyDecisionReader
-        ? join(directory, "judge-model.ts")
-        : launcher;
+      const preload = join(directory, "judge-transports.js");
       const change = fixture.changeDuringFacts;
       const transition = join(directory, "dispatch-updated");
       const approvalScenario = fixture.approvalScenario;
@@ -512,7 +362,6 @@ test.concurrent.each(fixtures)(
         : approvalDocument;
       const statement = fixture.issueSpec === "linked" ? linkedStatement : unlinkedStatement;
       const preparing = join(directory, "prepare-start");
-      const preparedAt = fixture.measurePreparation ? Date.now() : undefined;
       const retried = join(directory, "retry-started");
       const modelStarted = join(directory, "model-started");
       const lateQuestion = change === "edit" ? revisedQuestion : sensitive;
@@ -558,15 +407,8 @@ test.concurrent.each(fixtures)(
       const queuedRetry =
         !fixture.standalone &&
         (fixture.rejectHold !== undefined || fixture.name === "refused late response");
+      const dispatch = join(directory, "dispatch");
       const shellText = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-      const cutoffPrefix = (time: string) => encodeURIComponent(time.slice(0, -1));
-      const datedWording = { ...ask, question: fixture.wording === "blank" ? "  " : undefined };
-      const historicalTitle = fixture.currentTitle !== title;
-      const search = {
-        results: fixture.decisionList
-          ? [{ kind: "ask", id: contraryAskId, ask: { answer: { user: contraryAnswer.user } } }]
-          : [],
-      };
       const events = [
         { seq: 2, type: "ask.edited", created_at: ask.edited_at, payload: ask },
         { seq: 1, type: "ask.opened", created_at: ask.created_at, payload: ask },
@@ -581,222 +423,210 @@ test.concurrent.each(fixtures)(
         limit: 200,
         offset: 0,
       });
-      const historicalSearch = {
-        results: [
-          { kind: "comment", id: "01222222-1111-4222-8333-666666666666", snippet: sensitive },
-          {
-            kind: "comment",
-            id: "01222222-1111-4222-8333-777777777777",
-            snippet: "Independent precedent",
-          },
-          { kind: "document", id: "01222222-1111-4222-8333-888888888888", snippet: otherOption },
-        ],
-        total: 3,
-        offset: 0,
-        limit: 20,
-      };
-      const withQuery = (path: string) => [path, `${path}?*`];
-      const askPaths = withQuery(`/api/v1/asks/${askId}`);
-      const commentPaths = withQuery("/api/v1/issues/TEST-42/comments");
-      const eventPaths = withQuery("/api/v2/issues/TEST-42/events");
-      const issuePaths = withQuery("/api/v1/issues/TEST-42");
-      const principlesId = "01222222-1111-4222-8333-eeeeeeeeeeee";
-      const principlesTextPath = `/api/v1/artifacts/${principlesId}/text`;
-      const searchPath = "/api/v1/search?q=prior+build+queue";
-      const writeFiles = [
-        ...(preparedAt !== undefined ? [{ path: preparing, text: `${preparedAt}\n` }] : []),
-        ...(change !== undefined ? [{ path: transition, text: "updated\n", once: true }] : []),
-      ];
-      const routes: LiveStageDispatchRoute[] = [
-        {
-          paths: withQuery("/api/v1/issues/TEST-43/artifacts/principles"),
-          response: { id: principlesId, project: "TEST", issue_key: "TEST-43", slug: "principles" },
-        },
-        {
-          paths: [principlesTextPath],
-          response: { version: 2, markdown: currentPrinciple },
-        },
-        {
-          paths: [`${principlesTextPath}?*`],
-          response: { version: 1, markdown: "The previous build queue policy." },
-        },
-        {
-          paths: ["/api/v1/projects/TEST/artifacts/spec-queue-md?*"],
-          response: {
-            id: projectSpecId,
-            project: "TEST",
-            issue_key: null,
-            kind: "doc",
-            slug: "spec-queue-md",
-            name: "spec-queue.md",
-          },
-        },
-        {
-          paths: [`/api/v1/artifacts/${projectSpecId}/events?*`],
-          response: fixture.issueSpec
-            ? [
-                {
-                  seq: 1,
-                  type: "artifact.approved",
-                  created_at: "2025-12-20T12:00:00.000Z",
-                  payload: {
-                    artifact_id: projectSpecId,
-                    version: 2,
-                    kind: "person",
-                    actor: { kind: "user", id: "owner@example.test" },
-                  },
-                },
-              ]
-            : [],
-        },
-        {
-          paths: [`/api/v1/artifacts/${projectSpecId}/versions/2?blocks=true&as_of=*`],
-          response: {
-            number: 2,
-            created_at: "2025-12-19T12:00:00.000Z",
-            markdown: provision,
-            blocks: [
-              { id: "restore", type: "paragraph", from: 0, to: Buffer.byteLength(provision) },
-            ],
-          },
-        },
-      ];
-      if (fixture.decisionList) {
-        routes.push({
-          paths: withQuery(`/api/v1/asks/${contraryAskId}`),
-          response: {
-            ask: {
-              id: contraryAskId,
-              issue_key: "TEST-7",
-              kind: "question",
-              state: "answered",
-              question: "Should we switch the build queue?",
-              answer: contraryAnswer,
-            },
-            replies: [],
-          },
-        });
-      }
-      if (change === "edit") {
-        routes.push({
-          paths: askPaths,
-          requiresFile: transition,
-          notBefore: cutoffPrefix(movedAt),
-          response: { ask: { ...ask, edited_at: movedAt, question: revisedQuestion }, replies: [] },
-        });
-      }
-      if (fixture.wording !== undefined) {
-        routes.push({
-          paths: askPaths,
-          matchesAsOf: true,
-          response: { ask: datedWording, replies: [] },
-        });
-      }
-      routes.push(
-        {
-          paths: askPaths,
-          matchesAsOf: encodeURIComponent(arrived),
-          response: { ask, replies: [] },
-        },
-        {
-          paths: askPaths,
-          response: { ask, replies: ordinary ? [ownerReply, requesterReply] : [] },
-        }
-      );
-      if (historicalTitle) {
-        routes.push({
-          paths: issuePaths,
-          before: cutoffPrefix(arrived),
-          response: { key: "TEST-42", title },
-        });
-      }
-      routes.push(
-        {
-          paths: issuePaths,
-          response: {
-            key: "TEST-42",
-            title: fixture.currentTitle,
-            ...(fixture.issueSpec ? { primary_artifact_id: approvalDocument.artifact_id } : {}),
-          },
-        },
-        {
-          paths: withQuery("/api/v1/issues/TEST-42/asks"),
-          response: [
-            ask,
-            {
-              id: "01222222-1111-4222-8333-555555555555",
-              issue_key: "TEST-42",
-              question: "Which prior build queue worked?",
-            },
-          ],
-        }
-      );
-      if (change !== undefined) {
-        routes.push({
-          paths: commentPaths,
-          notBefore: cutoffPrefix(newEvidenceAt),
-          writeFiles,
-          response: [newEvidence],
-        });
-      }
-      routes.push({ paths: commentPaths, writeFiles, response: [] });
-      if (approval) {
-        if (change !== undefined || approvalScenario === "hand-back-after-verdict") {
-          routes.push({
-            paths: eventPaths,
-            requiresFile: transition,
-            response: eventPage(movedEvents),
-          });
-        }
-        routes.push(
-          { paths: eventPaths, response: eventPage(events) },
-          {
-            paths: withQuery(`/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2`),
-            response: {
-              number: 2,
-              markdown: fixture.issueSpec ? statement : "The build queue policy.",
-            },
-          }
-        );
-      }
-      routes.push(
-        {
-          paths: [searchPath, `${searchPath}&*`],
-          response: historicalTitle ? historicalSearch : search,
-        },
-        { paths: withQuery("/api/v1/search"), response: search }
-      );
-      for (const [id, source] of [
-        ["01222222-1111-4222-8333-666666666666", askId],
-        ["01222222-1111-4222-8333-777777777777", null],
-      ] as const) {
-        routes.push({
-          paths: withQuery(`/api/v1/comments/${id}`),
-          response: { comment: { id, ask_id: source } },
-        });
-      }
-      await writeFile(
-        modelLauncher,
-        `#!${process.execPath}
-import ${JSON.stringify(dispatchPreload)};
-const flags = Bun.argv.slice(2);
-await Bun.write(${JSON.stringify(modelStarted)}, "started");
-const retry = await Bun.file(${JSON.stringify(retried)}).exists();
-if (flags.includes("--no-tools")) {
-  await Bun.write(${JSON.stringify(marker)}, "revision verifier failed");
-  process.exit(7);
-}
-const { default: activate } = await import(flags[flags.indexOf("--extension") + 1]);
-const tools = new Map();
-activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
-let turn = 0;
-let sealedReply;
-const firstTools = ${JSON.stringify(firstTools)};
+      await Promise.all([
+        writeFile(dispatch, "#!/bin/sh\nexit 127\n", { mode: 0o700 }),
+        writeFile(
+          launcher,
+          `#!/bin/sh
+for flag in "$@"; do
+  if [ "$flag" = --no-tools ]; then
+    printf '%s' started > ${shellText(modelStarted)}
+    printf '%s' 'revision verifier failed' > ${shellText(marker)}
+    exit 7
+  fi
+  if [ "$flag" = --skills=dispatch-decision-support,using-dispatch ]; then
+    ${fixture.firstFailure === "reader SIGKILL" ? "kill -KILL $$" : "exit 127"}
+  fi
+done
+exit 127
+`,
+          { mode: 0o700 }
+        ),
+        writeFile(
+          preload,
+          `import { appendFileSync, closeSync, existsSync, openSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tryFixtureLedgerLocationLock } from ${JSON.stringify(
+            join(import.meta.dir, "fixtures", "fixture-ledger-location-lock.ts")
+          )};
+
+const dispatch = ${JSON.stringify(dispatch)};
+const launcher = ${JSON.stringify(launcher)};
+const preload = ${JSON.stringify(preload)};
+const worker = ${JSON.stringify(join(lib, "judge-run.ts"))};
+const ledgerLocationLock = ${JSON.stringify(`${config}.ledger-location.lock`)};
+const ask = ${JSON.stringify(ask)};
+const arrived = ${JSON.stringify(arrived)};
+const movedAt = ${JSON.stringify(movedAt)};
+const change = ${JSON.stringify(change)};
+const approval = ${approval};
+const transition = ${JSON.stringify(transition)};
+const decisionList = ${JSON.stringify(fixture.decisionList)};
 const scenario = ${JSON.stringify(fixture.name)};
-for await (const line of console) {
-  const request = JSON.parse(line);
+const firstFailure = ${JSON.stringify(fixture.firstFailure)};
+
+function dispatchRead(path) {
+  const url = new URL(path, "http://localhost");
+  const asOf = url.searchParams.get("as_of");
+  switch (url.pathname) {
+    case "/api/v1/issues/TEST-43/artifacts/principles":
+      return {
+        id: "01222222-1111-4222-8333-eeeeeeeeeeee",
+        project: "TEST",
+        issue_key: "TEST-43",
+        slug: "principles",
+      };
+    case "/api/v1/artifacts/01222222-1111-4222-8333-eeeeeeeeeeee/text":
+      return asOf === null
+        ? { version: 2, markdown: ${JSON.stringify(currentPrinciple)} }
+        : { version: 1, markdown: "The previous build queue policy." };
+    case "/api/v1/projects/TEST/artifacts/spec-queue-md":
+      if (!url.search) break;
+      return {
+        id: ${JSON.stringify(projectSpecId)},
+        project: "TEST",
+        issue_key: null,
+        kind: "doc",
+        slug: "spec-queue-md",
+        name: "spec-queue.md",
+      };
+    case "/api/v1/artifacts/${projectSpecId}/events":
+      if (!url.search) break;
+      return ${JSON.stringify(
+        fixture.issueSpec
+          ? [
+              {
+                seq: 1,
+                type: "artifact.approved",
+                created_at: "2025-12-20T12:00:00.000Z",
+                payload: {
+                  artifact_id: projectSpecId,
+                  version: 2,
+                  kind: "person",
+                  actor: { kind: "user", id: "owner@example.test" },
+                },
+              },
+            ]
+          : []
+      )};
+    case "/api/v1/artifacts/${projectSpecId}/versions/2":
+      if (!url.search.startsWith("?blocks=true&as_of=")) break;
+      return ${JSON.stringify({
+        number: 2,
+        created_at: "2025-12-19T12:00:00.000Z",
+        markdown: provision,
+        blocks: [{ id: "restore", type: "paragraph", from: 0, to: Buffer.byteLength(provision) }],
+      })};
+    case "/api/v1/asks/${contraryAskId}":
+      if (!decisionList) break;
+      return {
+        ask: {
+          id: "${contraryAskId}",
+          issue_key: "TEST-7",
+          kind: "question",
+          state: "answered",
+          question: "Should we switch the build queue?",
+          answer: ${JSON.stringify(contraryAnswer)},
+        },
+        replies: [],
+      };
+    case "/api/v1/asks/${askId}": {
+      const snapshot = { ...ask };
+      const wording = ${JSON.stringify(fixture.wording)};
+      if (asOf !== null && wording === "omitted") delete snapshot.question;
+      if (asOf !== null && wording === "blank") snapshot.question = "  ";
+      if (change === "edit" && (asOf === null || Date.parse(asOf) >= Date.parse(movedAt)) &&
+          existsSync(transition)) {
+        snapshot.edited_at = movedAt;
+        snapshot.question = ${JSON.stringify(revisedQuestion)};
+      }
+      return {
+        ask: snapshot,
+        replies: ${ordinary} && asOf !== arrived ? ${JSON.stringify([ownerReply, requesterReply])} : [],
+      };
+    }
+    case "/api/v1/issues/TEST-42": {
+      const beforeOpening = asOf !== null && Date.parse(asOf) < Date.parse(arrived);
+      return {
+        key: "TEST-42",
+        title: beforeOpening ? ${JSON.stringify(title)} : ${JSON.stringify(fixture.currentTitle)},
+        ...${JSON.stringify(
+          fixture.issueSpec ? { primary_artifact_id: approvalDocument.artifact_id } : {}
+        )},
+      };
+    }
+    case "/api/v1/issues/TEST-42/asks":
+      return [ask, {
+        id: "01222222-1111-4222-8333-555555555555",
+        issue_key: "TEST-42",
+        question: "Which prior build queue worked?",
+      }];
+    case "/api/v1/issues/TEST-42/comments": {
+      const comment = ${JSON.stringify(newEvidence)};
+      if (!change) return [];
+      if (!existsSync(transition)) writeFileSync(transition, "updated");
+      return asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at) ? [comment] : [];
+    }
+    case "/api/v2/issues/TEST-42/events":
+      if (!approval) break;
+      return (change || ${approvalScenario === "hand-back-after-verdict"}) && existsSync(transition)
+        ? ${JSON.stringify(eventPage(movedEvents))}
+        : ${JSON.stringify(eventPage(events))};
+    case "/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2":
+      if (!approval) break;
+      return { number: 2, markdown: ${JSON.stringify(fixture.issueSpec ? statement : "The build queue policy.")} };
+    case "/api/v1/search":
+      if (scenario === "later issue title" && url.searchParams.get("q") === "prior build queue") {
+        return {
+          results: [
+            { kind: "comment", id: "01222222-1111-4222-8333-666666666666", snippet: ${JSON.stringify(sensitive)} },
+            { kind: "comment", id: "01222222-1111-4222-8333-777777777777", snippet: "Independent precedent" },
+            { kind: "document", id: "01222222-1111-4222-8333-888888888888", snippet: "Use a new queue" },
+          ],
+          total: 3, offset: 0, limit: 20,
+        };
+      }
+      return {
+        results: decisionList
+          ? [{ kind: "ask", id: "${contraryAskId}", ask: { answer: { user: ${JSON.stringify(contraryAnswer.user)} } } }]
+          : [],
+      };
+    case "/api/v1/comments/01222222-1111-4222-8333-666666666666":
+      return { comment: { id: "01222222-1111-4222-8333-666666666666", ask_id: "${askId}" } };
+    case "/api/v1/comments/01222222-1111-4222-8333-777777777777":
+      return { comment: { id: "01222222-1111-4222-8333-777777777777", ask_id: null } };
+  }
+  throw new Error("Unexpected Dispatch fixture path: " + path);
+}
+
+function dispatchProcess(cmd) {
+  function result(code, stdout, stderr) {
+    return {
+      exited: Promise.resolve(code),
+      stdout: new Blob([stdout]).stream(),
+      stderr: new Blob([stderr]).stream(),
+    };
+  }
+  try {
+    if (cmd.length !== 4 || cmd[1] !== "api" || cmd[2] !== "--path") {
+      throw new Error("Unexpected Dispatch fixture command: " + cmd.join(" "));
+    }
+    return result(0, JSON.stringify(dispatchRead(cmd[3])) + "\\n", "");
+  } catch (error) {
+    return result(1, "", error.message + "\\n");
+  }
+}
+
+function modelTurns(directory, retry, tools) {
+  let turn = 0;
+  let sealedReply;
+  const firstTools = ${JSON.stringify(firstTools)};
+  const reader = tools.has("decision_read_skill");
+  return prompt;
+
+async function prompt(request, send) {
   let reply;
-  if (tools.has("decision_read_skill")) {
+  if (reader) {
     for (const name of ["dispatch-decision-support", "using-dispatch"])
       await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + name });
     if (scenario === "later issue title") {
@@ -827,7 +657,6 @@ for await (const line of console) {
         throw new Error("The decision reader could see the sealed ask or its closing thread");
       }
     }
-    const decisionList = ${JSON.stringify(fixture.decisionList)};
     if (decisionList) {
       const read = async (path) => {
         const { content } = await tools.get("decision_dispatch_read").execute("prior-queue", { path });
@@ -853,21 +682,29 @@ for await (const line of console) {
   } else {
     const first = ++turn === 1;
     const readings = new Map();
-    if (first || request.message.includes("owner_proxy_facts")) {
+    if (first && firstFailure === "no tools") {
+      reply = ${JSON.stringify(modelAnswer)};
+    } else if (first || request.message.includes("owner_proxy_facts")) {
       if (!request.message.includes(firstTools.join(", ")))
         throw new Error("The verdict prompt omitted the ordered first reads");
       for (const name of firstTools) {
-        const { content } = await tools.get(name).execute();
-        readings.set(name, content[0].text);
+        try {
+          const { content } = await tools.get(name).execute();
+          readings.set(name, content[0].text);
+        } catch (error) {
+          if (firstFailure !== "reader SIGKILL" || name !== "dispatch_decision_support") throw error;
+          await Bun.write(${JSON.stringify(marker)}, "reader tool failed and the judge continued");
+        }
       }
     } else if (request.message.includes("dispatch_decision_support")) {
       await tools.get("dispatch_decision_support").execute();
     }
     if (first) {
-      if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
+      const packet = join(directory, "packet/argument.json");
+      if (scenario === "unreadable late packet") await Bun.write(packet, "{");
       if (scenario === "empty packet without a completed late response") {
-        const { binding } = await Bun.file("packet/argument.json").json();
-        await Bun.write("packet/argument.json", JSON.stringify({binding,argument:"",entries:[]}));
+        const { binding } = await Bun.file(packet).json();
+        await Bun.write(packet, JSON.stringify({binding,argument:"",entries:[]}));
       }
       reply = !retry && ${fixture.rejectHold === "first"}
         ? ${JSON.stringify({ ...hold, hold_reason: fixture.holdReason })}
@@ -902,15 +739,15 @@ for await (const line of console) {
       sealedReply = reply;
     } else {
       if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
-        console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
-        continue;
+        send({type:"response",id:request.id,success:false,error:"Synthetic refusal"});
+        return;
       }
       if (!request.message.includes(${JSON.stringify(lateQuestion)}))
         throw new Error("Missing late argument");
       if (scenario === "malformed late response") {
-        console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}}));
-        console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
-        continue;
+        send({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}});
+        send({type:"prompt_result",id:request.id,status:"completed"});
+        return;
       }
       const lateReply = ${JSON.stringify(
         fixture.name === "incomplete late verdict"
@@ -935,92 +772,276 @@ for await (const line of console) {
       )};
       reply = retry ? ${JSON.stringify(hold)} : lateReply ?? sealedReply;
       if (scenario === "ordinary question") {
-        await Bun.write("late-prompt.txt", request.message);
+        await Bun.write(join(directory, "late-prompt.txt"), request.message);
         reply = { ...sealedReply, act_text: "Switch queues after seeing the question." };
       }
     }
   }
-  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));
-  console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
+  const text = !reader && firstFailure === "malformed JSON" ? "{" : JSON.stringify(reply);
+  send({type:"message_end",message:{role:"assistant",content:[{type:"text",text}]}});
+  send({type:"prompt_result",id:request.id,status:"completed"});
 }
-`,
-        { mode: 0o700 }
+}
+
+async function fixtureTools(extension, env) {
+  const { default: activate } = await import(extension);
+  const previous = process.env;
+  process.env = env;
+  try {
+    const tools = new Map();
+    activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
+    return tools;
+  } finally {
+    process.env = previous;
+  }
+}
+
+const encoder = new TextEncoder();
+function modelProcess(cmd, { cwd, env }) {
+  writeFileSync(${JSON.stringify(modelStarted)}, "started");
+  const retry = existsSync(${JSON.stringify(retried)});
+  const extension = cmd[cmd.indexOf("--extension") + 1];
+  const { promise: exited, resolve: finish } = Promise.withResolvers();
+  let output;
+  let closed = false;
+  let respond;
+  const stdout = new ReadableStream({ start(controller) { output = controller; } });
+  function end(code = 0) {
+    if (closed) return;
+    closed = true;
+    output.close();
+    finish(code);
+  }
+  function send(frame) {
+    if (!closed) output.enqueue(encoder.encode(JSON.stringify(frame) + "\\n"));
+  }
+  return {
+    pid: process.pid, exited, stdout, kill: () => end(1),
+    stdin: {
+      write(input) {
+        (respond ??= fixtureTools(extension, env).then((tools) => modelTurns(cwd, retry, tools)))
+          .then((reply) => reply(JSON.parse(input), send))
+          .catch((error) => {
+            appendFileSync(join(cwd, "omp.stderr"), String(error.stack ?? error) + "\\n");
+            end(1);
+          });
+      },
+      flush() {},
+      end,
+    },
+  };
+}
+
+const spawn = Bun.spawn.bind(Bun);
+Bun.spawn = (input, options) => {
+  const cmd = Array.isArray(input) ? input : input.cmd;
+  if (cmd[0] === "dispatch" || cmd[0] === dispatch) return dispatchProcess(cmd);
+  if (cmd[0] === "timeout" && cmd[3] === launcher && !cmd.includes("--no-tools") &&
+      !(firstFailure === "reader SIGKILL" && cmd.includes("--skills=dispatch-decision-support,using-dispatch"))) {
+    return modelProcess(cmd, options);
+  }
+  const directJudge = cmd.length === 3 && cmd[0] === process.execPath && cmd[1] === worker &&
+    typeof options?.stdin === "number";
+  const wrappedJudge = cmd.length === 7 && cmd[0] === "flock" && cmd[1] === "-n" &&
+    cmd[2] === "-F" && cmd[4] === process.execPath && cmd[5] === worker;
+  if (Array.isArray(input) && (directJudge || wrappedJudge)) {
+    const scriptIndex = directJudge ? 1 : 5;
+    const workerCommand = cmd.toSpliced(scriptIndex, 0, "--preload", preload);
+    const workerOptions = { cwd: ${JSON.stringify(directory)}, env: process.env, ...options };
+    const stderrPath = process.env.OWNER_PROXY_FIXTURE_QUEUED_STDERR;
+    if (!stderrPath || workerOptions.stderr !== "inherit") return spawn(workerCommand, workerOptions);
+    const stderr = openSync(stderrPath, "a", 0o600);
+    try {
+      return spawn(workerCommand, { ...workerOptions, stderr });
+    } finally {
+      closeSync(stderr);
+    }
+  }
+  if (Array.isArray(input) && !options?.signal) {
+    const locked = tryFixtureLedgerLocationLock(cmd, ledgerLocationLock);
+    if (locked) return locked;
+  }
+  return spawn(input, options);
+};
+`
+        ),
+      ]);
+      const code = `
+import ${JSON.stringify(preload)};
+import { mkdtemp } from "node:fs/promises";
+import { join } from "node:path";
+import { loadConfig } from ${JSON.stringify(join(lib, "config.ts"))};
+import { openLedger } from ${JSON.stringify(join(lib, "ledger.ts"))};
+import { newEntry } from ${JSON.stringify(join(lib, "entry.ts"))};
+import { prepareJudgePacket } from ${JSON.stringify(join(lib, "judge-files.ts"))};
+import { startJudge, judgeDirectory } from ${JSON.stringify(join(lib, "judge-runtime.ts"))};
+import { readWork } from ${JSON.stringify(join(lib, "judge-work.ts"))};
+process.cwd = () => ${JSON.stringify(directory)};
+let markPreparation;
+if (${!!fixture.measurePreparation}) {
+  const RealDate = Date;
+  const preparationAt = RealDate.now();
+  let now = preparationAt - ${preparationAdvanceMs};
+  globalThis.Date = new Proxy(RealDate, {
+    get(target, property, receiver) {
+      return property === "now" ? () => now : Reflect.get(target, property, receiver);
+    },
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, args.length ? args : [now], newTarget);
+    },
+  });
+  markPreparation = async () => {
+    now = preparationAt;
+    await Bun.write(${JSON.stringify(preparing)}, String(now));
+  };
+}
+const config = loadConfig(${JSON.stringify(config)});
+const ledger = openLedger(config.ledger);
+const found = await ledger.append(newEntry({ type:"found", kind:"questions", item:${JSON.stringify(item)},
+  project:"TEST", revision:${JSON.stringify(fixture.createdAt ? arrived : null)}, mode:"shadow",
+  arrived:${JSON.stringify(arrived)}, state:"open",
+  session:"fixture-session", actor:"fixture-parent" }));
+if (${seededSample}) {
+  await ledger.append(newEntry({
+    type:"sample_draw", kind:found.kind, item:found.item, project:found.project,
+    revision:found.revision, mode:"shadow", session:"fixture-session", actor:"fixture-parent",
+    rate:0.5, sampled:false,
+  }));
+}
+const preparePacket = ${
+        fixture.inMemoryPacketReads
+          ? `async (work) => {
+  const packetRoot = await mkdtemp(${JSON.stringify(join(directory, "queued-packet-"))});
+  const askPath = "/api/v1/asks/${askId}";
+  const issuePath = "/api/v1/issues/TEST-42";
+  const ask = ${JSON.stringify({ ask })};
+  const arrival = ${JSON.stringify(arrived)};
+  const cutoff = ${JSON.stringify(cut)};
+  const reads = [
+    ["facts", askPath, undefined, ask],
+    ["facts", askPath, arrival, ask],
+    ["facts", issuePath, cutoff, ${JSON.stringify({ key: "TEST-42", title })}],
+    ["facts", issuePath + "/comments", cutoff, []],
+    ["argument", askPath, arrival, ask],
+    ["closing", askPath, undefined, ask],
+  ];
+  const read = (phase) => async (path, asOf) => {
+    const [expectedPhase, expectedPath, expectedCutoff, response] = reads.shift() ?? [];
+    if (phase !== expectedPhase || path !== expectedPath || asOf !== expectedCutoff) {
+      throw new Error(
+        "Unexpected packet read (" + [phase, path, asOf].join(", ") +
+        "), expected (" + [expectedPhase, expectedPath, expectedCutoff].join(", ") + ")"
       );
-      if (fixture.emptyDecisionReader) {
-        await writeFile(
-          launcher,
-          `#!/bin/sh
-for flag in "$@"; do
-  if [ "$flag" = --skills=dispatch-decision-support,using-dispatch ]; then
-    IFS= read -r prompt || exit 1
-    printf '%s\\n' '{"skill":"dispatch-decision-support","path":"SKILL.md"}' \\
-      '{"skill":"using-dispatch","path":"SKILL.md"}' > skills.jsonl || exit 1
-    printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"[]"}]}}' \\
-      '{"type":"prompt_result","id":"judgement-1","status":"completed"}'
-    exit
-  fi
-done
-exec ${shellText(process.execPath)} ${shellText(modelLauncher)} "$@"
-`,
-          { mode: 0o700 }
-        );
-      }
+    }
+    if (markPreparation && phase === "facts" && path === issuePath + "/comments")
+      await markPreparation();
+    return response;
+  };
+  await prepareJudgePacket({
+    work: readWork(work),
+    session: crypto.randomUUID(),
+    configPath: config.path,
+    checkout: process.cwd(),
+    ledger: config.ledger,
+    started: new Date().toISOString(),
+    standalone: false,
+  }, config.owner.email, packetRoot, {
+    readFacts: read("facts"),
+    readArgument: read("argument"),
+    readClosing: read("closing"),
+  });
+  if (reads.length) throw new Error("Missing expected packet reads: " + JSON.stringify(reads));
+  return join(packetRoot, "packet");
+}`
+          : "undefined"
+      };
+const startClaim = (entryId) => {
+  const work = { ...found, entry_id:entryId, free_at:null };
+  return startJudge(work, config, preparePacket && (() => preparePacket(work)));
+};
+const keepAlive = setTimeout(() => { throw new Error("Judge did not return"); }, 20_000);
+let outcome;
+try {
+  const running = await startClaim(found.id);
+  const result = await running.completion;
+  const rows = await ledger.readDays();
+  if (${fixture.firstFailure !== undefined}) {
+    const root = judgeDirectory(running.session);
+    const receipt = Bun.file(join(root, "judge-failure.json"));
+    const failure = await receipt.exists() ? await receipt.json() : undefined;
+    outcome = {
+      result,
+      rows,
+      failure,
+      readsExist: await Bun.file(join(root, "reads.jsonl")).exists(),
+    };
+  } else if (${fixture.wording !== undefined}) {
+    outcome = { result, rows };
+  } else if (${fixture.rejectHold !== undefined || fixture.retryReason !== undefined}) {
+    const released = rows.at(-1);
+    let second;
+    if (released?.type === "retry" && ${queuedRetry}) {
+      if (${fixture.rejectHold !== undefined}) await Bun.write(${JSON.stringify(retried)}, "starting again");
+      const next = await startClaim(released.id);
+      second = await next.completion;
+    }
+    outcome = { result, second, rows: await ledger.readDays() };
+  } else {
+    const root = judgeDirectory(running.session);
+    const facts = await Bun.file(root + "/packet/facts.json").json();
+    const reads = (await Bun.file(root + "/reads.jsonl").text()).trim().split("\\n").map((line) => JSON.parse(line));
+    outcome = { result, facts, reads, rows };
+  }
+} finally {
+  clearTimeout(keepAlive);
+}
+parentPort.postMessage(JSON.stringify(outcome) + "\\n");
+`;
+      const standaloneCommand = approval || change || fixture.standalone;
       const env = privateJudgeEnvironment(directory, {
         XDG_STATE_HOME: directory,
         OWNER_PROXY_OMP: launcher,
-        ...(fixture.emptyDecisionReader && { OWNER_PROXY_LIVE_STAGE_MODEL: modelLauncher }),
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-        OWNER_PROXY_LIVE_STAGE_ROUTES: JSON.stringify(routes),
       });
-      async function invoke() {
-        const child = Bun.spawn(
-          [process.execPath, cli, "judge", "--config", config, "--item", item, "--ledger", ledger],
-          { env, stdout: "pipe", stderr: "pipe", timeout: 24_000 }
-        );
-        const [exitCode, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).arrayBuffer(),
-          new Response(child.stderr).arrayBuffer(),
+      const command = [
+        process.execPath,
+        "--preload",
+        preload,
+        cli,
+        "judge",
+        "--config",
+        config,
+        "--item",
+        item,
+        "--ledger",
+        ledger,
+      ];
+      const options = { cwd: directory, env, timeout: 24_000 };
+      if (approvalScenario === "hand-back-after-verdict") {
+        stagedHandBack = stageFixtureProcess(command, options);
+      }
+      function runStandalone() {
+        const subprocess = Bun.spawn(command, { ...options, stdout: "pipe", stderr: "pipe" });
+        return Promise.all([
+          subprocess.exited,
+          new Response(subprocess.stdout).arrayBuffer(),
+          new Response(subprocess.stderr).arrayBuffer(),
         ]);
+      }
+      async function invoke(staged?: ReturnType<typeof stageFixtureProcess>) {
+        if (!standaloneCommand) {
+          const stderrPath = join(directory, "queued.stderr");
+          await Bun.write(stderrPath, "");
+          const stdout = await runInPrivateJudgeWorker<string>(code, {
+            ...env,
+            OWNER_PROXY_FIXTURE_QUEUED_STDERR: stderrPath,
+          });
+          const stderr = await Bun.file(stderrPath).arrayBuffer();
+          return { exitCode: 0, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
+        }
+        const [exitCode, stdout, stderr] = await (staged ? staged.start() : runStandalone());
         return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
       }
-      async function invokeQueue() {
-        const worker = new Worker(queue, {
-          env,
-          workerData: {
-            config,
-            directory,
-            preparedAt,
-            preparing,
-            revision: fixture.createdAt ? arrived : null,
-            seededSample,
-            inMemoryPacketReads: fixture.inMemoryPacketReads,
-            wording: fixture.wording,
-            rejectHold: fixture.rejectHold,
-            retryReason: fixture.retryReason,
-            queuedRetry,
-            retried,
-          },
-        });
-        const { promise, resolve, reject } = Promise.withResolvers<string>();
-        let ending: Promise<number> | undefined;
-        const stop = () => (ending ??= worker.terminate());
-        activeQueueWorkers.add(stop);
-        worker.once("message", resolve);
-        worker.once("error", reject);
-        worker.once("exit", (code) => {
-          activeQueueWorkers.delete(stop);
-          reject(
-            new Error(`Judge queue worker exited with code ${code} before returning a result`)
-          );
-        });
-        try {
-          return { exitCode: 0, stdout: Buffer.from(await promise), stderr: Buffer.alloc(0) };
-        } finally {
-          if (activeQueueWorkers.has(stop)) await stop();
-        }
-      }
-      const child = await (approval || change || fixture.standalone ? invoke() : invokeQueue());
+      const child = await invoke();
       if (fixture.wording) {
         expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
         const rows = await openLedger(ledger).readDays();
@@ -1068,6 +1089,30 @@ exec ${shellText(process.execPath)} ${shellText(modelLauncher)} "$@"
         return;
       }
       expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
+      if (fixture.firstFailure) {
+        const { result, rows, failure, readsExist } = JSON.parse(child.stdout.toString());
+        expect(result.exitCode).toBe(1);
+        expect(rows.map(({ type }: { type: string }) => type)).toEqual([
+          "found",
+          "judging",
+          "retry",
+        ]);
+        const reason = rows.at(-1)?.reason;
+        if (fixture.firstFailure === "no tools") {
+          expect(readsExist).toBe(false);
+          expect(reason).toMatch(/required first read owner_proxy_facts/);
+        }
+        if (fixture.firstFailure === "reader SIGKILL") {
+          expect(await Bun.file(marker).text()).toBe("reader tool failed and the judge continued");
+          expect(reason).toBe("Could not complete the decision support reader");
+        }
+        expect(failure).toEqual({
+          failure_class:
+            fixture.firstFailure === "reader SIGKILL" ? "transient" : "invalid_judgement",
+          reason,
+        });
+        return;
+      }
       if (fixture.retryReason) {
         const { result, second, rows } = JSON.parse(child.stdout.toString());
         const repeated = fixture.name === "refused late response";
@@ -1181,7 +1226,7 @@ exec ${shellText(process.execPath)} ${shellText(modelLauncher)} "$@"
         });
         if (approvalScenario === "hand-back-after-verdict") {
           await Bun.write(transition, "handed back after first verdict");
-          const next = await invoke();
+          const next = await invoke(stagedHandBack);
           expect(next.exitCode, `${next.stdout.toString()}\n${next.stderr.toString()}`).toBe(0);
           const second = JSON.parse(next.stdout.toString()).entry;
           expect(second).toMatchObject({
@@ -1265,7 +1310,6 @@ exec ${shellText(process.execPath)} ${shellText(modelLauncher)} "$@"
         const root = join(directory, "legion", "owner-proxy", "judges", final.judge_session);
         const { deadline } = await Bun.file(join(root, "decision-request.json")).json();
         expect(prepareStart).toBeGreaterThan(0);
-        expect(deadline - prepareStart).toBeLessThan(20 * 60_000);
         expect(deadline - prepareStart).toBe(20 * 60_000 - preparationAdvanceMs);
       }
       const firstPacket = reads.find(
@@ -1403,7 +1447,17 @@ exec ${shellText(process.execPath)} ${shellText(modelLauncher)} "$@"
         expect(late.value.argument).toContain(`- ${fixture.label}`);
       }
     } finally {
+      await stagedHandBack?.stop();
       await rm(directory, { recursive: true, force: true });
     }
   }
-);
+
+  // Keep the approval and deadline cases away from concurrent worker startup.
+  const needsOwnSlot = (fixture: LiveStageFixture) =>
+    fixture.measurePreparation ||
+    fixture.issueSpec !== undefined ||
+    fixture.approvalScenario === "hand-back-after-verdict";
+  const name = "a real judge saves a sealed verdict before handling $name";
+  test.concurrent.each(fixtures.filter((fixture) => !needsOwnSlot(fixture)))(name, run);
+  test.each(fixtures.filter(needsOwnSlot))(name, run);
+}

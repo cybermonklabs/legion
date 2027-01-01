@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// writersStopWithin is INFRA-3570's limit for the writers of stopped work (R45).
+const writersStopWithin = 10 * time.Second
+
 const agentProgramArgument = "--legion-test-agent-program"
 
 const trueCommand = "/bin/true"
@@ -64,9 +67,15 @@ func newAgentLiveOf(t *testing.T, cfg Config) *agentLive {
 
 func newNamespacedAgentLive(t *testing.T) *agentLive {
 	t.Helper()
+	return newNamespacedAgentLiveOf(t, Config{})
+}
+
+func newNamespacedAgentLiveOf(t *testing.T, cfg Config) *agentLive {
+	t.Helper()
 	requireRoleNamespaces(t)
 	const role = "a"
-	f := newFleetDialedOf(t, Config{StopGrace: 5 * time.Second}, role)
+	cfg.StopGrace = 5 * time.Second
+	f := newFleetDialedOf(t, cfg, role)
 	conn := f.role(role)
 	conn.acknowledgeWith(shimwire.LauncherHelloAck{AgentRuns: true})
 	scratch := filepath.Dir(f.rolesDir)

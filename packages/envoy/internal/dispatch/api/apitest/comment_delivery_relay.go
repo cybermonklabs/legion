@@ -28,7 +28,7 @@ type MentionListener struct {
 	sends           []MentionListenerSend
 	held            map[string]chan struct{}
 	HeldLookups     map[string]chan struct{}
-	refused         map[string]struct{}
+	Refused         map[string]struct{}
 	stalls          map[string]*mentionStall
 	answers         map[string]*mentionStall
 	dedupe          bool
@@ -62,7 +62,7 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 	t.Helper()
 	state := &MentionListener{
 		held: map[string]chan struct{}{}, HeldLookups: map[string]chan struct{}{},
-		refused:   map[string]struct{}{},
+		Refused:   map[string]struct{}{},
 		stalls:    map[string]*mentionStall{},
 		answers:   map[string]*mentionStall{},
 		delivered: map[string]struct{}{},
@@ -138,7 +138,7 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				}
 			}
 			state.Mu.Lock()
-			_, refused := state.refused[request.TargetSession]
+			_, refused := state.Refused[request.TargetSession]
 			repeat := false
 			if state.dedupe && !refused {
 				frame := request.TargetSession + " " + request.IdempotencyKey
@@ -291,7 +291,17 @@ func PostMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 	})).ID
 }
 
-func AnOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string, attempt int, age time.Duration) {
+func AsAnOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string, age time.Duration) {
+	t.Helper()
+	anOlderBuildsAttempts(t, database, commentID, 0, age)
+}
+
+func AsAnOlderBuildsAttempt(t *testing.T, database *store.Store, commentID string, attempt int, age time.Duration) {
+	t.Helper()
+	anOlderBuildsAttempts(t, database, commentID, attempt, age)
+}
+
+func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string, attempt int, age time.Duration) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `

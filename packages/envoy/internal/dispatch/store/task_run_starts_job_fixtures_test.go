@@ -161,6 +161,17 @@ func recordRunStartsUnreadable(t *testing.T, db *store.Store, artifactID string,
 
 func seedRunStartsHistory(t *testing.T, db *store.Store, artifactID string, history []runStartsVersion) {
 	t.Helper()
+	seedRunStartsDocument(t, db, artifactID)
+	for i, version := range history {
+		addRunStartsVersion(t, db, artifactID, i+1, version)
+	}
+	for i, version := range history {
+		storeRunStartsForm(t, db, artifactID, i+1, version)
+	}
+}
+
+func seedRunStartsDocument(t *testing.T, db *store.Store, artifactID string) {
+	t.Helper()
 	if runStartsRead[int](t, db, `select count(*) from issues where key = 'RUN-1'`) == 0 {
 		runStartsExec(t, db, `insert into projects (key, name, default_assignee) values ('RUN', 'RUN', 'alice@d.example')`)
 		runStartsExec(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
@@ -168,12 +179,6 @@ func seedRunStartsHistory(t *testing.T, db *store.Store, artifactID string, hist
 	}
 	runStartsExec(t, db, `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values ($1::uuid, 'RUN-1', 'RUN', $1::text, $1::text || '.md', 'doc', false, '{"kind":"user","id":"alice"}')`, artifactID)
-	for i, version := range history {
-		addRunStartsVersion(t, db, artifactID, i+1, version)
-	}
-	for i, version := range history {
-		storeRunStartsForm(t, db, artifactID, i+1, version)
-	}
 }
 
 func addRunStartsVersion(t *testing.T, db *store.Store, artifactID string, number int, version runStartsVersion) {
@@ -571,12 +576,45 @@ func repeatRunStarts(count int, version runStartsVersion) []runStartsVersion {
 
 func seedRunStartsWaitingRun(t *testing.T, db *store.Store, artifactID string) *store.TaskRunStartsFiller {
 	t.Helper()
-	seedRunStartsHistory(t, db, artifactID, append([]runStartsVersion{{kind: runStartsNewer, tasks: []string{"review"}}}, repeatRunStarts(1025, runStartsTask("review"))...))
+	const versions = 1026
+	first := runStartsVersion{kind: runStartsNewer, tasks: []string{"review"}}
+	text := first.text()
+	seedRunStartsDocument(t, db, artifactID)
+	runStartsExec(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		select $1::uuid, n, $2::text from generate_series(1, $3::integer) n order by n`,
+		artifactID, text, versions)
+	storeRunStartsForm(t, db, artifactID, 1, first)
+	requireRunStartsWaitingFixture(t, db, artifactID, text, versions)
 	filler := &store.TaskRunStartsFiller{}
 	if fill, err := fillRunStarts(t, testwait.Context(t), filler, db); err != nil || fill.Ended || fill.Batches != 0 {
 		t.Fatalf("the first pass returned %+v, %v; want the 1,025 versions after the newer-schema version read, nothing stored and no end", fill, err)
 	}
 	return filler
+}
+
+func requireRunStartsWaitingFixture(t *testing.T, db *store.Store, artifactID, markdown string, versions int) {
+	t.Helper()
+	unexpected := runStartsRead[[]int](t, db, `
+		with actual as (
+			select id, number, markdown, content, mime
+			from artifact_versions where artifact_id = $1
+		)
+		select coalesce(array_agg(coalesce(expected.number, v.number) order by coalesce(expected.number, v.number)), '{}')
+		from generate_series(1, $4::integer) expected(number)
+		full join actual v using (number)
+		left join artifact_version_forms f on f.version_id = v.id
+		left join task_run_starts_fill_unreadable u on u.version_id = v.id
+		where v.id is null or expected.number is null
+		   or v.markdown is distinct from $2
+		   or v.content is not null or v.mime is not null
+		   or (f.version_id is not null) <> (expected.number = 1)
+		   or f.schema_version is distinct from case when expected.number = 1 then $3::integer end
+		   or f.text_form is not null or f.task_run_starts is not null or u.version_id is not null`,
+		artifactID, markdown, pmdoc.SchemaVersion()+1, versions)
+	if len(unexpected) != 0 {
+		t.Fatalf("waiting-run fixture differs at versions %v", unexpected)
+	}
 }
 
 func holdRunStartsForms(t *testing.T, db *store.Store, artifactID string, numbers ...int) pgx.Tx {

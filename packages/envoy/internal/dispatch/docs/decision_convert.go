@@ -333,7 +333,7 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
 	}
 	if err != nil {
-		return fmt.Errorf("write the section %q of the decisions document of %s as a decision: %w", section.title, r.issue, err)
+		return fmt.Errorf("write the section %s of the decisions document of %s as a decision: %w", section.headingID(), r.issue, err)
 	}
 	converted.fate, converted.decision, converted.decisionID = fateDecision, decision, id
 	return nil
@@ -428,7 +428,7 @@ func plainAnswer(body []*pmdoc.Node, ask asks.Ask) bool {
 	if ask.Answer == nil {
 		return false
 	}
-	answer := strings.Join(ask.Answer.Selected, ", ")
+	answer := model.AskAnswer{Selected: ask.Answer.Selected}.Line()
 	if ask.Answer.Text != nil && strings.TrimSpace(*ask.Answer.Text) != "" {
 		answer = *ask.Answer.Text
 	}

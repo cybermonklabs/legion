@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -519,6 +520,82 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 		last = event.Seq
 	}
 	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
+}
+
+// EachEventBetween calls visit with each event of an issue after one sequence and up to another, in
+// ascending order, until visit answers false or no event is left in that range; upTo below 1 sets no
+// upper bound. It asks Dispatch for one page of that range at a time, so it reads no event past upTo
+// and no page past the one where visit stops, and it decodes only an event's sequence before visit takes it.
+func (c *HTTPClient) EachEventBetween(ctx context.Context, key string, after, upTo int64, visit func(seq int64, event json.RawMessage) (bool, error)) error {
+	for read := 0; upTo < 1 || after < upTo; {
+		query := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(eventPageLimit)}}
+		// Dispatch keeps a sequence in a 32-bit column and refuses a before past it; no event is past that.
+		if upTo > 0 && upTo < math.MaxInt32 {
+			query.Set("before", strconv.FormatInt(upTo+1, 10))
+		}
+		events, err := issueEvents[json.RawMessage](ctx, c, c.httpClient, key, query)
+		if err != nil {
+			return err
+		}
+		for _, raw := range events {
+			read++
+			seq, err := eventSeq(raw)
+			if err != nil {
+				return &EventLogError{Event: read, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
+			}
+			switch {
+			case seq <= after:
+				return &EventLogError{Event: read, Seq: seq, Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, seq, after)}
+			case upTo > 0 && seq > upTo:
+				return &EventLogError{Event: read, Seq: seq, Err: fmt.Errorf("page issue events for %s: sequence %d is past %d, the end of the range asked for", key, seq, upTo)}
+			}
+			after = seq
+			if more, err := visit(seq, raw); err != nil || !more {
+				return err
+			}
+		}
+		if len(events) < eventPageLimit {
+			return nil
+		}
+	}
+	return nil
+}
+
+// EachEventBetween calls visit as HTTPClient.EachEventBetween does. Where client lacks that method, it
+// visits the events that client.EventsAfter answers, up to upTo.
+func EachEventBetween(ctx context.Context, client Client, key string, after, upTo int64, visit func(seq int64, event json.RawMessage) (bool, error)) error {
+	if paged, ok := client.(interface {
+		EachEventBetween(context.Context, string, int64, int64, func(int64, json.RawMessage) (bool, error)) error
+	}); ok {
+		return paged.EachEventBetween(ctx, key, after, upTo, visit)
+	}
+	events, err := client.EventsAfter(ctx, key, after)
+	if err != nil {
+		return err
+	}
+	for i, raw := range events {
+		seq, err := eventSeq(raw)
+		switch {
+		case err != nil:
+			return &EventLogError{Event: i + 1, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
+		case seq <= after:
+			continue
+		case upTo > 0 && seq > upTo:
+			return nil
+		}
+		if more, err := visit(seq, raw); err != nil || !more {
+			return err
+		}
+	}
+	return nil
+}
+
+func eventSeq(raw json.RawMessage) (int64, error) {
+	var event struct {
+		Seq int64 `json:"seq"`
+	}
+	err := json.Unmarshal(raw, &event)
+	return event.Seq, err
 }
 
 type EventPage struct {

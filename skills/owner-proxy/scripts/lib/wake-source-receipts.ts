@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SourceResult } from "../kinds/registry.ts";
+import type { SourceReadObservation, SourceResult } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject } from "./json.ts";
 import { normalizeLedgerRef } from "./ledger.ts";
@@ -29,6 +29,7 @@ export interface SourceRead {
   result: SourceResult;
   at: string;
   startedAt: string;
+  requests?: readonly SourceReadObservation[];
   invalidItems?: true;
 }
 
@@ -44,7 +45,7 @@ const temporaryFile = /^[0-9a-f-]{36}\.pending$/;
 const abandonedAfterMs = 10 * 60_000;
 
 function decodeRead(value: Record<string, unknown>, id: string, kind: string): SourceReadReceipt {
-  const { path, wakeAt, at, startedAt, invalidItems } = value;
+  const { path, wakeAt, at, startedAt, invalidItems, requests } = value;
   const result = asObject(value.result);
   if (
     value.id !== id ||
@@ -63,7 +64,29 @@ function decodeRead(value: Record<string, unknown>, id: string, kind: string): S
   ) {
     throw new Error("Invalid source receipt");
   }
-  return { id, kind, path, wakeAt, at, startedAt, invalidItems, result: result as SourceResult };
+  const validRequests: SourceReadObservation[] = [];
+  for (const request of Array.isArray(requests) ? requests : []) {
+    const fields = asObject(request);
+    if (
+      fields &&
+      typeof fields.request === "string" &&
+      (fields.item === undefined || typeof fields.item === "string") &&
+      (fields.error === undefined || typeof fields.error === "string")
+    ) {
+      validRequests.push({ request: fields.request, item: fields.item, error: fields.error });
+    }
+  }
+  return {
+    id,
+    kind,
+    path,
+    wakeAt,
+    at,
+    startedAt,
+    invalidItems,
+    result: result as SourceResult,
+    ...(validRequests.length && { requests: validRequests }),
+  };
 }
 
 function receiptContents(path: string): unknown {

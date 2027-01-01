@@ -128,7 +128,17 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return outcome, answer, nil
 	}
 	unknown := func() (string, any, error) {
-		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{Error: contracts.NoLiveSession + " " + request.SessionID})
+		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{
+			Error: fmt.Sprintf("%s %.*s", contracts.NoLiveSession, native.LegacySessionIDMaxBytes, request.SessionID),
+		})
+	}
+	if request.Project != nil {
+		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {
+			return "", nil, errBadEndpointRequest(refusal)
+		}
+	}
+	if contracts.TakeoverTarget(request.SessionID) {
+		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
 	}
 	if err := taskSubagentRefusal(request.Envelope.SourceSession, request.SessionID, false); err != nil {
 		return "", nil, d.refusedSend(err)
@@ -136,18 +146,11 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	switch {
 	case request.Envelope.Role != "":
 		return "", nil, errBadEndpointRequest("envelope.role is refused: no send for a role goes through this endpoint")
-	case contracts.TakeoverTarget(request.SessionID):
-		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
 	}
 	if refusal := blankSenderRefusal(request.Envelope.SourceSession); refusal != "" {
 		return "", nil, errBadEndpointRequest(refusal)
-	}
-	if request.Project != nil {
-		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {
-			return "", nil, errBadEndpointRequest(refusal)
-		}
 	}
 	msgID := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))
 	if err := sendRefusal(d, request.Envelope, request.Subject, msgID, nil); err != nil {

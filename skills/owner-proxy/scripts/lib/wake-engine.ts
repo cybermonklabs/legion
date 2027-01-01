@@ -1,14 +1,22 @@
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
+import { asObject } from "./json.ts";
 import { flushWakeReports } from "./report-planned-delivery.ts";
-import { discoverObservations, WakeSourceCheckpoints } from "./wake-checkpoint.ts";
+import {
+  discoverObservations,
+  type SourceObservation,
+  WakeSourceCheckpoints,
+} from "./wake-checkpoint.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded, withWakeDeadline } from "./wake-deadline.ts";
 import { initializeDispatchCursor, prefetchEvents } from "./wake-event-start.ts";
 import { replayEvents } from "./wake-events.ts";
 import { reportJudgmentFailures } from "./wake-judgment-failures.ts";
+import { type NamedWakeRead, readNamedSource } from "./wake-named-source.ts";
 import { reportDeadlines } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
+import { WakeReadObservations } from "./wake-read-observations.ts";
 import { prepareWakeReports, retryWakeReports } from "./wake-reports.ts";
+import { sourceStatusHealthy } from "./wake-source-status.ts";
 import { type SourceStatus, startSourceReads } from "./wake-sources.ts";
 import { lastOf, type WakeRuntime, WakeState } from "./wake-state.ts";
 import { listWork } from "./wake-work.ts";
@@ -63,11 +71,11 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
       if (result.wake && !runtime.githubDelivery) {
         for (const [kind, source] of Object.entries(result.sources)) {
           if (
-            source.ok &&
-            !Object.values(source).some(
-              (read) =>
-                read !== null && typeof read === "object" && "ok" in read && read.ok === false
-            )
+            sourceStatusHealthy(source) &&
+            !Object.values(source).some((read) => {
+              const status = asObject(read);
+              return status && "ok" in status && !sourceStatusHealthy(status);
+            })
           )
             healthy.add(kind);
         }
@@ -102,26 +110,14 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   }
   const checkpoints = new WakeSourceCheckpoints(state);
   const delivery = runtime.githubDelivery;
-  const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
-  const reads = delivery ? undefined : startSourceReads(state, checkpoints);
+  const readObservations = new WakeReadObservations();
+  const reads = delivery ? undefined : startSourceReads(state, checkpoints, readObservations);
   const eventPage = reads && prefetchEvents(state);
-  const review =
-    delivery && source?.readGitHubEvent
-      ? source.readGitHubEvent(delivery).then(
-          async (item) => {
-            const at = (runtime.clock?.() ?? runtime.now).toISOString();
-            const [validItem] = item ? await checkpoints.save(source, "event", at, [item]) : [];
-            return { item: validItem, at };
-          },
-          (error: unknown) => ({ error })
-        )
-      : undefined;
+  const review = delivery && readNamedSource(state, delivery, checkpoints, readObservations);
   if (review) void review.catch(() => {});
   if (reads) {
     await initializeDispatchCursor(state);
     await reads.reportRecoveredFailures();
-  } else {
-    await retryWakeReports(state);
   }
   checkWakeDeadline();
   await runtime.reportActiveGrants?.(state);
@@ -130,31 +126,22 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   let cursor = typeof priorCursor === "number" ? priorCursor : null;
   let sources: WakeResult["sources"] = {};
   let fullSources: string[] = [];
-  if (delivery) {
-    const observed = await review;
-    if (source && observed && "error" in observed) {
-      if (observed.error instanceof WakeDeadlineExceeded) throw observed.error;
-      await state.report({
-        kind: source.kind,
-        type: "source_unreadable",
-        message: `The review event for ${delivery.repository}#${delivery.number} could not be read: ${String(observed.error)}`,
-      });
-    }
-    const observations = checkpoints.resumed;
-    if (source && observed && "item" in observed && observed.item) {
-      observations.push({ scope: source, item: observed.item, at: observed.at, path: "event" });
-    }
-    await discoverObservations(state, observations);
-    await checkpoints.reportIssues();
+  let observations: SourceObservation[] = checkpoints.resumed;
+  let named: NamedWakeRead | undefined;
+  if (review) {
+    named = await review;
+    if (named.observation) observations.push(named.observation);
   } else if (reads) {
     reads.startDeferredReads();
     cursor = await replayEvents(state, reads.readGap, eventPage);
     const collected = await reads.collect();
-    ({ sources, fullSources } = collected);
-    const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
-    await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
-    await discoverObservations(state, collected.observations);
+    ({ sources, fullSources, observations } = collected);
   }
+  const recoveries = await readObservations.report(state);
+  const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
+  await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
+  await discoverObservations(state, observations);
+  if (delivery) await checkpoints.reportIssues();
   checkWakeDeadline();
   const askRefs = (await runtime.beforeWork?.(state)) ?? [];
   if (reads) await reportJudgmentFailures(state);
@@ -169,6 +156,9 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
     type: "wake",
     cursor,
     sources,
+    ...(named?.history && { source_named_history: named.history }),
+    ...(named?.ambiguities && { project_ambiguities: named.ambiguities }),
+    ...(recoveries.length > 0 && { source_read_recoveries: recoveries }),
     ...work,
     ...(pendingSamples.length > 0 && { sample_pending: pendingSamples }),
     full: fullSources.length > 0,

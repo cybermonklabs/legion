@@ -70,7 +70,10 @@ boot_server setup "the server" "$server_bin"
 
 
 seeded_catalogue
-boot_version="$(jq -r '.version' "$work/catalogue.json")"
+send GET /api/v2/block-schema
+want_status 200 boot "read the block schema the server installed"
+cp "$work/body" "$work/block-schema.json"
+boot_version="$(jq -r '.version' "$work/block-schema.json")"
 readonly boot_version
 
 
@@ -85,19 +88,15 @@ query boot "read the block schema version the server installed" \
 readonly boot_schema_version="$answer"
 [[ "$boot_schema_version" == "$boot_version" ]] ||
   fail boot "the server's row names the block schema version it installed" \
-    "the row reads $boot_schema_version and GET /api/v1/schema/blocks reads $boot_version"
+    "the row reads $boot_schema_version and GET /api/v2/block-schema reads $boot_version"
 pass boot "the server installed block schema version $boot_version, which its row names"
-cp "$work/catalogue.json" "$work/body"
-expect boot "the server reads lens among the store's types" true \
-  '[.store_types[].name] | index("lens") != null'
 want_value boot "the store holds lens, risk, constraint, interaction and lens_kind as supertag rows" 5 \
   "select count(*) from graph_nodes where kind = 'supertag' and state <> 'gone'
      and id in ('lens', 'risk', 'constraint', 'interaction', 'lens_kind')"
-expect boot "the server lists the five among the store's types, and none among the block types it installed" \
-  '{"block_types":[],"store_types":["constraint","interaction","lens","lens_kind","risk"]}' \
+cp "$work/block-schema.json" "$work/body"
+expect boot "the server installed none of the five as a block type" '[]' \
   '["constraint", "interaction", "lens", "lens_kind", "risk"] as $five
-   | {store_types: [.store_types[].name | select(. as $n | $five | index($n))] | sort,
-      block_types: [.types[].name | select(. as $n | $five | index($n))]}'
+   | [.types[].name | select(. as $n | $five | index($n))]'
 
 
 sign_in setup "$login" ", the project's default assignee"
@@ -137,10 +136,6 @@ with_vars S1 "read the deleted rows" \
 [[ "$answer" == 0 ]] ||
   fail S1 "the lens supertag row and its attribute rows are gone from the store" "$answer of them are still there"
 pass S1 "the lens supertag row and its attribute rows are gone from the store"
-send GET /api/v1/schema/blocks
-want_status 200 S1 "read the store's types after the delete"
-expect S1 "the store's types, which listed lens, list it no more" false \
-  '[.store_types[].name] | index("lens") != null'
 
 send POST "/api/v1/issues/$key/lenses" "$lens_write"
 cp "$work/body" "$work/refusal.json"
@@ -176,9 +171,6 @@ query S2 "read the rows written back" \
 [[ "$(jq -cS '.' <<<"$answer")" == "$(jq -cS '.' "$work/lens-type-rows.json")" ]] ||
   fail S2 "the rows are back as they were" "before: $(<"$work/lens-type-rows.json"); now: $answer"
 pass S2 "the rows are back as they were, column for column"
-send GET /api/v1/schema/blocks
-want_status 200 S2 "read the store's types after the rows came back"
-expect S2 "the store's types list lens again" true '[.store_types[].name] | index("lens") != null'
 
 send POST "/api/v1/issues/$key/lenses" "$lens_write"
 [[ "$status" == 201 ]] ||
@@ -224,12 +216,14 @@ changed="$(jq -cn --slurpfile b "$work/migrations-before.json" --slurpfile a "$w
 held="$(jq -r '"\(length) rows, to version \(.[-1].version)"' "$work/migrations-after.json")"
 pass S3 "the rows of schema_migrations are the same before and after the add, $held: no migration ran"
 
-send GET /api/v1/schema/blocks
+send GET /api/v2/lens-kinds
 want_status 200 S3 "read the catalogue after the add"
 expect S3 "the catalogue holds the kind added, with its words and its one source" \
   "$(jq -cnS --arg id "$added_kind" --arg s "$kind_source" --arg r "$kind_reference" \
     '[{id: $id, ref: "dispatch://lens_kind/\($id)", words: "the data-ink check", sources: [{standard: $s, reference: $r}]}]')" \
-  --arg id "$added_kind" '[.lens_kinds[] | select(.id == $id) | {id, ref, words, sources: [.sources[] | {standard, reference}]}]'
+  --arg id "$added_kind" '[.items[] | select(.id == $id) | {id, ref, words, sources: [.sources[] | {standard, reference}]}]'
+send GET /api/v2/block-schema
+want_status 200 S3 "read the block schema after the add"
 expect S3 "the installed block schema version is the one the server installed at boot, $boot_version" \
   "$boot_version" '.version'
 want_value S3 "the server's row still names block schema version $boot_schema_version" "$boot_schema_version" \

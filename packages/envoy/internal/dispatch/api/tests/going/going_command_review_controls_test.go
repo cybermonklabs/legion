@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -682,6 +683,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down":        {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1210,7 +1212,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 	}
 	live := headerRun(apitest.CommandWitnessAlice, "A live header run.")
 	expired := headerRun(apitest.CommandWitnessAlice, "An expired header run.")
-	apitest.SeedExec(t, f.Db, "expire the header run", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
+	facts.Exec(t, f.Db.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
 	other := headerRun(apitest.CommandWitnessBob, "Another person's header run.")
 
 	send := func(signIn func(*http.Request), key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []string) {
@@ -1347,7 +1349,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	}
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < ends_at from going_requests")
+		return strings.Contains(data.SQL, "select author, now() < ends_at from going_request_facts")
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

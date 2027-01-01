@@ -670,6 +670,6 @@ func (EveryKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
 	return issues, nil
 }
 
-func (EveryKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
+func (EveryKeyIsAnIssue) Questions() (mentions.Questions, error) { return mentions.Questions{}, nil }
 
 func (EveryKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

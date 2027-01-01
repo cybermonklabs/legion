@@ -1472,6 +1472,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},
+		{name: "a 2xx that no listener answers a publish with", status: http.StatusCreated, body: `{"event_id":"envelope-5","holder":"s1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked map[string]any

@@ -63,8 +63,8 @@ var ErrImportNeedsACut = errors.New("asof: BeginImport opens a transaction at a 
 // connection that reads for one search at a cut reads the same rows. Every statement the
 // transaction sends after the import is bound to the cut, as in any transaction BeginTx opens at a
 // cut (cutTx). Bind refuses a SET TRANSACTION, the import among them, and the decorator refuses an
-// import and a begin with settings at a cut: this function alone sends both, through
-// store.Pool.ImportSnapshotWithin with no cut in the context.
+// import and a begin with settings at a cut: this function and BeginImportAtOnce alone send them, through
+// the store's own imports with no cut in the context.
 //
 // It waits at most wait for a connection of pool, and sends the begin, the import and settings in
 // one round trip. Each setting is one `set` statement that Bind passes unchanged, and Bind refuses
@@ -85,6 +85,20 @@ func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snap
 		}
 	}
 	tx, err := pool.ImportSnapshotWithin(WithoutCut(ctx), wait, snapshot, strings.Join(settings, "; "))
+	if err != nil {
+		return nil, err
+	}
+	return &cutTx{Tx: tx, cut: cut}, nil
+}
+
+// BeginImportAtOnce is BeginImport with no settings, on a connection of pool that is free at once
+// (store.Pool.ImportSnapshotAtOnce).
+func BeginImportAtOnce(ctx, acquireCtx context.Context, pool *store.Pool, snapshot string) (pgx.Tx, error) {
+	cut, atCut := CutFrom(ctx)
+	if !atCut {
+		return nil, ErrImportNeedsACut
+	}
+	tx, err := pool.ImportSnapshotAtOnce(WithoutCut(ctx), acquireCtx, snapshot)
 	if err != nil {
 		return nil, err
 	}

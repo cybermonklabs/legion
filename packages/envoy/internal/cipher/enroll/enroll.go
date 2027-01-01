@@ -450,10 +450,16 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
-	if err := s.checkMember(ctx, cred, in); err != nil {
-		return Enrollment{}, err
+	_, err := projectaccess.Settle(ctx, func(ctx context.Context) (struct{}, error) {
+		if err := s.checkMember(ctx, cred, in); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, s.checkProjects(ctx, in)
+	})
+	if errors.Is(err, projectaccess.ErrOvertaken) {
+		err = fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
 	}
-	if err := s.checkProjects(ctx, in); err != nil {
+	if err != nil {
 		return Enrollment{}, err
 	}
 	in.carry, in.name = s.carryPrincipal(cred, in), s.namePrincipal(cred, in)
@@ -519,7 +525,7 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 		slog.WarnContext(ctx, "broker: a session naming no project enrolled unchecked, since Dispatch could not be asked what kind of member its person is",
 			"person", *in.Operator, "runtime_id", in.RuntimeID, "error", err)
 		return nil
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind), errors.Is(err, projectaccess.ErrKeptUnread):
 		err = &projectaccess.UnreadKindError{Err: err}
 	}
 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
@@ -1663,6 +1669,7 @@ func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, r
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 
 func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+	in.CredentialSubject = credentialSubject
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err

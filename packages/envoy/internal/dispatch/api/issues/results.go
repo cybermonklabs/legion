@@ -63,7 +63,8 @@ type checkResolution struct {
 type ResolvedCheck struct {
 	CheckBlockRef `dispatch:"private"`
 	checkResolution
-	Pin int `json:"-" dispatch:"private"`
+	Pin    int    `json:"-" dispatch:"private"`
+	pinned string // the check at pin, as a refusal names it
 }
 
 type checkResultRecorded struct {
@@ -88,6 +89,12 @@ type resultRequest struct {
 	waitedForIndex bool
 }
 
+// namesVersion is whether the caller named a version of the check. While the index of the check's document is owed,
+// the server names the newest one itself.
+func (r *resultRequest) namesVersion() bool {
+	return r.check.Pin != 0 && r.check.pinned == r.input.Check
+}
+
 func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkkit.CheckResultInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -98,10 +105,9 @@ func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkkit.ResultWrite) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.recordCheckResultFrom(w, r, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.recordCheckResultFrom(w, r, input)
+	}) {
 		return
 	}
 	request, ok := s.readResultRequest(w, r, input)
@@ -200,10 +206,9 @@ func (s *Server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkkit.ResultWrite) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.dryRunCheckResultFrom(w, r, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.dryRunCheckResultFrom(w, r, input)
+	}) {
 		return
 	}
 	request, ok := s.readResultRequest(w, r, input)
@@ -240,7 +245,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *Server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
-	if request.check.Pin != 0 {
+	if request.namesVersion() {
 		resolution, err := s.refreshResultPin(ctx, request, true)
 		request.check.checkResolution = resolution
 		return err
@@ -489,7 +494,14 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			(prior.ApprovedDocumentVersion != 0 || latest == prior.pinnedDocumentVersion) {
 			return prior, nil
 		}
-		resolution, err := s.resolveCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.input.Check)
+		resolution, err := s.resolveNamedCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.check.pinned)
+		var refusal *apicode.Refused
+		if !request.namesVersion() && errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+			contended := core.Errorf(apicode.CheckContended,
+				"check %s changed while this request waited to lock its issues, so nothing was recorded: read the check and retry", request.check.BlockID)
+			contended.RetryAfter = checkContendedRetryAfter
+			return checkResolution{}, contended
+		}
 		if err != nil || !preview {
 			return resolution, err
 		}

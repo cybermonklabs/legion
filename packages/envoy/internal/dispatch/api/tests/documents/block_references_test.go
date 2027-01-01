@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1000,7 +1000,7 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 	}
 	got := apitest.SameShape(t, json.RawMessage(pin.TextTree))
 	alone := apitest.SameShape(t, pmdoc.DisplayJSONWithout(pin.Text, pmdoc.DisplayLatest, nil))
-	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
+	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apicore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, alone) {
 		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
 			got, pin.Text, alone)

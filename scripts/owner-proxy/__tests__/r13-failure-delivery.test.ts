@@ -18,6 +18,7 @@ const time = "2026-12-30T09:00:00.000Z";
 const commentPath = "/api/v1/issues/REPORTS-8/comments";
 const nextPath = "/api/v1/issues/REPORTS-9/comments";
 const artifactPath = "/api/v1/issues/REPORTS-8/artifacts";
+const nextArtifactPath = "/api/v1/issues/REPORTS-9/artifacts";
 const versionPath = "/api/v1/artifacts/full-list/versions/1";
 const fixtureFile = "file:owner-reports.jsonl";
 const sourceFailure = "The Dispatch question grant could not read the source.";
@@ -37,7 +38,7 @@ import { parentPort } from "node:worker_threads";
 import { installWakeProbeDispatchTransport } from ${JSON.stringify(transport)};
 import { loadConfig } from ${JSON.stringify(`${scripts}lib/config.ts`)};
 import { newEntry } from ${JSON.stringify(`${scripts}lib/entry.ts`)};
-import { sendFailure } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
+import { sendFailureWithDestination } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
 import { deliverFailure, reportUsingLedger } from ${JSON.stringify(`${scripts}lib/failure-report.ts`)};
 import { reportUnknownDispatchCreate } from ${JSON.stringify(`${scripts}lib/report-unknown-create.ts`)};
 import { withReportDocumentByteLimit, withReportNoticeItemLimit } from ${JSON.stringify(`${scripts}lib/report-notice.ts`)};
@@ -109,7 +110,7 @@ const run = () => runWake({
       deadline = deadlineMs;
       checkWakeDeadline();
     }
-    const attempt = await deliverFailure(config, failure, undefined, sendFailure, previous);
+    const attempt = await deliverFailure(config, failure, undefined, sendFailureWithDestination, previous);
     if (process.env.FIXTURE_CUT === "after-first-attempt" && attempt.errors.length) {
       process.kill(process.pid, "SIGKILL");
       throw new Error("The lost report response did not stop the wake process");
@@ -143,6 +144,7 @@ interface FixtureOptions {
   fault?:
     | "known commit"
     | "lost notice response"
+    | "lost replacement response"
     | "document author"
     | "document content"
     | "persistent document content"
@@ -214,7 +216,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         body,
       });
       const original = calls.find(({ method }) => method === "POST");
-      if (path === artifactPath && request.method === "POST") {
+      if ([artifactPath, nextArtifactPath].includes(path) && request.method === "POST") {
         if (options.fault === "document refused") {
           return Response.json({ status: "refused", code: "CAP_EXCEEDED" }, { status: 413 });
         }
@@ -223,7 +225,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         }
         if (typeof body.name !== "string") return Response.json({}, { status: 400 });
         const slug = body.name.replace(/\.md$/, "-md");
-        const documentPath = `${artifactPath}/${slug}`;
+        const documentPath = `${path}/${slug}`;
         const existing = documents.get(documentPath);
         if (existing) return Response.json({ status: "replayed", receipt: { artifact: existing } });
         const id = documents.size ? `full-list-${documents.size + 1}` : "full-list";
@@ -264,7 +266,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         const { id, name } = document;
         return Response.json({
           id,
-          issue_key: "REPORTS-8",
+          issue_key: path.split("/")[4],
           kind: "doc",
           name,
           slug: name.replace(/\.md$/, "-md"),
@@ -292,10 +294,21 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         ]);
       }
       if (request.method === "POST" && [commentPath, nextPath].includes(path)) {
+        const firstComment = calls.find(
+          ({ method, path }) => method === "POST" && [commentPath, nextPath].includes(path)
+        );
         if (options.fault === "known commit" && original === calls.at(-1)) {
           return Response.json({ status: "committed_no_receipt" });
         }
         if (options.fault === "lost notice response" && original === calls.at(-1)) {
+          return Response.json({ error: "Lost response" }, { status: 502 });
+        }
+        if (
+          options.fault === "lost replacement response" &&
+          (firstComment === calls.at(-1) ||
+            (path === nextPath &&
+              calls.filter((call) => call.path === path && call.method === "POST").length === 1))
+        ) {
           return Response.json({ error: "Lost response" }, { status: 502 });
         }
         return Response.json({
@@ -304,6 +317,12 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         });
       }
       if (request.method === "GET" && path === commentPath) return Response.json([]);
+      if (
+        request.method === "GET" &&
+        path === nextPath &&
+        options.fault === "lost replacement response"
+      )
+        return Response.json([]);
       return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
     },
   });
@@ -1263,7 +1282,7 @@ test.each(["planned", "migrated"] as const)(
   }
 );
 
-test("R13 counts a fresh replacement after process death against the new wake ceiling", async () => {
+test("R13 replaces an expired notice at the current issue and charges it once", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -1284,20 +1303,83 @@ test("R13 counts a fresh replacement after process death against the new wake ce
       expect(recovery.filter(({ method }) => method === "POST")).toEqual([
         {
           method: "POST",
-          path: commentPath,
+          path: nextPath,
           key: expect.stringMatching(/^owner-proxy:/),
           body: saved?.body,
         },
       ]);
-      expect(recovery.find(({ method }) => method === "POST")?.key).not.toBe(saved?.key);
+      const replacement = recovery.find(({ method }) => method === "POST");
+      expect(replacement?.key).not.toBe(saved?.key);
 
+      await rig.configureReportTo("dispatch://REPORTS-8");
       const after = rig.calls.length;
-      await rig.wake([], expiredMinute + 5);
+      await rig.coldWake([], expiredMinute + 5);
+      expect(rig.calls[after]).toMatchObject({ method: "GET", path: nextPath });
       expect(rig.calls.slice(after).filter(({ method }) => method === "POST")).toMatchObject([
-        { path: nextPath, body: { body: expect.stringContaining(next.message) } },
+        replacement,
+        { path: commentPath, body: { body: expect.stringContaining(next.message) } },
+      ]);
+      const delivered = (await rig.ledger.readDays()).filter(
+        ({ owner_delivered }) => owner_delivered
+      );
+      expect(delivered).toMatchObject([
+        { delivery_destination: "dispatch://REPORTS-9" },
+        { delivery_destination: "dispatch://REPORTS-8" },
       ]);
     },
-    { ceiling: 1, fault: "lost notice response" }
+    { ceiling: 1, fault: "lost replacement response" }
+  );
+});
+
+test("R13 replaces an expired notice and its full list on the current report issue", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const batch = incidents(2, true);
+      const first = batch[0];
+      if (!first) throw new Error("Expected a failure for the full list");
+      first.message += `\n${"🙂界".repeat(75)}`;
+      await rig.coldWake(batch);
+      const original = rig.calls.find(
+        ({ method, path }) => method === "POST" && path === commentPath
+      );
+      expect(original?.body.body).toContain("Full list: dispatch://REPORTS-8/artifact/");
+
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      const before = rig.calls.length;
+      await rig.coldWake([], 25 * 60);
+      const recovery = rig.calls.slice(before);
+      expect(recovery[0]).toMatchObject({ method: "GET", path: commentPath });
+      const posts = recovery.filter(({ method }) => method === "POST");
+      const replacement = posts.at(-1);
+      expect(replacement?.path).toBe(nextPath);
+      expect(replacement?.key).not.toBe(original?.key);
+      const entry = String(replacement?.body.body).match(
+        /Full list: dispatch:\/\/REPORTS-9\/artifact\/([a-z0-9-]+)@v1/
+      )?.[1];
+      if (!entry) throw new Error("The replacement does not link a full list on REPORTS-9");
+      expect(replacement?.body.body).not.toContain("dispatch://REPORTS-8/artifact/");
+      const documents = posts.slice(0, -1);
+      expect(documents.length).toBeGreaterThan(1);
+      expect(documents.every(({ path }) => path === nextArtifactPath)).toBe(true);
+      const linked = await fetch(`${rig.origin}${nextArtifactPath}/${entry}`);
+      expect(linked.status).toBe(200);
+      expect(await linked.json()).toMatchObject({ issue_key: "REPORTS-9", slug: entry });
+      const content = documents.map(({ body }) => String(body.content)).join("\n");
+      expect(content).toContain("](dispatch://REPORTS-9/artifact/");
+      expect(content).not.toContain("](dispatch://REPORTS-8/artifact/");
+      expect(content).toContain("Diagnostic for item 0.");
+      expect(content).toContain("Diagnostic for item 1.");
+
+      await rig.configureReportTo("dispatch://REPORTS-8");
+      const after = rig.calls.length;
+      await rig.coldWake([], 25 * 60 + 5);
+      expect(rig.calls.slice(after)).toMatchObject([
+        { method: "GET", path: nextPath },
+        replacement,
+      ]);
+    },
+    { ceiling: 1, fault: "lost replacement response", documentByteLimit: 512 }
   );
 });
 

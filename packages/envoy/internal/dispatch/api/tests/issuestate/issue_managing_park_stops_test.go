@@ -55,6 +55,7 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 	patch := childStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)

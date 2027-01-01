@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -44,6 +46,16 @@ func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	return newCloseRig(t, project, options)
 }
 
+// NewParkingCloseRig is NewCloseRig on the document service it also returns, whose writes a test can
+// park and which settles no document by its timer while the test runs.
+func NewParkingCloseRig(t *testing.T, project string) (CloseRig, *docs.Service) {
+	t.Helper()
+	options := closeRigOptions(t)
+	options.DocumentTestHooks, options.BrowserPeers, options.Settle = true, true, time.Hour
+	rig := newCloseRig(t, project, options)
+	return rig, rig.Served.Deps.Docs.(ContentWriteRecorder).Service
+}
+
 func closeRigOptions(t *testing.T) TestServerOptions {
 	t.Helper()
 	return ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
@@ -59,6 +71,14 @@ func closeRigOptions(t *testing.T) TestServerOptions {
 func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
 	t.Helper()
 	return newCloseRig(t, project, TestServerOptions{})
+}
+
+// NewAfterMergeCloseRig is a CloseRig whose GitHub stand-in answers for the commits each branch
+// carries and the commits that hold each merge, so that a close can follow more than one merge.
+func NewAfterMergeCloseRig(t *testing.T, project string) (CloseRig, *apitest.AfterMergeGitHub) {
+	t.Helper()
+	options, github := AfterMergeGitHubOptions(t, nil)
+	return newCloseRig(t, project, options), github
 }
 
 func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseRig {
@@ -128,7 +148,12 @@ func (rig CloseRig) Revision(t *testing.T) int {
 
 func (rig CloseRig) ProtectedMerge(t *testing.T, number int) {
 	t.Helper()
-	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	rig.ProtectedMergeAt(t, number, apitest.HeadCommit, apitest.MergeCommit)
+}
+
+func (rig CloseRig) ProtectedMergeAt(t *testing.T, number int, head, merge string) {
+	t.Helper()
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, head, rig.Issue, "main", merge)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, number)
 }
 
@@ -254,6 +279,12 @@ func (rig CloseRig) PutPlan(t *testing.T, id string, body map[string]any) *httpt
 
 func (rig CloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
 	t.Helper()
+	rig.SeedAttemptAt(t, task, attempt, receipt, pullRequest, apitest.HeadCommit)
+}
+
+// SeedAttemptAt seeds a reported attempt of task whose report names pullRequest at commit.
+func (rig CloseRig) SeedAttemptAt(t *testing.T, task, attempt, receipt, pullRequest, commit string) {
+	t.Helper()
 	var pull report.ResultPullRequest
 	if err := json.Unmarshal([]byte(pullRequest), &pull); err != nil {
 		t.Fatal(err)
@@ -274,7 +305,7 @@ func (rig CloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullReques
 		{"its report", `insert into workflow_run_reports
 			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
 			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
-			[]any{rig.Issue, attempt, receipt, apitest.HeadCommit, pullRequest, repositoryID, pullID}},
+			[]any{rig.Issue, attempt, receipt, commit, pullRequest, repositoryID, pullID}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
 	} {
 		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)

@@ -2,12 +2,13 @@ package inbox
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
+
 	"strings"
 	"time"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -25,6 +26,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
+
+type inboxAskKey struct {
+	ID           string            `json:"id"`
+	IssueKey     *string           `json:"issue_key"`
+	ArtifactID   *string           `json:"artifact_id"`
+	ArtifactSlug string            `json:"artifact_slug,omitempty"`
+	Project      string            `json:"project"`
+	Kind         string            `json:"kind" enum:"approval,question"`
+	CreatedAt    time.Time         `json:"created_at"`
+	EditedAt     *string           `json:"edited_at" format:"date-time"`
+	AskedOfAt    *string           `json:"asked_of_at,omitempty" format:"date-time"`
+	Revision     int               `json:"revision"`
+	Approval     *inboxApprovalKey `json:"approval,omitempty"`
+	asks.ApprovalRequestKey
+}
+
+type inboxEmpty struct {
+	Status string `json:"status" enum:"none_waiting"`
+}
+
+type inboxApprovalKey struct {
+	ArtifactID string                     `json:"artifact_id"`
+	Version    int                        `json:"version"`
+	Documents  []inboxApprovalDocumentKey `json:"documents"`
+}
+
+type inboxApprovalDocumentKey struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
+	Slug       string `json:"slug,omitempty"`
+}
 
 type InboxAsk struct {
 	displaymodel.ShapedAsk
@@ -92,39 +124,8 @@ func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
 	return ask
 }
 
-type inboxAskKey struct {
-	ID           string            `json:"id"`
-	IssueKey     *string           `json:"issue_key"`
-	ArtifactID   *string           `json:"artifact_id"`
-	ArtifactSlug string            `json:"artifact_slug,omitempty"`
-	Project      string            `json:"project"`
-	Kind         string            `json:"kind" enum:"approval,question"`
-	CreatedAt    time.Time         `json:"created_at"`
-	EditedAt     *string           `json:"edited_at" format:"date-time"`
-	AskedOfAt    *string           `json:"asked_of_at,omitempty" format:"date-time"`
-	Revision     int               `json:"revision"`
-	Approval     *inboxApprovalKey `json:"approval,omitempty"`
-	asks.ApprovalRequestKey
-}
-
-type inboxEmpty struct {
-	Status string `json:"status" enum:"none_waiting"`
-}
-
-type inboxApprovalKey struct {
-	ArtifactID string                     `json:"artifact_id"`
-	Version    int                        `json:"version"`
-	Documents  []inboxApprovalDocumentKey `json:"documents"`
-}
-
-type inboxApprovalDocumentKey struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-	Slug       string `json:"slug,omitempty"`
-}
-
 type inboxFilters struct {
-	asks.InboxProjectScope
+	apiaccess.AskProjectScope
 	assignee           *string
 	unassigned         bool
 	kind, waitingOn    string
@@ -137,8 +138,8 @@ func (filters inboxFilters) narrowed() bool {
 }
 
 func (s *Server) inboxFilters(r *http.Request, query url.Values, caller model.Actor) (inboxFilters, error) {
-	filters := inboxFilters{InboxProjectScope: asks.InboxProjectScope{
-		Project: asks.InboxProjectKeys(query["project"]), ExcludeProject: asks.InboxProjectKeys(query["exclude_project"]),
+	filters := inboxFilters{AskProjectScope: apiaccess.AskProjectScope{
+		Project: apiaccess.AskProjectKeys(query["project"]), ExcludeProject: apiaccess.AskProjectKeys(query["exclude_project"]),
 		ExcludeQuestionPrefix: query.Get("exclude_question_prefix"),
 	}, waitingOn: query.Get("waiting_on")}
 	switch view := query.Get("view"); view {
@@ -161,7 +162,7 @@ func (s *Server) inboxFilters(r *http.Request, query url.Values, caller model.Ac
 		return filters, core.Errorf(apicode.InvalidQuery, "waiting_on must be human or agent")
 	}
 	var err error
-	filters.kind, err = asks.InboxKind(query.Get("kind"))
+	filters.kind, err = apiaccess.AskFilterKind(query.Get("kind"))
 	if err != nil {
 		return filters, err
 	}
@@ -169,12 +170,20 @@ func (s *Server) inboxFilters(r *http.Request, query url.Values, caller model.Ac
 	return filters, err
 }
 
-func (filters inboxFilters) waiting() asks.WaitingFilter {
-	return asks.WaitingFilter{
-		Projects: filters.Project, ExcludeProjects: filters.ExcludeProject,
-		Assignee: filters.assignee, Unassigned: filters.unassigned,
-		Kind: filters.kind, Turn: filters.waitingOn, ExcludeQuestionPrefix: filters.ExcludeQuestionPrefix,
+func (filters inboxFilters) waiting(credential []byte) asks.Case {
+	var project string
+	projects := filters.Project
+	if len(projects) == 1 {
+		project, projects = projects[0], projects[:0]
 	}
+	waiting := asks.Waiting(credential, project, filters.assignee, filters.unassigned)
+	if filters.narrowed() {
+		waiting = waiting.InWaitingScope(asks.WaitingScope{
+			Projects: projects, ExcludeProjects: filters.ExcludeProject, Kind: filters.kind,
+			Turn: filters.waitingOn, ExcludeQuestionPrefix: filters.ExcludeQuestionPrefix,
+		})
+	}
+	return waiting
 }
 
 func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
@@ -187,14 +196,15 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := Of(s.Server).RequestCredentialArgument(r)
+	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
+	waiting := filters.waiting(credential)
 	if filters.keys {
-		keys, err := s.readInboxKeys(ctx, credential, filters.waiting())
+		keys, err := s.readInboxKeys(ctx, waiting)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -204,7 +214,7 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := texttrees.Wanted(r)
 	reader := s.ReadDisplayTrees(ctx, trees)
-	asks, err := s.readInboxAsks(ctx, caller, credential, filters, trees, reader)
+	asks, err := s.readInboxAsks(ctx, caller, waiting, filters.narrowed(), trees, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -235,43 +245,44 @@ func writeInboxResult[T any](w http.ResponseWriter, asks []T, confirmEmpty bool)
 	core.WriteJSON(w, http.StatusOK, asks)
 }
 
-func (s *Server) readInboxKeys(ctx context.Context, credential []byte, waiting asks.WaitingFilter) ([]inboxAskKey, error) {
-	keys, err := s.AskReads().ReadWaitingKeys(ctx, credential, waiting)
+func (s *Server) readInboxKeys(ctx context.Context, waiting asks.Case) ([]inboxAskKey, error) {
+	statement, args := asks.WaitingKeysStatement(ctx, waiting)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]inboxAskKey, len(keys))
-	for index, key := range keys {
-		ask := inboxAskKey{
-			ID: key.ID, IssueKey: key.IssueKey, ArtifactID: key.ArtifactID, ArtifactSlug: key.ArtifactSlug,
-			Project: key.Project, Kind: key.Kind, CreatedAt: key.CreatedAt.UTC(), Revision: key.Revision,
+	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (inboxAskKey, error) {
+		var ask inboxAskKey
+		var editedAt, askedOfAt, requestedAt *time.Time
+		var requestSeq *int
+		if err := row.Scan(&ask.ID, &ask.IssueKey, &ask.ArtifactID, &ask.ArtifactSlug, &ask.Project, &ask.Kind,
+			&ask.CreatedAt, &editedAt, &askedOfAt, &ask.Revision, &ask.Approval, &requestedAt, &requestSeq); err != nil {
+			return inboxAskKey{}, err
 		}
-		if key.EditedAt != nil {
-			ask.EditedAt = new(apiform.Timestamp(*key.EditedAt))
-		}
-		ask.AskedOfAt = apiform.TimestampPtr(key.AskedOfAt)
-		ask.ApprovalRequestKey = key.ApprovalRequestKey
-		if key.Approval != nil {
-			if err := json.Unmarshal(key.Approval, &ask.Approval); err != nil {
-				return nil, err
-			}
-		}
-		result[index] = ask
+		ask.CreatedAt = ask.CreatedAt.UTC()
+		ask.EditedAt = apiform.TimestampPtr(editedAt)
+		ask.AskedOfAt = apiform.TimestampPtr(askedOfAt)
+		ask.ApprovalRequestKey = asks.ApprovalRequestOf(requestedAt, requestSeq)
+		return ask, nil
+	})
+	if keys == nil && err == nil {
+		keys = []inboxAskKey{}
 	}
-	return result, nil
+	return keys, err
 }
 
-func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {
+func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, waiting asks.Case, narrowed, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
-	uses, waiting := conversationkit.Of(s.Server).AskUses(), asks.WaitingFiltered(credential, filters.waiting())
+	uses := conversationkit.Of(s.Server).AskUses()
 	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, withoutRoutes bool) (asking.Shown, error) {
 		gates = nil
-		show := asking.Showing{
+		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
 			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, WithoutRoutes: withoutRoutes,
-		}
-		if !filters.narrowed() {
-			show.Beside = func(b *pgx.Batch, answer *asks.Answer) {
+			Beside: func(b *pgx.Batch, answer *asks.Answer) {
+				if narrowed {
+					return
+				}
 				var issueKeys []string
 				for _, ask := range answer.Asks {
 					if ask.Issue != nil {
@@ -279,9 +290,8 @@ func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 					}
 				}
 				gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
-			}
-		}
-		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, show)
+			},
+		})
 	})
 	if err != nil {
 		return nil, err

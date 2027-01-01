@@ -11,8 +11,8 @@ import (
 // PolicyHooks is empty: in the production build only the log hears of a violation.
 type PolicyHooks struct{}
 
-func (PolicyHooks) beforeUndeclaredLog(*http.Request, string, Scope, apicode.Code) (taken bool) {
-	return false
+func (PolicyHooks) aroundUndeclaredLog(_ *http.Request, _ string, _ Scope, _ apicode.Code, log func()) func() {
+	return log
 }
 
 func (PolicyHooks) afterUnsentBody(*http.Request, string, Scope, apicode.Code, string) {}

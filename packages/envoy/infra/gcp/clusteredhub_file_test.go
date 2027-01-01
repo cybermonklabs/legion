@@ -26,10 +26,9 @@ import (
 )
 
 const (
-	hubFileProvider  = "envoy-nats-file-kubernetes"
-	hubFileResource  = "envoy-nats-file"
-	kubeProviderType = "pulumi:providers:kubernetes"
-	configMapLimit   = 1048576
+	hubFileProvider = "envoy-nats-file-kubernetes"
+	hubFileResource = "envoy-nats-file"
+	configMapLimit  = 1048576
 )
 
 func hubWithAccounts() *gcp.ClusteredNatsHubArgs {
@@ -76,8 +75,8 @@ func TestHubFileWithAccountsStandsInAConfigMapOfItsOwn(t *testing.T) {
 	}, inputsOf(file))
 	require.True(t, file.RPC.GetRetainOnDelete())
 	require.Contains(t, file.RPC.GetProvider(), "::"+hubFileProvider+"::")
-	require.Equal(t, true, m.Named(t, kubeProviderType, hubFileProvider).Inputs.Mappable()["upsertExistingObjects"])
-	require.NotContains(t, m.Named(t, kubeProviderType, "envoy-nats-kubernetes").Inputs.Mappable(), "upsertExistingObjects")
+	require.Equal(t, true, m.Named(t, kubernetesProviderType, hubFileProvider).Inputs.Mappable()["upsertExistingObjects"])
+	require.NotContains(t, m.Named(t, kubernetesProviderType, "envoy-nats-kubernetes").Inputs.Mappable(), "upsertExistingObjects")
 
 	chart := m.One(t, chartType)
 	require.True(t, strings.Contains(strings.Join(chart.RPC.GetDependencies(), "\n"), "::"+hubFileResource),
@@ -110,7 +109,7 @@ func TestHubFileIsAppliedWithTheKubeconfigOfTheHub(t *testing.T) {
 			m, err := runClustered(t, "envoy-nats", row.args, nil)
 			require.NoError(t, err)
 			for _, provider := range []string{"envoy-nats-kubernetes", hubFileProvider} {
-				value, secret := pulumitest.Plain(m.Named(t, kubeProviderType, provider).Inputs["kubeconfig"])
+				value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, provider).Inputs["kubeconfig"])
 				require.Equal(t, row.want, value.StringValue(), provider)
 				require.Equal(t, row.secret, secret, provider)
 			}
@@ -127,7 +126,7 @@ func TestHubFileWithoutAccountsStaysInTheChartsConfigMap(t *testing.T) {
 	m, err := runClustered(t, "envoy-nats", args, nil)
 	require.NoError(t, err)
 	require.NotContains(t, m.Types(), configMapType)
-	m.One(t, kubeProviderType)
+	m.One(t, kubernetesProviderType)
 	values := chartValues(t, m)
 	require.Equal(t, map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": resolvedAuthConf(t, args)}}}, values["configMap"])
 	require.NotContains(t, values["podTemplate"], "patch")
@@ -334,6 +333,26 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL)
 }
 
+func TestHubFileStaysWhereTheCommandOfGkeClusterIsNotInstalled(t *testing.T) {
+	// Not parallel: t.Setenv.
+	t.Setenv("PATH", t.TempDir())
+	for _, preview := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preview-%t", preview), func(t *testing.T) {
+			args := onGkeCluster(hubWithAccounts(), "127.0.0.1", pemBase64(newGkeCA(t).cert))
+			args.DropSharedAuthConf = true
+			m := newMocks()
+			m.Preview = preview
+			err := m.Run(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", args)
+				return err
+			})
+			require.ErrorContains(t, err, "dropSharedAuthConf: auth.conf stays in the ConfigMap envoy/envoy-nats-config: it could not be read")
+			require.ErrorContains(t, err, "gke-gcloud-auth-plugin")
+			require.NotContains(t, m.Types(), kubernetesProviderType)
+		})
+	}
+}
+
 // The setting takes auth.conf out of the chart's own ConfigMap, where a server whose pod was made before
 // the roll still looks for it. So the deploy that takes it out needs the proof that every server runs the
 // accounts of the file of now, and a StatefulSet whose every server has the pod template of now: a file can
@@ -432,22 +451,6 @@ func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing
 				}
 			})
 		}
-	}
-
-	for _, preview := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a cluster named by gkeCluster gives no answer/preview-%t", preview), func(t *testing.T) {
-			t.Parallel()
-			args := onGkeCluster(hubWithAccounts(), "127.0.0.1", pemBase64(newGkeCA(t).cert))
-			args.DropSharedAuthConf = true
-			m := newMocks()
-			m.Preview = preview
-			err := m.Run(func(ctx *pulumi.Context) error {
-				_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", args)
-				return err
-			})
-			require.ErrorContains(t, err, "dropSharedAuthConf: auth.conf stays in the ConfigMap envoy/envoy-nats-config: it could not be read")
-			require.NotContains(t, m.Types(), kubeProviderType)
-		})
 	}
 
 	t.Run("a hub without accounts", func(t *testing.T) {

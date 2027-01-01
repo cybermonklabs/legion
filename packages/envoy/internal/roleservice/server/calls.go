@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolecaller"
@@ -203,7 +200,7 @@ func callerOf(caller Caller) rolelease.Caller {
 		Owner: verified.Scope.Owner, Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
 	}
 	if verified.Kind == native.RoleCallerSession || verified.Kind == native.RoleCallerUnnamed {
-		by.Principal = principalOf(verified.Scope)
+		by.Principal = roleservice.PrincipalOf(verified.Scope)
 	}
 	if caller.Subject.Kind == native.RoleCallerSession {
 		by.Context = caller.Subject.ContextID
@@ -212,14 +209,6 @@ func callerOf(caller Caller) rolelease.Caller {
 		by.Ceiling = rolelease.Visibility{Known: true, Projects: ceiling.Projects}
 	}
 	return by
-}
-
-func principalOf(scope native.CanonicalScope) string {
-	if scope.OnBehalfOf == native.RoleUnverified {
-		return ""
-	}
-	digest := sha256.Sum256([]byte(oauthwire.Principal(scope.OnBehalfOf, scope.Scope, scope.Projects, scope.ReadOnly)))
-	return hex.EncodeToString(digest[:])
 }
 
 // AnswerCalls takes the calls about roles beside the sends. While engine gives none, every call hears

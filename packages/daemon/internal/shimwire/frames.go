@@ -206,9 +206,8 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
-	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
-	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
-	// connection.
+	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
+	// neither without it, because an unknown frame ends the connection.
 	AgentRuns bool `json:"agentRuns,omitempty"`
 	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
 	// keeps each one and the runner goes on with the ends of its turns.
@@ -356,6 +355,19 @@ type LauncherState struct {
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
 	UnsentReports        int            `json:"unsentReports,omitempty"`
 	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
+
+	LateReports []LauncherLateReport `json:"lateReports,omitempty"`
+}
+
+// LauncherLateReport is a report that the launcher still sends and that has no final answer 30 minutes after the
+// agent saved it. Why is what came of the last try.
+type LauncherLateReport struct {
+	Key     string    `json:"key"`
+	Issue   string    `json:"issue"`
+	Attempt string    `json:"attempt"`
+	Launch  uint64    `json:"launch"`
+	SavedAt time.Time `json:"savedAt"`
+	Why     string    `json:"why"`
 }
 
 type LauncherStart struct {
@@ -407,6 +419,10 @@ type LauncherStartResult struct {
 	RunningGeneration uint64         `json:"runningGeneration,omitempty"`
 	Error             string         `json:"error,omitempty"`
 	Session           SessionRefusal `json:"session,omitempty"`
+
+	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
+	// the daemon gives it again.
+	WaitsFor string `json:"waitsFor,omitempty"`
 }
 
 type LauncherStop struct {
@@ -1412,10 +1428,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
-	case TypeLauncherSavedReport:
-		return decodeInto[LauncherSavedReport](trimmed)
-	case TypeLauncherSavedReportAnswer:
-		return decodeInto[LauncherSavedReportAnswer](trimmed)
 	case TypeLauncherCancelTurn:
 		return decodeInto[LauncherCancelTurn](trimmed)
 	case TypeLauncherCancelTurnAnswer:

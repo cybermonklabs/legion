@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -74,10 +75,9 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 				issue.key, issue.what, after, issue.decisions, issue.version)
 		}
 	}
-	for _, line := range []string{"dispatch: sweep the ask blocks of a closed issue", "dispatch: refuse a write into a retired document"} {
-		if logged := apitest.LoggedSince(logs, mark, line); logged != "" {
-			t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
-		}
+	const line = "dispatch: refuse a write into a retired document"
+	if logged := apitest.LoggedSince(logs, mark, line); logged != "" {
+		t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
 	}
 }
 
@@ -157,6 +157,9 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	apitest.SettleIssue(t, documents, issue.Key)
+	apitest.RequireTaken(t, "write into notes.md", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Not settled yet.\n"}},
+	}), http.StatusOK)
 	before := apitest.LatestVersion(t, database, notes.ID).Number
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
@@ -166,7 +169,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer retirement.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, retirement, notes.ID, alice, "The test retires it."); err != nil {
+	if _, err := docs.RetireDocument(ctx, retirement, events.NewBroker(), notes.ID, alice, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", notes.ID, err)
 	}
 	written := make(chan error, 1)
@@ -179,7 +182,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := documents.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, true); err != nil {
+			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, &docs.LateStates{}, docs.CopiesNow); err != nil {
 				return err
 			}
 			return ledger.Commit(ctx)

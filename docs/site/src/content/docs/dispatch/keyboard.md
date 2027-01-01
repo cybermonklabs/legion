@@ -56,6 +56,10 @@ heading to fold or expand it. Dispatch remembers that choice in this browser for
 Open **Dispatch** at the top of the column to visit your profile or sign out. **Escape**
 closes the account menu and returns focus to **Dispatch**.
 
+In a row of tabs, such as those of an issue, a project or **Priorities**, the left and right arrow
+keys, `Home` and `End` move the focus. `Enter` or `Space` opens the tab that has the focus. When you
+leave the row, `Tab` and `Shift+Tab` bring you back to the open tab.
+
 ## Panels
 
 On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
@@ -206,6 +210,8 @@ In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 The **Threads** tab of an issue takes the Inbox's keys for its list and its open thread.
 With a thread open beside the list, they act on that thread.
 Otherwise they act on the **focused** row.
+In the two-column layout the tab shows its first thread when it opens, as the Inbox shows its
+first item.
 
 | Keys | Action |
 | --- | --- |

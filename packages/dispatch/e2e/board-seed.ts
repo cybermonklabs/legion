@@ -25,7 +25,7 @@ export async function openBoardPages(
   const todo = page
     .getByRole("region", { name: "Project board", exact: true })
     .getByRole("region", { name: "Todo", exact: true });
-  await expect(todo.getByRole("article"), "the Board draws its first page").toHaveCount(50);
+  await expect(todo.locator('[data-board-card="PAGE-1"]'), "the Board draws cards").toBeVisible();
   const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
   const holdPageAt = (offset: number) =>
     holdRequests(

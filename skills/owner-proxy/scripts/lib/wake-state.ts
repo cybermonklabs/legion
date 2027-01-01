@@ -3,8 +3,10 @@ import type { ProxyFailure } from "./failure-report.ts";
 import { compareDispatchRequests } from "./judge-request.ts";
 import { ordered } from "./ledger-order.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
+import { sourceReadAlreadyReported } from "./wake-read-observations.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
+import { namedSourceHistory } from "./wake-source-progress.ts";
 
 import type {
   Discovery,
@@ -123,15 +125,7 @@ export class WakeState {
   }
 
   async report(failure: Omit<ProxyFailure, "at"> & { at?: string }): Promise<void> {
-    if (
-      failure.key &&
-      this.records.some(
-        (entry) =>
-          entry.type === "report" &&
-          (entry.key === failure.key || entry.failure_key === failure.key)
-      )
-    )
-      return;
+    if (failure.key && sourceReadAlreadyReported(this.records, failure.key)) return;
     const notice = {
       ...failure,
       at: failure.at ?? this.at,
@@ -170,8 +164,16 @@ export class WakeState {
       alreadyFound &&
       ((existing.revision_arrived === undefined && item.revision_arrived !== undefined) ||
         (existing.request_seq === undefined && item.request_seq !== undefined));
-    const reason = existing ? "changed" : "new";
-    const { arrived, observed_at, observation_source } = item;
+    const reason =
+      alreadyFound && scope.namedRead && existing.reason !== "changed"
+        ? "new"
+        : existing
+          ? "changed"
+          : "new";
+    const { observed_at, observation_source } = item;
+    const arrived =
+      item.arrived ??
+      (alreadyFound && typeof existing.arrived === "string" ? existing.arrived : null);
     const timestamp = arrived ?? observed_at;
     if (
       !timestamp ||
@@ -179,7 +181,21 @@ export class WakeState {
       (arrived === null && !observation_source)
     )
       throw new Error(`Invalid arrival or observation time for ${item.item}`);
-    const first = this.firstSourceObservation?.(scope.kind, item, observedAt);
+    const delivered =
+      foundBy === "event"
+        ? undefined
+        : this.records.findLast((entry) => {
+            if (entry.type !== "wake") return false;
+            const history = namedSourceHistory(entry.source_named_history);
+            return history?.kind === scope.kind && history.item === item.item;
+          });
+    const deliveredRevision = namedSourceHistory(delivered?.source_named_history)?.revision;
+    const first =
+      delivered &&
+      deliveredRevision !== undefined &&
+      stableRevision(deliveredRevision) === stableRevision(item.revision)
+        ? { path: "event" as const, at: delivered.at }
+        : this.firstSourceObservation?.(scope.kind, item, observedAt);
     const { path, at } = first ?? { path: foundBy, at: observedAt };
     const prior = alreadyFound ? existing : undefined;
     const sourceObservedAt =
@@ -193,7 +209,12 @@ export class WakeState {
       stableRevision(item.revision),
       ...(item.revision_arrived ? [item.revision_arrived, item.request_seq] : []),
     ]);
-    if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
+    if (
+      !alreadyFound &&
+      foundBy !== "event" &&
+      path !== "event" &&
+      (scope.fromEvent || scope.namedRead)
+    ) {
       await this.report({
         type: "missed_event",
         key: `missed_event:${noticeKey}`,
@@ -225,9 +246,11 @@ export class WakeState {
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,
     };
+    const recoveredArrival = alreadyFound && existing.arrived === null && arrived !== null;
     if (
       !alreadyFound ||
       gainedRequestBinding ||
+      recoveredArrival ||
       (fields.owner_wait && existing.owner_wait !== true)
     ) {
       await this.append({ ...fields, type: "found", state: "waiting" });

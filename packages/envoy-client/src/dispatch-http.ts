@@ -182,6 +182,8 @@ import {
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
   type StepTask,
+  type VerifiedCloseRecord,
+  type VerifiedCloseRequest,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -899,10 +901,11 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
 };
 
-const LAST_ASKS_PAUSE_MIN_MS = 100;
 const KEYED_CREATE_RETRY_MS = 8_000;
 const KEYED_CREATE_DEADLINE_MS = 16_000;
 const KEYED_CREATE_RECEIPT = z.unknown();
+
+const LAST_ASKS_PAUSE_MIN_MS = 100;
 
 export interface DispatchRunWait {
   readonly key: string;
@@ -1029,6 +1032,7 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  readonly keyedOutcome?: true;
   /** The write commits steps on other issues before Dispatch decides the named issue's close (a
    *  status change with include_children or unlink_children), so a refusal of that close can
    *  follow writes that landed. */
@@ -1036,7 +1040,6 @@ interface WriteCall {
   readonly refusals: readonly RefusalWording[];
   readonly prefer: string | undefined;
   readonly saysWait: boolean;
-  readonly keyedOutcome?: true;
 }
 
 interface ProxyTransport {
@@ -2059,6 +2062,17 @@ export class DispatchClient {
         statusChangeNoRouteRefusal(this.#baseUrl, route)
       );
     }
+  }
+
+  async closeIssue(issue: string, input: VerifiedCloseRequest): Promise<VerifiedCloseRecord> {
+    const key = encodeURIComponent(await this.#resolveIssue(issue));
+    const answer = await this.#route("POST", `/api/v2/issues/${key}/close`, JSON.stringify(input));
+    if ("body" in answer) {
+      throw new Error(
+        `Dispatch answered the close of ${issue} with ${answer.body.byteLength} bytes that are not its JSON close record`
+      );
+    }
+    return answer.payload as VerifiedCloseRecord;
   }
 
   async claimIssue(
@@ -3955,8 +3969,8 @@ export class DispatchClient {
     key?: string
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
-    const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
-    const idempotencyKey = key ?? (keyed ? crypto.randomUUID() : undefined);
+    const needsKey = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
+    const writeKey = key ?? (needsKey ? crypto.randomUUID() : undefined);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
@@ -3993,7 +4007,7 @@ export class DispatchClient {
       writes
         ? {
             Prefer: WRITE_RECIPIENTS_PREFERENCE,
-            ...(idempotencyKey === undefined ? {} : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey }),
+            ...(writeKey !== undefined && { [IDEMPOTENCY_KEY_HEADER]: writeKey }),
           }
         : undefined,
       writes ? undefined : { spent: false }

@@ -114,17 +114,25 @@ async function wake(options: Pick<WakeRuntime, "sources" | "githubDelivery">) {
     ...options,
     sources: options.sources.map((source) => ({
       ...source,
-      waiting: async () => {
-        const result = await source.waiting();
+      waiting: async (...args) => {
+        const result = await source.waiting(...args);
         advance();
         return result;
       },
-      readGitHubEvent:
-        source.readGitHubEvent &&
-        (async (delivery) => {
-          const result = await source.readGitHubEvent?.(delivery);
-          advance();
-          return result ?? null;
+      namedRead:
+        source.namedRead &&
+        ((delivery) => {
+          const named = source.namedRead?.(delivery);
+          return (
+            named && {
+              ...named,
+              read: async (...args) => {
+                const result = await named.read(...args);
+                advance();
+                return result;
+              },
+            }
+          );
         }),
     })),
     now: new Date(workerStart),
@@ -293,15 +301,16 @@ test.each([
           mode: () => "shadow",
           waiting: async () => empty,
           full: async () => empty,
-          async readGitHubEvent(event) {
+          namedRead(event) {
             expect(event).toEqual(delivery);
-            return {
+            const item = {
               item: "https://github.com/example/queue/pull/7",
               project: "TEST",
               revision: "12345",
               arrived,
               ...(expected && { source_observed_at: expected }),
             };
+            return { item: item.item, read: async () => ({ item }) };
           },
         },
       ],

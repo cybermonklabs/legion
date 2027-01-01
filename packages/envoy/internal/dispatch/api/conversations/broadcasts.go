@@ -100,10 +100,9 @@ func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+	}) {
 		return
 	}
 	body = lineending.ToLF(body)
@@ -410,14 +409,15 @@ func (s *Server) WriteBroadcast(
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return BroadcastRead{}, nil, err
 	}
-	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
+	err = s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
 		PostKind:  model.IntentPostBroadcast,
 		PostID:    sent.ID,
 		IntentIDs: intentIDs,
-	}); err != nil {
-		return BroadcastRead{}, nil, err
+	})
+	if err == nil {
+		err = tx.Commit(ctx)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil {
 		return BroadcastRead{}, nil, err
 	}
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)

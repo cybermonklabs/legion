@@ -12,9 +12,9 @@
 # must fail: TestALimitedMemberStaysOutAfterARestart/the_answer_has_no_kind
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -147,7 +147,7 @@
- 	default:
- 		kept = keptLabel(member.Kind)
+@@ -166,7 +166,7 @@
+ 	if kept == keptUnreadable {
+ 		cause = fmt.Errorf("%w: %w", ErrKeptUnread, cause)
  	}
 -	if kept != keptRestricted && !Unanswered(cause) {
 +	if !Unanswered(cause) {

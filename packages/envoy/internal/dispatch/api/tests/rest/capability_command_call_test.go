@@ -552,8 +552,8 @@ func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
 		call := requestkit.CommandCallOfForTest("dispatch_comment", goingtools.Arguments{"reply_to": goingtools.ArgumentString(reply)})
 		return requestkit.CommandCallTextForTest(&call, "reply_to"), requestkit.CommandCallTextForTest(&call, "reply_to_block")
 	}
-	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/notes.md", "CORE/artifact/C# notes.md"} {
-		for end, want := range map[string]string{"": "", "#b-b1": "b1"} {
+	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/notes.md", "CORE/artifact/C# notes.md", "CORE/artifact/a#b#c.md"} {
+		for end, want := range map[string]string{"": "", "#b-b1": "b1", "#b-q%3A1": "q:1", "#b-a#b-c": "a#b-c"} {
 			reply := "dispatch://" + link + "/comment/" + id + end
 			if comment, block := sent(reply); comment != id || block != want {
 				t.Errorf("a reply to %s is sent to the comment %q and its block %q, want %s and %q", reply, comment, block, id, want)
@@ -561,7 +561,8 @@ func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
 		}
 	}
 	for _, refused := range []string{"CORE-1/ask/" + id, "CORE-1/artifact/spec/comment/" + id, "CORE/artifact/notes@v2/comment/" + id,
-		"CORE/artifact/C#b-1/comment/" + id, "CORE-1/comment/" + id + "#b-b1@v2"} {
+		"CORE/artifact/C#b-1/comment/" + id, "CORE/artifact/C# notes#b-1.md/comment/" + id, "CORE-1/comment/" + id + "#b-b1@v2",
+		"CORE/artifact/C# notes.md/comment/" + id + "#b-b1@v2", "CORE/artifact/C# notes.md/comment/" + id + "#b-"} {
 		if comment, block := sent("dispatch://" + refused); comment != "dispatch://"+refused || block != "" {
 			t.Errorf("a reply to dispatch://%s, which the command refuses, is sent to the comment %q and its block %q", refused, comment, block)
 		}

@@ -111,6 +111,65 @@ function boundedIndex(
   return { content: `${heading}${text}`, pages };
 }
 
+export function reportDocumentURL(destination: string, slug: string): string {
+  return `${destination}/artifact/${slug}@v${REPORT_DOCUMENT_VERSION}`;
+}
+
+export function relocateReportDocument(
+  document: ReportDocument,
+  previous: string,
+  destination: string,
+  byteLimit: number
+): ReportDocument {
+  const onDestination = (part: ReportDocumentPart) => ({
+    ...part,
+    key: dispatchCreateKey("r13-relocated-full-list", destination, part.key),
+  });
+  if (!document.parts?.length) return onDestination(document);
+
+  const stem = document.slug.slice(0, -"-md".length);
+  const parts = document.parts.filter((part) => part.slug.startsWith(`${stem}-part-`));
+  const indexes = [document, ...document.parts.filter((part) => !parts.includes(part))];
+  const labels = new Map<string, string>();
+  for (const { content } of indexes) {
+    for (const [, label, url] of content.matchAll(
+      /^\[(Part \d+ \(\d+ items?\))\]\(([^)\n]+)\)$/gm
+    )) {
+      if (url && label) labels.set(url, label);
+    }
+  }
+  const partURL = (slug: string) => reportDocumentURL(destination, slug);
+  const links = parts.map(({ slug }) => {
+    const label = labels.get(reportDocumentURL(previous, slug));
+    if (!label) throw new Error("The saved full list has an unlinked part");
+    return `[${label}](${partURL(slug)})`;
+  });
+  const count = document.content.split("\n", 1)[0];
+  if (!count || !links.length) throw new Error("The saved full list has no index");
+  const index = boundedIndex(
+    count,
+    links,
+    byteLimit,
+    (content, number) => ({
+      key: dispatchCreateKey(
+        "r13-relocated-full-list-index",
+        destination,
+        document.key,
+        String(number)
+      ),
+      name: `${stem}-index-${number}.md`,
+      slug: `${stem}-index-${number}-md`,
+      content,
+    }),
+    partURL
+  );
+  return {
+    ...onDestination(document),
+    content: index.content,
+    parts: [...parts.map(onDestination), ...index.pages],
+  };
+}
+
 export function planReportDocument(
   destination: string,
   noticeKey: string,
@@ -132,7 +191,7 @@ export function planReportDocument(
     if (Buffer.byteLength(content, "utf8") <= byteLimit) return { ...entry, content };
   }
 
-  const partURL = (slug: string) => `${destination}/artifact/${slug}@v${REPORT_DOCUMENT_VERSION}`;
+  const partURL = (slug: string) => reportDocumentURL(destination, slug);
   const links: string[] = [];
   const parts: ReportDocumentPart[] = [];
   let start = 0;

@@ -25,11 +25,16 @@ registerSource({
   kind,
   async readWaiting() { throw new Error("A GitHub delivery must not poll."); },
   async readFull() { throw new Error("A GitHub delivery must not reconcile."); },
-  async readGitHubEvent(_scope, delivery) {
-    if (delivery.repository !== repo || delivery.number !== 7 || delivery.action !== "review_requested") {
-      throw new Error("Unexpected GitHub delivery: " + JSON.stringify(delivery));
-    }
-    return { item: held, project: process.env.FIXTURE_PROJECT, arrived: delivery.at, revision: "head-7" };
+  namedRead(delivery) {
+    return {
+      item: held,
+      async read() {
+        if (delivery.repository !== repo || delivery.number !== 7 || delivery.action !== "review_requested") {
+          throw new Error("Unexpected GitHub delivery: " + JSON.stringify(delivery));
+        }
+        return { item: { item: held, project: process.env.FIXTURE_PROJECT, arrived: delivery.at, revision: "head-7" } };
+      },
+    };
   },
 });
 if (process.env.FIXTURE_OWNER_HOLD === "yes") {

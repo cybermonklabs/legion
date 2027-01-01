@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { afterAll, expect, test } from "bun:test";
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchRead } from "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
@@ -197,28 +197,29 @@ test("a sealed edited question packet and saved facts bind to the edit on resume
   }
 });
 
-function git(checkout: string, ...args: string[]): string {
+function git(checkout: string, args: string[], input?: string): string {
   const result = Bun.spawnSync(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", ...args], {
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: "Fixture author",
-      GIT_AUTHOR_EMAIL: "fixture@example.test",
-      GIT_COMMITTER_NAME: "Fixture author",
-      GIT_COMMITTER_EMAIL: "fixture@example.test",
-      GIT_AUTHOR_DATE: createdAt,
-      GIT_COMMITTER_DATE: createdAt,
-    },
+    stdin: input === undefined ? undefined : Buffer.from(input),
   });
-  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
 }
 
 const architectureModules = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+const rootArchitecture = {
+  path: "ARCHITECTURE.md",
+  principle: "Keep the rollback path readable.",
+} as const;
+const workerArchitecture = {
+  path: "worker/ARCHITECTURE.md",
+  principle: "Drain before replacing a worker.",
+} as const;
+const editedPrinciple = "Check for in-flight jobs before moving the queue.";
 
 async function architectureFixture(directory: string) {
   const checkout = join(directory, "checkout");
-  await mkdir(join(checkout, "worker"), { recursive: true });
-  git(checkout, "init", "--quiet", "--template=", "--initial-branch=main");
+  await mkdir(checkout);
+  git(checkout, ["init", "--quiet", "--template=", "--initial-branch=main"]);
   const remote = join(checkout, ".git", "refs", "remotes", "origin");
   await mkdir(remote, { recursive: true });
   const gitConfig = join(checkout, ".git", "config");
@@ -251,16 +252,7 @@ async function architectureFixture(directory: string) {
       },
     })
   );
-  const change = async (path: string, principle: string) => {
-    await writeFile(join(checkout, path), `## Design principles\n\n- ${principle}\n`);
-    git(checkout, "add", path);
-    git(checkout, "commit", "--quiet", "-m", principle);
-    const revision = git(checkout, "rev-parse", "HEAD");
-    await writeFile(join(remote, "main"), `${revision}\n`);
-    return revision;
-  };
   return {
-    change,
     config: loadConfig(configPath),
     checkout,
     repo: "example/service",
@@ -268,71 +260,131 @@ async function architectureFixture(directory: string) {
   };
 }
 
-async function architectureHistory(checkout: string, changedPath: string) {
-  const changes = [
-    ["ARCHITECTURE.md", "Keep the rollback path readable."],
-    ["worker/ARCHITECTURE.md", "Drain before replacing a worker."],
-    [changedPath, "Check for in-flight jobs before moving the queue."],
-  ] as const;
-  const at = Date.parse(createdAt) / 1_000;
-  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
-  const stream = changes
-    .map(
-      ([path, principle], index) =>
-        `commit refs/heads/main\nmark :${index + 1}\n` +
-        `committer Fixture author <fixture@example.test> ${at} +0000\n${data(principle)}` +
-        `M 100644 inline ${path}\n${data(`## Design principles\n\n- ${principle}\n`)}\n`
-    )
-    .join("");
-  const marks = join(checkout, ".git", "fixture-marks");
-  const imported = Bun.spawnSync(["git", "fast-import", "--quiet", `--export-marks=${marks}`], {
-    cwd: checkout,
-    stdin: Buffer.from(stream),
-  });
-  if (imported.exitCode !== 0) throw new Error(imported.stderr.toString());
-  const [rootHead, componentHead, newHead] = (await readFile(marks, "utf8"))
-    .trim()
-    .split("\n")
-    .map((line) => line.split(" ")[1]);
-  if (!rootHead || !componentHead || !newHead)
-    throw new Error("Fixture history has no commit marks");
-  const select = (revision: string) =>
-    Promise.all([
-      writeFile(join(checkout, ".git", "refs", "heads", "main"), `${revision}\n`),
-      writeFile(join(checkout, ".git", "refs", "remotes", "origin", "main"), `${revision}\n`),
-    ]);
-  return { rootHead, componentHead, newHead, select };
+interface ArchitectureCommit {
+  path: string;
+  principle: string;
+  parent?: number;
+  looseBlob?: string;
 }
 
-test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
+async function architectureHistory(checkout: string, commits: ArchitectureCommit[]) {
+  const at = Date.parse(createdAt) / 1_000;
+  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const stream = commits
+    .map(({ path, principle, parent, looseBlob }, index) => {
+      const mark = index + 1;
+      const contents = looseBlob
+        ? `${looseBlob} ${path}\n`
+        : `inline ${path}\n${data(`## Design principles\n\n- ${principle}\n`)}`;
+      return (
+        `commit refs/heads/fixture-${mark}\nmark :${mark}\n` +
+        `committer Fixture author <fixture@example.test> ${at} +0000\n${data(principle)}` +
+        (parent === undefined ? "" : `from :${parent}\n`) +
+        `M 100644 ${contents}\n`
+      );
+    })
+    .join("");
+  git(checkout, ["fast-import", "--quiet"], stream);
+  return Promise.all(
+    commits.map(async (_, index) => {
+      const ref = `fixture-${index + 1}`;
+      const revision = (
+        await readFile(join(checkout, ".git", "refs", "heads", ref), "utf8")
+      ).trim();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision))
+        throw new Error(`Git wrote an invalid fixture revision for ${ref}: ${revision}`);
+      return revision;
+    })
+  );
+}
+
+function selectArchitectureHead(checkout: string, revision: string) {
+  return Promise.all([
+    writeFile(join(checkout, ".git", "refs", "heads", "main"), `${revision}\n`),
+    writeFile(join(checkout, ".git", "refs", "remotes", "origin", "main"), `${revision}\n`),
+  ]);
+}
+
+interface ArchitectureEditBaseline {
+  directory: string;
+  checkout: string;
+  config: ProxyConfig;
+  repo: string;
+  rootHead: string;
+  componentHead: string;
+  rootEdit: string;
+  workerEdit: string;
+  judged: string;
+  originalRevision: string;
+}
+
+async function prepareArchitectureEditBaseline(): Promise<ArchitectureEditBaseline> {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-baseline-"));
+  try {
+    const { checkout, config, repo, scope } = await architectureFixture(directory);
+    const [rootHead, componentHead, rootEdit, workerEdit] = await architectureHistory(checkout, [
+      rootArchitecture,
+      { ...workerArchitecture, parent: 1 },
+      { path: rootArchitecture.path, principle: editedPrinciple, parent: 2 },
+      { path: workerArchitecture.path, principle: editedPrinciple, parent: 2 },
+    ]);
+    if (!rootHead || !componentHead || !rootEdit || !workerEdit)
+      throw new Error("Git did not create all four architecture fixture commits");
+    await selectArchitectureHead(checkout, componentHead);
+    const originalReads = [
+      writeJudgeInstructions(directory, config, "LAB", [], undefined, undefined, undefined, scope),
+      readJudgeInstructions(config, "LAB", [], undefined, {
+        repository: { ...scope.repository, revision: componentHead },
+      }),
+    ] as const;
+    const [{ guidanceRevision: judged }, original] = await Promise.all(originalReads).finally(() =>
+      Promise.allSettled(originalReads)
+    );
+    return {
+      directory,
+      checkout,
+      config,
+      repo,
+      rootHead,
+      componentHead,
+      rootEdit,
+      workerEdit,
+      judged,
+      originalRevision: original.revision,
+    };
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+let editBaseline: Promise<ArchitectureEditBaseline> | undefined;
+afterAll(async () => {
+  const baseline = await editBaseline?.catch(() => undefined);
+  if (baseline) await rm(baseline.directory, { recursive: true, force: true });
+});
+
+test.each([rootArchitecture.path, workerArchitecture.path])(
   "editing %s changes the revision written by the judge and read by the sender",
   async (changedPath) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-"));
     try {
-      const { config, scope, checkout, repo } = await architectureFixture(directory);
-      const { rootHead, componentHead, newHead, select } = await architectureHistory(
-        checkout,
-        changedPath
-      );
-      await select(componentHead);
-      const originalReads = [
-        writeJudgeInstructions(
-          directory,
-          config,
-          "LAB",
-          [],
-          undefined,
-          undefined,
-          undefined,
-          scope
+      editBaseline ??= prepareArchitectureEditBaseline();
+      const baseline = await editBaseline;
+      const { config, repo, rootHead, componentHead, judged, originalRevision } = baseline;
+      const checkout = join(directory, "checkout");
+      const scope = { repository: { checkout, repo, cutoff: revisedAt } };
+      const newHead =
+        changedPath === rootArchitecture.path ? baseline.rootEdit : baseline.workerEdit;
+      await Promise.all([
+        cp(baseline.checkout, checkout, { recursive: true }),
+        copyFile(
+          join(baseline.directory, "instructions.json"),
+          join(directory, "instructions.json")
         ),
-        readJudgeInstructions(config, "LAB", [], undefined, scope),
-      ] as const;
-      const [{ guidanceRevision: judged }, original] = await Promise.all(originalReads).finally(
-        () => Promise.allSettled(originalReads)
-      );
-      expect(original.revision).toBe(judged);
-      await select(newHead);
+      ]);
+      expect(originalRevision).toBe(judged);
+      await selectArchitectureHead(checkout, newHead);
       const reader = new URL(
         "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts",
         import.meta.url
@@ -357,6 +409,7 @@ test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
             ...process.env,
             OWNER_PROXY_READER_CHECKOUT: checkout,
             OWNER_PROXY_READER_CUT: revisedAt,
+            OWNER_PROXY_READER_REVISION: newHead,
             OWNER_PROXY_READER_OWNER: owner,
             OWNER_PROXY_JUDGE_DIRECTORY: directory,
             OWNER_PROXY_READER_INSTRUCTIONS: join(directory, "instructions.json"),
@@ -397,37 +450,49 @@ test("an absent root architecture file preserves component policy but an unreada
   let packetDir: string | undefined;
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-"));
   try {
-    const { change, config, scope, checkout, repo } = await architectureFixture(directory);
-    await change("worker/ARCHITECTURE.md", "Drain before replacing a worker.");
+    const { config, scope, checkout, repo } = await architectureFixture(directory);
+    const blob = git(
+      checkout,
+      ["hash-object", "-w", "--stdin"],
+      `## Design principles\n\n- ${workerArchitecture.principle}\n`
+    );
+    const [head] = await architectureHistory(checkout, [
+      { ...workerArchitecture, looseBlob: blob },
+    ]);
+    if (!head) throw new Error("Git did not create the component-only fixture commit");
+    await selectArchitectureHead(checkout, head);
     const available = await readJudgeInstructions(config, "LAB", [], undefined, scope);
     expect(available.instructions.architecture).toMatchObject([
       {
-        path: "worker/ARCHITECTURE.md",
-        text: expect.stringContaining("Drain before replacing a worker."),
+        path: workerArchitecture.path,
+        blob,
+        text: expect.stringContaining(workerArchitecture.principle),
       },
     ]);
-    const blob = git(checkout, "rev-parse", "HEAD:worker/ARCHITECTURE.md");
     await rm(join(checkout, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
     const fault = `Git could not read cat-file blob ${blob} in ${repo}`;
-    await expect(readJudgeInstructions(config, "LAB", [], undefined, scope)).rejects.toThrow(fault);
     const { work, read } = dispatchFixture("questions", repo);
     packetDir = await prepareDispatchPackets(work, config, read);
-    await expect(
-      prepareJudgeInputs(
-        directory,
-        {
-          work: readWork({ ...work, packetDir }),
-          session: "fixture",
-          configPath: config.path,
-          ledger: config.ledger,
-          checkout,
-          started: revisedAt,
-          standalone: false,
-        },
-        config,
-        []
-      )
-    ).rejects.toThrow(fault);
+    const failures = [
+      expect(readJudgeInstructions(config, "LAB", [], undefined, scope)).rejects.toThrow(fault),
+      expect(
+        prepareJudgeInputs(
+          directory,
+          {
+            work: readWork({ ...work, packetDir }),
+            session: "fixture",
+            configPath: config.path,
+            ledger: config.ledger,
+            checkout,
+            started: revisedAt,
+            standalone: false,
+          },
+          config,
+          []
+        )
+      ).rejects.toThrow(fault),
+    ];
+    await Promise.all(failures).finally(() => Promise.allSettled(failures));
   } finally {
     if (packetDir) await rm(packetDir, { recursive: true, force: true });
     await rm(directory, { recursive: true, force: true });
@@ -437,8 +502,10 @@ test("an absent root architecture file preserves component policy but an unreada
 test("live project-only judging reads the current mapping and historical judging requires a dated mapping", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-project-principles-"));
   try {
-    const { change, config, scope, checkout, repo } = await architectureFixture(directory);
-    const head = await change("ARCHITECTURE.md", "Keep the rollback path readable.");
+    const { config, scope, checkout, repo } = await architectureFixture(directory);
+    const [head] = await architectureHistory(checkout, [rootArchitecture]);
+    if (!head) throw new Error("Git did not create the repository-mapping fixture commit");
+    await selectArchitectureHead(checkout, head);
     const { work } = dispatchFixture("questions");
     const item = {
       ...work,
@@ -479,7 +546,7 @@ cat "$FIXTURE_MAPPING"
 `,
       { mode: 0o700 }
     );
-    const child = Bun.spawnSync(
+    const child = Bun.spawn(
       [
         process.execPath,
         "--eval",
@@ -504,16 +571,25 @@ console.log(JSON.stringify({ live, liveInstructions, noRepo, replay, replayInstr
           FIXTURE_CALLS: callPath,
           FIXTURE_MAPPING: mappingPath,
         }),
+        stdout: "pipe",
+        stderr: "pipe",
       }
     );
-    expect(child.exitCode, child.stderr.toString()).toBe(0);
-    const { live, liveInstructions, noRepo, replay, replayInstructions } = JSON.parse(
-      child.stdout.toString()
+    const reads = [
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      readJudgeInstructions(config, "LAB", [], undefined, {
+        repository: { ...scope.repository, revision: head },
+      }),
+    ] as const;
+    const [status, stdout, stderr, expected] = await Promise.all(reads).finally(() =>
+      Promise.allSettled(reads)
     );
+    expect(status, stderr).toBe(0);
+    const { live, liveInstructions, noRepo, replay, replayInstructions } = JSON.parse(stdout);
     expect(live.facts.cannotRead).toBeUndefined();
-    expect(live.guidanceReceipt.guidanceRevision).toBe(
-      (await readJudgeInstructions(config, "LAB", [], undefined, scope)).revision
-    );
+    expect(live.guidanceReceipt.guidanceRevision).toBe(expected.revision);
     expect(liveInstructions).toContain(head);
     expect(noRepo.facts.cannotRead).toBeUndefined();
     expect(noRepo.guidanceReceipt.guidanceRevision).toBe(

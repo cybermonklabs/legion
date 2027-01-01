@@ -7,6 +7,7 @@ import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { backdropOf } from "../../__tests__/dialog-backdrop";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
@@ -914,6 +915,67 @@ test.each(["a new press", "a key repeat"] as const)(
     }
   }
 );
+
+test("after the drawer's last question is answered, a second Ctrl+Enter sends nothing for the question before it", async () => {
+  const user = userEvent.setup();
+  const first = issueAsk({
+    id: "ask-drawer-before",
+    issue: { assignee: "alice", key: "CORE-2", title: "Fix the other thing" },
+    issue_key: "CORE-2",
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+    question: "Which format?",
+  });
+  const last = issueAsk({ id: "ask-drawer-last", options: [] });
+  setAnswerPick(first.id, { held: false, other: false, selected: ["PDF"] });
+  let served = [first, last];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, last]);
+  const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
+    const asked = id === first.id ? first : last;
+    served = served.filter((row) => row.id !== id);
+    return {
+      ...asked,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: input.selected ?? [],
+        text: input.text ?? "",
+        user: "alice",
+      },
+      state: "answered",
+    };
+  });
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId(`ask-${last.id}`);
+    const before = within(dialog).getByTestId(`ask-${first.id}`);
+    await user.type(within(card).getByRole("textbox", { name: "Your answer" }), "Ship on Friday.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId(`ask-${last.id}`)).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(before).toContainElement(document.activeElement as HTMLElement);
+    expect(document.activeElement?.closest("[data-ask-card-head]")).not.toBeNull();
+    const now = performance.now.bind(performance);
+    const later = spyOn(performance, "now").mockImplementation(() => now() + 1_000);
+    try {
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await afterFrameAndTasks();
+    } finally {
+      later.mockRestore();
+    }
+    expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([last.id]);
+  } finally {
+    view.unmount();
+    setAnswerPick(first.id, { held: false, other: false, selected: [] });
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test("the drawer still reads as a modal dialog to the rest of the page", async () => {
   const user = userEvent.setup();

@@ -5,10 +5,8 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +15,7 @@ from quality_dispatch import SetArtifacts
 from quality_judge_test import STAND_IN
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
-from stand_in_dispatch import directory_routes, refusal, serve
+from stand_in_dispatch import QuietHandler, directory_routes, records_page, refusal, serve, serving
 
 DAY = "2026-11-30"
 DOC_UUID = "11111111-1111-4111-8111-111111111111"
@@ -128,18 +126,7 @@ class CandidatesTest(unittest.TestCase):
         ]
         fixture = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args):
-                pass
-
-            def respond(self, status, payload):
-                if not isinstance(payload, bytes):
-                    payload = json.dumps(payload).encode()
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
+        class Handler(QuietHandler):
             def do_GET(self):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
@@ -149,33 +136,14 @@ class CandidatesTest(unittest.TestCase):
                 elif parts.path == "/api/v2/search-records":
                     params = parse_qs(parts.query, keep_blank_values=True)
                     fixture.search_queries.append(params)
-                    window_from = datetime.fromisoformat(params["from"][0]) if "from" in params else None
-                    window_to = datetime.fromisoformat(params["to"][0]) if "to" in params else None
-                    records = [
-                        record for record in fixture.records
-                        if (window_from is None or datetime.fromisoformat(record["searched_at"]) >= window_from)
-                        and (window_to is None or datetime.fromisoformat(record["searched_at"]) < window_to)
-                    ]
-                    ordered = sorted(records, key=lambda record: (record["searched_at"], record["id"]))
-                    after_raw = params.get("after", [None])[0]
-                    if after_raw is not None:
-                        after_at, after_id = after_raw.split(",", 1)
-                        ordered = [record for record in ordered
-                                   if (record["searched_at"], record["id"]) > (after_at, after_id)]
-                    limit = min(int(params.get("limit", ["500"])[0]), 3)
-                    page = ordered[:limit]
-                    fixture.search_pages.append(page)
-                    self.respond(200, fixture.answered(
-                        {"items": page, "total": len(records), "limit": limit, "offset": 0}))
+                    page = records_page(fixture.records, {name: values[0] for name, values in params.items()}, most=3)
+                    fixture.search_pages.append(page["items"])
+                    self.respond(200, fixture.answered(page))
                 else:
                     status, body, _ = serve(directory_routes(fixture.directory, ISSUE), self.path)
                     self.respond(status, body)
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
+        server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
                     "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),

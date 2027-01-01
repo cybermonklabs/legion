@@ -143,6 +143,10 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 	return &serviceSubjectList{entries: f.Entries}
 }
 
+func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
+	return &StreamOrigins{viewer: viewer, seen: seen}
+}
+
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
 
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
@@ -202,7 +206,7 @@ func RosterCacheStorageForTest(v *RosterCache) (storing, pending *rosterStorage)
 	return v.storing, v.pending
 }
 
-func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
+func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.Hooks.waiting }
 
 func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
 

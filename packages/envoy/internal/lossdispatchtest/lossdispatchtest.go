@@ -194,9 +194,9 @@ type HeldAnswer struct {
 // HoldAnswer holds the next answer about the person: whether they see the project, or with no project what
 // kind of member they are.
 func (d *Dispatch) HoldAnswer(person, project string) *HeldAnswer {
-	path := "/api/v1/access/person"
+	path := "/api/v2/access/person"
 	if project != "" {
-		path = "/api/v1/projects/" + project + "/membership"
+		path = "/api/v2/projects/" + project + "/membership"
 	}
 	held := &HeldAnswer{judged: make(chan struct{}), released: make(chan struct{})}
 	d.mu.Lock()

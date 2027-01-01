@@ -32,3 +32,30 @@ test("an exact approved block link applies to its own issue-Spec statement", () 
     ],
   });
 });
+
+test("an unversioned primary Spec block links to its approved version", () => {
+  const primarySpec = "dispatch://SHARED-7/spec";
+  const linked = `See the [approved drill](${primarySpec}#b-drill).`;
+  const unrelated = "See the [other issue's drill](dispatch://SHARED-8/spec#b-drill).";
+  const otherAnchor = `See the [other block](${primarySpec}#b-drill.other).`;
+  const stale = `See the [old provision](${primarySpec}@v1#b-drill).`;
+  const target = `dispatch://SHARED-7/artifact/${artifact}@v2#b-drill`;
+  const result = issueSpecReview(
+    { link: issueSpec, text: [linked, unrelated, otherAnchor, stale].join("\n\n") },
+    [
+      {
+        ref: primarySpec,
+        artifact,
+        version: 2,
+        markdown: wording,
+        blocks: [{ id: "b-drill", type: "paragraph", from: 0, to: Buffer.byteLength(wording) }],
+      },
+    ]
+  );
+  expect(result.statements).toEqual([
+    { quote: linked, approved_links: [target] },
+    { quote: unrelated, approved_links: [] },
+    { quote: otherAnchor, approved_links: [] },
+    { quote: stale, approved_links: [] },
+  ]);
+});

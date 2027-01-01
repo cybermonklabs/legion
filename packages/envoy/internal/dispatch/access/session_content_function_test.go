@@ -267,6 +267,7 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		t.Fatalf("fill session_projects: %v", err)
 	}
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionContentClause("'ses_' || n", "$1")
+	conversations := `select count(*) from generate_series(1, 50) as n where ` + PartyClause("array['session:ses_' || n]", "$1")
 	resolve := func(person string) model.Viewer {
 		t.Helper()
 		viewer, err := Resolve(ctx, database.Pool, cookie(person))
@@ -281,8 +282,10 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
-			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50*asked {
-				t.Errorf("under %s, %s's read over fifty sessions made %d calls, want %d a session: session_content_visible, which asks session_clause_visible for a full member", mode, person, len(calls), asked)
+			for what, statement := range map[string]string{"sessions": read, "conversations of one agent each": conversations} {
+				if calls := functionCalls(t, database, mode, statement, viewerArg(t, viewer)); len(calls) != 50*asked {
+					t.Errorf("under %s, %s's read over fifty %s made %d calls, want %d for each: session_content_visible, which asks session_clause_visible for a full member", mode, person, what, len(calls), asked)
+				}
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
+import { fileAtVersion } from "./file-address";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { showReferenceEllipsis } from "./reference-punctuation";
@@ -557,6 +558,12 @@ export function collectReferenceAnchors(
     if (route === undefined) {
       if (href.startsWith("dispatch://")) {
         anchor.replaceWith(...anchor.childNodes);
+        continue;
+      }
+      const file = fileAtVersion(href);
+      if (file !== undefined) {
+        anchor.setAttribute("data-dispatch-href", href);
+        anchor.setAttribute("href", file.link);
         continue;
       }
       const shown = anchor.getAttribute("href") ?? "";

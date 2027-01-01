@@ -16,36 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// LockApprovalVersion holds the room's write lock until transaction end and checks that version
-// is the latest settled version with no later stored content changes.
-func LockApprovalVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int) (bool, error) {
-	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
-		return false, err
-	}
-	var current int
-	var cursor int64
-	err := tx.QueryRow(ctx, `
-		select number, doc_update_version from artifact_versions
-		where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&current, &cursor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the current approval version: %w", err)
-	}
-	if current != version {
-		return false, nil
-	}
-	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
-	return !changed, err
-}
-
 func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, versions.Stored{Text: markdown}, nil, false, mover, nil, bySettlement)
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, versions.Stored{Text: markdown}, nil, mover, nil, bySettlement)
 }
 
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, overtaken bool, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
 	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -70,14 +45,12 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = underDocumentSchema(ctx, artifactID, func() (bool, error) {
-			ranBefore := overtaken
-			overtaken = true
+		if keepsTurn, err = repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (bool, error) {
 			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
 			if err != nil || restored {
 				return restored, err
 			}
-			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree, ranBefore)
+			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree, overtaken)
 		}); err != nil {
 			return err
 		}
@@ -105,4 +78,29 @@ func lockedAsks(ctx context.Context, tx pgx.Tx, artifactID string) (*asks.Unsent
 
 func appendAskEvent(ctx context.Context, tx pgx.Tx, broker *events.Broker, event *asks.Event) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error { return event.Append(b, broker, eventSink(ctx)) })
+}
+
+// LockApprovalVersion holds the room's write lock until transaction end and checks that version
+// is the latest settled version with no later stored content changes.
+func LockApprovalVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int) (bool, error) {
+	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return false, err
+	}
+	var current int
+	var cursor int64
+	err := tx.QueryRow(ctx, `
+		select number, doc_update_version from artifact_versions
+		where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&current, &cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the current approval version: %w", err)
+	}
+	if current != version {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	return !changed, err
 }

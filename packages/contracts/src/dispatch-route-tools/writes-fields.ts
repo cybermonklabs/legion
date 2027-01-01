@@ -157,6 +157,8 @@ export const issueFieldWrites = ({
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +
         "Catalogue calls do not post a close-reason message. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
         "A fold records the reason on the cancelled child's close event. Use folded_into to name the carrier and expected_sequence to bind the original child revision. " +
+        "An ended close (ended true, with status done, reason and expected_sequence) sends one reasoned close request to POST /api/v2/issues/{key}/close. " +
+        "Use it only for work that was abandoned or superseded, and say so in the reason; delivered work whose checks fail or have not run needs a fix, not an ended close. " +
         "An ordinary close of an issue with a merged pull request is refused with " +
         "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
         "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
@@ -195,7 +197,7 @@ export const issueFieldWrites = ({
         reason: z
           .string()
           .describe(
-            "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event. " +
+            "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event; an ended close sends it as the reason of its close request. " +
               "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason, then tries the close. " +
               "It posts nothing if the issue is already closed on the first read or the dry run refuses the close. " +
               "If the dry run returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
@@ -208,6 +210,28 @@ export const issueFieldWrites = ({
           .describe(
             "The issue that carries the work of a cancelled child. From its current parent's proven session, run " +
               "dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>."
+          )
+          .optional(),
+        ended: z
+          .boolean()
+          .describe(
+            "Close a child whose work was abandoned or superseded, and say so in the reason. Do not end delivered work whose checks fail or have not run: fix it. " +
+              "From the proven session of the architect of the child's current parent, or of the nearest issue above it in its Legion tree that has a proven architect " +
+              "when the child has no other proven architect, run dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>. " +
+              "The tree of the child, and of each ancestor, is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
+              "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the child's tree, " +
+              "and before an ancestor whose tree differs from the child's. " +
+              "An ancestor whose key is the child's tree counts as reporting that tree. While the child's tree is known, an ancestor whose tree is unknown, " +
+              "as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the parent's architect. " +
+              "While the child's own tree is unknown, no tree stops the walk. " +
+              "The parent's architect may not cancel a child that reports itself as a tree root, a child whose key is its own tree, " +
+              "or one whose tree differs from the parent's. The reason needs a visible character: a letter, digit, punctuation mark or symbol. " +
+              "The CLI sends one request to POST /api/v2/issues/{key}/close with a new request_id, expected_revision and the reason, posts no separate message, " +
+              "and prints Dispatch's answer: closed as cancelled, closed as verified, or the refusal with its code. " +
+              "Dispatch refuses it with 409 CLOSE_CHILD_OPEN while a direct child of the issue is not done. When nothing blocks a verified close, Dispatch closes the issue as verified. " +
+              "Otherwise it records a cancelled close with the request_id and the reason, never a pass, and keeps the check results. " +
+              "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before the close, move or remove the link of each issue that waits on the child. " +
+              "Give ended with status done, a reason and expected_sequence alone, and without folded_into."
           )
           .optional(),
         include_children: z
@@ -315,8 +339,10 @@ export const issueFieldWrites = ({
           .number({ int: true, min: 1 })
           .describe(
             "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
-              "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
-              "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
+              "A fold or an ended close requires this value on the first attempt. If a fold's reply is lost, repeat the same command with the original value: " +
+              "Dispatch refuses a stale fold with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
+              "If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, " +
+              "so Dispatch answers a repeat of a close that took effect with 409 CLOSE_REVISION_STALE. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
               "An ordinary close posts its reason first, so it cannot use a sequence. Alone the sequence changes nothing."
           )

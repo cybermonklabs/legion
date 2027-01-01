@@ -46,6 +46,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
 		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			dependencies = issuekit.PlanDependencies{}
 			if !writer.ProvesProjectDaemon(project) {
 				return nil
 			}

@@ -243,10 +243,10 @@ _DISPATCH_SUBCOMMANDS = [
             _DISPATCH_CONFIG_CLI,
             _DISPATCH_CONFIG_SHAPES,
         ],
-        bun_args = [
+        bun_args = ([
             "--timeout",
             "45000",
-        ] + ["./" + file for file in files],
+        ] if files != _DISPATCH_PROXY else []) + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
         data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
@@ -762,7 +762,7 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support",
+    name = "test_sources",
     srcs = glob(
         [
             "src/native/**",
@@ -771,8 +771,16 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = [
+        ":test_sources",
+        "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
 )

@@ -47,11 +47,6 @@ func (r *ownerStepsRig) openTaskGate() {
 	r.t.Helper()
 	spec := r.specs[r.key]
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
 }
 
 func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role, from int) claim.Token {

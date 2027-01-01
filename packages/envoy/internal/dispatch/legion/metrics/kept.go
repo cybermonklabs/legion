@@ -41,9 +41,7 @@ type keyedInputs struct {
 	handoffs       []Handoff
 	statusMarks    []Mark
 	runs           []StepRun
-	runTuples      int64
 	plans          []RunPlan
-	planTuples     int64
 	askTurns       []askTurn
 	mergedAt       *time.Time
 }
@@ -198,7 +196,7 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 		one := k.issue(project, key)
 		one.keyed = &keyedInputs{
 			firstRoleEvent: issue.FirstRoleEvent, handoffs: issue.Handoffs, statusMarks: issue.StatusMarks,
-			runs: issue.Runs, runTuples: issue.RunTuples, plans: issue.Plans, planTuples: issue.PlanTuples,
+			runs: issue.Runs, plans: issue.Plans,
 			askTurns: turns[key], mergedAt: issue.MergedAt,
 		}
 		one.keyedAt = population.To
@@ -233,7 +231,7 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 		if !keyed[key] && one.keyed != nil {
 			held := one.keyed
 			issue.FirstRoleEvent, issue.Handoffs, issue.StatusMarks = held.firstRoleEvent, held.handoffs, held.statusMarks
-			issue.Runs, issue.RunTuples, issue.Plans, issue.PlanTuples = held.runs, held.runTuples, held.plans, held.planTuples
+			issue.Runs, issue.Plans = held.runs, held.plans
 			issue.MergedAt = held.mergedAt
 			population.askTurns = append(population.askTurns, held.askTurns...)
 		}

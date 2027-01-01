@@ -208,7 +208,7 @@ func projectNameProblem(name string) string {
 			return fmt.Sprintf("name holds U+%04X, a control character", character)
 		case (character >= 0x202A && character <= 0x202E) || (character >= 0x2066 && character <= 0x2069):
 			return fmt.Sprintf("name holds U+%04X, a bidi control that reorders the text a reader sees", character)
-		case visibleCharacter(character):
+		case core.VisibleCharacter(character):
 			visible = true
 		}
 	}
@@ -216,16 +216,4 @@ func projectNameProblem(name string) string {
 		return "name has no visible character"
 	}
 	return ""
-}
-
-var blankGlyphs = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true, 0x2800: true}
-
-func visibleCharacter(character rune) bool {
-	switch {
-	case unicode.In(character, unicode.L, unicode.N, unicode.P, unicode.S):
-		return !blankGlyphs[character]
-	case unicode.Is(unicode.Cn, character):
-		return !unicode.In(character, unicode.Noncharacter_Code_Point, unicode.Other_Default_Ignorable_Code_Point)
-	}
-	return false
 }

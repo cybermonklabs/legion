@@ -228,7 +228,7 @@ const read: DispatchRead = async (_config, path, cut) => {
         if (scenario === "deadline") throw new Error("Dispatch owner read timed out");
         throw new Error("Dispatch owner read failed (exit 1): 502 Bad Gateway");
       }
-      return { title: "Queue issue" };
+      return { key: ask.issue_key, title: "Queue issue" };
     case artifactPath:
       assert(isApproval);
       return { number: 6, markdown: "The exact document version." };
@@ -425,6 +425,7 @@ async function runBoundJudge() {
       hookCalls++;
       assert.partialDeepStrictEqual(job.work, workBinding);
       assert.deepEqual(await readJudgeFacts(job), facts);
+      return undefined;
     }
   );
   assert("completion" in running);

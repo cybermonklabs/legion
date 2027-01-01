@@ -120,6 +120,15 @@ func (p *Pool) ImportSnapshotWithin(ctx context.Context, wait time.Duration, id,
 	return p.importSnapshot(ctx, id, BeginOptions{AcquireWait: wait, Settings: settings})
 }
 
+// ImportSnapshotAtOnce is ImportSnapshot on a connection that is free at once: where it would wait for one
+// or open one, it answers ErrAcquireWait or the end of acquireCtx.
+func (p *Pool) ImportSnapshotAtOnce(ctx, acquireCtx context.Context, id string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.importSnapshot(ctx, id, BeginOptions{AcquireBound: acquireCtx})
+}
+
 func (p *Pool) importSnapshot(ctx context.Context, id string, options BeginOptions) (pgx.Tx, error) {
 	if !exportedSnapshot.MatchString(id) {
 		return nil, &ImportSnapshotError{ID: id}

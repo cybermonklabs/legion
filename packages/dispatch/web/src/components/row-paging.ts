@@ -7,6 +7,8 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
+import { continuingRead } from "../api/continued-read";
+
 export type PagingQuery = "idle" | "fetching" | "paused";
 
 export type PagingOutcome = "landed" | "failed" | "skipped";
@@ -167,8 +169,8 @@ export type PagingShown = "more" | "loading" | "failed" | "end";
 
 export function pagingShown(state: PagingState): PagingShown {
   if (state.inFlight !== undefined) return "loading";
-  if (state.refused) return "failed";
-  return state.cursor === undefined ? "end" : "more";
+  if (state.cursor === undefined) return "end";
+  return state.refused ? "failed" : "more";
 }
 
 export interface InfinitePages<Page, Param> {
@@ -213,7 +215,11 @@ export interface QueryContinuation {
   readonly population: string;
   readonly query: PagingQuery;
   readonly live: LiveContinuation;
-  readonly load: (cursor: string, of: string | undefined) => Promise<PagingOutcome>;
+  readonly load: (
+    cursor: string,
+    of: string | undefined,
+    continues?: boolean
+  ) => Promise<PagingOutcome>;
 }
 
 export function queryContinuation<Page, Param, Key extends QueryKey>(
@@ -257,7 +263,7 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
           }
         }),
     },
-    load: async (cursor, of) => {
+    load: async (cursor, of, continues = false) => {
       const live = read();
       if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
       // The hook's observer can still point at the previous key during a child effect.
@@ -281,7 +287,8 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
         void query.cancel({ revert: true });
       });
       try {
-        const pending = observer.fetchNextPage({ cancelRefetch: false });
+        const next = () => observer.fetchNextPage({ cancelRefetch: false });
+        const pending = continues ? continuingRead(queryClient, query.queryKey, next) : next();
         if (replaced) void query.cancel({ revert: true });
         const result = await pending;
         if (replaced) return "skipped";

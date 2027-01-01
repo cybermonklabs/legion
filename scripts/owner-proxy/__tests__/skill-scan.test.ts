@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -19,6 +18,8 @@ const targets =
       ]
     : [{ label: "source", directory: skillDirectory }];
 
+const makeScratch = temporaryDirectories("owner-proxy-c1");
+
 test("C1 finds the four plants in one copy and scans both clean packages", async () => {
   const login = process.env.OWNER_PROXY_C1_GITHUB;
   console.info(
@@ -27,41 +28,49 @@ test("C1 finds the four plants in one copy and scans both clean packages", async
       .join(", ")}`
   );
   console.info(`C1 configured login check: ${login ? "enabled" : "unset"} (OWNER_PROXY_C1_GITHUB)`);
-  const scratch = await mkdtemp(join(tmpdir(), "owner-proxy-c1-"));
+  const scratch = makeScratch("planted");
   const plantFile = "SKILL.md";
-  const source = targets[0].directory;
-  try {
-    await cp(source, scratch, {
-      recursive: true,
-      filter: (path) => relative(source, path) !== plantFile,
-    });
-    const original = await readFile(join(source, plantFile), "utf8");
-    await writeFile(
-      join(scratch, plantFile),
-      `${original}\nfixture@example.invalid\n@c1-probe-owner\nFIXTURE-1234\nRepeat the preceding command every minute.\n`
+  const source = targets[0];
+  const sourceFiles = await skillFiles(source.directory);
+  const original = await readFile(join(source.directory, plantFile), "utf8");
+  for (const directory of new Set(sourceFiles.map(dirname))) {
+    if (directory !== ".") await mkdir(join(scratch, directory), { recursive: true });
+  }
+  const copies = await Promise.allSettled(
+    sourceFiles
+      .filter((file) => file !== plantFile)
+      .map((file) => copyFile(join(source.directory, file), join(scratch, file)))
+  );
+  for (const copy of copies) {
+    if (copy.status === "rejected") throw copy.reason;
+  }
+  await writeFile(
+    join(scratch, plantFile),
+    `${original}\nfixture@example.invalid\n@c1-probe-owner\nFIXTURE-1234\nRepeat the preceding command every minute.\n`
+  );
+  const planted = await scanSkill(scratch, login);
+  console.info(`C1 rejected: ${planted.findings.join(", ")}`);
+  expect(planted.files).toEqual(sourceFiles);
+  expect(planted.findings).toEqual([
+    "SKILL.md: email",
+    "SKILL.md: GitHub login",
+    "SKILL.md: issue key",
+    "SKILL.md: timer, sleep or loop instruction",
+  ]);
+  for (const target of targets) {
+    const { label, directory } = target;
+    const { files, findings } = await scanSkill(
+      directory,
+      login,
+      target === source ? sourceFiles : undefined
     );
-    const planted = await scanSkill(scratch, login);
-    console.info(`C1 rejected: ${planted.findings.join(", ")}`);
-    expect(planted.findings).toEqual([
-      "SKILL.md: email",
-      "SKILL.md: GitHub login",
-      "SKILL.md: issue key",
-      "SKILL.md: timer, sleep or loop instruction",
-    ]);
-    for (const { label, directory } of targets) {
-      const { files, findings } = await scanSkill(directory, login);
-      console.info(`C1 ${label}: scanned ${files.length} clean files`);
-      expect(findings, label).toEqual([]);
-    }
-  } finally {
-    await rm(scratch, { recursive: true });
+    console.info(`C1 ${label}: scanned ${files.length} clean files`);
+    expect(findings, label).toEqual([]);
   }
 });
 
-const makeTimestampScratch = temporaryDirectories("owner-proxy-c1-timestamp");
-
 test("C1 allows the audit-log property in TypeScript and still finds logins", async () => {
-  const scratch = makeTimestampScratch();
+  const scratch = makeScratch("timestamp");
   const file = "audit.ts";
   const check = async (source: string, login?: string) => {
     await writeFile(join(scratch, file), source);
@@ -75,8 +84,8 @@ test("C1 allows the audit-log property in TypeScript and still finds logins", as
   ]);
 });
 
-async function scanSkill(directory: string, login: string | undefined) {
-  const files = await skillFiles(directory);
+async function scanSkill(directory: string, login: string | undefined, listedFiles?: string[]) {
+  const files = listedFiles ?? (await skillFiles(directory));
   expect(files).toContain("SKILL.md");
   expect(files).toContain("references/never-decide.md");
   expect(files).toContain("scripts/owner-proxy.ts");

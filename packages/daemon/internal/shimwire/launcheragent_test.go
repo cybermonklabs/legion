@@ -1,7 +1,6 @@
 package shimwire
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -57,6 +56,10 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"an acknowledgement of a daemon from before both", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{"a state with an open conversation", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17"}}}},
+		{"a state with a late report", `{"type":"launcher_state","unsentReports":1,"lateReports":[{"key":"r1","issue":"LEG-7","attempt":"a1","launch":1,"savedAt":"2026-12-29T07:00:00Z","why":"Dispatch answered 502"}]}`,
+			LauncherState{UnsentReports: 1, LateReports: []LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: at, Why: "Dispatch answered 502"}}}},
+		{"a start that waits for a report", `{"type":"launcher_start_result","id":"start-1","ok":false,"waitsFor":"the report r1"}`,
+			LauncherStartResult{ID: "start-1", WaitsFor: "the report r1"}},
 		{"a state whose child has logged in", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agentSecrets":{"thumbprint":"C5WQkXy3u2nFSfiNT7VQ0ZQ6nLhxr9Dv4KpYmJ1t8Ag","podToken":"head.body.signature"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, AgentSecrets: loggedIn()}}},
 		{"an enrolment of one run", `{"type":"agent-secrets-enrollment","id":"enr-1","enrollmentId":"pod-7","generation":9}`,
@@ -92,12 +95,6 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
 			LauncherTurnEnded{ID: "end-3", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: launcherwire.EndReasonFailed, At: at,
 				Error: &LauncherTurnError{Code: "overloaded", Message: "529 Overloaded", Retryable: &retryable, RetryAt: at}, NextTry: at}}},
-		{"a saved report", `{"type":"launcher_saved_report","id":"rep-1","generation":9,"request":{"kind":"report","unknown":[1.0]}}`,
-			LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage(`{"kind":"report","unknown":[1.0]}`)}},
-		{"a final answer to a saved report", `{"type":"launcher_saved_report_answer","id":"rep-1","status":409,"body":"{\"code\": \"CONFLICT\"}\n"}`,
-			LauncherSavedReportAnswer{ID: "rep-1", Status: 409, Body: "{\"code\": \"CONFLICT\"}\n"}},
-		{"a saved report without a final answer", `{"type":"launcher_saved_report_answer","id":"rep-1","error":"Dispatch is away"}`,
-			LauncherSavedReportAnswer{ID: "rep-1", Error: "Dispatch is away"}},
 		{"the order to cancel a turn", `{"type":"launcher_cancel_turn","id":"cancel-1","generation":9,"session":"ses_1","turn":"turn-1"}`,
 			LauncherCancelTurn{ID: "cancel-1", Generation: 9, Session: "ses_1", Turn: "turn-1"}},
 		{"a cancelled turn", `{"type":"launcher_cancel_turn_answer","id":"cancel-1","cancelled":true}`, LauncherCancelTurnAnswer{ID: "cancel-1", Cancelled: new(true)}},
@@ -172,9 +169,6 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"an enrolment of one run":               (AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9}).Validate(),
 		"an enrolment of a shim":                (AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}).Validate(),
 		"a token request of one run":            (AgentSecretsToken{ID: "tok-1", Generation: 9}).Validate(),
-		"a saved report":                        (LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage("{}")}).Validate(),
-		"a final answer without a body":         (LauncherSavedReportAnswer{ID: "rep-1", Status: 200}).Validate(),
-		"a report without a final answer":       (LauncherSavedReportAnswer{ID: "rep-1", Error: "Dispatch is away"}).Validate(),
 		"the order to cancel":                   (LauncherCancelTurn{ID: "cancel-1", Generation: 9, Session: "ses_1", Turn: "turn-1"}).Validate(),
 		"a turn that had ended":                 (LauncherCancelTurnAnswer{ID: "cancel-1", Cancelled: new(false)}).Validate(),
 		"an unconfirmed cancel":                 (LauncherCancelTurnAnswer{ID: "cancel-1", Error: &LauncherOrderError{Code: OrderNotKnown}}).Validate(),
@@ -223,12 +217,6 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"may start without a binding", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch.BindingID = "" })},
 		{"wait with a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.State, f.Reason = StartTaskWait, "Later." })},
 		{"wait without a reason", "reason", (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait}).Validate()},
-		{"a report without an id", "id", (LauncherSavedReport{Generation: 9, Request: json.RawMessage("{}")}).Validate()},
-		{"a report without a generation", "generation", (LauncherSavedReport{ID: "rep-1", Request: json.RawMessage("{}")}).Validate()},
-		{"a report without its request", "request", (LauncherSavedReport{ID: "rep-1", Generation: 9}).Validate()},
-		{"a final answer without an id", "id", (LauncherSavedReportAnswer{Status: 200}).Validate()},
-		{"an answer that says nothing", "status", (LauncherSavedReportAnswer{ID: "rep-1"}).Validate()},
-		{"a final answer with an error", "status", (LauncherSavedReportAnswer{ID: "rep-1", Status: 200, Error: "Dispatch is away"}).Validate()},
 		{"a cancel without an id", "id", (LauncherCancelTurn{Generation: 9, Session: "ses_1", Turn: "turn-1"}).Validate()},
 		{"a cancel without a generation", "generation", (LauncherCancelTurn{ID: "cancel-1", Session: "ses_1", Turn: "turn-1"}).Validate()},
 		{"a cancel without a session", "session", (LauncherCancelTurn{ID: "cancel-1", Generation: 9, Turn: "turn-1"}).Validate()},
@@ -251,41 +239,5 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
 		}
-	}
-}
-
-func TestTheLargestSavedReportFitsOneLine(t *testing.T) {
-	t.Parallel()
-	file, err := json.Marshal(launcherwire.SavedReport{
-		Key: "5f0c3a52-6d3e-4a53-9a51-0f3c2f1f7a10", Method: "PUT", Path: "/api/v2/issues/ACME-945/runs/run-1/reports", Body: "@",
-		Issue: "ACME-945", Attempt: "run-1", Launch: 3, BindingID: "bind-1", Session: "ses_1", SavedAt: time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	file = append(bytes.Replace(file, []byte("{"), []byte("{\n"), 1), '\n')
-	room := launcherwire.SavedRequestBytes - len(file) + len("@")
-	unit := `<\"\u003c>&` + "\u2028"
-	body := strings.Repeat(unit, room/len(unit))
-	body += strings.Repeat("<", room-len(body))
-	file = bytes.Replace(file, []byte("@"), []byte(body), 1)
-	if len(file) != launcherwire.SavedRequestBytes {
-		t.Fatalf("the test made a file of %d bytes, want %d", len(file), launcherwire.SavedRequestBytes)
-	}
-	var line bytes.Buffer
-	if err := NewWriter(&line).WriteFrame(LauncherSavedReport{ID: strings.Repeat("a", 64), Generation: 1<<64 - 1, Request: file}); err != nil {
-		t.Fatalf("the largest file that the dispatch command saves does not fit one line: %v", err)
-	}
-	read, err := NewReader(&line).ReadLine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := Decode(read)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := bytes.TrimSpace(bytes.ReplaceAll(file, []byte("\n"), []byte(" ")))
-	if got, ok := frame.(LauncherSavedReport); !ok || !bytes.Equal(got.Request, want) {
-		t.Fatalf("the daemon reads a %T with other characters than the saved file", frame)
 	}
 }

@@ -2,13 +2,22 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { captureCommand, ghAnswer } from "./commands.ts";
 import { decisionReadHistoryKey } from "./decision-read-answer.ts";
+import type { DecisionQualification } from "./decision-read-qualification.ts";
 import { dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { decisionContext } from "./judge-context.ts";
 import { readDispatchThread, readGitHubJudgementReviews } from "./judge-established-evidence.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
-import { PersistentJudgeReadFailure, withJudgeRead } from "./judge-read-failures.ts";
-import { DECISION_READ_PHASE, recordDecisionReadFailure } from "./judge-reader-tools.ts";
+import {
+  PersistentJudgeReadFailure,
+  requireJudgeReadAnswer,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
+import {
+  DECISION_READ_PHASE,
+  linkedPrincipleCatalog,
+  recordDecisionReadFailure,
+} from "./judge-reader-tools.ts";
 import {
   loadActiveJudgeConfig,
   loadJudgeJob,
@@ -25,16 +34,19 @@ interface ReaderInput {
   checkout: string;
   model: string;
   as_of?: string;
+  main_revision?: string | null;
+  architecture_repository?: string;
+  architecture_cutoff?: string;
   deadline: number;
+  qualification?: DecisionQualification;
 }
 
 async function readGitHub(path: string): Promise<unknown> {
   const result = await captureCommand(["gh", "api", "--include", path], { timeoutMs: 45_000 });
-  const { status, body } = ghAnswer(result.stdout, result.code);
-  if (status === 404 || status === 410)
-    throw new UnreadableDispatchFact(`GitHub returned HTTP ${status} at ${path}`);
-  if (status !== 200 || typeof body === "string")
-    throw new Error(`GitHub could not read ${path} (HTTP ${status})`);
+  const answer = ghAnswer(result.stdout, result.code);
+  const body = requireJudgeReadAnswer(path, answer, "GitHub");
+  if (answer.status !== 200 || typeof body === "string")
+    throw new Error(`GitHub could not read ${path} (HTTP ${answer.status})`);
   return body;
 }
 
@@ -119,8 +131,18 @@ export default function judgeTools(host: JudgeHost): void {
     }
   };
   async function readDecisionSupport() {
-    const { item, owner, checkout, model, deadline, as_of }: ReaderInput =
-      file("decision-request.json")();
+    const {
+      item,
+      owner,
+      checkout,
+      model,
+      deadline,
+      as_of,
+      main_revision,
+      architecture_repository,
+      architecture_cutoff,
+      qualification,
+    }: ReaderInput = file("decision-request.json")();
     const timeoutMs = deadline - Date.now() - 1_000;
     if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
     try {
@@ -137,6 +159,9 @@ export default function judgeTools(host: JudgeHost): void {
             model,
             timeoutMs,
             asOf: job.replayGuidance ? undefined : (as_of ?? new Date().toISOString()),
+            mainRevision: main_revision,
+            architectureRepository: architecture_repository,
+            architectureCutoff: architecture_cutoff,
             readDispatch: trackDispatchRead(
               config,
               job.work,
@@ -144,6 +169,7 @@ export default function judgeTools(host: JudgeHost): void {
               decisionReadHistoryKey
             ),
             jobSession: job.session,
+            qualification,
           }),
         undefined,
         (error) =>
@@ -209,7 +235,11 @@ export default function judgeTools(host: JudgeHost): void {
   register(
     "owner_proxy_instructions",
     "Read the owner's instructions and configured principles for this project, with the proxy's judgment guidance.",
-    file("instructions.json"),
+    () => {
+      const instructions = file("instructions.json")();
+      const linked = linkedPrincipleCatalog(instructions);
+      return linked.length ? { ...instructions, linked_principles: linked } : instructions;
+    },
     "owner_proxy_facts"
   );
   register(

@@ -13,9 +13,9 @@ type inboxQuery struct {
 	Project               []string `query:"project"`
 	Assignee              string   `query:"assignee"`
 	AsOf                  string   `query:"as_of"`
-	ExcludeProject        []string `query:"exclude_project"`
 	Kind                  string   `query:"kind" enum:"approval,ask"`
 	WaitingOn             string   `query:"waiting_on" enum:"human,agent"`
+	ExcludeProject        []string `query:"exclude_project"`
 	ExcludeQuestionPrefix string   `query:"exclude_question_prefix"`
 	View                  string   `query:"view" enum:"keys"`
 	ConfirmEmpty          bool     `query:"confirm_empty"`
