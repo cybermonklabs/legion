@@ -16,6 +16,7 @@ const (
 	campaignExitGoogle   = 6
 	campaignExitHandOver = 7
 
+	campaignFlagsConfigMap   = "-production-flags"
 	campaignHandOverFlagsAge = 24 * time.Hour
 
 	leftCopyMemory = "the copy's peak memory"
@@ -108,15 +109,43 @@ func (c *campaign) checkHandOver() error {
 		return c.needsGoogle("no process with a Google identity handed it over: take it up there with -resume -hand-over first")
 	}
 	if age := c.now().Sub(h.ProductionFlags.ReadAt); age > campaignHandOverFlagsAge {
-		return c.needsGoogle("production's database flags, to which each new instance is held, were read at %s, over %s ago: take it up with -resume -hand-over where they can be read again",
-			stampUTC(h.ProductionFlags.ReadAt), campaignHandOverFlagsAge)
+		return c.needsGoogle("production's database flags, to which each new instance is held, were read at %s, over %s ago: write them again into the ConfigMap %s, or take it up with -resume -hand-over, where they can be read",
+			stampUTC(h.ProductionFlags.ReadAt), campaignHandOverFlagsAge, c.st.ID+campaignFlagsConfigMap)
 	}
+	return nil
+}
+
+// takeGivenFlags takes the flags that a process with a Google identity reads again beside this one, so that
+// a campaign longer than the hand-over's flags may be old still holds each new instance to fresh ones.
+func (c *campaign) takeGivenFlags(ctx context.Context) error {
+	h := c.st.HandOver
+	if h == nil {
+		return nil
+	}
+	name := c.st.ID + campaignFlagsConfigMap
+	given, err := c.kube.GivenFlags(ctx, name)
+	switch {
+	case err != nil:
+	case given == nil || !given.ReadAt.After(h.ProductionFlags.ReadAt):
+		return nil
+	case given.ReadAt.After(c.now()):
+		err = fmt.Errorf("they were read at %s, which is still to come", stampUTC(given.ReadAt))
+	case given.Instance != h.ProductionFlags.Instance:
+		err = fmt.Errorf("they are of the instance %s, not %s", given.Instance, h.ProductionFlags.Instance)
+	default:
+		h.ProductionFlags = *given
+		return c.save()
+	}
+	c.say("production's database flags in the ConfigMap %s are not taken, and those read at %s stay: %v", name, stampUTC(h.ProductionFlags.ReadAt), err)
 	return nil
 }
 
 func (c *campaign) readProductionFlags(ctx context.Context) (productionFlags, error) {
 	if !c.googleLater {
 		return c.tools.ProductionFlags(ctx, c.st.Config.Project, c.st.Config.ProdInstance, c.now())
+	}
+	if err := c.takeGivenFlags(ctx); err != nil {
+		return productionFlags{}, err
 	}
 	if err := c.checkHandOver(); err != nil {
 		return productionFlags{}, err

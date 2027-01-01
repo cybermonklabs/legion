@@ -1159,6 +1159,7 @@ type campaignCluster interface {
 	SwapAnswer(ctx context.Context, name, answer string) error
 	Warmup(ctx context.Context, name string) (campaignWarmupLook, error)
 	EndWarmup(ctx context.Context, name string) error
+	GivenFlags(ctx context.Context, configMap string) (*productionFlags, error)
 }
 
 type campaignTools interface {
@@ -8254,7 +8255,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	stateDir := fs.String("state", "", "the campaign's state directory, which holds state.json, its inputs, its runs and its result (required)")
 	campaignID := fs.String("campaign", "", "with -resume and an empty or absent -state, the ID of the campaign whose records are restored into it from the claim <id>-records of -namespace")
 	handsOver := fs.Bool("hand-over", false, "end this process with exit 7 as soon as the campaign waits for the cluster alone, with production's database flags read, for a process with no Google identity to take up with -resume -google-later")
-	googleLater := fs.Bool("google-later", false, "with -resume, after a -hand-over at most 24 h old: read nothing at Google, record each reading left out with its times, count no run, and end with exit 6 where the campaign goes on only with such a reading")
+	googleLater := fs.Bool("google-later", false, "with -resume, after a -hand-over at most 24 h old: read nothing at Google, record each reading left out with its times, count no run, and end with exit 6 where the campaign goes on only with such a reading; production's flags are those of the hand-over, or newer ones in the ConfigMap <campaign>-production-flags")
 	resume := fs.Bool("resume", false, "take the campaign in -state up again: follow its Jobs, make those recorded but not made, read the files of those that ended")
 	tablePath := fs.String("table", "", "the shape table: each shape, each case's ladder of larger tiers (ladders: {shared: [...], alone: [...]}, each tier run as CASE-VCPUS) and the fleet (required)")
 	dumpBucket := fs.String("dump-bucket", "", "the bucket of the masked dump (required to start but with -seed-manifest; with -resume, a next dump's)")
@@ -8569,6 +8570,9 @@ A common defect stays held until -first-passed.`)
 			return err
 		}
 		if *googleLater {
+			if err := c.takeGivenFlags(ctx); err != nil {
+				return err
+			}
 			if err := c.checkHandOver(); err != nil {
 				return c.endsForGoogle(err)
 			}
@@ -9910,6 +9914,28 @@ func (k kubeCampaignCluster) kubectl(ctx context.Context, args ...string) (strin
 			return "", fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 		}
 	}
+}
+
+// GivenFlags reads the ConfigMap that holds the file of loadgen production-flags, or nothing where there is none.
+func (k kubeCampaignCluster) GivenFlags(ctx context.Context, configMap string) (*productionFlags, error) {
+	out, err := k.kubectl(ctx, "get", "configmap", configMap, "--ignore-not-found", "-o", "json")
+	if err != nil || out == "" {
+		return nil, err
+	}
+	var held struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &held); err != nil {
+		return nil, fmt.Errorf("the ConfigMap %s: %w", configMap, err)
+	}
+	var given productionFlags
+	if err := json.Unmarshal([]byte(held.Data[productionFlagsFile]), &given); err != nil {
+		return nil, fmt.Errorf("the ConfigMap %s's %s: %w", configMap, productionFlagsFile, err)
+	}
+	if given.ReadAt.IsZero() || len(given.Flags) == 0 {
+		return nil, fmt.Errorf("the ConfigMap %s's %s holds no read_at or no flag", configMap, productionFlagsFile)
+	}
+	return &given, nil
 }
 
 func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignRoom, error) {
