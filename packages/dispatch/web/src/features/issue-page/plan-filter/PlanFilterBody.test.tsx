@@ -2575,3 +2575,29 @@ test.each([
     }
   }
 );
+
+test("under Tasks a step draws no Also under chip before the store holds the statement's line, and draws it by that line once it does", async () => {
+  setViewport(1440);
+  const root = issue([
+    {
+      ...task("t1", { parentLine: serves("r1", "**Stand** the page up first.\n\nThen the rest.") }),
+      alsoUnder: [alsoUnder(serves("r2", "1\\. Number the steps."))],
+    },
+  ]);
+  const asked = [taskRef("t1"), `dispatch://${KEY}/spec#b-r1`, `dispatch://${KEY}/spec#b-r2`];
+  const view = renderBody(root, { published: publishedNames(new Map(), { asked }) });
+  const chips = () =>
+    [...rowOf(view, "t1").querySelectorAll("[data-node-chip]")]
+      .filter((chip) => chip.textContent?.startsWith(CONTROL_LABELS.also_under))
+      .map((chip) => chip.textContent);
+  try {
+    await showSteps(view);
+    expect(chips(), "an Also under chip was drawn before the store held its line").toEqual([]);
+    view.redraw(root, ANSWERED);
+    await waitFor(() =>
+      expect(chips()).toEqual([`${CONTROL_LABELS.also_under} 1. Number the steps.`])
+    );
+  } finally {
+    view.unmount();
+  }
+});
