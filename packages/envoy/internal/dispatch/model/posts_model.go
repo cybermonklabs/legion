@@ -133,7 +133,7 @@ var DeliveryClaimLapseInterval = fmt.Sprintf(
 // (outbox.decidePostIntentCopy), a later attempt that took the comment supersedes an earlier one
 // (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
 // failed, the session's answers list holds both (sessionanswers.query), and the session may
-// accept either as its own turn (conversations.acceptDelivery).
+// accept either as its own turn (api.acceptDelivery).
 const (
 	DeliveryStatePending = "pending"
 	DeliveryStateSent    = "sent"
@@ -148,15 +148,19 @@ const (
 const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
-// (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
-// duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did land is dropped
-// rather than delivered twice. Past it the sweep sends nothing, and the attempt reads abandoned as
-// soon as no sender holds it (MentionAbandonedSQL).
+// (OwedMentionAttemptSQL) that no role's first try gives a limit of its own: the window in which a repeat of
+// a send is still recognised as a duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did
+// land is dropped rather than delivered twice. Past it the sweep sends nothing, and the attempt reads abandoned
+// as soon as no sender holds it (MentionAbandonedSQL).
 const MentionSweepWindow = contracts.DeliveryDuplicateWindow
 
 // MentionSweepWindowInterval is MentionSweepWindow as a Postgres interval literal in whole
 // seconds.
-var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(MentionSweepWindow/time.Second))
+var MentionSweepWindowInterval = secondsInterval(MentionSweepWindow)
+
+func secondsInterval(span time.Duration) string {
+	return fmt.Sprintf("interval '%d seconds'", int64(span/time.Second))
+}
 
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
@@ -208,7 +212,7 @@ func MentionAttemptStandsSQL(row string) string {
 // not running: that attempt handed the recipient the comment, so this one is superseded and
 // nothing may send it. Whichever of the two senders comes second settles it
 // (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
-// attempt left pending and claim-free (SettleSupersededMentions), so none stays pending for good.
+// attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
 	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
 }
@@ -222,9 +226,14 @@ func MentionDeliveredAfterSQL(comment, target, attempt string) string {
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
 // once its first minute passes: one no later attempt stands in the place of
-// (MentionAttemptStandsSQL), created within MentionSweepWindow.
+// (MentionAttemptStandsSQL), inside the limit that the relay sends it by (DeliveryIntent.RetryDeadline):
+// RoleMaxTryAge from the first try of a role's, and otherwise MentionSweepWindow from its creation.
 func MentionAttemptIsTheMentionsSQL(row string) string {
-	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
+	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce((
+		select tried.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` from delivery_intents tried
+		where tried.post_kind = '` + IntentPostComment + `' and tried.post_id = ` + row + `.comment_id
+		  and tried.target = ` + row + `.target and tried.attempt = ` + row + `.attempt and tried.target like 'role:%'
+	), ` + row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
 }
 
 // DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
@@ -271,11 +280,11 @@ func OwnerlessCommentSQL(alias string) string {
 }
 
 // MentionAbandonedSQL is true of a pending mention attempt no send is coming for while it reads
-// so, and that no sender holds: created more than MentionSweepWindow ago, or overtaken by a later
-// attempt of the same target that did not fail (MentionAttemptStandsSQL), and claimed by nobody
-// within DeliveryClaimLapse. The delivery sweep sends no such attempt; it settles the overtaken
+// so, and that no sender holds: past the limit that the relay sends it by (MentionAttemptIsTheMentionsSQL), or
+// overtaken by a later attempt of the same target that did not fail (MentionAttemptStandsSQL), and claimed by
+// nobody within DeliveryClaimLapse. The delivery sweep sends no such attempt; it settles the overtaken
 // ones superseded once that later attempt has been sent (MentionAttemptDeliveredLaterSQL,
-// SettleSupersededMentions in internal/dispatch/api), and leaves the ones past the window. The
+// settleSupersededMentions in internal/dispatch/api), and leaves the ones past that limit. The
 // outbox holds no copy of a comment's edit back for such an attempt (decideUndecidedCopy), and none
 // for one of a role whose holder it cannot read (copyWaitsForIntentAttempt).
 //
