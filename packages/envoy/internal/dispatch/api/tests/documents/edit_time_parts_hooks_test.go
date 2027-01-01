@@ -518,8 +518,102 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 				few := []partsVariant{{name: "all"}, {"without index document_search_vector", []string{"drop index document_search_vector"}}}
 				timeVariants(t, rig, shape.name, "version-beside-a-large-index", insert, append(few, partsVariant{"without trigger artifact_versions_document_search", []string{"alter table artifact_versions disable trigger artifact_versions_document_search"}}), rounds)
 				timeVariants(t, rig, shape.name, "document_search-beside-a-large-index", searchWrite, few, rounds)
+				for _, queues := range []string{"off", "on"} {
+					setTheWordQueues(t, rig, queues)
+					longRow(t, rig, recorder, given, shape.name, "queues-"+queues, 200)
+				}
 			}
 		})
+	}
+}
+
+func setTheWordQueues(t *testing.T, rig *editRig, state string) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := rig.database.Pool.Query(ctx, `select x.oid::regclass::text, coalesce(array_to_string(x.reloptions, ','), '') from pg_class x join pg_am a on a.oid = x.relam
+		where x.relkind = 'i' and a.amname = 'gin' and x.relnamespace = 'public'::regnamespace order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	for rows.Next() {
+		var name, options string
+		if err := rows.Scan(&name, &options); err != nil {
+			t.Fatal(err)
+		}
+		found[name] = options
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		fmt.Printf("PARTS-QUEUE index=%s before=%q now=%s\n", name, found[name], state)
+		if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf("alter index public.%s set (fastupdate = %s)", name, state)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rig.database.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type rowSave struct {
+	number                  int
+	hold, request, database time.Duration
+	statements              []partsStatement
+}
+
+func longRow(t *testing.T, rig *editRig, recorder *partsTracer, given editedDocument, shape, what string, saves int) {
+	t.Helper()
+	tree := treeOf(t, decodedState(t, rig.stored(t, given)))
+	places := manyPlaces(markdownOf(t, tree), tree, 40, 1)
+	if len(places) == 0 {
+		t.Fatal("the document has no place for a row of saves")
+	}
+	recorder.take()
+	var all []rowSave
+	each := map[string][]time.Duration{}
+	for number := range saves {
+		phrase := places[number%len(places)].phrase
+		timed := rig.edit(t, given, editRequest{ops: []model.EditOp{{Op: "replace", Find: phrase, With: fmt.Sprintf("%s %s%d", phrase, strings.ReplaceAll(what, "-", ""), number)}}})
+		save := rowSave{number: number + 1, hold: timed.hold, request: timed.request}
+		for _, trip := range recorder.take() {
+			if !trip.own {
+				continue
+			}
+			save.database += trip.ended.Sub(trip.began)
+			for _, statement := range trip.statements {
+				save.statements = append(save.statements, statement)
+				key := string(trip.phase) + "|" + oneLine(statement.sql, 130)
+				each[key] = append(each[key], statement.took)
+			}
+		}
+		all = append(all, save)
+	}
+	line := func(name string, of func(rowSave) time.Duration) {
+		var times []time.Duration
+		for _, save := range all {
+			times = append(times, of(save))
+		}
+		slices.Sort(times)
+		at := func(share float64) float64 { return ms(times[min(len(times)-1, int(share*float64(len(times))))]) }
+		fmt.Printf("PARTS-ROW shape=%s what=%s saves=%d %s median=%.1f p90=%.1f p98=%.1f longest=%.1f\n", shape, what, len(times), name, at(0.5), at(0.9), at(0.98), ms(times[len(times)-1]))
+	}
+	line("hold", func(save rowSave) time.Duration { return save.hold })
+	line("request", func(save rowSave) time.Duration { return save.request })
+	line("database", func(save rowSave) time.Duration { return save.database })
+	slices.SortStableFunc(all, func(a, b rowSave) int { return int(b.database - a.database) })
+	for _, save := range all[:min(6, len(all))] {
+		slices.SortStableFunc(save.statements, func(a, b partsStatement) int { return int(b.took - a.took) })
+		fmt.Printf("PARTS-ROW-SAVE shape=%s what=%s save=%d hold=%.1f request=%.1f database=%.1f\n", shape, what, save.number, ms(save.hold), ms(save.request), ms(save.database))
+		for _, statement := range save.statements[:min(3, len(save.statements))] {
+			fmt.Printf("PARTS-ROW-SQL shape=%s what=%s save=%d took=%.1f sql=%q\n", shape, what, save.number, ms(statement.took), oneLine(statement.sql, 110))
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(each)) {
+		if longest := slices.Max(each[key]); longest >= 15*time.Millisecond {
+			fmt.Printf("PARTS-ROW-STATEMENT shape=%s what=%s calls=%d median=%.1f longest=%.1f %s\n", shape, what, len(each[key]), medianMS(each[key]), ms(longest), key)
+		}
 	}
 }
 
