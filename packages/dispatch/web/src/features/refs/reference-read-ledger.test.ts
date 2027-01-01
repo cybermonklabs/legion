@@ -612,14 +612,24 @@ const ROWS: Readonly<Record<string, Row>> = {
         unrelatedPanel: 1,
       },
     },
-  "access: a change of a project's Slack channels moves what nobody may see, and reads nothing": {
-    event: event(
-      "project.access_changed",
-      { change: "slack_channels", project: "CORE" },
-      { issue_key: null, project: "CORE" }
-    ),
-    reads: {},
-  },
+  "access: a change of a project's Slack channels reads every reference list, as each other access change does":
+    {
+      event: event(
+        "project.access_changed",
+        { change: "slack_channels", project: "CORE" },
+        { issue_key: null, project: "CORE" }
+      ),
+      reads: {
+        citedPanel: 1,
+        draftPanel: 1,
+        issuePanel: 1,
+        notesPanel: 1,
+        otherProjectPanel: 1,
+        parentPanel: 1,
+        specPanel: 1,
+        unrelatedPanel: 1,
+      },
+    },
   "truncated: an event that cut issues reads every issue panel, and no summary": {
     event: commentWrite("comment.created", "comment-8", {
       references_changed_truncated: true,

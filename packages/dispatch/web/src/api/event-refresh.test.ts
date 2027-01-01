@@ -270,6 +270,8 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
       ["referenced-by", "dispatch://CORE-1", "header"],
       ["referenced-by-count", "dispatch://CORE-1", "details"],
       ["references", "to", item],
+      ["references", "to", "dispatch://CORE-1", "blocked_by"],
+      ["references", "to", "dispatch://CORE-1/spec", "part_of"],
     ];
     const kept = [
       ["references", "to", item, "node"],

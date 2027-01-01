@@ -1,5 +1,5 @@
 kind: Fixed
-body: When a project's access or an access group changes, or the page loses its connection to Dispatch for a moment, "Referenced by" on an issue reads its references and their count again. The references read before are no longer drawn while it does.
+body: When a project's access or an access group changes, or the page loses its connection to Dispatch for a moment, "Referenced by" on an issue reads its references and their count again. The references read before are no longer drawn while it does. The issues that an issue blocks, and the marks of what changed in a spec since you read it, are read again the same way.
 time: 2027-01-01T01:30:00Z
 custom:
   Issue: INFRA-7284
