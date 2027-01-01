@@ -580,8 +580,10 @@ def replay_closure(tree, checkout, deadline):
         root, path = os.path.realpath(where) + os.sep, os.path.realpath(path)
         return path[len(root):].replace(os.sep, "/") if path.startswith(root) else None
 
-    def listing(where, flags, roots):
-        listed = go_values(go_list(os.path.join(where, directory), deadline, "list", "-e", "-deps", *flags,
+    def listing(where, roots, replayed=False):
+        """List roots and what they reach, in the tree where; with their tests, and as the packages whose
+        tests the replay runs, when replayed (Reviewer19718's n6 of round 3)."""
+        listed = go_values(go_list(os.path.join(where, directory), deadline, "list", "-e", "-deps", *(["-test"] if replayed else []),
                                    "-json=" + GO_LIST_FIELDS, *roots), "packages")
         matched = set()
         for package in listed:
@@ -599,7 +601,7 @@ def replay_closure(tree, checkout, deadline):
             place = inside(package["Dir"], where)
             if place is not None:
                 directories.add(place)
-                if flags and package.get("Match"):
+                if replayed and package.get("Match"):
                     tested.add(place)
                 # With -test, go lists each replayed package's test variants, whose EmbedFiles hold what its
                 # tests embed. Another package's TestEmbedFiles and XTestEmbedFiles name what its tests embed,
@@ -646,11 +648,11 @@ def replay_closure(tree, checkout, deadline):
     # builds the checker, as release-check-daemon-rollback.sh does with `go build`. Neither builds the tests
     # of TESTPG or of the checker.
     checker = [os.path.join(checkout, CHECKER.rstrip("/"))]
-    listing(tree, ["-test"], packages)
-    listing(tree, [], [os.path.join(tree, TESTPG) + "..."] + (checker if checkout == tree else []))
+    listing(tree, packages, replayed=True)
+    listing(tree, [os.path.join(tree, TESTPG) + "..."] + (checker if checkout == tree else []))
     module_files(tree)
     if checkout != tree:
-        listing(checkout, [], checker)
+        listing(checkout, checker)
         module_files(checkout)
     # A test binary runs in the directory of its replayed package, and code finds the directory of its own
     # file with runtime.Caller: plan takes each name from both.
