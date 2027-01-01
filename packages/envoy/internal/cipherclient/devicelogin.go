@@ -201,7 +201,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 		if err != nil {
 			return errors.New("could not compute the device login key's thumbprint")
 		}
-		if current != binding.thumbprint || login.credentialID != binding.credentialID {
+		if current != binding.thumbprint {
 			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)}
 		}
 		original := login
