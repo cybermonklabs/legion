@@ -138,14 +138,21 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 		}
 		each := writers(t, rig)
 		for _, write := range writes {
+			var unchanged *apitest.ManagedTree
 			for _, writer := range each {
 				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
-					tree := rig.ManagedTree(t, write.shape)
+					if unchanged == nil {
+						made := rig.ManagedTree(t, write.shape)
+						unchanged = &made
+					}
+					tree := *unchanged
+					unchanged = nil
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 					response := write.send(t, rig, writer.As, tree)
 					if !writer.Allowed {
 						requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
 						requireChildStatusUnchanged(t, rig, before, tree.Keys()...)
+						unchanged = &tree
 						return
 					}
 					apitest.RequireTaken(t, write.name+" by "+writer.Name, response, http.StatusOK)

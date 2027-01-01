@@ -12,6 +12,7 @@ import {
   startRefusal,
   watchOutput,
 } from "./local-instance-support";
+import { tearDown } from "./teardown-errors";
 
 const execFileAsync = promisify(execFile);
 
@@ -153,8 +154,11 @@ export function stackBus(options: {
         }
         return { stop, url: `nats://${address}` };
       } catch (error) {
-        await stop();
-        throw error;
+        return await tearDown(
+          { error },
+          [[`the stop of ${what}, which did not start`, stop]],
+          what
+        );
       } finally {
         signal?.removeEventListener("abort", interrupt);
       }
