@@ -29,16 +29,11 @@ func retiredMergeBotCISetting(t *testing.T) {
 		"the merge bot starts CI by pushing its staging branch, and no setting chooses another way")
 }
 
-// retiredMergeBotStacksSetting boots with a value the setting refused before it was retired: a name
-// that is no owner/name, named twice, beside no merge window.
 func retiredMergeBotStacksSetting(t *testing.T) {
 	requireRetiredSettingWarning(t, "DISPATCH_MERGE_BOT_STACKS", "widgets,ACME/Widgets,acme/widgets",
 		"the merge bot takes every stack, and right before it merges a chain of pull requests made by hand, it makes the chain a GitHub stack")
 }
 
-// requireRetiredSettingWarning boots without the retired setting name and then with it set to
-// value, and fails unless the boot starts both times and logs one warning naming the replacement,
-// only when the setting is set.
 func requireRetiredSettingWarning(t *testing.T, name, value, replacement string) {
 	t.Helper()
 	log := &logtest.Recorder{}

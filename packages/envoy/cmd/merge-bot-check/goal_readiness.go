@@ -25,8 +25,6 @@ const (
 	goalNotReady goalState = iota
 	goalIsReady
 	goalReadyUnknown
-	// goalPastLeftOut is a row left out for a retired reason. It neither proves nor denies
-	// readiness: it makes no candidate, no first ready record and no unknown readiness.
 	goalPastLeftOut
 )
 
@@ -41,10 +39,6 @@ type goalSighting struct {
 	rank *goalRank
 }
 
-// leftOutRetiredStackNotProven is a retired left-out reason. Builds recorded it before the merge bot
-// made each chain of pull requests a GitHub stack, and no current build records it. Such a row says
-// only that the layer's stack route was not proven, nothing of the layer's own readiness, so it is a
-// past left-out (goalPastLeftOut).
 const leftOutRetiredStackNotProven mergebot.LeftOutReason = "stack_not_proven"
 
 func goalLeftOutState(left goalLeftOut) goalState {
@@ -216,12 +210,6 @@ func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool
 	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
-// goalTarget is the branch pr merges into as GitHub shows it: main where main's first-parent
-// history gives pr its merge commit, the trunk of the GitHub stack pr is in, or pr's base. An open
-// pull request in no GitHub stack, based on the head branch of another pull request read, is a layer
-// of a chain made by hand, which the merge bot makes a GitHub stack right before it merges it: its
-// target is the target of that layer below it. byHeadRef gives the pull requests read by head branch;
-// seen holds the layers above pr, so a loop ends at the base, as the merge window's own walk does.
 func goalTarget(pr pullRequest, onMain map[string]int, facts map[int]pullRequest, byHeadRef map[string][]int, seen map[int]bool) (target, unknown string) {
 	switch {
 	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):

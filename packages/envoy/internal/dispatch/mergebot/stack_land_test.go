@@ -194,8 +194,6 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// stackAnswer is GitHub's answer for the stack of g.stacks whose number is stack: its number, its
-// trunk, and each layer with its state and merge time.
 func (g *landingGitHub) stackAnswer(stack int) map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -260,9 +258,6 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	return r, g, wireStackStandIn(t, r, g)
 }
 
-// wireStackStandIn makes r's landing write to GitHub through mergebotgithub.LandWrites and a
-// stand-in of GitHub's stack and merge endpoints over g, posting checks and merging plain pull
-// requests through g itself.
 func wireStackStandIn(t *testing.T, r *stagingRig, g *landingGitHub) *stackGitHub {
 	t.Helper()
 	h := &stackGitHub{t: t, g: g}

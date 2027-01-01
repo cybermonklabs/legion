@@ -782,24 +782,27 @@ each unit not merged yet it:
    merge made.
    If the observed facts use an older base or the recorded window input changed, the bot waits
    for a new evaluation. It posts no success in that step.
-   A unit of a chain made by hand then becomes a GitHub stack in a step of its own, with the
-   layers of that chain above the unit. The bot reads each of those layers from GitHub: open, at
-   the head the window read, which for a member is its tested head, the lowest on the default
-   branch and each other one on the head branch of the layer below. A member that is not so stops
-   the unit; a layer above the unit that is not so stays out of the stack, with the layers above
-   it. The bot reads `GET /repos/{owner}/{repo}/stacks?pull_request={bottom}`, and makes no call
-   where the stack's open layers start with the chain, as after a restart. Otherwise it makes
-   `POST /repos/{owner}/{repo}/stacks` of the chain where no open stack holds its lowest layer,
-   or adds the layers above through `POST /repos/{owner}/{repo}/stacks/{n}/add` where the stack's
-   open layers are the chain's lowest ones. It never makes a stack on another stack's branch.
-   After a call that fails it reads the stack again, so a lost answer to a call GitHub carried out
-   counts as made. The bot posts no success in that step. It waits for a window read that holds
-   the stack, so the unit merges as a GitHub stack's unit, with each layer's readiness, review
-   decision and rules read again under the trunk's rules. Where the stack's open layers start with
-   the unit alone, as when GitHub refuses to add the layers above, the unit merges without them. A
-   stack that holds other layers, or GitHub's refusal to make the stack, ends the landing before
-   any merge of the chain; a read that fails, or a call whose outcome stays unknown, waits for the
-   next step.
+   Before merging a unit of a chain made by hand, the bot checks whether the window read every
+   tested layer in the same GitHub stack. If it did, the unit can proceed even when an upper layer
+   outside the tested unit is still shown as unstacked.
+   Otherwise the bot reads `GET /repos/{owner}/{repo}/stacks?pull_request={bottom}`, then rereads
+   the layers before changing the stack. Each must be open at the expected head, which for a
+   tested member is its tested head. The lowest layer must target the default branch. Each other
+   layer must target the branch and commit of the layer below. A change to a tested member stops
+   the unit. A change above the unit cuts off that layer and the rest of the chain above it.
+   The bot creates a stack through `POST /repos/{owner}/{repo}/stacks` if no open stack holds the
+   lowest layer, or adds to a matching prefix through `POST /repos/{owner}/{repo}/stacks/{n}/add`.
+   It sends either request under the current window lease and skips the write if the stack already
+   contains the chain. A stack on another trunk or with different layers within the tested unit
+   stops the landing. The bot keeps an existing suffix above the tested unit.
+   After a failed write the bot rereads the stack to recover a lost answer. If GitHub refuses
+   optional layers and the stack still needs tested layers, the bot validates the tested unit again
+   and makes at most one more write for that unit alone. A refusal for the tested unit stops the
+   landing. A failed read or an unconfirmed outcome waits for the next step.
+   A singleton whose upper layers could not join can merge directly once the bot confirms it is
+   outside a GitHub stack. Otherwise the bot posts no success in that step and waits for the
+   window to read the tested unit's stack. The unit then merges as a GitHub stack's unit (step 6),
+   with each layer's readiness, review decision and rules read again under the trunk's rules.
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a

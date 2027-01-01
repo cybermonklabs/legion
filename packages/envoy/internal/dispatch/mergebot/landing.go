@@ -832,9 +832,6 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 	return now.Tree == base.Tree, nil
 }
 
-// mergeStack lands unit, a stack's unit, with one asynchronous squash merge call on its top
-// layer. A chain made by hand reaches it only as a GitHub stack, which makeStack made in an
-// earlier landing step and the window read since.
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
@@ -875,11 +872,6 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 	return false, "", l.fail(ctx, found.failed)
 }
 
-// handChainOf is the numbers of unit, bottom first, and of the layers a chain made by hand holds
-// above its top: while exactly one pull request of the window's read, in no GitHub stack, is based
-// on the head branch of the chain's highest layer as a layer of a chain made by hand
-// (mergewindow.PullRequest.HandTrunk), it joins the chain. The GitHub stack the bot makes of the
-// chain keeps those layers on their way to the trunk after the unit merges below them.
 func handChainOf(unit []Member, prs map[int]mergewindow.PullRequest) []int {
 	chain := make([]int, 0, len(unit))
 	for _, m := range unit {

@@ -413,8 +413,6 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 					t.Fatalf("#4 left out %s is not ready: failures %q, unknown %q, report %s", tc.reason, failures, unknowns, g.stdout)
 				}
 			case "not ready", "past left-out":
-				// A past left-out, a row with the retired reason stack_not_proven, neither proves nor
-				// denies readiness: no more than a not-ready row does it make #4 ready or unknown.
 				if len(unknowns)+len(failures) != 0 || !strings.Contains(g.stdout, "3 ready pull requests") {
 					t.Fatalf("#4 left out %s counts as ready or unknown: failures %q, unknown %q, report %s", tc.reason, failures, unknowns, g.stdout)
 				}

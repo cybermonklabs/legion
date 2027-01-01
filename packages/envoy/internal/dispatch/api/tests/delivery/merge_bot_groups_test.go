@@ -51,8 +51,6 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 			t.Fatalf("record a group: %t, %v", recorded, err)
 		}
 	}
-	// A build from before the merge bot made each chain of pull requests a GitHub stack stored this
-	// row, with the retired reason and the own_readiness member that no build writes now.
 	apitest.SeedExec(t, database, "an earlier build's stack_not_proven row", `update merge_bot_groups set left_out = left_out || $1::jsonb where id = $2`,
 		`[{"number":12,"head":"head-12","rank":{"known":false,"has_issue":false},"reason":"stack_not_proven","own_readiness":"ready"}]`, earlier.ID)
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/merge-bot/groups")

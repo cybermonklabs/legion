@@ -49,13 +49,9 @@ type landingGitHub struct {
 	failStack     bool
 	loseStack     bool
 	failStackRead bool
-	// loseCreate makes the next stack creation happen on GitHub and its answer get lost, and
-	// refuseStack makes GitHub refuse each stack creation and addition with its reason.
-	loseCreate   bool
-	refuseStack  string
-	onAddToStack func()
-	// stackTouched is whether the bot read, made or grew a stack since the window last read the
-	// stacks (landSteps), and stackReads counts those window reads.
+	loseCreate    bool
+	refuseStack   string
+	onAddToStack  func()
 	stackTouched  bool
 	stackReads    int
 	stackMessage  func(int, string) string
@@ -370,11 +366,8 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, m
 	return id, nil
 }
 
-// stackNumber is the number of the stack of g.stacks whose layers are layers: its bottom layer's
-// number plus 1000, which adding layers on top does not change.
 func stackNumber(layers []int) int { return 1000 + layers[0] }
 
-// stackHolding is the key and the layers of the stack of g.stacks that holds number, if any.
 func (g *landingGitHub) stackHolding(number int) (int, []int) {
 	for top, layers := range g.stacks {
 		if slices.Contains(layers, number) {
@@ -384,7 +377,6 @@ func (g *landingGitHub) stackHolding(number int) (int, []int) {
 	return 0, nil
 }
 
-// stackNumbered is the key and the layers of the stack of g.stacks whose number is stack, if any.
 func (g *landingGitHub) stackNumbered(stack int) (int, []int) {
 	for top, layers := range g.stacks {
 		if stackNumber(layers) == stack {
@@ -394,8 +386,6 @@ func (g *landingGitHub) stackNumbered(stack int) (int, []int) {
 	return 0, nil
 }
 
-// through is the layers of the stack that holds top, from its bottom up to top, that have not
-// merged: what GitHub merges for a merge call on top.
 func (g *landingGitHub) through(top int) []int {
 	_, layers := g.stackHolding(top)
 	var out []int
@@ -431,8 +421,6 @@ func (g *landingGitHub) stackTrunk(id int) string {
 	return cmp.Or(g.stackTrunks[id], botBranch)
 }
 
-// stackRefusal is why GitHub refuses a stack of layers on top of below: a layer already in a
-// stack, or one whose base is not the head branch of the layer under it.
 func (g *landingGitHub) stackRefusal(below []int, layers []int) string {
 	for _, n := range layers {
 		if _, held := g.stackHolding(n); held != nil {
@@ -488,7 +476,6 @@ func (g *landingGitHub) AddToStack(_ context.Context, _ string, stack int, numbe
 	return nil
 }
 
-// stackCalls is the calls that read, made or grew a stack, in order.
 func (g *landingGitHub) stackCalls() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -626,9 +613,6 @@ func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *
 	return chainLandingRig(t, r, true, layers...)
 }
 
-// chainLandingRig starts the landing of r's group with layers one unit, each layer based on the
-// head branch of the one below: a GitHub stack where native, else a chain made by hand, in no
-// GitHub stack, whose stacks were read.
 func chainLandingRig(t *testing.T, r *stagingRig, native bool, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
 	var stacks [][]int
@@ -726,9 +710,6 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 	}
 }
 
-// readStacks is the window's read of GitHub's stacks after a step in which the bot read, made or
-// grew one: each pull request of s that a stack of g.stacks holds takes that stack, as the
-// readiness sweep records it. It answers whether s changed.
 func (g *landingGitHub) readStacks(s *mergewindow.Snapshot) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()

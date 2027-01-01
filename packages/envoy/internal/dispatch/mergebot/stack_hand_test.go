@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// handChain is n pull requests from first, each based on the head branch of the one below and the
-// lowest on the default branch: a chain made by hand, in no GitHub stack, whose stacks were read.
 func handChain(first, n int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, n)
 	for i := range prs {
@@ -31,9 +29,6 @@ func handChain(first, n int) []mergewindow.PullRequest {
 	return prs
 }
 
-// newHandStackLandRig is a landing of #1 to #4 in which #2 and #3 are a chain made by hand, #3
-// based on #2's head branch and neither in a GitHub stack, whose writes go through
-// mergebotgithub.LandWrites to a stand-in of GitHub's stack and merge endpoints.
 func newHandStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	t.Helper()
 	r, g := newHandLandingRig(t)
@@ -51,8 +46,6 @@ func newHandLandingRig(t *testing.T) (*stagingRig, *landingGitHub) {
 	return chainLandingRig(t, r, false, 2, 3)
 }
 
-// landHandStack runs the landing of a chain made by hand: the step that makes it a GitHub stack,
-// the window's read of that stack, and the merge of its unit as a GitHub stack's unit.
 func landHandStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	t.Helper()
 	g.pending = 1
