@@ -26,6 +26,7 @@ import {
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -427,28 +428,12 @@ export function IssueHistory({
       );
     }
   };
-  const listFocus = useRef<ListFocus | undefined>(undefined);
-  const focusBack = useRef<ListFocus | undefined>(undefined);
-  const drewList = useRef(listDrawn);
-  useLayoutEffect(() => {
-    if (drewList.current === listDrawn) return;
-    drewList.current = listDrawn;
-    if (!listDrawn) {
-      if (listFocus.current !== undefined && focusOnDocument()) {
-        focusBack.current = listFocus.current;
-        heading.current?.focus({ preventScroll: true });
-      }
-      return;
-    }
-    const back = focusBack.current;
-    focusBack.current = undefined;
-    if (back === undefined || document.activeElement !== heading.current) return;
-    const entry = anchorRoot.current?.querySelector<HTMLElement>(
-      `[${HISTORY_ENTRY_ATTRIBUTE}="${CSS.escape(back.entry)}"]`
-    );
-    if (entry == null) return;
-    const controls = entry.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
-    handTo(controls.item(back.control) ?? controls.item(0) ?? entry);
+  const listFocus = useReadAgainFocus({
+    attribute: HISTORY_ENTRY_ATTRIBUTE,
+    holder: heading,
+    land: handTo,
+    readingAgain: !listDrawn,
+    rows: anchorRoot,
   });
   useLayoutEffect(() => {
     const press = pressed.held();
@@ -609,22 +594,7 @@ export function IssueHistory({
           <ol
             aria-label={CONTROL_LABELS.history_list}
             className="flex min-w-0 flex-col gap-1"
-            onBlur={({ currentTarget, relatedTarget }) => {
-              if (relatedTarget !== null && !currentTarget.contains(relatedTarget)) {
-                listFocus.current = undefined;
-              }
-            }}
-            onFocus={({ target }) => {
-              const entry = target.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`);
-              const id = entry?.getAttribute(HISTORY_ENTRY_ATTRIBUTE);
-              listFocus.current =
-                entry == null || id == null
-                  ? undefined
-                  : {
-                      control: [...entry.querySelectorAll(ENTRY_CONTROLS)].indexOf(target),
-                      entry: id,
-                    };
-            }}
+            {...listFocus}
             {...authorText}
           >
             {drawn.days.map((day) => (
@@ -703,11 +673,6 @@ function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement 
       return scrollingAncestor(list.current);
     },
   };
-}
-
-interface ListFocus {
-  readonly control: number;
-  readonly entry: string;
 }
 
 interface HeldParts {
