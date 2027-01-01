@@ -302,8 +302,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
 		{What: "a person's read of an issue's references", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
 		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
-		{What: "which results those events may name", Gate: "core.(*Server).readableResultRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
-		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
+		{What: "which results those events may name", Gate: "core.(*Server).readableResultRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types=issue.updated", nil)},
+		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types="+model.CheckStateChangedEventType, nil)},
 		{What: "a person's read of what an issue waits on", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/legion", nil)},
 		{What: "a person's read of the Legion board", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
 		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
