@@ -91,10 +91,39 @@ func newMoveStand(t *testing.T, build cmdtest.Command) *moveStand {
 	service := httptest.NewServer(http.HandlerFunc(s.carry))
 	t.Cleanup(service.Close)
 	s.signIn, s.token = service.URL, filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(s.token, []byte(s.platformToken(t, pathMover)), 0o600); err != nil {
+	s.renewsTheToken(t)
+	return s
+}
+
+// renewsTheToken puts a new token in place as the kubelet does: each token lives for ten minutes, and
+// a move waits for twelve.
+func (s *moveStand) renewsTheToken(t *testing.T) {
+	t.Helper()
+	renew := func() error {
+		if err := os.WriteFile(s.token+".new", []byte(s.platformToken(t, pathMover)), 0o600); err != nil {
+			return err
+		}
+		return os.Rename(s.token+".new", s.token)
+	}
+	if err := renew(); err != nil {
 		t.Fatal(err)
 	}
-	return s
+	ended, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(ended); <-stopped })
+	go func() {
+		defer close(stopped)
+		for each := time.NewTicker(4 * time.Minute); ; {
+			select {
+			case <-ended:
+				each.Stop()
+				return
+			case <-each.C:
+				if err := renew(); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}()
 }
 
 // carry passes each request of the command to one of the two auth processes in turn, unchanged, and
