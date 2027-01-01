@@ -396,7 +396,9 @@ def replayed_changes(base, merge, paths):
     try:
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
-        return True, [f"the template replay's Go closure is unknown, so it runs: {error}"]
+        # One line: a line of go's error text that starts with :: would be a command to GitHub Actions.
+        reason = f"the template replay's Go closure is unknown, so it runs: {error}"
+        return True, [reason.replace("\r", "\\r").replace("\n", "\\n")]
     if not selected:
         return False, []
     return True, ["the template replay's Go closure changes: " + ", ".join(selected)]

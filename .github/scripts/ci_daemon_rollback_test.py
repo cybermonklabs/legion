@@ -1549,14 +1549,19 @@ class ReplayClosureTest(unittest.TestCase):
         self.assertIn("is unknown, so it runs", reasons[-1])
         self.assertIn("cannot load", reasons[-1])
 
+    def fake_go(self):
+        """The environment that puts FAKE_GO before the real go on PATH."""
+        tools = Path(self.scratch, "tools")
+        if not tools.exists():
+            tools.mkdir()
+            fake = tools / "go"
+            fake.write_text(f"#!{sys.executable} -I\n" + FAKE_GO)
+            fake.chmod(0o755)
+        return patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "REAL_GO": self.real_go})
+
     def test_go_list_output_that_is_not_all_of_it_runs_the_template_replay(self):
         later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
-        tools = Path(self.scratch, "tools")
-        tools.mkdir()
-        fake = tools / "go"
-        fake.write_text(f"#!{sys.executable} -I\n" + FAKE_GO)
-        fake.chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "REAL_GO": self.real_go}):
+        with self.fake_go():
             for mode in ("real", "truncated", "record dropped", "dependency dropped", "empty", "failed"):
                 with self.subTest(mode=mode), patch.dict(os.environ, {"FAKE_GO": mode}):
                     if mode == "real":
@@ -1565,6 +1570,13 @@ class ReplayClosureTest(unittest.TestCase):
                     else:
                         reasons = self.assertSelects(self.base, later)
                         self.assertIn("is unknown, so it runs", reasons[-1])
+
+    def test_go_s_error_text_stays_on_one_line(self):
+        # A line of go's error that starts with :: would be a command to GitHub Actions.
+        with self.fake_go(), patch.dict(os.environ, {"FAKE_GO": "failed with a command"}):
+            reasons = self.assertSelects(self.base, {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"})
+        self.assertIn("\\n::error::planted", reasons[-1])
+        self.assertNotIn("\n", "".join(reasons))
 
     # Controls: what the closure does not hold selects nothing, and an import brings a package in.
 
@@ -1784,6 +1796,9 @@ result = subprocess.run([os.environ["REAL_GO"], *sys.argv[1:]], stdout=subproces
 out, mode = result.stdout, os.environ.get("FAKE_GO", "real")
 if sys.argv[1:2] == ["list"] and "-deps" in sys.argv and mode != "real":
     if mode == "failed":
+        sys.exit(1)
+    if mode == "failed with a command":
+        sys.stderr.write("go: failed\\n::error::planted\\n")
         sys.exit(1)
     if mode == "empty":
         out = b""
