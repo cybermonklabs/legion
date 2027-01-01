@@ -46,7 +46,10 @@ const originalJson = Response.prototype.json;
 Response.prototype.json = async function (this: Response) {
   if (!this.headers.has("x-results-exchange")) return originalJson.call(this);
   const copy = this.clone();
-  const [value, bytes] = await Promise.all([originalJson.call(this), originalArrayBuffer.call(copy)]);
+  const [value, bytes] = await Promise.all([
+    originalJson.call(this),
+    originalArrayBuffer.call(copy),
+  ]);
   record(this, new Uint8Array(bytes));
   return value;
 };

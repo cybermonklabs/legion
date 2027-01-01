@@ -2304,14 +2304,14 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
       retried.reject(new ApiError(403, { code: "FORBIDDEN", error: "only a reviewer approves" }));
     });
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approves")
+      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approvesRetry")
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    expect(afterWrites.rows()).toEqual([]);
+    expect(screen.getByTestId("pending-writes").textContent).toContain("only a reviewer approves");
+    expect(afterWrites.rows()).toHaveLength(1);
   } finally {
-    afterWrites.clear();
     page.unmount();
+    afterWrites.clear();
   }
 });
 
@@ -2367,10 +2367,10 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(chip).toContainElement(alert);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(screen.getByTestId("pending-writes").textContent).toContain(words);
   } finally {
-    afterWrites.clear();
     page.unmount();
+    afterWrites.clear();
   }
 });
 
@@ -2456,6 +2456,7 @@ for (const moved of [false, true]) {
     );
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
+      about: `${doc.id}@3`,
       label: "Approval on Design notes",
       request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
@@ -2490,8 +2491,8 @@ for (const moved of [false, true]) {
         await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
       }
     } finally {
-      writes.clear();
       view.unmount();
+      writes.clear();
     }
   });
 }

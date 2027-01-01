@@ -80,7 +80,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
 	return r.evaluate(ctx, loc), nil
