@@ -1,4 +1,4 @@
-//go:build memory && testhooks && linux
+//go:build memory && testhooks
 
 package main
 
