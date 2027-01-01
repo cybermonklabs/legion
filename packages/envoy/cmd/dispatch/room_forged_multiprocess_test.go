@@ -345,10 +345,7 @@ func (f forgery) byDirectGet(t *testing.T, subject, key string, body []byte) {
 func (f forgery) byPushConsumer(t *testing.T, subject, key string, body []byte) {
 	t.Helper()
 	from := "notifications.team.forged-" + key
-	if err := f.listener.Publish(from, body); err != nil {
-		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
-	}
-	f.flushRefused(t)
+	f.storeInStream(t, from, from, body)
 	f.pushStored(t, from, subject, body)
 }
 
@@ -357,16 +354,19 @@ func (f forgery) byRenamedPushConsumer(t *testing.T, subject, key string, body [
 	from := "notifications.team.renamed-" + key
 	f.withStreamChangedByListener(t, func(config *natsgo.StreamConfig) {
 		config.SubjectTransform = &natsgo.SubjectTransformConfig{Source: from, Destination: subject}
-	}, func() {
-		if err := f.listener.Publish(from, body); err != nil {
-			t.Fatalf("publish the forged bytes as the listener's user: %v", err)
-		}
-		f.flushRefused(t)
-		if stored := f.lastStoredForListener(t, subject); !bytes.Equal(stored, body) {
-			t.Fatalf("the stream holds %q under the room's subject, want the forged bytes", stored)
-		}
-	})
+	}, func() { f.storeInStream(t, from, subject, body) })
 	f.pushStored(t, subject, subject, body)
+}
+
+func (f forgery) storeInStream(t *testing.T, from, stored string, body []byte) {
+	t.Helper()
+	if err := f.listener.Publish(from, body); err != nil {
+		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
+	}
+	f.flushRefused(t)
+	testwait.Eventually(t, "the stream to hold the forged bytes as its last message under "+stored, func() bool {
+		return bytes.Equal(f.lastStoredForListener(t, stored), body)
+	})
 }
 
 func (f forgery) pushStored(t *testing.T, stored, subject string, body []byte) {
