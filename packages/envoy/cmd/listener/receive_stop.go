@@ -21,6 +21,12 @@ func (r *durableReceiver) end(ctx context.Context) {
 	r.state = receiveStandby
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
+	relayWrites := handBackRelayWritesWait
+	if ctx.Err() != nil && r.holds(t.leaseTerm) {
+		began := time.Now()
+		r.relays.settleAnsweredProbes(r.stopTime(), handBackProbesWait)
+		relayWrites = max(relayWrites-time.Since(began), 0)
+	}
 	r.relays.clearOwned(nil)
 	if t.stopObserving != nil {
 		t.stopObserving()
@@ -40,12 +46,21 @@ func (r *durableReceiver) end(ctx context.Context) {
 	case r.lease == nil:
 		r.endWithoutLease(t)
 	case status.Holding && status.Term == t.leaseTerm:
-		r.handBack(t)
+		r.handBack(t, relayWrites)
 	default:
 		r.endLost(ctx, t)
 	}
 	t.cancel(nil)
 	close(t.stopped)
+}
+
+func (r *durableReceiver) stopTime() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopBudget == nil {
+		return context.Background()
+	}
+	return r.stopBudget
 }
 
 func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
@@ -122,20 +137,15 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 	r.logger.Info("stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("naked", len(queued)))
 }
 
-func (r *durableReceiver) handBack(t *receiveTerm) {
+func (r *durableReceiver) handBack(t *receiveTerm, relayWrites time.Duration) {
 	t.stopHandling()
 	r.settleInHand(t, handBackCancel{delay: r.timing.handBackDelay})
-	r.mu.Lock()
-	budget := r.stopBudget
-	r.mu.Unlock()
-	if budget == nil {
-		budget = context.Background()
-	}
+	budget := r.stopTime()
 	t.handBack(r.timing.handBackDelay)
 	r.lease.Unsettle(t.leaseTerm)
 	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
-	r.relays.waitCleanStopWrites(budget, handBackRelayWritesWait)
+	r.relays.waitCleanStopWrites(budget, relayWrites)
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()

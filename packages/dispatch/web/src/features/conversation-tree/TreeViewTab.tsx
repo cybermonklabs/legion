@@ -8,7 +8,7 @@ import type { ConversationNode } from "./conversation-wire";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
-import { useConversationTree } from "./useConversationTree";
+import { treeReadError, useConversationTree } from "./useConversationTree";
 import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
 import { VerificationProvider, type ViewTarget } from "./views/verification-hands";
 import { VIEW_WORDS } from "./views/view-words";
@@ -28,11 +28,11 @@ function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
 interface DrawnProps extends Omit<TreeViewProps, "children"> {
   readonly titles: ReadonlyMap<string, string>;
   readonly visible: boolean;
-  readonly refreshFailed: boolean;
+  readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   readonly onRetry: () => void;
   readonly checks: readonly CheckBlock[] | undefined;
-  readonly resultsFailed: boolean;
+  readonly resultsError: Error | undefined;
   readonly onResultsRetry: () => void;
   readonly target: ViewTarget | undefined;
   readonly verifyHrefOf: ((statementId: string) => string) | undefined;
@@ -55,8 +55,8 @@ const DrawnView = memo(function DrawnView({
   onRetry,
   onVerify,
   plan,
-  refreshFailed,
-  resultsFailed,
+  refreshError,
+  resultsError,
   retrying,
   target,
   titles,
@@ -64,9 +64,10 @@ const DrawnView = memo(function DrawnView({
   verifyHrefOf,
   view,
 }: DrawnProps): ReactNode {
+  const unread = resultsError !== undefined;
   const hands = useMemo(
-    () => ({ checks, onVerify, target, unread: resultsFailed, verifyHrefOf }),
-    [checks, onVerify, resultsFailed, target, verifyHrefOf]
+    () => ({ checks, onVerify, target, unread, verifyHrefOf }),
+    [checks, onVerify, unread, target, verifyHrefOf]
   );
   return (
     <TreeTitlesProvider titles={titles}>
@@ -80,10 +81,14 @@ const DrawnView = memo(function DrawnView({
           tree={tree}
           view={view}
         >
-          <TreeRefreshLine failed={refreshFailed} onRetry={onRetry} retrying={retrying} />
-          {resultsFailed && view === "verification" ? (
+          <TreeRefreshLine error={refreshError} onRetry={onRetry} retrying={retrying} />
+          {resultsError !== undefined && view === "verification" ? (
             <div data-view-results-failed="">
-              <QueryError message={VIEW_WORDS.resultsFailed} onRetry={onResultsRetry} />
+              <QueryError
+                error={resultsError}
+                message={VIEW_WORDS.resultsFailed}
+                onRetry={onResultsRetry}
+              />
             </div>
           ) : null}
         </TreeView>
@@ -136,7 +141,7 @@ export default function TreeViewTab({
   if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
-        error={read.error}
+        error={treeReadError(read.error)}
         message={TREE_WORDS.failed}
         onRetry={read.retry}
         retrying={read.retrying}
@@ -155,9 +160,11 @@ export default function TreeViewTab({
       onRetry={read.retry}
       onVerify={onVerify}
       plan={plan}
-      refreshFailed={read.refreshFailed}
-      resultsFailed={readsResults && results.data === undefined}
-      retrying={read.refreshFailed && read.retrying}
+      refreshError={read.refreshError}
+      resultsError={
+        readsResults && results.data === undefined ? (results.error ?? undefined) : undefined
+      }
+      retrying={read.refreshError !== undefined && read.retrying}
       target={target}
       titles={titles}
       tree={tree}
