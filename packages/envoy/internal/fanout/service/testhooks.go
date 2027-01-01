@@ -5,6 +5,7 @@ package service
 import (
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
@@ -18,6 +19,11 @@ type Hooks struct {
 	Draw func() float64
 	Pace owner.Config
 	Now  func() followers.Instant
+}
+
+// CopyingWithWakesBy is Copying with the clock by which its slices look for absent sessions.
+func CopyingWithWakesBy(settings Values, wakes clock.Clock) Take {
+	return newCopying(settings, wakes).take
 }
 
 // Hook puts h in place before Run. A nil Draw draws the longest life.

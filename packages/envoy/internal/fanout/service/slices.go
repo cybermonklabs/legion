@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
+	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,13 +27,14 @@ type Take func(ctx context.Context, taken Taken) Slice
 
 // Taken is what a slice starts with. Claim is the present claim, to ask right before each write, and
 // Renew writes it anew, after which a delayed write under the old one is refused. Drop ends it as lost, for a
-// reason that only the slice can see.
+// reason that only the slice can see. Values serves what the slices owe and have stored.
 type Taken struct {
 	Slice  int
 	Stores *Stores
 	Claim  func() (state.Owner, bool)
 	Renew  func(ctx context.Context) (state.Owner, error)
 	Drop   func(reason owner.Reason)
+	Values *fanoutmetrics.Values
 }
 
 // Slice is one running slice. Its methods can come at any time and, but for Settle and StorePlace,
@@ -216,6 +218,7 @@ func (s *Service) goOnWith(on *Stores) error {
 	last := s.storing
 	s.storing = on
 	s.mu.Unlock()
+	s.series.quiet.Store(int64(on.QuietCopies))
 	if last != nil {
 		last.replace()
 	}
@@ -274,6 +277,8 @@ func (w work) Taken(ctx context.Context, slice int, _ state.Owner) {
 		Claim: func() (state.Owner, bool) { return process.Claim(slice) },
 		Renew: func(ctx context.Context) (state.Owner, error) { return process.Renew(ctx, slice) },
 		Drop:  func(reason owner.Reason) { process.Drop(slice, reason) },
+
+		Values: s.values,
 	}}
 	s.held[slice] = h
 	if on, err := (keys{s}).stores(ctx); err == nil {

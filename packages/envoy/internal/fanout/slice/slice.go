@@ -238,12 +238,17 @@ type Counts struct {
 	// entry in twenty tries.
 	MissingCopies  int64
 	Refused, Ended int64
+	// FormsRefused are the rows, marks and places that could not be written because their own form refused
+	// them, each time again.
+	FormsRefused int64
+	// NoBorder are the daemon instructions that no session got because no border of instructions is set.
+	NoBorder int64
 }
 
 type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
-	refused, ended                                                                         atomic.Int64
+	refused, ended, formsRefused, noBorder                                                 atomic.Int64
 }
 
 func (c *counters) endedByAge(first, last uint64) {
@@ -287,6 +292,7 @@ func (r *Runner) Counts() Counts {
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
 		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(),
+		FormsRefused: r.count.formsRefused.Load(), NoBorder: r.count.noBorder.Load(),
 	}
 }
 

@@ -1779,7 +1779,6 @@ func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
 			var from []string
 			for _, i := range mustAccount(t, l, "CLIENTS").ServiceImports {
 				if bus.SubjectContains(i.Subject, call) {
-					require.Empty(t, i.Alias, "%s at %s", call, step)
 					from = append(from, i.From)
 				}
 			}

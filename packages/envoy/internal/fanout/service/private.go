@@ -64,7 +64,7 @@ func (s *Service) readPrivateList(ctx context.Context, p *privateList) {
 	defer cancel()
 	began := s.now()
 	read := followers.PrivateList{ReadStart: began}
-	store, err := stores.New(p.conn, s.places, stores.Readiness, new(bus.LeaderAsks))
+	store, err := stores.New(stores.Conns{Log: p.conn, Native: p.conn}, s.places, stores.Readiness, new(bus.LeaderAsks))
 	if err == nil {
 		var held stores.PrivateProjects
 		if held, err = store.ReadPrivateProjects(ctx); err == nil {

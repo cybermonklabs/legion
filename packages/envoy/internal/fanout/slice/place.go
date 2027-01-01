@@ -104,6 +104,9 @@ func (c *core) placeAnswered(p native.FanoutPlace, m *route.Message, answer stat
 		c.stop(err)
 	case answer.Outcome == state.Refused:
 		c.verifyClaim()
+	case errors.Is(err, state.ErrFormRefused):
+		slog.ErrorContext(c.ctx, "fanout: a slice's place does not fit its stored form, so the older one stays", "slice", c.cfg.Slice, "log_seq", p.LogSeq, "error", err)
+		c.r.count.formsRefused.Add(1)
 	case err != nil || answer.Outcome != state.Stored:
 		slog.WarnContext(c.ctx, "fanout: a slice's place has no answer", "slice", c.cfg.Slice, "log_seq", p.LogSeq, "error", err)
 	default:
@@ -237,6 +240,7 @@ func (c *core) fallBehind(s *session, reason string) {
 	if _, err := mark.Encode(); err != nil {
 		slog.ErrorContext(c.ctx, "fanout: a session cannot be marked behind and holds its slice's place",
 			"slice", c.cfg.Slice, "session", s.name, "log_seq", first.Seq, "error", err)
+		c.r.count.formsRefused.Add(1)
 		return
 	}
 	s.behind = &behind{mark: mark}
@@ -376,6 +380,9 @@ func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(erro
 		return
 	}
 	if _, err := mark.Encode(); err != nil {
+		slog.ErrorContext(c.ctx, "fanout: a session's mark cannot be moved on",
+			"slice", c.cfg.Slice, "session", s.name, "log_seq", mark.LogSeq, "error", err)
+		c.r.count.formsRefused.Add(1)
 		done(err)
 		return
 	}
