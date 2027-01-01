@@ -361,6 +361,9 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 	gone, next := runOf("a run let go before a launch", dropped), runOf("the run after it", retaken)
 	same("a run let go before a launch", member{"result", gone.Result, "stopped"}, member{"end", gone.EndedAt, (*time.Time)(nil)}, member{"attempt", gone.Attempt, 1})
 	same("the run after it", member{"result", next.Result, ""}, member{"attempt", next.Attempt, 2})
+	rig.SetPlan(t, apitest.GraphTask("work"))
+	left := runOf("a run whose task left the plan before a launch", retaken)
+	same("a run whose task left the plan before a launch", member{"result", left.Result, "stopped"}, member{"end", left.EndedAt, (*time.Time)(nil)}, member{"attempt", left.Attempt, 2})
 
 	apitest.SeedExec(t, rig.Database, "name a plan that Dispatch does not hold",
 		`update workflow_task_attempts set plan_id = $2 where issue_key = $1 and id = $3`, rig.Issue.Key, uuid.NewString(), work)
@@ -375,12 +378,12 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		http.StatusInternalServerError)
 }
 
-func letGoOf(t *testing.T, rig testserver.TaskWorkflowRig, task, team, attempt string) {
+func letGoOf(t *testing.T, rig testserver.TaskWorkflowRig, task, team, attempt string, ended ...report.LaunchEnd) {
 	t.Helper()
 	closed := apitest.DecodeBody[report.TaskRelease](t, apitest.WantStatus(t, "close the release of "+task,
 		rig.Call(t, http.MethodPost, "/tasks/"+task+"/release/close", rig.Daemon, report.TaskCloseInput{TeamRun: team, Attempt: attempt}), http.StatusOK))
 	apitest.WantStatus(t, "let go of "+task, rig.Call(t, http.MethodPost, "/tasks/"+task+"/release/open", rig.Daemon,
-		report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{}}), http.StatusOK)
+		report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: append([]report.LaunchEnd{}, ended...)}), http.StatusOK)
 }
 
 func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
@@ -495,6 +498,16 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 		t.Errorf("at a time after the start of the run and before its record the runs are %v, want none: Dispatch did not hold the run then", before)
 	}
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, recorded), nil)
+
+	task, team, run := continued.Attempt["task"].(string), continued.Attempt["team_run"].(string), continued.Attempt["id"].(string)
+	letGoOf(t, rig, task, team, run, report.LaunchEnd{Attempt: run, Number: 1,
+		BindingID: continued.Attempt["launches"].([]map[string]any)[0]["binding_id"].(string)})
+	again := rig.Take(t, task, team)
+	then = runs(rig.Issue.Key, "")
+	if len(then) != 2 || then[1].(map[string]any)["id"] != again || then[1].(map[string]any)["attempt"] != float64(2) {
+		t.Fatalf("after the task is taken again the runs are %v, want %s as the second attempt", then, again)
+	}
+	requireRunsOfThen(t, then, runs(rig.Issue.Key, cutNow()), map[string][]string{again: {"result"}})
 }
 
 func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {

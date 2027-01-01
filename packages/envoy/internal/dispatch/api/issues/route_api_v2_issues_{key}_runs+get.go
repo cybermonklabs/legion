@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const incompleteRunText = "A run is in runs from the moment it is made, and what Dispatch does not know of it is empty or null: a run without " +
-	"a launch has no session, agent, model or start_commit, and its result is stopped once its task has let it go, with ended_at null. " +
+const incompleteRunText = "A run is in runs from the moment it is made, and what Dispatch does not know of it is empty or null: a taken run without " +
+	"a launch has no session, agent, model or start_commit, and its result is stopped once its task has let it go or has left the plan, with ended_at null. " +
 	"A run taken before its issue had a plan, or whose plan Dispatch no longer gives, has plan_document null, and generation 0 unless it is a merge, " +
 	"a retro or a production check, whose task keeps its generation. A run with several launches gives the members of the one it reported from, else of the newest that " +
 	"has a session, else of the newest: session, agent, type, model, start_commit, repo, pull_request, ended_at and the result stopped. " +
