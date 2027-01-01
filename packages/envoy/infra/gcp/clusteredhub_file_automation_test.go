@@ -440,6 +440,11 @@ func before(t *testing.T, writes []string, first, second string) {
 // Where the object of the file in use is gone, a deploy alone does not bring it back. A refresh and a deploy
 // do, and the pod template stays the same.
 //
+// A hub that runs without accounts gets none, and one that runs with them keeps them: the deploy fails in the
+// preview and in an update that no preview came before. The old ConfigMap of the chart and the StatefulSet stay
+// as they were, so a server that restarts finds its file, and the next deploy of the hub's own form passes. An
+// update of the StatefulSet alone fails too.
+//
 // On a hub without accounts, nats.conf counts too in the limit of one ConfigMap: over it, the preview fails,
 // and an update starts no server.
 func TestHubFileByPulumi(t *testing.T) {
@@ -448,6 +453,7 @@ func TestHubFileByPulumi(t *testing.T) {
 	for name, run := range map[string]func(*testing.T, string){
 		"forward, back and forward again":                      hubFileForwardBackAndForwardAgain,
 		"a file that somebody deleted while a server needs it": hubFileDeletedWhileInUse,
+		"a running hub would get accounts, or lose them":       hubFileKeepsItsForm,
 		"two files over the limit of one ConfigMap":            hubFileOverTheLimitWithNatsConf,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -683,6 +689,27 @@ func hubFileDeletedWhileInUse(t *testing.T, plugins string) {
 	h.deploy(accountsHub())
 	require.Equal(t, map[string]any{"auth.conf": authConf}, h.api.data(configMap))
 	require.Equal(t, template, h.api.held(statefulSetPath)["spec"].(map[string]any)["template"], "no server restarts")
+}
+
+func hubFileKeepsItsForm(t *testing.T, plugins string) {
+	flat := newHubStack(t, plugins)
+	flat.deploy(flatHub())
+	shared, servers := flat.api.held(sharedPath), flat.api.held(statefulSetPath)
+	require.Contains(t, shared["data"], "auth.conf")
+	flat.refused(accountsHub(), "accountLayout", "runs without accounts", "envoy/envoy-nats-config")
+	require.Equal(t, shared, flat.api.held(sharedPath))
+	require.Equal(t, servers, flat.api.held(statefulSetPath))
+	_, authConf, _ := flat.deploy(flatHub("example.later"))
+	require.Equal(t, authConf, flat.api.data(sharedPath)["auth.conf"])
+
+	h := newHubStack(t, plugins)
+	h.deploy(accountsHub())
+	h.refusedUnwritten(flatHub(), "accountLayout", "runs with accounts", "envoy/envoy-nats-config")
+	require.ErrorContains(t, h.up(optup.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet")})), "the StatefulSet envoy/envoy-nats")
+	h.args = accountsHub("example.later")
+	require.NoError(t, h.preview())
+	h.deploy(h.args)
+	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
 }
 
 func hubFileOverTheLimitWithNatsConf(t *testing.T, plugins string) {

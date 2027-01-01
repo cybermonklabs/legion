@@ -1,6 +1,6 @@
 # nats-hub-proofs-that-stay-are-a-warning: Pulumi writes the StatefulSet after a hook that failed.
 # package: ./infra/gcp/
-# must fail: TestAccountGateCompareRegistersAHookThatEndsAnUpdate
+# must fail: TestAccountGateCompareRegistersHooksThatEndADeploy
 --- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
 @@ -23,7 +23,7 @@

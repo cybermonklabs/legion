@@ -1,6 +1,6 @@
 # nats-hub-takes-the-proof-of-another-hub: the hook stands on a hub without accounts too, and takes the proof away that stands in its namespace, which is another hub's.
 # package: ./infra/gcp/
-# must fail: TestAccountGateCompareHasNoHookOnAHubWithoutAccounts
+# must fail: TestAccountGateCompareTakesNoProofAwayOnAHubWithoutAccounts
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
 @@ -197,16 +197,17 @@
