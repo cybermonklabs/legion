@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -1135,6 +1136,58 @@ func TestAdmissionRecoveryDoesNotPostponeAReopenedRootsOwedPass(t *testing.T) {
 	}
 	if !hasSlot() {
 		t.Fatal("the full pass did not give the reopened root its slot")
+	}
+}
+
+func TestTheWaitForTheOrderAddsNoRestAfterAnOwedPass(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-206"
+	r := &admissionStateRig{stateRig: newStateRig(t)}
+	clock := clocktest.New(owedPassStart)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	r.admission = admit.New(r.records, engine, 1, "LEGION", quietLogger())
+	r.admission.UseClock(clock.Now)
+	r.admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		return dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Revision: 2, Open: true, Labeled: true, Status: "todo",
+			Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+	}, func(string) {})
+	reads := 0
+	r.admission.UseOrderRead(admit.OrderReadLimit, func(context.Context) error {
+		reads++
+		clock.Advance(admit.OrderReadLimit)
+		return nil
+	})
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	r.admission.UseOwedPassTimer(timer)
+	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission,
+		handlers:        []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission},
+		dispatchProject: "LEGION", bootID: "order", log: quietLogger(), owedPasses: timer}
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: clock.Now()}})
+	})
+	r.waiting(t, root, "A")
+	r.mirror(t, root, "todo")
+	known := r.admission.ReadTaskAdmission(t.Context(), []string{root})
+	if err := store.TransactAdmission(known, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.admission.Apply(ctx, tx, intake.ControllerTick{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(owedPassRest)
+	due, owed := timer.due()
+	if !owed {
+		t.Fatal("the tick left the free slot and owes no pass that gives it")
+	}
+	if _, err := w.applyOwedAdmissionPass(known, due.eventID(w.dispatchProject, w.bootID), intake.OwedPass{Since: due.since}); err != nil {
+		t.Fatal(err)
+	}
+	if got := slotHolders(t, r.pool); reads != 1 || !slices.Equal(got, []string{root}) {
+		t.Fatalf("after %d reads of the order the slots are at %v, want one read and %s", reads, got, root)
+	}
+	if got := timer.rest(); got != owedPassRest {
+		t.Errorf("a pass that waited %s for the order makes the next one rest %s, want %s", admit.OrderReadLimit, got, owedPassRest)
 	}
 }
 

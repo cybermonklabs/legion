@@ -247,6 +247,19 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 	})
 }
 
+func TestTheDaemonsStartGivesAFreeSlotByTheCommittedOrderWithNoEvent(t *testing.T) {
+	t.Parallel()
+	r := newLateOrderRig(t)
+	r.restart(func() {
+		for _, key := range []string{r.earlier, r.first} {
+			r.board.show(key, "todo")
+			r.storeNext(key, func(seq int64) busEvent { return r.issueUpdated(key, "todo", seq) })
+		}
+		r.commit(2, r.first, r.earlier, r.running)
+	})
+	r.wantGrant(1, r.first)
+}
+
 type orderedStopDispatch struct {
 	*backlogStopDispatch
 	order *dispatch.HTTPClient
