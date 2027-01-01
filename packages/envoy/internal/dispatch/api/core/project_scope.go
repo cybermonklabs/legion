@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -69,21 +68,15 @@ func (tie ProjectTie) Named() string {
 }
 
 // Credential is what the binding covers for reader, the person of token as the request reads them. A
-// token that writes by its list alone (WritesByItsListAlone) reaches its project whether or not reader
+// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
 // sees it. Token is nil where reader already holds such a token's project (HoldListed).
 func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
 	if tie.gone {
 		return access.Credential{Lost: true, Restricted: reader.Restricted}
 	}
-	return access.Credential{
-		Listed:     []string{tie.project},
-		Restricted: reader.Restricted,
-		Unseen:     !WritesByItsListAlone(token) && !reader.Reads(tie.project),
-	}
+	return access.CredentialOf(token, reader, tie.project)
 }
 
-// boundToItsList reports whether a broker token of this kind is bound to the one project that it
-// lists. A delegated token is: the project scope of its caller is named (oauthwire.BaseProjectScope).
 func boundToItsList(projectScope string, resultsOnly bool) bool {
 	return projectScope == cipheroauth.ProjectScopeNamed || resultsOnly
 }
@@ -131,25 +124,25 @@ func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 		}
 	}
 	switch {
-	case addresses(pattern, "/issues/{key}"):
+	case Addresses(pattern, "/issues/{key}"):
 		return ProjectPathIssueForAPI
-	case addresses(pattern, "/projects/{key}"):
+	case Addresses(pattern, "/projects/{key}"):
 		return ProjectPathProjectForAPI
-	case addresses(pattern, "/artifacts/{id}"):
+	case Addresses(pattern, "/artifacts/{id}"):
 		return ProjectPathArtifactForAPI
-	case addresses(pattern, "/asks/{id}"):
+	case Addresses(pattern, "/asks/{id}"):
 		return ProjectPathAskForAPI
-	case addresses(pattern, "/comments/{id}"):
+	case Addresses(pattern, "/comments/{id}"):
 		return ProjectPathCommentForAPI
-	case addresses(pattern, "/messages/{id}"):
+	case Addresses(pattern, "/messages/{id}"):
 		return ProjectPathMessageForAPI
-	case addresses(pattern, "/results/{id}"):
+	case Addresses(pattern, "/results/{id}"):
 		return ProjectPathResultForAPI
 	}
 	return ProjectPathNoneForAPI
 }
 
-func addresses(pattern, prefix string) bool {
+func Addresses(pattern, prefix string) bool {
 	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
 }
 
@@ -161,14 +154,6 @@ func IssueProject(ctx context.Context, q Queryer, key string) (project string, p
 		join public.projects p on p.key = i.project_key
 		where i.key = $1
 	`, key))
-}
-
-// isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
-// also takes a URN and any two characters around an id, and PostgreSQL refuses both.
-func isRowID(value string) bool {
-	_, err := uuid.Parse(value)
-	_, stored := access.CanonicalID(value)
-	return err == nil && stored
 }
 
 func CheckIssueProject(ctx context.Context, q Queryer, caller ProjectTie, checkIssue string) (string, bool, error) {
@@ -217,19 +202,8 @@ func Unaddressed(err error) bool {
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names %s, and this write resolves to no project", covers.Named())
-}
-
-func AddressesOneSession(route ApiRoute) bool {
-	return route.Scope == ScopeSessionForAPI && route.SessionPath != ""
-}
-
-func (s *Server) SignInRequired(r *http.Request) (string, bool, error) {
-	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil || SignInRefusal(actor, broker) == nil {
-		return "", false, err
-	}
-	return *actor.Service, true, nil
+		"this request's credential names %s, and this write resolves to no project that it may write: the target does not exist, "+
+			"or the person the credential acts for is not on its project's list, which the project's owner can change", covers.Named())
 }
 
 func SignInRefusal(actor model.Actor, broker bool) error {

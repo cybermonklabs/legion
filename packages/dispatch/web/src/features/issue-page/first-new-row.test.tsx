@@ -9,6 +9,7 @@ import { expectSameElements } from "../../__tests__/same-elements";
 import { stubWindowScroll } from "../../__tests__/window-scroll";
 import { focusOnMount } from "../../components/focus-place";
 import { controlOrRow, useFirstNewRow } from "./first-new-row";
+import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { DASHBOARD_WORDS } from "./page-words";
 import { ShowNext } from "./ShowNext";
 
@@ -72,6 +73,7 @@ function Pages({
 
 const PAGES = [["One", "Two"], ["Three", "Four"], ["Five"]] as const;
 const BELOW_WINDOW = new DOMRect(0, 5000, 100, 28);
+const IN_ROOM = new DOMRect(0, 300, 100, 28);
 
 const moreButton = () => screen.getByRole("button", { name: /left$/ });
 
@@ -222,6 +224,7 @@ test.each([
       const stays = screen.getByRole("button", { name: "Stays" });
       spyOn(stays, "getBoundingClientRect").mockReturnValue(BELOW_WINDOW);
       const more = await pressMore();
+      const place = spyOn(more, "getBoundingClientRect").mockReturnValue(BELOW_WINDOW);
       scroll.turnWheel();
       scroll.moveTo(300);
       sight.hide(more);
@@ -229,7 +232,10 @@ test.each([
       await afterFrameAndTasks();
       expect(screen.getByRole("link", { name: "Four" })).toBeTruthy();
       expect(more).toHaveFocus();
-      if (reader === "back") sight.show(more);
+      if (reader === "back") {
+        place.mockReturnValue(IN_ROOM);
+        sight.show(more);
+      }
       rerender(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
       await afterFrameAndTasks();
       expect(more.isConnected).toBe(false);
@@ -261,6 +267,60 @@ test("a press of the button that new rows pushed out of the window moves the pag
     sight.restore();
   }
 });
+
+const TITLE = 60;
+const FOOT = 100;
+
+test.each([
+  [
+    "moves to that control when a part of the button shows under the title",
+    TITLE - 27,
+    "silent",
+    1,
+  ],
+  ["stays when the button went behind the title", TITLE - 28, "silent", 0],
+  ["stays when the button came back only behind the title", TITLE - 28, "answers", 0],
+  [
+    "moves to that control when a part of the button shows over the box at the foot",
+    window.innerHeight - FOOT - 1,
+    "silent",
+    1,
+  ],
+  ["stays when the button went behind the box at the foot", window.innerHeight - FOOT, "silent", 0],
+] as const)(
+  "when the rows left go away after a scroll, the control that stays has the focus, and the page %s",
+  async (_, top, observer, moves) => {
+    const sight = installIntersectionObserver();
+    const scroll = stubWindowScroll();
+    const scrollBy = spyOn(window, "scrollBy");
+    const published = document.documentElement.style;
+    published.setProperty(IDENTITY_HEIGHT_PROPERTY, `${TITLE}px`);
+    published.setProperty(FOOT_HEIGHT_PROPERTY, `${FOOT}px`);
+    try {
+      const { rerender } = render(<Pages pages={PAGES} />);
+      const stays = screen.getByRole("button", { name: "Stays" });
+      spyOn(stays, "getBoundingClientRect").mockReturnValue(BELOW_WINDOW);
+      const more = moreButton();
+      const place = spyOn(more, "getBoundingClientRect").mockReturnValue(IN_ROOM);
+      act(() => more.focus());
+      sight.show(more);
+      place.mockReturnValue(new DOMRect(0, top, 100, 28));
+      scroll.moveTo(300);
+      if (observer === "answers") sight.show(more);
+      rerender(<Pages pages={PAGES.slice(0, 1)} />);
+      await afterFrameAndTasks();
+      expect(more.isConnected).toBe(false);
+      expect(stays).toHaveFocus();
+      expect(scrollBy).toHaveBeenCalledTimes(moves);
+    } finally {
+      published.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+      published.removeProperty(FOOT_HEIGHT_PROPERTY);
+      scrollBy.mockRestore();
+      scroll.restore();
+      sight.restore();
+    }
+  }
+);
 
 test("the button for more rows is watched from the time it has the focus until it goes away", async () => {
   const sight = installIntersectionObserver();

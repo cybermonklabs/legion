@@ -54,40 +54,11 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 
 		readOthersOnIssue = "ses_p_read_anothers_on_an_issue"
 		readOthersDirect  = "ses_q_read_anothers_conversation"
-
-		lostAll  = "ses_r_token_lost_its_list"
-		lostOne  = "ses_s_token_lost_one_of_two"
-		namedAll = "ses_t_named_after_the_whole_loss"
-		namedOne = "ses_u_named_after_one_loss"
 	)
 	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody, readOthersOnIssue, readOthersDirect}
-	agents := slices.Concat([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers, []string{lostAll, lostOne, namedAll, namedOne})
+	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
 	var ended atomic.Bool
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sessions := []map[string]any{}
-		if !ended.Load() {
-			for _, agent := range agents {
-				sessions = append(sessions, map[string]any{"session_id": agent, "title": agent, "machine_id": "example-listener", "last_seen": 200,
-					"roles": []string{}, "capabilities": []string{"btw"}})
-			}
-		}
-		roster, err := json.Marshal(sessions)
-		if err != nil {
-			t.Error(err)
-		}
-		switch {
-		case r.URL.Path == "/v1/sessions":
-			_, _ = w.Write(roster)
-		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, string(roster), strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"` + publicOnly + `"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, publicOnly, &ended).URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
 	issues := map[string]string{
@@ -154,63 +125,9 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 			return rig.Send(t, heldToPublic, http.MethodGet, path, nil)
 		},
 	}
-	type listed struct {
-		SessionID string `json:"session_id"`
-	}
 	check := func(t *testing.T, privateReader string, ofPublic, ofPrivate []string) {
 		t.Helper()
-		for name, get := range callers {
-			want := ofPublic
-			if name == privateReader {
-				want = ofPrivate
-			}
-			wantListed := want
-			if ended.Load() {
-				wantListed = nil
-			}
-			for _, path := range []string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?id=" + strings.Join(agents, "&id=")} {
-				response := apitest.WantStatus(t, name+" lists "+path, get(path), http.StatusOK)
-				var rows []listed
-				if path == "/api/v1/agents" {
-					rows = apitest.DecodeBody[[]listed](t, response)
-				} else {
-					rows = apitest.DecodeBody[core.PageForTest[listed]](t, response).Items
-				}
-				var found []string
-				for _, row := range rows {
-					found = append(found, row.SessionID)
-				}
-				slices.Sort(found)
-				if !slices.Equal(found, wantListed) {
-					t.Errorf("%s finds %q in %s, want %q", name, found, path, wantListed)
-				}
-			}
-			var paged []string
-			for full := true; full && len(paged) <= len(wantListed); {
-				last := ""
-				if len(paged) > 0 {
-					last = paged[len(paged)-1]
-				}
-				page := apitest.DecodeBody[core.PageForTest[listed]](t, apitest.WantStatus(t, name+" lists a page",
-					get("/api/v2/agents?sort=session_id&limit=2&after="+last), http.StatusOK))
-				if page.Total != len(wantListed) {
-					t.Errorf("%s finds a total of %d after %q, want %d", name, page.Total, last, len(wantListed))
-				}
-				for _, row := range page.Items {
-					paged = append(paged, row.SessionID)
-				}
-				full = len(page.Items) == 2
-			}
-			if !slices.Equal(paged, wantListed) {
-				t.Errorf("%s finds %q in pages of two that end at the first short one, want %q", name, paged, wantListed)
-			}
-			for _, agent := range agents {
-				reads := slices.Contains(want, agent)
-				if response := get("/api/v1/messages/" + conversations[agent]); (response.Code == http.StatusOK) != reads {
-					t.Errorf("%s asks for the conversation with %s: %d %s, want it: %t", name, agent, response.Code, response.Body, reads)
-				}
-			}
-		}
+		wantAgentsFound(t, callers, agents, conversations, ended.Load(), privateReader, ofPublic, ofPrivate)
 	}
 
 	t.Run("before an agent of the public project uses the private one", func(t *testing.T) {
@@ -222,25 +139,6 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	ofPublic, ofPrivate := append([]string{outsiders, publicOnly}, readers...), append([]string{outsiders, publicOnly, usedLater, wroteBoth}, readers...)
 	t.Run("once its credential named the private project", func(t *testing.T) {
-		check(t, "the member", ofPublic, ofPrivate)
-	})
-	for _, loss := range []struct {
-		proven, named string
-		kept          []string
-	}{{lostAll, namedAll, []string{}}, {lostOne, namedOne, []string{publicProject}}} {
-		answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
-		answer.Session, answer.Person = loss.proven, outsider
-		answer.Projects, answer.IssuedProjects = loss.kept, slices.Concat(loss.kept, []string{privateProject})
-		rig.Broker.Says("token-of-"+loss.proven, answer)
-		testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, "token-of-"+loss.proven)
-		if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
-			Owner: new(outsider), Credential: &model.Credential{Projects: loss.kept, LostProjects: []string{privateProject}},
-		}, loss.named); err != nil {
-			t.Fatalf("name %s: %v", loss.named, err)
-		}
-	}
-	ofPrivate = append(ofPrivate, lostAll, lostOne, namedAll, namedOne)
-	t.Run("after the first use of agents whose tokens had lost the private project", func(t *testing.T) {
 		check(t, "the member", ofPublic, ofPrivate)
 	})
 	cut := apitest.DatabaseCut(t, rig.Database)
@@ -312,6 +210,171 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	t.Run("once the member gave the private project away", func(t *testing.T) {
 		check(t, "the heir", ofPublic, ofPrivate)
 	})
+}
+
+func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t *testing.T) {
+	t.Parallel()
+	const (
+		member, outsider, heir = apitest.BrokerTestPerson, "outsider@example.com", "heir@example.com"
+		publicProject          = apitest.BrokerTestProject
+		privateProject         = apitest.PrivateTestProject
+
+		publicOnly = "ses_a_public_only"
+		lostAll    = "ses_b_token_lost_its_list"
+		lostOne    = "ses_c_token_lost_one_of_two"
+		namedAll   = "ses_d_named_after_the_whole_loss"
+		namedOne   = "ses_e_named_after_one_loss"
+	)
+	agents := []string{publicOnly, lostAll, lostOne, namedAll, namedOne}
+	var ended atomic.Bool
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, publicOnly, &ended).URL})
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	conversations := map[string]string{}
+	for _, agent := range agents {
+		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": "A question.", "delivery": "btw"}, member)
+		conversations[agent] = apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "ask "+agent, sent, http.StatusCreated)).ID
+	}
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "a token for the public project", "scopes": []string{model.ScopePerson}, "projects": []string{publicProject}}, member)
+	personal := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint the member's token", minted, http.StatusCreated)).Token
+	held := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	held.Session, held.Person, held.Projects = publicOnly, member, []string{publicProject}
+	const heldToPublic = "token-of-the-members-agent"
+	rig.Broker.Says(heldToPublic, held)
+	rig.MakePrivate(t)
+	testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, heldToPublic)
+	for _, loss := range []struct {
+		proven, named string
+		kept          []string
+	}{{lostAll, namedAll, []string{}}, {lostOne, namedOne, []string{publicProject}}} {
+		answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+		answer.Session, answer.Person = loss.proven, outsider
+		answer.Projects, answer.IssuedProjects = loss.kept, slices.Concat(loss.kept, []string{privateProject})
+		rig.Broker.Says("token-of-"+loss.proven, answer)
+		testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, "token-of-"+loss.proven)
+		if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
+			Owner: new(outsider), Credential: &model.Credential{Projects: loss.kept, LostProjects: []string{privateProject}},
+		}, loss.named); err != nil {
+			t.Fatalf("name %s: %v", loss.named, err)
+		}
+	}
+
+	callers := map[string]func(path string) *httptest.ResponseRecorder{
+		"the member's token for the public project": func(path string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, personal)
+		},
+		"the member's agent in the public project": func(path string) *httptest.ResponseRecorder {
+			return rig.Send(t, heldToPublic, http.MethodGet, path, nil)
+		},
+	}
+	for name, login := range map[string]string{"the member": member, "the outsider": outsider, "the heir": heir} {
+		callers[name] = func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
+		}
+	}
+	check := func(t *testing.T, privateReader string) {
+		t.Helper()
+		wantAgentsFound(t, callers, agents, conversations, ended.Load(), privateReader, []string{publicOnly}, agents)
+	}
+	t.Run("after their first use", func(t *testing.T) { check(t, "the member") })
+	ended.Store(true)
+	testserver.ExpireStoredRoster(t, rig.Served)
+	t.Run("once the agents ended", func(t *testing.T) { check(t, "the member") })
+	apitest.AccessWrite(t, rig.Database, "give the private project to its heir", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, privateProject, heir, model.Actor{Kind: "user", ID: member})
+		return err
+	})
+	t.Run("once the member gave the private project away", func(t *testing.T) { check(t, "the heir") })
+}
+
+func agentsListener(t *testing.T, agents []string, recipient string, ended *atomic.Bool) *httptest.Server {
+	t.Helper()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sessions := []map[string]any{}
+		if !ended.Load() {
+			for _, agent := range agents {
+				sessions = append(sessions, map[string]any{"session_id": agent, "title": agent, "machine_id": "example-listener", "last_seen": 200,
+					"roles": []string{}, "capabilities": []string{"btw"}})
+			}
+		}
+		roster, err := json.Marshal(sessions)
+		if err != nil {
+			t.Error(err)
+		}
+		switch {
+		case r.URL.Path == "/v1/sessions":
+			_, _ = w.Write(roster)
+		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+			apitest.WriteSessionRecord(t, w, string(roster), strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+		case r.URL.Path == "/v1/messages/send":
+			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"` + recipient + `"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	return listener
+}
+
+func wantAgentsFound(t *testing.T, callers map[string]func(path string) *httptest.ResponseRecorder, agents []string, conversations map[string]string, ended bool, privateReader string, ofPublic, ofPrivate []string) {
+	t.Helper()
+	type listed struct {
+		SessionID string `json:"session_id"`
+	}
+	for name, get := range callers {
+		want := ofPublic
+		if name == privateReader {
+			want = ofPrivate
+		}
+		wantListed := want
+		if ended {
+			wantListed = nil
+		}
+		for _, path := range []string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?id=" + strings.Join(agents, "&id=")} {
+			response := apitest.WantStatus(t, name+" lists "+path, get(path), http.StatusOK)
+			var rows []listed
+			if path == "/api/v1/agents" {
+				rows = apitest.DecodeBody[[]listed](t, response)
+			} else {
+				rows = apitest.DecodeBody[core.PageForTest[listed]](t, response).Items
+			}
+			var found []string
+			for _, row := range rows {
+				found = append(found, row.SessionID)
+			}
+			slices.Sort(found)
+			if !slices.Equal(found, wantListed) {
+				t.Errorf("%s finds %q in %s, want %q", name, found, path, wantListed)
+			}
+		}
+		var paged []string
+		for full := true; full && len(paged) <= len(wantListed); {
+			last := ""
+			if len(paged) > 0 {
+				last = paged[len(paged)-1]
+			}
+			page := apitest.DecodeBody[core.PageForTest[listed]](t, apitest.WantStatus(t, name+" lists a page",
+				get("/api/v2/agents?sort=session_id&limit=2&after="+last), http.StatusOK))
+			if page.Total != len(wantListed) {
+				t.Errorf("%s finds a total of %d after %q, want %d", name, page.Total, last, len(wantListed))
+			}
+			for _, row := range page.Items {
+				paged = append(paged, row.SessionID)
+			}
+			full = len(page.Items) == 2
+		}
+		if !slices.Equal(paged, wantListed) {
+			t.Errorf("%s finds %q in pages of two that end at the first short one, want %q", name, paged, wantListed)
+		}
+		for _, agent := range agents {
+			reads := slices.Contains(want, agent)
+			if response := get("/api/v1/messages/" + conversations[agent]); (response.Code == http.StatusOK) != reads {
+				t.Errorf("%s asks for the conversation with %s: %d %s, want it: %t", name, agent, response.Code, response.Body, reads)
+			}
+		}
+	}
 }
 
 func newPrivateAnswersFixture(t *testing.T) (f *testserver.AnswersFixture, token string) {

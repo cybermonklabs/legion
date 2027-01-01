@@ -1,0 +1,26 @@
+package requestkit
+
+import (
+	"fmt"
+	"reflect"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var operationOnlyFields = []string{
+	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"DeploysScope", "Judge", "PublisherReads",
+	"ApproveOnly", "ApproveStates", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
+	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
+}
+
+func DefaultRefusals(module string, defaults core.Policy) []string {
+	value := reflect.ValueOf(defaults)
+	var refused []string
+	for _, name := range operationOnlyFields {
+		if !value.FieldByName(name).IsZero() {
+			refused = append(refused, fmt.Sprintf("module %s: its default policy sets %s, which only a route's own declaration states", module, name))
+		}
+	}
+	return refused
+}

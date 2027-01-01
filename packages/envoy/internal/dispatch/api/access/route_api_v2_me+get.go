@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and for an exchange entry's token naming its account and no project, public for a job's " +
 			"token that names no one project, person for a person's own token and for a machine's token that names " +
 			"no person, and none for a read entry's token; a token narrowed to reading answers the word it narrows. " +
-			"project_lost is true for a token that named one project and lost it, and left out for every other credential. " +
+			"project_lost is true for a token that was held to one project and lost it, and left out for every other credential. " +
 			"scopes is the " +
 			"OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard " +
 			"reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, " +

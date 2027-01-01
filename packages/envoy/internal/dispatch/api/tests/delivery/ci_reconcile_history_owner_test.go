@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,7 +31,7 @@ func TestARequestReadsTheCIReconcileHistoryFromTablesClosedToIt(t *testing.T) {
 	if err := requests.QueryRow(ctx, `select (select count(*) from ci_reconcile_passes) + (select count(*) from server_processes)`).Scan(&visible); err != nil || visible != 0 {
 		t.Fatalf("a request reads %d passes and processes itself: %v, want none", visible, err)
 	}
-	want := []core.PassRecord{{ID: running, State: "running"}, {ID: abandoned, State: "ended_without_completing"}, {ID: ended, State: "complete"}}
+	want := []delivery.PassRecord{{ID: running, State: "running"}, {ID: abandoned, State: "ended_without_completing"}, {ID: ended, State: "complete"}}
 	passes, err := delivery.CiPassesWithinForTest(ctx, requests, time.Hour, nil, nil)
 	if err != nil || len(passes) != len(want) {
 		t.Fatalf("the history holds %d passes: %v, want %d", len(passes), err, len(want))

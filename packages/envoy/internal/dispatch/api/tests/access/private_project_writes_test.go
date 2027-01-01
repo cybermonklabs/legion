@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -233,14 +235,14 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		read       func(tx pgx.Tx, caller core.ProjectTie, key string) error
 	}{
 		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			_, _, err := core.ReadCreateParentForTest(ctx, tx, caller, key)
+			_, _, err := issuekit.ReadCreateParentForTest(ctx, tx, caller, key)
 			return err
 		}},
 		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
+			return issuekit.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			return core.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+			return issuekit.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
 			}), nil)
 		}},
@@ -856,7 +858,7 @@ func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *test
 		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
 	}}
 	for _, key := range []string{below, alone} {
-		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 			Route: &patch, Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
 		}))
 		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
