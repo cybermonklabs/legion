@@ -3,6 +3,8 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +99,30 @@ func TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNot
 				t.Fatalf("the claim is %s over %v once the runtime took the launch, want it launched", got.State, got.Locator)
 			}
 		})
+	}
+}
+
+// A launch that the runtime refuses again and again because its issue left the tree warns once for that tree: the
+// tries at each probe interval after the first refusal log the same line at Debug.
+func TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce(t *testing.T) {
+	t.Parallel()
+	const wait = "supervise: launch waits: its issue left the tree the launch names"
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.token = c.Token
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	refusal := fmt.Errorf("spawn %s: %w", c.Token, runtime.ErrLaunchOfLeftTree)
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal}, fake.SpawnResult{Err: refusal}, fake.SpawnResult{Err: refusal})
+	if err := h.handle(RequestSpawn{Claim: c.Token}); err != nil {
+		t.Fatalf("the refused launch answered %v, want no error", err)
+	}
+	h.advance(testProbe)
+	h.advance(testProbe)
+	levels := h.records.levels(wait)
+	if spawns := len(h.calls("Spawn")); spawns != 3 || !slices.Equal(levels, []slog.Level{slog.LevelWarn, slog.LevelDebug, slog.LevelDebug}) {
+		t.Fatalf("after %d refused launches the wait logged at %v, want 3 launches and one Warn line, then Debug", spawns, levels)
 	}
 }
