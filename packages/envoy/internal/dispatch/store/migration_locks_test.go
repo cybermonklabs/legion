@@ -284,9 +284,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"projects":      {"AccessExclusiveLock"},
 			"repo_projects": {"AccessExclusiveLock"},
 		},
-		"20270101051005_drop_events_repo_project": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

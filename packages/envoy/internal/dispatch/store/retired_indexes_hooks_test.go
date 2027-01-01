@@ -105,8 +105,8 @@ func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) 
 			}
 		}
 	}
-	if dropped != 5 {
-		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 5", dropped)
+	if dropped != 4 {
+		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 4", dropped)
 	}
 }
 
@@ -115,12 +115,12 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 	t.Run("successful retirement", func(t *testing.T) {
 		store := openTestStore(t)
 		ctx := t.Context()
-		wantDropped := withNarrowIndexes(retiredGraph)
+		wantDropped := withOtherRetired(retiredGraph)
 		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order"}
-		checkNarrowIndexes := func(wantNarrow bool) {
+		checkOtherRetired := func(wantStanding bool) {
 			t.Helper()
-			for _, name := range narrowIndexes {
-				requireIndexState(t, store, name, wantNarrow, wantNarrow)
+			for _, name := range otherRetiredIndexes {
+				requireIndexState(t, store, name, wantStanding, wantStanding)
 			}
 			for _, name := range covering {
 				requireIndexState(t, store, name, true, true)
@@ -128,12 +128,12 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		}
 		requireRetiredGraphStands(t, store, "before the retirement")
 		before := embeddingsIndexes(t, store)
-		checkNarrowIndexes(true)
+		checkOtherRetired(true)
 		dropped, err := store.RetireIndexes(ctx)
 		if err != nil {
 			t.Fatalf("RetireIndexes: %v", err)
 		}
-		checkNarrowIndexes(false)
+		checkOtherRetired(false)
 		if !slices.Equal(dropped, wantDropped) {
 			t.Fatalf("RetireIndexes dropped %q; want %q", dropped, wantDropped)
 		}
@@ -151,7 +151,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		if err != nil || len(again) != 0 {
 			t.Fatalf("RetireIndexes once nothing is owed, while another session holds its key, answered %q, %v; want nothing and no error", again, err)
 		}
-		checkNarrowIndexes(false)
+		checkOtherRetired(false)
 		requireOnlyPerKindGraphs(t, store, before, nil, "after the second retirement")
 	})
 
@@ -167,11 +167,11 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		dropped, retryDrops                                                       []string
 	}{
 		{"unread", "user_threads", "thread_id", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
-			[]string{retiredGraph}, narrowIndexes},
+			[]string{retiredGraph}, otherRetiredIndexes},
 		{"dismissed", "user_threads", "thread_id", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering",
-			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed", "public.issues_rank_order"}},
+			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed", "public.issues_rank_order", "public.events_repo_project"}},
 		{"rank", "issues", "key", "public.issues_rank_order", "issues_rank_list_order", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
-			[]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, []string{"public.issues_rank_order"}},
+			[]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, []string{"public.issues_rank_order", "public.events_repo_project"}},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
 			for _, failure := range []struct {
@@ -259,7 +259,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, pair.retryDrops) {
 						t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, pair.retryDrops)
 					}
-					for _, name := range narrowIndexes {
+					for _, name := range otherRetiredIndexes {
 						requireIndexState(t, store, name, false, false)
 					}
 					requireIndexState(t, store, covering, true, true)
@@ -297,7 +297,7 @@ func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
 	}
 	build.release(t, ctx, store)
 	store.locking.IndexBuildTimeout = 0
-	want := withNarrowIndexes("public.embeddings_cosine_ccnew")
+	want := withOtherRetired("public.embeddings_cosine_ccnew")
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
@@ -331,7 +331,7 @@ func TestRetireIndexesPicksEachDropFromAFreshReadOfTheCatalog(t *testing.T) {
 	if !changed {
 		t.Fatalf("RetireIndexes answered %q, %v without dropping the graph first, so the catalog never changed between its drops", dropped, err)
 	}
-	if want := withNarrowIndexes(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
+	if want := withOtherRetired(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes with the catalog changed between its drops answered %q, %v; want %q", dropped, err, want)
 	}
 	indexes := embeddingsIndexes(t, store)
@@ -370,7 +370,7 @@ func TestRetireIndexesDefersALeftoverThatStandsAgainAfterItsDrop(t *testing.T) {
 		t.Fatal("the leftover made again is gone; want it left for the next call")
 	}
 	store.retirementHooks.afterDrop = nil
-	want := withNarrowIndexes("public.embeddings_cosine_ccnew")
+	want := withOtherRetired("public.embeddings_cosine_ccnew")
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("the next RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
@@ -398,7 +398,7 @@ func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testi
 	build.release(t, ctx, store)
 	store.retirementHooks.beforeCheck = nil
 	store.locking.IndexBuildTimeout = 0
-	want := withNarrowIndexes(retiredGraph)
+	want := withOtherRetired(retiredGraph)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
@@ -430,7 +430,7 @@ func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	if !finished {
 		t.Fatalf("RetireIndexes answered %q, %v without reaching the leftover's last check", dropped, err)
 	}
-	if want := withNarrowIndexes(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
+	if want := withOtherRetired(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes with a leftover finished before its drop answered %q, %v; want %q and no error", dropped, err, want)
 	}
 	indexes := embeddingsIndexes(t, store)
