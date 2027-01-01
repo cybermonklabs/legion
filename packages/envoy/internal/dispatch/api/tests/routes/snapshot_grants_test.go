@@ -274,12 +274,11 @@ func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *te
 
 // TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
 // caller sees again, on the snapshot it is given, and answers that person's own read, which no
-// project the caller lost since the gate's read is in. A write by a token that writes by its list
-// alone keeps the project the token lists on the context (holdListedProject), so the holds behind
-// it (viewerFrom) read that project as the gate's read held it, and so does a limited member's
-// token; every other caller holds none. A
-// viewer held for no credential is answered as it stands, with no read; a context that carries no
-// read, and a carried read that failed, fail closed.
+// project the caller lost since the gate's read is in. A write by a CI run's results token keeps the
+// project the token lists on the context (HoldListed), so the holds behind it (viewerFrom) read that
+// project as the gate's read held it, and so does a limited member's token; every other caller holds
+// none. A viewer held for no credential is answered as it stands, with no read; a context that
+// carries no read, and a carried read that failed, fail closed.
 func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

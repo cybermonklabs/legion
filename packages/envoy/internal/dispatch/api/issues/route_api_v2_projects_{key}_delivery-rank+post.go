@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -48,11 +47,6 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	caller, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	request := core.V2Body[issues.DeliveryRankRequest](r)
 	for _, optional := range []struct {
 		name string
@@ -80,17 +74,13 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var named []string
-	if caller.Tied() && access.WritesByItsListAlone(actor.Credential) && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
-		named = []string{key}
-	}
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	readable, err := core.DeliveryRankReadable(ctx, tx, actor, named...)
+	readable, err := core.DeliveryRankReadable(ctx, tx, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
