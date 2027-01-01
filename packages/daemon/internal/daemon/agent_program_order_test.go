@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,7 +177,11 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			}
 			launchCtx, crash := context.WithCancel(ctx)
 			defer crash()
-			pods, err := sandbox.New(launchCtx, sandboxRESTConfig(url), opts)
+			launchersClosed := make(chan struct{})
+			closeLaunchers := sync.OnceFunc(func() { close(launchersClosed) })
+			oldOpts := opts
+			oldOpts.LaunchersClosed = launchersClosed
+			pods, err := sandbox.New(launchCtx, sandboxRESTConfig(url), oldOpts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,7 +198,13 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			oldPeer := implementerOrderPeer{taskWorktrees: answer == "alive"}
 			if issued {
 				oldPeer.loseReply = saved.Generation
-				oldPeer.onStart = func() error { return startChild(exited || containerRestarted) }
+				oldPeer.onStart = func() error {
+					if err := startChild(exited || containerRestarted); err != nil {
+						return err
+					}
+					closeLaunchers()
+					return nil
+				}
 			}
 			peerDone := make(chan error, 1)
 			cluster.onPodReady = func(name, uid string, roles map[string]string) {
