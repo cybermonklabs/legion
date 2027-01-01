@@ -149,8 +149,14 @@ export function openMail(
 
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
-    case "message":
-      return { id: item.mail.message_id, text: item.envelope.payload_summary };
+    case "message": {
+      const { ciWithoutText: ci, envelope, givenAgain, givenAt, mail } = item;
+      const text =
+        ci === undefined
+          ? envelope.payload_summary
+          : `CI event ${ci.kind} ${ci.action} in ${ci.repository} at ${ci.commit}, without its text: ${ci.reason}`;
+      return { id: givenAgain ? `${mail.message_id} ${givenAt}` : mail.message_id, text };
+    }
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
     case "gap": {
@@ -168,6 +174,27 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
   }
 }
 ```
+
+A CI event comes with its text, as any other message.
+Where the library cannot have that text, the message has `ciWithoutText`: what the event is, and a `reason`.
+With `ended` the text is no longer stored, with `too_large` it is too large to be sent, and with `unavailable` its store did not answer in time.
+Then `mail.body` and `envelope` hold only Envoy's reference to the event, so show the fields of `ciWithoutText` instead, and answer as for any message.
+
+A message with `givenAgain` is one that an operator gives again, or that a server brought late.
+The host shows it although it knows the message, once for each `givenAt`, so it keeps the two together.
+
+The host saves each part of a `save` whole, before its promise resolves, and `start` gives the newest of each back:
+
+- **`projectRecord`** says which projects the session had and which it has lost.
+  Only the library reads it.
+  `start` returns the newest one unchanged, `"none"` where the session never had one, and `"lost"` where the host's record is gone.
+- **Without it nothing of a lost project is shown either.**
+  But a start cannot know that a project was lost while the program was away, and a project that comes back is told as `mail-may-be-missing`, without its name and times.
+- **`list`** comes back as `savedList`, and the changes that `answered` names are dropped from `changes`.
+- **`notices`** are lines for the agent, and each comes once: `project-lost` and `project-back` name a project and its times.
+
+`tellSession` says `project-gone` at the moment at which a project is lost: the host then answers "not-now" for each open message of it that it has not shown.
+It says `sign-in-refused` where another connection of the session holds another list of projects, and the library tries again by itself.
 
 `opening.signIn` is what `brokerSignIn` returns.
 `change` follows a topic and ends one, `want` asks for a role, `close` stops the program, and `end` ends the session.

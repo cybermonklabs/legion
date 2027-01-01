@@ -279,10 +279,11 @@ export const NATS_MIN_REDIAL_BOUND_MS = 500;
 
 export class NatsDialBoundError extends LoggableError {}
 
-class NatsListHeldError extends LoggableError {
+/** @internal The hub refuses the token, since another connection of the session holds another list of projects. */
+export class NatsListHeldError extends LoggableError {
   override readonly name = "AuthorizationError";
 
-  constructor(listDiffers: string) {
+  constructor(readonly listDiffers: string) {
     super(`Authorization Violation: ${anotherListHeld(listDiffers)}`);
   }
 }

@@ -6,8 +6,8 @@ import (
 )
 
 // CIReference is what the reference of a CI event says of it. A mailbox holds only that reference: an envelope of
-// Envoy's own on the event's subject. Repository has its owner, and is the repository's name of now, also on a subject
-// that has its former one. Kind is GitHub's name of the event, also one of a later release. Action is GitHub's action,
+// Envoy's own on the event's subject. Repository has its owner, and is the repository's name when the event came, also on
+// a subject that has a former one. Kind is GitHub's name of the event, also one of a later release. Action is GitHub's action,
 // or the state of a status. Context is the name of a check, which only a status has. ObjectID is GitHub's id of the
 // check run, suite, job or run, and the number of a pull_request. Context, ObjectID and Attempt are empty where the
 // reference has none.
@@ -120,7 +120,8 @@ func EncodeSessionReadOneRequest(c SessionReadOneRequest) ([]byte, error) {
 	return checked(newMarkObject().text("request_id", c.RequestID).object("one", one).bytes(), DecodeSessionReadOneRequest)
 }
 
-// DecodeSessionReadOneAnswer reads the answer to a read of one message.
+// DecodeSessionReadOneAnswer reads the answer to a read of one message. Where only the request's id can be read, it gives
+// that RequestID alone beside the error. A session counts that answer as SessionReadOneStatusEnded.
 func DecodeSessionReadOneAnswer(raw []byte) (SessionCallAnswer[SessionReadOneResult], error) {
 	return decodeSessionAnswer("session read answer", raw, func(result *recordReader) SessionReadOneResult {
 		read := SessionReadOneResult{Status: result.sessionWord("status")}

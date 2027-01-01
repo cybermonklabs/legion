@@ -1,5 +1,5 @@
 {
-  "description": "A CI event's reference, and the call read for one stored message (src/envoy-native-session-read.ts and native's session_read.go). A row is a text that both decoders read as decoded and both encoders write back as it is, or as encoded where the row has one. A read_only row is one that a later release may send: both decoders read it, and both encoders refuse to write it. A refused row is a text that both decoders refuse, and both refusals end in reason; an empty reason says that the two texts differ. A row of ci_references has the subject of the message beside its body, and nothing writes it back. Its decoded is null for a message that is no reference, and it is refused where the message is a reference that cannot be read.",
+  "description": "A CI event's reference, and the call read for one stored message (src/envoy-native-session-read.ts and native's session_read.go). A row is a text that both decoders read as decoded and both encoders write back as it is, or as encoded where the row has one. A read_only row is one that a later release may send: both decoders read it, and both encoders refuse to write it. A refused row is a text that both decoders refuse, and both refusals end in reason; an empty reason says that the two texts differ. A refused row of one_answers has the request_id that both refusals give, where they give one. A row of ci_references has the subject of the message beside its body, and nothing writes it back. Its decoded is null for a message that is no reference, and it is refused where the message is a reference that cannot be read.",
   "ci_references": [
     {
       "name": "a status, which has its check's name",
@@ -388,31 +388,42 @@
       "name": "no status",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}",
       "refused": true,
-      "reason": "session read answer result: status is not one lowercase word of at most 64 bytes"
+      "reason": "session read answer result: status is not one lowercase word of at most 64 bytes",
+      "request_id": "0123456789abcdef0123456789abcdef"
     },
     {
       "name": "a message without the message",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\"}}",
       "refused": true,
-      "reason": "session read answer result message: not a JSON object"
+      "reason": "session read answer result message: not a JSON object",
+      "request_id": "0123456789abcdef0123456789abcdef"
     },
     {
       "name": "a message without its number",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":0,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
       "refused": true,
-      "reason": "session read answer result message: log_seq is not a whole number from 1 to 9007199254740991"
+      "reason": "session read answer result message: log_seq is not a whole number from 1 to 9007199254740991",
+      "request_id": "0123456789abcdef0123456789abcdef"
     },
     {
       "name": "a message of another kind",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"project_removed\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
       "refused": true,
-      "reason": ""
+      "reason": "",
+      "request_id": "0123456789abcdef0123456789abcdef"
     },
     {
       "name": "a message without its body",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\"}}}",
       "refused": true,
-      "reason": "session read answer result message: body is not a string"
+      "reason": "session read answer result message: body is not a string",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "an answer that names no request",
+      "body": "{\"result\":{\"status\":\"ended\"}}",
+      "refused": true,
+      "reason": "session read answer: request_id is not 32 lowercase hexadecimal characters"
     }
   ]
 }

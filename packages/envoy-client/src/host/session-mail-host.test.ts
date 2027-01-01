@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Envelope } from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { gapIdOf } from "../../test/native/hex-id";
@@ -15,7 +16,7 @@ import {
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
-import type { RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
@@ -53,7 +54,6 @@ import {
   World,
 } from "./session-mail-host-test-fixtures";
 import {
-  type CiWithoutText,
   COMMAND_NOT_RUN,
   ciEventWords,
   FOLLOWS_GONE,
@@ -454,6 +454,50 @@ describe("what the agent reads on native", () => {
     },
   ])("a CI event without its text says which event it is, and why: $says", ({ event, says }) => {
     expect(ciEventWords(event)).toBe(`CI event ${says}. Look it up on GitHub.`);
+  });
+
+  describe("a CI event whose text did not come", () => {
+    const topic = "notifications.github.acme.widgets.ci.status.failure";
+    const given = (envelope: Partial<Envelope>, ciWithoutText?: CiWithoutText) => {
+      const item = message("ci");
+      const { source_session, ...own } = item.envelope;
+      const read = { ...own, topic, ...envelope };
+      return {
+        ...item,
+        mail: { ...item.mail, origin_subject: topic, body: JSON.stringify(read) },
+        envelope: read,
+        ...(ciWithoutText === undefined ? {} : { ciWithoutText }),
+      };
+    };
+    const withoutText = (reason: string) =>
+      given(
+        { source: "envoy", payload_summary: "CI copy reference", payload: '{"raw_sequence":7}' },
+        ciEvent({ kind: "status", action: "failure", check: "unit" }, reason)
+      );
+
+    test("shows which one it is, and nothing of its reference", async () => {
+      const world = new World();
+      const item = withoutText("ended");
+      await (await world.start()).handle(item);
+      expect(world.read).toEqual([ciEventWords(item.ciWithoutText as CiWithoutText)]);
+    });
+
+    test("shows once, also where a later program gets it with its text, at whichever write the first one ends", async () => {
+      const event = given({ event_id: "e-2", source: "github", payload_summary: "unit failed" });
+      const clean = new World();
+      const process = await clean.start();
+      const first = clean.writes + 1;
+      await process.handle(withoutText("unavailable"));
+      for (let at = first; at <= clean.writes; at += 1)
+        for (const when of ["before", "after"] as const)
+          for (const next of [event, withoutText("ended")]) {
+            const world = new World();
+            world.kill = { at, when };
+            await (await world.start()).handle(withoutText("unavailable"));
+            await (await world.start()).handle(next);
+            expect({ at, when, read: world.read }).toEqual({ at, when, read: [expect.anything()] });
+          }
+    });
   });
 
   test("a role's gap names the role, and its content nowhere", async () => {
@@ -2838,6 +2882,19 @@ describe("a message that an operator gives again", () => {
     givenAt,
   });
   const shown = `${GIVEN_AGAIN}\nhello`;
+
+  test("does not show where the session before had handled it, also in a later program", async () => {
+    const world = new World(replaced());
+    const start = { handledBefore: [`m-1 ${T0}`], endedHere: ["old-a"] };
+    for (const setup of [start, {}]) {
+      const process = await world.start(setup);
+      expect(await process.handle({ ...again(T0), from: "old-a" })).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
+    const process = await world.start();
+    await process.handle({ ...again(T0 + 1), from: "old-a" });
+    expect(world.read).toEqual([shown]);
+  });
 
   test("shows once for each time that he gives it, at whichever write the process ends", async () => {
     const clean = new World();

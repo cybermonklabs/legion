@@ -14,6 +14,7 @@ import {
   signIn,
   standUnder,
 } from "./follows";
+import { failGiven, hearGiven, knowGiven, leaveGiven, NONE_GIVEN } from "./given-again";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { NO_LIST_ROW, rowTried, withOwnStart } from "./list-row";
@@ -21,6 +22,7 @@ import { askEndFailed, endAsk, saveNews } from "./list-save";
 import { bring, cut, newMailbox, saveGap } from "./mailbox";
 import { hearNewest, inEach, MOST_OTHERS, NO_OTHERS } from "./other-mailboxes";
 import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
+import { allEntries } from "./session-again";
 import { answer, hearRead, malformed } from "./session-answers";
 import {
   callList,
@@ -31,6 +33,7 @@ import {
   restLanes,
 } from "./session-calls";
 import { chain, type PendingChange } from "./session-changes";
+import { hearLookup, NO_LOOKUPS } from "./session-ci";
 import { confirm } from "./session-confirmation";
 import {
   dropToldGaps,
@@ -42,6 +45,7 @@ import {
 } from "./session-delivery";
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { callEnds, hasEnded, isEndOpen, takeEnd } from "./session-ends";
+import { followLosses, recordSaved, signInForWords } from "./session-lost";
 import { forgetMail, restore } from "./session-moves";
 import { isAnswerBeingSaved } from "./session-news";
 import { numbered, paced, reconnect as reconnectRefusals } from "./session-refusals";
@@ -78,6 +82,7 @@ export function newSession(inputs: {
 }): Session {
   const { handledBefore = [] } = inputs.options;
   const isPending = handledBefore instanceof Promise;
+  const handled = isPending ? [] : handledBefore;
   return {
     name: inputs.session,
     capabilities: [],
@@ -86,20 +91,23 @@ export function newSession(inputs: {
     barred: false,
     version: 0,
     follows: newFollows(inputs.session, inputs.options),
-    mailbox: bring(newMailbox(inputs.session), isPending ? [] : handledBefore),
+    mailbox: bring(newMailbox(inputs.session), handled),
     others: NO_OTHERS,
     ...(isPending ? { awaitsHandled: true } : {}),
     row: { ...EMPTY_ROW, pause: "from-first-held" },
+    again: knowGiven(NONE_GIVEN, handled),
     refusals: { pending: new Map(), reasons: new Map(), closed: new Map() },
     calls: 0,
     bound: NEW_BOUND,
     attempts: [],
     past: new Map(),
     lanes: { list: {}, mail: {}, receipt: {}, end: {} },
+    ci: NO_LOOKUPS,
     elsewhere: [],
     handledAnswered: null,
     putAside: new Map(),
     furthest: new Map(),
+    full: {},
     receipts: 0,
     lastHandledTold: false,
     atHost: new Map(),
@@ -144,7 +152,11 @@ export function heartbeatMail(state: Session): {
 }
 
 export function openCalls(state: Session): ReadonlySet<number> {
-  return new Set([...state.attempts.map(({ call }) => call), ...state.past.keys()]);
+  return new Set([
+    ...state.attempts.map(({ call }) => call),
+    ...state.past.keys(),
+    ...state.ci.open.keys(),
+  ]);
 }
 
 /** @internal An end passes on the ids that another program has handled before, so it waits for those that are still on their way. */
@@ -157,7 +169,7 @@ export function status(state: Session): MailStatus {
     reach: state.mailbox.reach,
     answered: state.mailbox.answered,
     movedAt: state.movedAt,
-    oldestOpen: hostSince(state.row),
+    oldestOpen: hostSince(allEntries(state)),
     handledAbove: [...state.mailbox.identities.values()].filter(
       ({ completed, numbers }) =>
         completed !== undefined &&
@@ -178,12 +190,14 @@ export function step(
 ): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
+  followLosses(turn, state);
   settle(turn, state, event);
   stamp(turn);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
     dropToldGaps(turn);
     save(turn);
     callEnds(turn);
+    signInForWords(turn);
     if (turn.state.up && !turn.state.end?.sent) {
       bounded(turn, "list", callList);
       bounded(turn, "mail", callRead);
@@ -216,6 +230,7 @@ function reset(turn: Turn, rights: boolean): void {
     follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
     ...(rights ? { listRow: { ...NO_LIST_ROW, parts: state.listRow.parts } } : {}),
     row: forgetMail(state.row),
+    again: leaveGiven(state.again, state.calls),
     attempts: [],
     past: new Map(),
     lanes: {
@@ -224,8 +239,11 @@ function reset(turn: Turn, rights: boolean): void {
       receipt: reconnect(state.lanes.receipt, turn.now),
       end: reconnect(state.lanes.end, turn.now),
     },
+    ci: { ...state.ci, open: new Map(), pace: reconnect(state.ci.pace, turn.now) },
     elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
+    full: {},
+    hasSignedIn: undefined,
   });
 }
 
@@ -238,6 +256,7 @@ function regularBeat(turn: Turn): void {
       receipt: regular(state.lanes.receipt, turn.now),
       end: regular(state.lanes.end, turn.now),
     },
+    ci: { ...state.ci, pace: regular(state.ci.pace, turn.now) },
     refusals: paced(state.refusals, (pace) => regular(pace, turn.now)),
   });
 }
@@ -274,6 +293,8 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     turn.state.mailbox.savedGaps.length === 0
   )
     update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
+  if (mail.given_again && event.fence.receipts === turn.state.receipts)
+    update(turn, { again: hearGiven(turn.state.again, turn.state.calls) });
   if (!isMailHeld(turn.state.follows) && !isReadOwed(turn.state))
     update(turn, { quietBeats: turn.state.quietBeats + 1 });
   confirm(turn, event.fence, mail);
@@ -304,6 +325,9 @@ function take(turn: Turn, event: SessionEvent): void {
     case "signed-in-again":
       update(turn, { follows: signedInAgain(turn.state.follows) });
       return;
+    case "sign-in-refused":
+      turn.acts.push({ kind: "tell", notice: event });
+      return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
       return;
@@ -321,21 +345,26 @@ function take(turn: Turn, event: SessionEvent): void {
       liveUnreadable(turn, event);
       return;
     case "answer":
-      answer(turn, event.call, event.answer);
+      if (!hearLookup(turn, event.call, event.answer)) answer(turn, event.call, event.answer);
       return;
     case "malformed":
       malformed(turn, event.call);
       return;
     case "handled-before":
-      update(turn, { awaitsHandled: undefined, mailbox: bring(turn.state.mailbox, event.ids) });
+      update(turn, {
+        awaitsHandled: undefined,
+        mailbox: bring(turn.state.mailbox, event.ids),
+        again: knowGiven(turn.state.again, event.ids),
+      });
       return;
     case "word":
       word(turn, event.call, event.word);
       return;
     case "failure": {
       const failed = markFailed(turn.state.row, event.call);
-      update(turn, { row: failed.row });
-      if (failed.isNews) turn.acts.push({ kind: "failed", error: event.error });
+      const again = failGiven(turn.state.again, event.call);
+      update(turn, { row: failed.row, again: again.state });
+      if (failed.isNews && again.isNews) turn.acts.push({ kind: "failed", error: event.error });
       word(turn, event.call, "not-now");
       return;
     }
@@ -359,12 +388,13 @@ function take(turn: Turn, event: SessionEvent): void {
     case "saved":
       if (turn.state.saving?.id === event.id) {
         const { follows, mailbox } = turn.state;
-        const gap = follows.news.find(({ id }) => id === event.id)?.news.gap;
+        const { gap, projectRecord } = follows.news.find(({ id }) => id === event.id)?.news ?? {};
         update(turn, {
           follows: saveNews(follows, event.id),
           saving: undefined,
           ...(gap === undefined ? {} : { mailbox: saveGap(mailbox, gap) }),
         });
+        recordSaved(turn, projectRecord);
       }
       return;
     case "save-failed":
@@ -465,7 +495,7 @@ function watch(turn: Turn): void {
         { what: "unknown", since: turn.state.unknownSince ?? Infinity },
         { what: "connection", since: turn.state.offSince ?? Infinity },
         { what: "answer", since: mailHeldSince },
-        { what: "host", since: hostSince(turn.state.row) ?? Infinity },
+        { what: "host", since: hostSince(allEntries(turn.state)) ?? Infinity },
       ].filter(isRunning),
       progress: mailbox.pagedFrom + turn.state.quietBeats,
       receipts: standing(

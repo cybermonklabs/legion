@@ -54,11 +54,21 @@ func runCIReference(t *testing.T, v sessionMailVector) {
 	v.wantDecoded(t, fields)
 }
 
+func runReadOneAnswer(t *testing.T, v sessionMailVector) {
+	sessionMailCodec(native.DecodeSessionReadOneAnswer, native.EncodeSessionReadOneAnswer, plainReadOneAnswer)(t, v)
+	if !v.Refused {
+		return
+	}
+	if a, _ := native.DecodeSessionReadOneAnswer([]byte(v.Body)); a != (native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: v.Request}) {
+		t.Errorf("the refused answer is given as %+v, want the request %q alone", a, v.Request)
+	}
+}
+
 func TestSessionReadVectors(t *testing.T) {
 	runSessionCallVectors(t, "session-read", map[string]func(*testing.T, sessionMailVector){
 		"ci_references": runCIReference,
 		"one_requests":  sessionMailCodec(native.DecodeSessionReadOneRequest, native.EncodeSessionReadOneRequest, plainReadOneRequest),
-		"one_answers":   sessionMailCodec(native.DecodeSessionReadOneAnswer, native.EncodeSessionReadOneAnswer, plainReadOneAnswer),
+		"one_answers":   runReadOneAnswer,
 	})
 }
 
