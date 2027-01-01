@@ -29,7 +29,6 @@ go_test(
         "reader_live_test.go",
         "reader_test.go",
     ],
-    data = glob(["testdata/**"]),
     embed = [":privatelist"],
     deps = [
         "//packages/envoy/clock",
