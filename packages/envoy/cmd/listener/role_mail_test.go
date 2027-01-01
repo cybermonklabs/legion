@@ -341,7 +341,7 @@ func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
 		rig.service.HeldBy = []native.RoleHeldBy{{HeldRole: rig.word(7).HeldRole, Session: mailHolder}}
 	})
 
-	rig.mail.start(rig.deps, func(string) (string, bool) { return "", false }, newListenerRequests(metrics.New()), rig.harness.config.logger)
+	rig.mail.start(rig.deps, servicePresented(bus.ServiceTokenFileEnvVar), newListenerRequests(metrics.New()), rig.harness.config.logger)
 	requireFrames(t, standIn.receive(t, 1), first)
 	require.Nil(t, rig.mail.push, "an edge listener subscribes to a subject that its grant does not hold")
 	second := rig.keeps(t, 2, "b", "")
@@ -360,8 +360,7 @@ func TestAListenerThatHearsTheWordAsksForNoHoldersAndReadsAgainAfterAReconnect(t
 		rig.service.HeldBy = []native.RoleHeldBy{{HeldRole: rig.word(7).HeldRole, Session: mailHolder}}
 	})
 	standIn := rig.attach(t, answerDone)
-	environment := func(name string) (string, bool) { return "example", name == bus.ServiceTokenFileEnvVar }
-	rig.mail.start(rig.deps, environment, newListenerRequests(metrics.New()), rig.harness.config.logger)
+	rig.mail.start(rig.deps, servicePresented(bus.ServiceTokenFileEnvVar), newListenerRequests(metrics.New()), rig.harness.config.logger)
 	t.Cleanup(rig.mail.stop)
 	require.True(t, rig.mail.stands.Load())
 	rig.noneThroughMarker(t, standIn, mailHolder)

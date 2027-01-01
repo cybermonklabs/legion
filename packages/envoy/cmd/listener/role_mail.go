@@ -254,6 +254,10 @@ func (m *holderMail) start(deps *listenerDeps, environment func(string) (string,
 	if m == nil {
 		return
 	}
+	if m.edge && !presentsServiceCredential(environment) {
+		logger.Info("role mail not taken: this edge listener connects to NATS with no service credential of its own, so no auth service lets it call the role service")
+		return
+	}
 	known := edgeRoleMailRead
 	if !m.edge {
 		known = 0

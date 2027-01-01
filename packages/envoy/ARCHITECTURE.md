@@ -2295,6 +2295,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The word that mail waits comes to every listener of every project, since the service does not know which one delivers to a session, and it is no authority: it only makes a listener read with the session's own rights.
   A lost word costs a minute, because the service repeats it for unread mail.
   An edge listener may not hear it, since it names sessions of other projects, and reads each five seconds.
+  Only a listener that presents a service credential of its own asks the role service for mail: the auth service adds those calls to its login, and a fixed NATS user holds none of them.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.

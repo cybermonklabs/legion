@@ -254,15 +254,19 @@ func (p *rolePass) note(err error) {
 	}
 }
 
-func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)) string {
+func presentsServiceCredential(environment func(string) (string, bool)) bool {
 	_, tokenFile := environment(bus.ServiceTokenFileEnvVar)
 	_, googleAudience := environment(bus.ServiceGoogleAudienceEnvVar)
+	return tokenFile || googleAudience
+}
+
+func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)) string {
 	switch {
 	case deps.delivery.edge != nil:
 		return "an edge listener takes no hand-over from the role service"
 	case deps.consumers.configuredNoGrant():
 		return bus.NoSessionConsumerGrantEnvVar + " says that this is the listener beside Dispatch, whose NATS grant holds no hand-over"
-	case !tokenFile && !googleAudience:
+	case !presentsServiceCredential(environment):
 		return "this listener connects to NATS with no service credential of its own, so no auth service says who may publish a hand-over"
 	case !deps.client.Connection().AuthRequired():
 		return errRolePassUnguarded.Error()
