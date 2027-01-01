@@ -1,14 +1,7 @@
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 
 import type { Result } from "../../web/src/api/paths";
-import type {
-  Actor,
-  Agent,
-  AgentPodRow,
-  AgentStateRow,
-  InboxRow,
-  IssueSummary,
-} from "../../web/src/api/types";
+import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "../../web/src/api/types";
 
 export interface Person {
   readonly login: string;
@@ -65,7 +58,6 @@ export interface World {
   readonly pods: readonly AgentPodRow[];
   readonly signedInAs: Person;
   readonly projects: readonly Project[];
-  readonly pinnedIssues: readonly IssueSummary[];
   readonly asksWaiting: number;
   readonly inbox: readonly InboxRow[];
   readonly credentialRequests: readonly CredentialRequest[];
@@ -93,7 +85,6 @@ export function world(given: WorldInput = {}): World {
     credentialRequests: [],
     inbox: [],
     issues: [],
-    pinnedIssues: [],
     pods: [],
     projects: [],
     signedInAs: person(),

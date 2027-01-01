@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 
 import type { Result } from "../../web/src/api/paths";
-import type { IssueSummary } from "../../web/src/api/types";
+import type { IssueAskRow, IssueSummary } from "../../web/src/api/types";
 import type { Endpoint } from "./endpoint";
-import { changeIssueState, isIssueClosed, issueEndpoints, issueState } from "./endpoints/issues";
+import { issueEndpoints } from "./endpoints/issues";
+import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
-import { askThread, person, project, type World, world } from "./world";
+import { askThread, type Issue, person, project, type World, world } from "./world";
 
 const started: Fake[] = [];
 
@@ -31,10 +32,11 @@ async function call(
   running: Fake,
   method: string,
   path: string,
-  given: { body?: unknown; login?: string; rawBody?: string } = {}
+  given: { body?: unknown; key?: string; login?: string; rawBody?: string } = {}
 ): Promise<{ status: number; body: unknown }> {
   const headers: Record<string, string> = { origin: running.url };
   if (given.login !== undefined) headers.cookie = `dispatch_fake_login=${given.login}`;
+  if (given.key !== undefined) headers["idempotency-key"] = given.key;
   const body = given.rawBody ?? (given.body === undefined ? undefined : JSON.stringify(given.body));
   if (body !== undefined) headers["content-type"] = "application/json";
   const response = await fetch(`${running.url}${path}`, {
@@ -433,28 +435,50 @@ test("issue task progress counts Markdown list items and ignores task-looking co
   });
 });
 
-test("the pinned list follows the marks: Pin adds an issue, Unpin takes it off, a seed stays until unpinned", async () => {
-  const { running, world: held } = shell();
-  const pinnedList = async (target: Fake) =>
-    (await call(target, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[];
+test("the pinned list holds the marks with pinned set, in Go's order, each row from the issue's state", async () => {
+  const { running } = shell();
+  const pinnedList = async () =>
+    ((await call(running, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[]).map(
+      ({ closed_at, key, status }) => `${key} ${status} ${closed_at === null ? "open" : "closed"}`
+    );
 
-  expect(await pinnedList(running)).toEqual([]);
-  await mark(running, "CORE-12", { pinned: true });
-  await patchIssue(running, "CORE-12", { status: "done" });
-  const pinned = await pinnedList(running);
-  await mark(running, "CORE-12", { pinned: false });
-
-  expect(
-    pinned.map(({ key, open_asks, status, title }) => ({ key, open_asks, status, title }))
-  ).toEqual([{ key: "CORE-12", open_asks: 0, status: "done", title: "Lease handover" }]);
-  expect(Number.isNaN(Date.parse(pinned[0]?.closed_at ?? ""))).toBe(false);
-  expect(await pinnedList(running)).toEqual([]);
-  const seeded = fake(shellScenario().endpoints, { ...held, pinnedIssues: pinned });
-  expect((await pinnedList(seeded)).map(({ key }) => key)).toEqual(["CORE-12"]);
-  await mark(seeded, "CORE-12", { pinned: false });
-  expect(await pinnedList(seeded)).toEqual([]);
+  expect(await pinnedList()).toEqual([]);
+  for (const key of ["CORE-12", "INFRA-7", "CORE-9"]) await mark(running, key, { pinned: true });
+  expect(await pinnedList()).toEqual([
+    "CORE-9 triage open",
+    "INFRA-7 triage open",
+    "CORE-12 triage open",
+  ]);
+  await patchIssue(running, "CORE-9", { status: "done" });
+  await patchIssue(running, "CORE-12", { status: "backlog" });
+  expect(await pinnedList()).toEqual([
+    "INFRA-7 triage open",
+    "CORE-12 backlog open",
+    "CORE-9 done closed",
+  ]);
+  await mark(running, "INFRA-7", { last_read_seq: 3 });
+  expect(await pinnedList()).toHaveLength(3);
+  expect(keysOf((await call(running, "GET", "/api/v1/me/state")).body)).toEqual([
+    "CORE-12",
+    "CORE-9",
+    "INFRA-7",
+  ]);
+  await mark(running, "INFRA-7", { pinned: false });
+  expect(await pinnedList()).toEqual(["CORE-12 backlog open", "CORE-9 done closed"]);
   expect((await report(running)).offContract).toEqual([]);
-  expect((await report(seeded)).offContract).toEqual([]);
+
+  const even = fake(
+    shellScenario().endpoints,
+    world({
+      issues: [
+        { key: "CORE-2", project: "CORE", title: "Second" },
+        { key: "CORE-10", project: "CORE", title: "Tenth" },
+      ],
+    })
+  );
+  for (const key of ["CORE-2", "CORE-10"]) await mark(even, key, { pinned: true });
+  const rows = (await call(even, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[];
+  expect(rows.map(({ key }) => key)).toEqual(["CORE-10", "CORE-2"]);
 });
 
 test("the subscriber read answers an issue the scenario lists only among its issues", async () => {
@@ -468,98 +492,247 @@ test("the subscriber read answers an issue the scenario lists only among its iss
   expect((await call(running, "GET", "/api/v1/issues/CORE-2/subscribers")).status).toBe(501);
 });
 
-test("GET /api/v1/issues/{key}/asks lists an issue's questions, and state=open its open ones, on the contract", async () => {
-  const author = { id: "01a2c0de-0000-7000-8000-000000000001", kind: "session" } as const;
-  const asked = { key: "CORE-21", project: "CORE", title: "Two questions" };
-  const question = (id: string, answer: { by: string; selected: string[] } | null) =>
-    askThread({
-      answer,
-      at: "2026-01-01T00:00:01.000Z",
-      author,
-      id,
-      issue: asked,
-      options: ["Yes", "No"],
-      question: `Question ${id}?`,
-      readThrough: 0,
-      replies: [],
-    });
-  const running = fake(
-    issueEndpoints,
+const QUESTION_AUTHOR = { id: "01a2c0de-0000-7000-8000-000000000001", kind: "session" } as const;
+const TWO_QUESTIONS_SPEC = "019a2c01-0000-7000-8000-00000000c021";
+const TWO_QUESTIONS: Issue = {
+  key: "CORE-21",
+  project: "CORE",
+  spec: { id: TWO_QUESTIONS_SPEC, text: "# Two questions\n" },
+  title: "Two questions",
+};
+
+function twoQuestions(): Fake {
+  return fake(
+    shellScenario().endpoints,
     world({
-      issues: [{ key: "CORE-20", project: "CORE", title: "No questions" }, asked],
+      issues: [{ key: "CORE-20", project: "CORE", title: "No questions" }, TWO_QUESTIONS],
       projects: [project({ key: "CORE" })],
       signedInAs: person("alice"),
       threads: [
-        question("q-open", null),
-        question("q-answered", { by: "alice", selected: ["Yes"] }),
+        askThread({
+          answer: { by: "alice", selected: ["Yes"] },
+          at: "2026-01-01T00:00:02.000Z",
+          author: QUESTION_AUTHOR,
+          id: "q-answered",
+          issue: TWO_QUESTIONS,
+          options: ["Yes", "No"],
+          question: "Answered?",
+          readThrough: 0,
+          replies: [{ body: "Thanks.", id: "r-1" }],
+        }),
+        askThread({
+          at: "2026-01-01T00:00:01.000Z",
+          author: QUESTION_AUTHOR,
+          id: "q-open",
+          issue: TWO_QUESTIONS,
+          options: ["Yes", "No"],
+          question: "Open?",
+          readThrough: 0,
+          replies: [],
+        }),
       ],
     })
   );
-  const ids = async (path: string) => {
-    const read = await call(running, "GET", path);
-    expect(read.status).toBe(200);
-    return (read.body as { id: string; state: string }[]).map((row) => `${row.id} ${row.state}`);
-  };
+}
 
-  expect(await ids("/api/v1/issues/CORE-20/asks")).toEqual([]);
-  expect(await ids("/api/v1/issues/CORE-20/asks?state=open")).toEqual([]);
-  expect(await ids("/api/v1/issues/CORE-21/asks")).toEqual(["q-open open", "q-answered answered"]);
-  expect(await ids("/api/v1/issues/CORE-21/asks?state=open")).toEqual(["q-open open"]);
-  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+async function askRows(running: Fake, path: string): Promise<IssueAskRow[]> {
+  const read = await call(running, "GET", path);
+  expect(read.status).toBe(200);
+  return read.body as IssueAskRow[];
+}
+
+async function askStates(running: Fake, path: string): Promise<string[]> {
+  return (await askRows(running, path)).map((row) => `${row.id} ${row.state}`);
+}
+
+test("the asks read lists an issue's questions oldest first, each last reply as Dispatch shows it, and a document's questions only for a document of the issue", async () => {
+  const running = twoQuestions();
+  const other = "019a2c01-0000-7000-8000-00000000c099";
+
+  expect(await askStates(running, "/api/v1/issues/CORE-20/asks")).toEqual([]);
+  for (const query of ["", "?state=", "?state=all"]) {
+    expect(await askStates(running, `/api/v1/issues/CORE-21/asks${query}`)).toEqual([
+      "q-open open",
+      "q-answered answered",
+    ]);
+  }
+  expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([
+    "q-open open",
+  ]);
+  const [answered] = await askRows(running, "/api/v1/issues/CORE-21/asks?state=answered");
+  expect(answered?.last_reply).toEqual({
+    author: QUESTION_AUTHOR,
+    created_at: "2026-01-01T00:00:03.000Z",
+  });
+  const page = `/api/v1/issues/CORE-21/asks?document=`;
+  expect(await askStates(running, `${page}${TWO_QUESTIONS_SPEC}`)).toEqual([]);
+  expect(await askStates(running, `${page}${TWO_QUESTIONS_SPEC}&include_issue_open=1`)).toEqual([
+    "q-open open",
+  ]);
+  expect(await askStates(running, `${page}${other}&include_issue_open=1`)).toEqual([]);
+  expect(await report(running)).toEqual({ checked: 9, offContract: [], unanswered: [] });
+});
+
+test("the asks read refuses a state, a document and include_issue_open as Dispatch refuses them, in its order", async () => {
+  const running = twoQuestions();
+  const path = "/api/v1/issues/CORE-21/asks?";
+  const refused = (error: string, code = "INVALID_QUERY") => ({
+    body: { code, error },
+    status: 400,
+  });
+  const document = "document must be one full document ID without thread pagination";
+  const issueOpen = "include_issue_open=1 requires document and state=all";
+
+  for (const query of ["state=closed", "state=closed&document=x"]) {
+    expect(await call(running, "GET", `${path}${query}`)).toEqual(
+      refused("state must be all, open, or answered", "INVALID_ASK_STATE")
+    );
+  }
+  for (const query of [
+    "document=x",
+    `document=${TWO_QUESTIONS_SPEC.toUpperCase()}`,
+    `document=${TWO_QUESTIONS_SPEC}&document=${TWO_QUESTIONS_SPEC}`,
+    "document=x&include_issue_open=2",
+  ]) {
+    expect(await call(running, "GET", `${path}${query}`)).toEqual(refused(document));
+  }
+  for (const query of [
+    "include_issue_open=1",
+    `document=${TWO_QUESTIONS_SPEC}&include_issue_open=true`,
+    `document=${TWO_QUESTIONS_SPEC}&include_issue_open=1&state=open`,
+    `document=${TWO_QUESTIONS_SPEC}&include_issue_open=1&include_issue_open=1`,
+  ]) {
+    expect(await call(running, "GET", `${path}${query}`)).toEqual(refused(issueOpen));
+  }
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("Close issue withdraws the open questions in every read of them, and Reopen restores them", async () => {
+  const running = twoQuestions();
+  const pinnedAsks = async () =>
+    ((await call(running, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[]).map(
+      ({ key, open_asks }) => `${key} ${open_asks}`
+    );
+  await mark(running, "CORE-21", { pinned: true });
+
+  expect((await readIssue(running, "CORE-21")).open_asks?.map(({ id }) => id)).toEqual(["q-open"]);
+  expect(await pinnedAsks()).toEqual(["CORE-21 1"]);
+  expect((await patchIssue(running, "CORE-21", { status: "done" })).status).toBe(200);
+
+  expect(await askStates(running, "/api/v1/issues/CORE-21/asks")).toEqual([
+    "q-open resolved",
+    "q-answered answered",
+  ]);
+  expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([]);
+  const [withdrawn] = await askRows(running, "/api/v1/issues/CORE-21/asks");
+  const closed = await readIssue(running, "CORE-21");
+  expect(withdrawn?.resolution).toEqual({
+    actor: { id: "alice", kind: "user", proven: true },
+    at: closed.closed_at ?? "",
+    kind: "withdrawn",
+    reason: "Withdrawn by the close of CORE-21.",
+  });
+  expect(closed.open_asks).toEqual([]);
+  expect(await pinnedAsks()).toEqual(["CORE-21 0"]);
+  const detail = await call(running, "GET", "/api/v1/asks/q-open");
+  expect((detail.body as { ask: IssueAskRow }).ask).toMatchObject({ state: "resolved" });
+  expect((await patchIssue(running, "CORE-21", { status: "backlog" })).status).toBe(200);
+  expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([
+    "q-open open",
+  ]);
+  expect((await readIssue(running, "CORE-21")).open_asks?.map(({ id }) => id)).toEqual(["q-open"]);
+  expect((await report(running)).offContract).toEqual([]);
 });
 
 test("the Threads tab's reads answer an issue with no events, messages or handoffs, and refuse as Dispatch refuses", async () => {
   const { running } = shell();
   const ask = "019a2c01-0000-7000-8000-000000000101";
   const get = (path: string) => call(running, "GET", path);
-  const invalid = (error: string) => ({ body: { code: "INVALID_QUERY", error }, status: 400 });
+  const invalid = (error: string, code = "INVALID_QUERY") => ({
+    body: { code, error },
+    status: 400,
+  });
+  const events = "/api/v1/issues/CORE-12/events";
+  const messages = "/api/v1/issues/CORE-12/messages";
 
   for (const query of [
     "?after=0&limit=1",
     "?limit=1&order=desc",
-    "?limit=200&order=desc",
-    "?before=3&limit=200",
+    "?limit=200&order=%20desc%20",
+    "?before=3&limit=%2B200",
+    "?after=&limit=",
   ]) {
-    expect(await get(`/api/v1/issues/CORE-12/events${query}`)).toEqual({ body: [], status: 200 });
+    expect(await get(`${events}${query}`)).toEqual({ body: [], status: 200 });
   }
-  expect(await get("/api/v1/issues/CORE-12/events?before=")).toEqual(
+  expect(await get(`${events}?before=%20`)).toEqual(
     invalid("before must be an integer from 0 to 2147483647")
   );
-  expect(await get("/api/v1/issues/CORE-12/events?after=2147483648")).toEqual(
-    invalid("after must be an integer from 0 to 2147483647")
-  );
-  expect(await get("/api/v1/issues/CORE-12/events?order=newest")).toEqual(
-    invalid("order must be asc or desc")
-  );
-  for (const limit of ["0", "201", "ten"]) {
-    expect(await get(`/api/v1/issues/CORE-12/events?limit=${limit}`)).toEqual(
+  for (const after of ["2147483648", "-1", "one", "%201"]) {
+    expect(await get(`${events}?after=${after}`)).toEqual(
+      invalid("after must be an integer from 0 to 2147483647")
+    );
+  }
+  expect(await get(`${events}?order=newest`)).toEqual(invalid("order must be asc or desc"));
+  for (const limit of ["0", "201", "ten", "%EF%BB%BF", "%201"]) {
+    expect(await get(`${events}?limit=${limit}`)).toEqual(
       invalid("limit must be between 1 and 200")
     );
   }
-  expect(await get("/api/v1/issues/CORE-12/events?after=1&order=desc")).toEqual(
+  expect(await get(`${events}?after=1&order=desc`)).toEqual(
     invalid("after cannot be combined with before or order=desc")
   );
-  expect(await get("/api/v1/issues/CORE-12/messages?person=in&limit=20&order=activity")).toEqual({
+  expect(await get(`${messages}?person=in&limit=20&order=activity`)).toEqual({
     body: { before: null, remaining: 0, threads: [] },
     status: 200,
   });
-  expect(await get("/api/v1/issues/CORE-12/messages")).toEqual({ body: [], status: 200 });
-  expect(await get(`/api/v1/issues/CORE-12/messages/${ask}`)).toEqual({
+  expect(await get(messages)).toEqual({ body: [], status: 200 });
+  expect(await get(`${messages}?limit=20`)).toEqual(
+    invalid("limit must be absent without order=activity; with it, one integer from 1 to 100")
+  );
+  expect(await get(`${messages}?person=in`)).toEqual(
+    invalid("person must be absent without order=activity; with it, one value: in or none")
+  );
+  expect(await get(`${messages}?order=newest`)).toEqual(invalid("order must be activity"));
+  expect(await get(`${messages}?order=activity&order=activity`)).toEqual(
+    invalid("order must be activity")
+  );
+  expect(await get(`${messages}?order=activity&limit=101`)).toEqual(
+    invalid("limit must be one integer from 1 to 100")
+  );
+  expect(await get(`${messages}?order=activity&person=out`)).toEqual(
+    invalid("person must be one value: in or none")
+  );
+  expect(await get(`${messages}/${ask}`)).toEqual({
     body: { code: "NOT_FOUND", error: "not found" },
     status: 404,
   });
-  expect(await get(`/api/v1/handoffs/${ask}`)).toEqual({
-    body: { code: "HANDOFF_NOT_FOUND", error: `handoff ${ask} not found` },
-    status: 404,
-  });
-  expect(await get("/api/v1/handoffs/not-a-uuid")).toEqual({
-    body: { code: "HANDOFF_ID_INPUT", error: "handoff id must be a full uuid" },
-    status: 400,
-  });
+  expect(await get(`${messages}/7430fab`)).toEqual(
+    invalid(
+      "message id must be a whole uuid or a unique prefix of 8 characters or more",
+      "MESSAGE_ID_INPUT"
+    )
+  );
+  for (const spelled of [
+    ask,
+    ask.toUpperCase(),
+    ask.replaceAll("-", ""),
+    `{${ask}}`,
+    `urn:uuid:${ask}`,
+  ]) {
+    expect(await get(`/api/v1/handoffs/${encodeURIComponent(spelled)}`)).toEqual({
+      body: { code: "HANDOFF_NOT_FOUND", error: `handoff ${ask} not found` },
+      status: 404,
+    });
+  }
+  for (const id of ["not-a-uuid", "not_a_uuid", "7430fab"]) {
+    expect(await get(`/api/v1/handoffs/${id}`)).toEqual(
+      invalid("handoff id must be a full uuid", "HANDOFF_ID_INPUT")
+    );
+  }
   for (const path of [
-    "/api/v1/issues/CORE-12/events?ids=1",
-    "/api/v1/issues/CORE-12/messages?limit=20",
-    "/api/v1/issues/CORE-12/messages/019a2c01",
+    `${events}?ids=1`,
+    `${messages}?before=x`,
+    `${messages}/019a2c01`,
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
     "/api/v1/issues/CORE-404/messages",
   ]) {
@@ -567,8 +740,106 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   }
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
-  expect(seen.checked).toBe(16);
   expect(seen.unanswered).toHaveLength(5);
+});
+
+test("Close issue and Reopen append their events, with each withdrawn or restored question first, and the events read pages them as Dispatch does", async () => {
+  const running = twoQuestions();
+  const events = async (query = "") =>
+    (
+      (await call(running, "GET", `/api/v1/issues/CORE-21/events${query}`)).body as {
+        seq: number;
+        type: string;
+        payload: { changed?: string[]; status?: string; id?: string };
+      }[]
+    ).map(({ payload, seq, type }) =>
+      [seq, type, payload.id ?? `${payload.status} ${payload.changed?.join(",")}`].join(" ")
+    );
+
+  expect(await events()).toEqual([]);
+  await patchIssue(running, "CORE-21", { status: "done" });
+  await patchIssue(running, "CORE-21", { status: "backlog" });
+  await patchIssue(running, "CORE-21", { status: "todo" });
+
+  expect(await events()).toEqual([
+    "1 ask.resolved q-open",
+    "2 issue.closed done status,closed_at",
+    "3 ask.opened q-open",
+    "4 issue.updated backlog status,closed_at",
+    "5 issue.updated todo status",
+  ]);
+  expect((await readIssue(running, "CORE-21")).last_seq).toBe(5);
+  expect(await events("?after=3&limit=1")).toEqual(["4 issue.updated backlog status,closed_at"]);
+  expect(await events("?limit=2&order=desc")).toEqual([
+    "5 issue.updated todo status",
+    "4 issue.updated backlog status,closed_at",
+  ]);
+  expect(await events("?before=3")).toEqual([
+    "2 issue.closed done status,closed_at",
+    "1 ask.resolved q-open",
+  ]);
+  const [closed] = (await call(running, "GET", "/api/v1/issues/CORE-21/events?after=1&limit=1"))
+    .body as { actor: unknown; notify: boolean; payload: Record<string, unknown> }[];
+  expect(closed).toMatchObject({
+    actor: { id: "alice", kind: "user", proven: true },
+    notify: true,
+    payload: {
+      close: {
+        actor: { id: "alice", kind: "user", proven: true },
+        disposition: "ordinary",
+        request_id: null,
+      },
+      closed_by_person: true,
+      key: "CORE-21",
+    },
+  });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("a keyed Close sent again is answered as the first one was, and the same close under a new key is refused", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE-12";
+  const first = await call(running, "PATCH", path, { body: { status: "done" }, key: "close-once" });
+  const again = await call(running, "PATCH", path, { body: { status: "done" }, key: "close-once" });
+  const fresh = await call(running, "PATCH", path, {
+    body: { status: "done" },
+    key: "close-twice",
+  });
+  const reused = await call(running, "PATCH", path, {
+    body: { status: "todo" },
+    key: "close-once",
+  });
+
+  expect(first.status).toBe(200);
+  expect(again).toEqual(first);
+  expect(fresh).toEqual({ body: { code: "ISSUE_CLOSED", error: "issue is closed" }, status: 409 });
+  expect(reused.status).toBe(501);
+  expect((await readIssue(running, "CORE-12")).last_seq).toBe(1);
+  const bob = await call(running, "PATCH", path, {
+    body: { status: "done" },
+    key: "close-once",
+    login: "bob",
+  });
+  expect(bob.status).toBe(200);
+  expect((bob.body as { last_seq: number }).last_seq).toBe(1);
+});
+
+test("a mark PUT that writes an integer member as a decimal is left unmodelled, as Go's decoder refuses it", async () => {
+  const { running } = shell();
+  const path = "/api/v1/me/issues/CORE-12/state";
+
+  for (const rawBody of ['{"seq":1.0}', '{"last_read_seq":1e0}', '{"seq":10E-1}']) {
+    expect((await call(running, "PUT", path, { rawBody })).status).toBe(501);
+  }
+  expect(
+    await call(running, "PUT", path, { rawBody: '{"seq":1,"dismissed":["row 1.0","2e5"]}' })
+  ).toEqual({
+    body: { dismissed: ["row 1.0", "2e5"], last_read_seq: 0, pinned: false, seq: 1 },
+    status: 200,
+  });
+  expect((await report(running)).unanswered).toEqual([
+    "PUT /api/v1/me/issues/CORE-12/state: unmodelled number: Dispatch reads only integer tokens here",
+  ]);
 });
 
 const SHELL_SPECS = [

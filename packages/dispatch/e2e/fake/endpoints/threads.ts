@@ -17,6 +17,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
+import { closeWithdrawal } from "../issue-state";
 import type { AskThread, ThreadReply, World } from "../world";
 import { agentStates } from "./agents";
 
@@ -250,6 +251,7 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
 
 function detail(thread: AskThread, world: World): AskRead {
   const answer = answerOf(thread);
+  const withdrawn = closeWithdrawal(world, thread);
   return {
     answers: answer === null ? [] : [answer],
     ask: {
@@ -276,10 +278,12 @@ function detail(thread: AskThread, world: World): AskRead {
       question: thread.question,
       question_tree: tree(thread.question),
       referenced_by_count: 0,
-      revision: answer === null ? 1 : 2,
-      state: answer === null ? "open" : "answered",
+      revision: answer === null && withdrawn === null ? 1 : 2,
+      state: withdrawn !== null ? "resolved" : answer === null ? "open" : "answered",
       urgency: "med",
-      waiting_on_person: world.signedInAs.login,
+      ...(withdrawn === null
+        ? { waiting_on_person: world.signedInAs.login }
+        : { resolution: withdrawn }),
     },
     claimant: null,
     edits: [],
@@ -300,7 +304,10 @@ export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
     ...ask
   } = detail(thread, world).ask;
   const last = thread.replies.at(-1);
-  return { ...ask, last_reply: last === undefined ? null : reply(thread, last) };
+  return {
+    ...ask,
+    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
+  };
 }
 
 const askDetail: Endpoint = {
