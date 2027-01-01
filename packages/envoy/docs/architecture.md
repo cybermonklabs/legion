@@ -1788,9 +1788,10 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 - `stream_removed`: a framed copy that the stream removed before the session completed it and before the relay acknowledged it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too.
 
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
-  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
-  In the fresh mode, another consumer call for the session can finish a delete that one of these left open, on any listener, and `finishedDeletes.finished` counts them there.
-  A delete that the server carried out but whose answer was lost counts nothing, neither at that call nor at a later one, which finds the consumer gone.
+  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts a delete that found a consumer.
+  When the answer to that delete is lost, the listener keeps the number in memory: its retry by name counts it once if it finds no consumer, and does not count it if the session has registered again.
+  In the fresh naming mode, another consumer call for the session can finish a delete that one of these left open, on any listener, and `finishedDeletes.finished` counts them there.
+  The listener keeps no such number in that mode, so a delete that the server carried out but whose answer was lost counts nothing, neither at that call nor at a later one, which finds the consumer gone.
 
 Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordDeregisteredFloor`), and the next registration of that session id makes its consumer at that floor plus 1.
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
@@ -2172,6 +2173,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
+  A create that brought no answer counts as one still being made.
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   A registration that tells that gap alone has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once ("Gap notices", below, says when it has another key).
@@ -2418,7 +2420,8 @@ A restart that had not found the consumer gone, deletes it itself and then fails
 `envoy_session_consumer_missing_total` counts each session that enters the gauge.
 It can count one absence twice: a registration's create ends only after the registration was answered, another listener has removed its consumer by then, the relay finds none before the create's landing takes the session out of the gauge (`land`), and the repair after that landing is refused.
 
-A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+A relay that finds no consumer looks again 1, 3, 7, 15, 31, 61, 91 and 120 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+That is longer than the time between two registrations of a session, so the relay still looks when the next one makes the consumer through another listener.
 With fresh names a restart that finds the named consumer gone reads the session's record once more, for the count alone: where another process has changed the record so that it no longer says that the session has none, or where that read fails, the relay looks again and counts no find (`bus.ErrSessionConsumerUnsettled`).
 Its waits do not begin anew there, as they do after a find that counts, so its next look can come later or earlier than after such a find.
 Where it comes earlier, a message that another listener's session has taken and not yet confirmed can come a second time, until the next change.
@@ -2428,7 +2431,25 @@ Another listener's restart may have deleted the consumer and not made it again y
 An older build's listener does so in the first roll to this build, when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
 A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until its receive term ends (`judgeReconnect` keeps the term, and `probe` accepts it).
 A consumer that is back holds the session's own position, so the relay goes on from there.
+
+A create of a session's consumer that brought no answer can still be made, also long after the listener stopped to wait for it.
+While one is under way (`bus.SessionConsumers.CreateUnderWay`), this listener sends no second create of that consumer: a registration is answered with a warning that the consumer is still starting, and the relay looks for it.
+The first look comes 2 to 3 s after the listener stopped to wait, at a time that depends on the session's id, and each next wait is twice as long, up to 30 s.
+The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
+A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
+That look sends the create again, at the start that the lost one carried, so the session needs no new registration and gets every message from the start that it was told.
+A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
+A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
+Where NATS refuses the listener that look, for want of the grant to manage consumers, a registration is refused with `no_grant`, and the relay ends until the session's next registration.
+
+This rule has two limits:
+
+- Only the process that sent the create knows of it.
+  Another listener, or this one after a restart, can send a second create of the same consumer while the first still runs.
+- A session that ends and registers again while its create is lost waits until that create counts as lost, 60 s or more after it was sent.
+
 The looks hold no restart turn, and all of them count as one find.
+For the restart count, a look that finds no consumer while the create can still be made is no look, and the one that finds the create lost is a start of the relay that finds none.
 Each marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.
 A consumer that is lost again once the session has left the gauge is a new find, with a bound of its own.
 
@@ -2456,8 +2477,8 @@ Each call answers what it read and did, in order (`bus.SessionConsumerStep`), an
 A registration that does not write the session's entry and a pass of a relay that was told to end are no looks: they leave only what they did, and that they found none.
 A create is one object that holds the consumer's name, the stream's last sequence read before it and how it ended (`bus.SentCreate`), and whoever sends it records that end there.
 So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
-A create that was refused, or that no server took, made nothing.
-The listener keeps each create that was answered, and the last 256 that got no answer (`openCreatesKept`), until a look finds a consumer: a relay that never gets an answer sends more at each retry.
+A create that was refused, or that no server took, made nothing, and neither did one that was not sent because an earlier one can still be made.
+The listener keeps each create that was answered, and the last 256 that got no answer (`openCreatesKept`), until a look finds a consumer: with fresh names a relay that never gets an answer sends more at each retry, and with fixed names one more each time that a create counts as lost.
 Each relay keeps its own in the same way, and its next start takes their boundary and gap.
 After more than 256 creates with no answer, and no look that finds a consumer, a start on the consumer of an older one leaves the boundary too low and does not tell the gap, and its restart can count under another cause, with a record that names another reading, relay or run.
 With fixed names every consumer of a session has one name, so the listener takes a consumer that it finds after a create with no answer for that create's, also where another process made it.
@@ -5165,7 +5186,9 @@ The comment is stored once for everybody who reads its issue or document, so it 
 another project. A role whose name holds one is not named, nor is an event about an issue of one. For
 such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
-comment has the role, the event's id and the reason.
+comment has the role, the event's id and the reason. While somebody who wrote what was sent, or who
+asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
+alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
 
 A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
 attempt reached that same session.
