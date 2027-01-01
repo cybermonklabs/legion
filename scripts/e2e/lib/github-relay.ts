@@ -186,7 +186,11 @@ async function pass(repository: Record<string, unknown>) {
   }
 }
 
-async function readCI<T>(path: string, list: (body: T) => CIObject[], send: (body: T) => Promise<void>) {
+async function readCI<T>(
+  path: string,
+  list: (body: T) => CIObject[],
+  send: (body: T) => Promise<void>
+) {
   const result = await gh<T & { total_count?: number }>(path, etags.get(path));
   if (!result) return;
   const count = result.body.total_count ?? list(result.body).length;
@@ -282,8 +286,10 @@ const repository = (await gh<Record<string, unknown>>(`repos/${repo}`)).body;
 if (probePull) {
   const pull = (await gh<Pull>(`repos/${repo}/pulls/${probePull}`)).body;
   if (
-    String(pull.number) !== probePull || pull.state !== "open" ||
-    !inScope(pull) || pull.head.sha !== probeSha
+    String(pull.number) !== probePull ||
+    pull.state !== "open" ||
+    !inScope(pull) ||
+    pull.head.sha !== probeSha
   )
     throw new Error(`expected open pull request ${repo}#${probePull} in ${prefix} at ${probeSha}`);
   await opened(repository, pull);

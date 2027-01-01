@@ -10,11 +10,7 @@
     "tasks": [
       {
         "id": "default",
-        "steps": [
-          "implementer",
-          "tester",
-          "reviewer"
-        ],
+        "steps": ["implementer", "tester", "reviewer"],
         "needs": null,
         "attesters": null,
         "guidance": {
@@ -24,13 +20,6 @@
         "role_prompt": null
       }
     ],
-    "changed": [
-      "issue",
-      "generation",
-      "source",
-      "artifact_id",
-      "version",
-      "tasks"
-    ]
+    "changed": ["issue", "generation", "source", "artifact_id", "version", "tasks"]
   }
 }
