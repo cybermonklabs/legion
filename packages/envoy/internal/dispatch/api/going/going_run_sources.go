@@ -45,7 +45,7 @@ const (
 	sourceOpen     = "open"
 	sourceOwn      = "own"
 	sourceUnknown  = "unknown"
-	sourceRepo     = "repository"
+	sourceRepo     = goingrun.MadeFromRepository
 )
 
 type goingSource struct{ kind, id string }
@@ -922,8 +922,7 @@ var hiddenSourcesSQL = `
 		or (not exists (select from issues i where i.key = wanted.key) and exists (select from projects p
 			where p.key = substring(wanted.key from '^(.*)-[^-]*$') and substring(wanted.key from '-([0-9]+)$')::numeric < p.next_number))
 	union all
-	select 'repository', wanted.id from unnest($12::text[]) wanted(id) where not exists (
-		select from projects p where p.default_repo = wanted.id and ($3 or ` + access.ProjectClause("p.key", "$1") + `))`
+	select '` + sourceRepo + `', wanted.id from unnest($12::text[]) wanted(id) where ` + access.RepositoryHiddenClause("wanted.id", "$1")
 var (
 	projectKeyInText       = regexp.MustCompile(keyshape.ProjectKeyShape)
 	goingEveryProjectReads = []string{"/api/v2/agents", "/api/v2/priorities"}
@@ -989,4 +988,14 @@ func (g goingSources) projects() []string {
 		}
 	}
 	return keys
+}
+
+func (g goingSources) repositories() []string {
+	var repos []string
+	for source := range g {
+		if source.kind == sourceRepo {
+			repos = append(repos, source.id)
+		}
+	}
+	return repos
 }

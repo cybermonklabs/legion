@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -110,8 +111,11 @@ func TestTheAgentActsAsThePerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	sight := sights[run.RunField.ID]
-	if made := apiMoveGoing.GoingRunSightMadeFromForTest(&sight); !made[*apiMoveGoing.NewGoingSourceForTest(apiMoveGoing.GoingSourceFieldsForTest{Kind: apiMoveGoing.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
-		t.Errorf("the run that read acme/ferry is made from %v, want the project that maps it", made)
+	made := apiMoveGoing.GoingRunSightMadeFromForTest(&sight)
+	repository := *apiMoveGoing.NewGoingSourceForTest(apiMoveGoing.GoingSourceFieldsForTest{Kind: goingrun.MadeFromRepository, Id: "acme/ferry"})
+	project := *apiMoveGoing.NewGoingSourceForTest(apiMoveGoing.GoingSourceFieldsForTest{Kind: apiMoveGoing.SourceProjectForTest, Id: apitest.CommandWitnessProject})
+	if !made[repository] || made[project] {
+		t.Errorf("the run that read acme/ferry is made from %v, want the repository alone, not the project that maps it", made)
 	}
 	run.Finishes(t, "Pull request 1 moves the timetable.")
 	testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "file an issue for that", Line: "do", Continues: run.RunField.ID})

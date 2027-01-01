@@ -54,9 +54,10 @@ const (
 // the credential which started it may read, whichever project it was asked in. So once a project is private, and always
 // for a limited member, the run goes only to its person at their own sign-in and to the agent or the personal token that
 // asked it, and only while they see each project that it, or a run that it continues, names or was given something of
-// (NoteSources). An agent or a token also loses a run while its own list names a project
-// that it doesn't see. A run of an earlier shape than store.GoingRunShapeWithSources can lack projects of what it was
-// given, since a server of that shape notes none, so on the same conditions nobody gets such a run or one that continues it.
+// (NoteSources), and some project that has each repository it read as its default repository. An agent or a token also
+// loses a run while its own list names a project that it doesn't see. A run of an earlier shape than
+// store.GoingRunShapeWithSources can lack projects of what it was given, since a server of that shape notes none, so on
+// the same conditions nobody gets such a run or one that continues it.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -65,9 +66,9 @@ var visibleRun = keptRun + ` and (
 	from reading)`
 
 const conversationContexts = `conversation as (
-		select r.continues, r.context, r.copied_project_keys, r.shape, true as stored
+		select r.continues, r.context, r.copied_project_keys, r.copied_repositories, r.shape, true as stored
 		union all
-		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.shape, earlier.id is not null
+		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.copied_repositories, earlier.shape, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)`
@@ -80,7 +81,9 @@ func runSeenBy(viewer, atOwnSignIn, writer string) string {
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", viewer) + `
 			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `
 			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)
-				where noted.key is not null and not ` + access.ProjectClause("noted.key", viewer) + `)))`
+				where noted.key is not null and not ` + access.ProjectClause("noted.key", viewer) + `)
+			or exists (select 1 from unnest(conversation.copied_repositories) as noted_repository(key)
+				where ` + access.RepositoryHiddenClause("noted_repository.key", viewer) + `)))`
 }
 
 func seenRun(viewer, atOwnSignIn, writer string) string {
