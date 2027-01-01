@@ -1891,6 +1891,50 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   );
 
+  test("a topic left to a follow that waits in one session stays followed in the session that the process goes back to", async () => {
+    const sessionID = "ses_rows_left_elsewhere";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 173 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [ISSUE] })
+      );
+      await acted(scheduler, host, "leave", () => host.visit(`${sessionID}_other`, "new"));
+      await acted(scheduler, host, "follow-there", () =>
+        host.tool("envoy_subscribe", { topics: [`${ISSUE}.>`] })
+      );
+      const opening = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+        "before-apply"
+      );
+      const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+      await opening.reached;
+      const { pending: named } = await subscribe(scheduler, host, "named", [FIRST, ISSUE]);
+      const { pending: unfollowing } = await act(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [`${ISSUE}.>`] })
+      );
+      const { pending: returning } = await act(scheduler, host, "return", () =>
+        host.visit(sessionID, "resume")
+      );
+      opening.release();
+      await onItsClock(
+        scheduler,
+        host,
+        "calls",
+        Promise.allSettled([first, named, unfollowing, returning])
+      );
+      expect(await seenOf(processes, listener, host, entries, [ISSUE])).toEqual({ [ISSUE]: STAYS });
+    } finally {
+      await onItsClock(scheduler, host, "stop", host.shutdown());
+    }
+  });
+
   test("a fork does not take along a topic that an unfollow left to a follow which still waited", async () => {
     const sessionID = "ses_rows_left_to_a_fork";
     const fork = `${sessionID}_fork`;
