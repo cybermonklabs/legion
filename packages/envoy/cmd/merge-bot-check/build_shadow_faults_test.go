@@ -651,6 +651,10 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z"), ExternalID: &post}}
 			w.checks[sha("a1a1")][0].App.ID = 42
 		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
+		{"largest-group-ends-not-ready", nil, func(w *shadowWorld) { w.staging(g).Verdict = "not_ready" }, 1,
+			"staging " + g + " ended with verdict not_ready, which gives its group no pass or fail verdict"},
+		{"planted-group-ends-cancelled-three-times", nil, func(w *shadowWorld) { w.staging(shadowPlantedStaging).Verdict = "cancelled_three_times" }, 1,
+			"staging " + shadowPlantedStaging + " ended with verdict cancelled_three_times, which gives its group no pass or fail verdict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
