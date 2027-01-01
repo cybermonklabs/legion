@@ -448,8 +448,12 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if !workflow.CheckInputRevisionMatches(a, placement) {
 		return nil, core.ErrReportStale
 	}
+	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	if input.Session != "" {
-		if err := requireTaskArchitect(ctx, write.tx, write.Issue, input.Session, a); err != nil {
+		if a.Definition.Check != nil && !workflow.AuthoredCheckAgentIndependent(a, input.Session, agent) {
+			return nil, core.Errorf(apicode.RunReportConflict, "task %s needs a checker independent of the delivery's authors", a.Task)
+		}
+		if err := requireTaskArchitect(ctx, write.tx, workflow, input.Session, a); err != nil {
 			return nil, err
 		}
 	}
@@ -488,7 +492,6 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
 		}
 	}
-	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
@@ -966,7 +969,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 				return nil, err
 			}
 		}
-		if err := requireTaskArchitect(ctx, write.tx, write.Issue, launch.Session, a); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, workflow, launch.Session, a); err != nil {
 			return nil, err
 		}
 		if err := requireBoundNamedMergerPlacement(workflow, a, launch.Placement); err != nil {
@@ -1076,10 +1079,14 @@ func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	return err
 }
 
-func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {
-	if attempt.Definition.Role != workflowstore.RoleAcceptance && attempt.Definition.Agent != "owner" {
-		return nil
+func requireTaskArchitect(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, session string, attempt *workflowstore.TaskAttempt) error {
+	if attempt.Definition.Role != workflowstore.RoleAcceptance {
+		if attempt.Definition.Agent != "owner" ||
+			attempt.Definition.Check != nil && !workflow.AuthoredCheckAgentIndependent(attempt, "", "architect") {
+			return nil
+		}
 	}
+	issue := workflow.Issue
 	if attempt.TeamIssue != "" {
 		issue = attempt.TeamIssue
 	}

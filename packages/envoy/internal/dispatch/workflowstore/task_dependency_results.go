@@ -921,6 +921,17 @@ func (r *dependencyResultsReader) explicitMergeResultWithIdentity(ctx context.Co
 	return result, nil
 }
 
+// AuthoredCheckDelivery resolves the selected merger without requiring the checker's other inputs.
+func (w *TaskWorkflow) AuthoredCheckDelivery(ctx context.Context, q store.Queryer, check report.PlanCheck) (*TaskDependencyResult, error) {
+	merger := w.Plan.taskByID(check.Merger)
+	if merger == nil {
+		return nil, nil
+	}
+	reader := newDependencyResultsReader(q)
+	reader.workflows[w.Issue] = w
+	return reader.explicitMergeResultWithIdentity(ctx, w, *merger, true)
+}
+
 // MergerFinalization returns the current attributed delivery of the attempt's exact source.
 func (w *TaskWorkflow) MergerFinalization(ctx context.Context, q store.Queryer, attempt *TaskAttempt) (string, error) {
 	source := w.MergerSource(attempt)

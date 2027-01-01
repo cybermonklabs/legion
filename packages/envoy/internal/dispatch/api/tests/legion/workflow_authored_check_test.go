@@ -86,8 +86,9 @@ func TestSignedAuthoredCheckDefaultsOnlyTheOmittedRole(t *testing.T) {
 
 func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 	for _, row := range []struct {
-		name, role, afterLaunch, substitute string
-		amended, fail                       bool
+		name, role, afterLaunch, substitute     string
+		amended, fail, earlyClose               bool
+		rewrite, withdraw, ownAgent, beforeTake bool
 	}{
 		{name: "initial", role: "verify"},
 		{name: "amendment", role: "verify", amended: true},
@@ -97,6 +98,13 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 		{name: "architect_result_on_the_assigned_revision", role: "verify", substitute: "architect"},
 		{name: "unassigned_worker_result_on_the_assigned_revision", role: "verify", substitute: "worker"},
 		{name: "assigned_result_fails", role: "verify", fail: true},
+		{name: "close_waits_for_original_receipt", role: "verify", earlyClose: true},
+		{name: "architect_pass_cannot_close_assigned_check", role: "verify", earlyClose: true, substitute: "architect"},
+		{name: "unassigned_worker_pass_cannot_close_assigned_check", role: "verify", earlyClose: true, substitute: "worker"},
+		{name: "withdrawn_assigned_pass_cannot_close_with_another_actor", role: "verify", earlyClose: true, withdraw: true},
+		{name: "rewritten_check_keeps_the_taken_assignment", role: "verify", earlyClose: true, rewrite: true},
+		{name: "contributing_agent_cannot_confirm_in_a_fresh_session", role: "verify", earlyClose: true, ownAgent: true},
+		{name: "check_blocks_close_before_take_with_another_pending_need", role: "verify", beforeTake: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f, architect, custody := authoredCheckFixture(t)
@@ -116,10 +124,20 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 				if planRole != "" {
 					attribute += fmt.Sprintf(" role=%q", planRole)
 				}
+				if row.beforeTake {
+					review := "dispatch://" + f.Issue.Key + "/artifact/plan-md#b-review"
+					notes := "dispatch://" + f.Issue.Key + "/artifact/plan-md#b-notes"
+					md = strings.Replace(md, review+`"`, review+" "+notes+`"`, 1)
+					md += "\n:::plan_task{#notes}\nRecord the notes separately from delivery.\n:::\n"
+				}
 				return uploadAuthoredCheckPlan(t, f, architect, strings.Replace(md, `#verify role="verify"`, attribute, 1))
 			}
 			doc := planFor(check, row.role)
-			selectAuthoredCheckPlan(t, f, architect, custody, plan, doc, !row.amended, false, false, http.StatusOK, row.role)
+			roleAndNeeds := []string{row.role}
+			if row.beforeTake {
+				roleAndNeeds = append(roleAndNeeds, "notes")
+			}
+			selectAuthoredCheckPlan(t, f, architect, custody, plan, doc, !row.amended, false, false, http.StatusOK, roleAndNeeds...)
 			const repo, number, head, merge = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, apitest.MergeCommit
 			base := strings.Repeat("b", 40)
 			apitest.SeedExec(t, f.Database, "record protected base", `insert into merge_window_repositories
@@ -171,6 +189,42 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 				t.Fatalf("the implementation did not deliver its own original pull and commit: %+v", original)
 			}
 			requireAuthoredCheckSelection(t, f, plan, doc.Version.Number, "protected", role)
+			recordOnly := func(writer testserver.TourCaller, check, commit, expectedRepo, verdict string) apitest.RecordedResult {
+				t.Helper()
+				f.Github.Answer(http.MethodGet, "/repos/"+repo+"/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, map[string]any{"sha": commit})
+				})
+				body := apitest.ResultBody(check, verdict, commit, map[string]any{"negative_control": "Remove the production marker and observe a failed check."})
+				delete(body, "role")
+				result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the signed ordinary result", f.Call(t, http.MethodPost, "/results", writer, body), http.StatusCreated))
+				if result.Result.Session != writer.Token || result.Result.CommitSHA != commit {
+					t.Fatalf("result did not retain the signed actor and tested commit: %+v", result.Result)
+				}
+				stored := apitest.StoredCommitRepo(t, f.Database, result.Result)
+				if expectedRepo != "" && (stored == nil || *stored != expectedRepo) || expectedRepo == "" && stored != nil {
+					t.Fatalf("signed result %s at %s has repository %v, want %q", check, commit, stored, expectedRepo)
+				}
+				return result
+			}
+			recordAt := func(writer testserver.TourCaller, check, commit, expectedRepo, verdict string) apitest.RecordedResult {
+				t.Helper()
+				result := recordOnly(writer, check, commit, expectedRepo, verdict)
+				settleAuthoredCheckFixture(t, f)
+				return result
+			}
+			if row.beforeTake {
+				for _, task := range []string{"notes", "verify"} {
+					slot := apitest.TaskSlotIn(t, f.Workflow(t), task)
+					if slot.Attempt != "" || task == "verify" && (slot.Ready || len(slot.DependencyInputs) != 0) {
+						t.Fatalf("unexpected work before the plan's notes and assigned check are taken: %+v", slot)
+					}
+				}
+				recordAt(architect, "other", merge, "", "pass")
+				recordAt(architect, "protected", merge, "", "pass")
+				close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+				apitest.RequireRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), http.StatusConflict, "CLOSE_CHECK_PENDING")
+				return
+			}
 			attempt := takeAuthoredCheckFixtureTask(t, f, "verify")
 			verifier := f.Worker(t, "session-verifier")
 			roleType := "reviewing"
@@ -183,6 +237,11 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 			wrong := bind
 			wrong.PullRequest = number
 			apitest.WantStatus(t, "refuse a pull assignment for the checker", f.Call(t, http.MethodPut, path, f.Daemon, wrong), http.StatusConflict)
+			if row.ownAgent {
+				author := bind
+				author.BindingID, author.AgentKey = uuid.NewString(), worker.Token
+				apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, author), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			}
 			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the protected checkout", f.Call(t, http.MethodPut, path, f.Daemon, bind), http.StatusOK))
 			if place := confirmed.Placement; place == nil || place.PullRequest != 0 || place.Revision != merge || place.RepositoryID != pull.RepositoryID {
 				t.Fatalf("checker bound outside the protected checkout: %+v", place)
@@ -250,14 +309,17 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 				}
 			}
 			want(report.TaskWaiting)
-			selectedRole := row.role
-			if row.afterLaunch != "" {
-				selectedRole = row.afterLaunch
+			var draft apitest.UploadedArtifact
+			if !row.earlyClose || row.rewrite {
+				selectedRole := row.role
+				if row.afterLaunch != "" {
+					selectedRole = row.afterLaunch
+				}
+				draft = planFor("other", selectedRole)
+				selectAuthoredCheckPlan(t, f, architect, custody, plan, draft, true, false, false, http.StatusOK, selectedRole)
+				requireAuthoredCheckSelection(t, f, plan, draft.Version.Number, "other")
+				want(report.TaskWaiting)
 			}
-			draft := planFor("other", selectedRole)
-			selectAuthoredCheckPlan(t, f, architect, custody, plan, draft, true, false, false, http.StatusOK, selectedRole)
-			requireAuthoredCheckSelection(t, f, plan, draft.Version.Number, "other")
-			want(report.TaskWaiting)
 			apitest.RequireRefused(t, f.Submit(t, attempt, uuid.NewString(), verifier, facts), http.StatusConflict, "RUN_REPORT_CONFLICT")
 			replayed := f.ReportFor(t, attempt, bind.BindingID, verifier, facts)
 			if replayed.ID != receipt.ID || replayed.Commit != protected || replayed.PullRequest != nil {
@@ -266,23 +328,61 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 			f.PublishAt(t, protected, nil)
 			settleAuthoredCheckFixture(t, f)
 			want(report.TaskWaiting)
-			recordAt := func(writer testserver.TourCaller, check, commit, expectedRepo, verdict string) apitest.RecordedResult {
-				t.Helper()
-				f.Github.Answer(http.MethodGet, "/repos/"+repo+"/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]any{"sha": commit})
-				})
-				body := apitest.ResultBody(check, verdict, commit, map[string]any{"negative_control": "Remove the production marker and observe a failed check."})
-				delete(body, "role")
-				result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the signed ordinary result", f.Call(t, http.MethodPost, "/results", writer, body), http.StatusCreated))
-				if result.Result.Session != writer.Token || result.Result.CommitSHA != commit {
-					t.Fatalf("result did not retain the signed actor and tested commit: %+v", result.Result)
+			if row.earlyClose {
+				close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+				recordAt(architect, "other", protected, "", "pass")
+				if row.withdraw {
+					apitest.RequireRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), http.StatusConflict, "CLOSE_CHECK_PENDING")
+					recordAt(verifier, "protected", head, "", "pass")
+					want(report.TaskWaiting)
+					apitest.RequireRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), http.StatusConflict, "CLOSE_CHECK_PENDING")
 				}
-				stored := apitest.StoredCommitRepo(t, f.Database, result.Result)
-				if expectedRepo != "" && (stored == nil || *stored != expectedRepo) || expectedRepo == "" && stored != nil {
-					t.Fatalf("signed result %s at %s has repository %v, want %q", check, commit, stored, expectedRepo)
+				recorder := verifier
+				switch row.substitute {
+				case "architect":
+					recorder = architect
+				case "worker":
+					recorder = worker
+				}
+				result := recordOnly(recorder, "protected", protected, "", "pass")
+				want(report.TaskWaiting)
+				t.Logf("RAN stored signed pass %s before the original receipt %s settled", result.Result.ID, receipt.ID)
+				apitest.RequireRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), http.StatusConflict, "CLOSE_CHECK_PENDING")
+				want(report.TaskWaiting)
+				if row.substitute != "" {
+					settleAuthoredCheckFixture(t, f)
+					want(report.TaskWaiting)
+					recordOnly(verifier, "protected", protected, "", "pass")
 				}
 				settleAuthoredCheckFixture(t, f)
-				return result
+				want(report.TaskPass)
+				if row.withdraw {
+					serial := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).CheckSerial
+					retractAuthoredFixtureResult(t, f, verifier, result.Result.ID)
+					recordAt(architect, "protected", protected, "", "pass")
+					want(report.TaskPass)
+					if serial == 0 || apitest.TaskAttemptIn(t, f.Workflow(t), attempt).CheckSerial != serial {
+						t.Fatal("withdrawing the assigned result changed the stored receipt's settlement serial")
+					}
+					apitest.RequireRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), http.StatusConflict, "CLOSE_CHECK_PENDING")
+					recordAt(verifier, "protected", protected, "", "pass")
+					want(report.TaskPass)
+				}
+				request, revision := uuid.NewString(), close.Revision(t)
+				first := apitest.WantStatus(t, "verify Close after the original assigned receipt settles",
+					close.Close(t, f.Daemon, request, revision), http.StatusOK)
+				replay := apitest.WantStatus(t, "replay the original verified Close",
+					close.Close(t, f.Daemon, request, revision), http.StatusOK)
+				if first.Body.String() != replay.Body.String() {
+					t.Fatalf("verified Close replay changed the persisted receipt: first %s, replay %s", first.Body, replay.Body)
+				}
+				var closed int
+				if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1
+					and type = 'issue.closed' and payload->'close'->>'disposition' = 'verified'`,
+					f.Issue.Key).Scan(&closed); err != nil || closed != 1 {
+					t.Fatalf("expected one verified Close event, got %d (%v)", closed, err)
+				}
+				return
 			}
 			recordAt(verifier, "protected", head, "", "pass")
 			want(report.TaskWaiting)
@@ -361,16 +461,21 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 			}
 			t.Logf("selected plan %s v%d names other; original receipt %s on protected: acceptance event %d, %d earlier task wakes, exact result event %d, one settlement event %d",
 				plan, draft.Version.Number, receipt.ID, acceptedSeq, earlierWakes, *exact.EventSeq, settledSeq)
-			route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state"}})
-			withdrawal := f.Serve(f.Request(t, route, testserver.TourRequest{As: verifier, Path: map[string]string{"id": exact.ID}, Body: map[string]any{
-				"state": "retracted", "reason": "The run omitted a failure control.", "actor": map[string]string{"kind": "session", "id": verifier.Token},
-			}}, ""))
-			apitest.WantStatus(t, "withdraw the ordinary result", withdrawal, http.StatusOK)
-			if row, found := apitest.StoredRetraction(t, f.Database, exact.ID); !found || row.Session != verifier.Token {
-				t.Fatalf("withdrawal did not stand independently of settlement: %+v", row)
-			}
+			retractAuthoredFixtureResult(t, f, verifier, exact.ID)
 			want(report.TaskPass)
 		})
+	}
+}
+
+func retractAuthoredFixtureResult(t *testing.T, f testserver.TaskSettlementFixture, verifier testserver.TourCaller, id string) {
+	t.Helper()
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state"}})
+	withdrawal := f.Serve(f.Request(t, route, testserver.TourRequest{As: verifier, Path: map[string]string{"id": id}, Body: map[string]any{
+		"state": "retracted", "reason": "The run omitted a failure control.", "actor": map[string]string{"kind": "session", "id": verifier.Token},
+	}}, ""))
+	apitest.WantStatus(t, "withdraw the ordinary result", withdrawal, http.StatusOK)
+	if row, found := apitest.StoredRetraction(t, f.Database, id); !found || row.Session != verifier.Token {
+		t.Fatalf("withdrawal did not stand independently of settlement: %+v", row)
 	}
 }
 
@@ -468,6 +573,12 @@ func selectAuthoredCheckPlan(t *testing.T, f testserver.TaskSettlementFixture, a
 		needs := []string{"deliver", "review"}
 		if twoMergers {
 			needs = append(needs, "side-delivery")
+		}
+		if len(role) > 1 {
+			for _, prerequisite := range role[1:] {
+				tasks = append(tasks, map[string]any{"id": prerequisite, "role": "reviewer"})
+				needs = append(needs, prerequisite)
+			}
 		}
 		checker := map[string]any{"id": "verify", "role": "verify", "type": "reviewing", "needs": needs}
 		if len(role) != 0 && role[0] != "verify" {

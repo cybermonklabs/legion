@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -219,6 +220,9 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(read, workflow)
+	if err := addPendingAuthoredCloseChecks(ctx, q, workflow, checks, &pending); err != nil {
+		return nil, err
+	}
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, checks: failed.deliveries,
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -659,6 +663,9 @@ type closeCheckList struct {
 }
 
 func (list *closeCheckList) add(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
+	if delivery != nil && slices.Contains(list.deliveries, *delivery) {
+		return
+	}
 	if !slices.Contains(list.keys, check.BlockID) {
 		list.keys = append(list.keys, check.BlockID)
 	}
@@ -712,6 +719,67 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow) []closeCheck
 		}
 	}
 	return merges
+}
+
+func addPendingAuthoredCloseChecks(ctx context.Context, q core.Queryer, workflow *workflowstore.TaskWorkflow,
+	checks []displaymodel.CheckBlock, pending *closeCheckList,
+) error {
+	if len(checks) == 0 || !workflow.Plan.TaskForm() {
+		return nil
+	}
+	for _, task := range workflow.Plan.Tasks {
+		slot := workflow.Slot(task.TaskKey())
+		if slot == nil || slot.Cancelled {
+			continue
+		}
+		attempt := workflow.TaskResultAttempt(slot)
+		assigned := task.Check
+		if attempt != nil {
+			assigned = attempt.Definition.Check
+		}
+		if assigned == nil {
+			continue
+		}
+		i := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool {
+			return assigned.Issue == check.IssueKey && assigned.Artifact == check.ArtifactID && assigned.Block == check.BlockID
+		})
+		if i < 0 {
+			continue
+		}
+		delivery, err := workflow.AuthoredCheckDelivery(ctx, q, *assigned)
+		if err != nil {
+			return err
+		}
+		if delivery == nil || authoredClosePassStands(workflow, checks[i], attempt, *delivery) {
+			continue
+		}
+		pending.add(checks[i], displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "the assigned task has no standing pass"},
+			&IssueCloseCheckDelivery{Check: assigned.Block, Repository: delivery.Repository, PullRequest: delivery.PullRequest, MergeCommit: delivery.Revision})
+	}
+	return nil
+}
+
+func authoredClosePassStands(workflow *workflowstore.TaskWorkflow, check displaymodel.CheckBlock,
+	attempt *workflowstore.TaskAttempt, delivery report.TaskDependencyResult,
+) bool {
+	if attempt == nil || !attempt.PassStands || attempt.Report == nil || attempt.Report.Commit != delivery.Revision {
+		return false
+	}
+	bound := report.CheckDelivery(attempt.Definition.DependencyInputs)
+	if bound == nil || *bound != delivery {
+		return false
+	}
+	recorder := workflow.AuthoredCheckRecorder(attempt)
+	if recorder == "" {
+		return false
+	}
+	assigned := attempt.Definition.Check
+	check.Results = slices.DeleteFunc(slices.Clone(check.Results), func(result displaymodel.CheckResult) bool {
+		return result.Session != recorder || result.CIAbsent || result.IssueKey != workflow.Issue ||
+			result.CheckIssueKey != assigned.Issue || result.CommitSHA != delivery.Revision ||
+			result.CheckVersion != assigned.BlockVersion && result.CheckSHA256 != assigned.Words
+	})
+	return checkkit.ClosePassAtDelivery(check, delivery.Repository, "", delivery.Revision, nil).Answer == model.PassStandsYes
 }
 
 func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow) (failed, pending closeCheckList) {

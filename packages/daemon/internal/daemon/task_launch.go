@@ -348,27 +348,34 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 }
 
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
-	if attempt.Definition.Role == string(claim.RoleArchitect) {
-		return string(claim.RoleArchitect)
-	}
 	key := taskAgentIdentity(attempt.Definition.Agent)
-	for prior := attempt.Previous; prior != ""; {
-		a, found := taskAttemptOf(snapshot, prior)
-		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
-			break
+	if attempt.Definition.Role == string(claim.RoleArchitect) {
+		if attempt.Definition.Check == nil {
+			return string(claim.RoleArchitect)
 		}
-		if len(a.Launches) != 0 && a.Launches[len(a.Launches)-1].Agent != "" {
-			key = taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent)
-			break
+		key = string(claim.RoleArchitect)
+	} else {
+		for prior := attempt.Previous; prior != ""; {
+			a, found := taskAttemptOf(snapshot, prior)
+			if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
+				break
+			}
+			if len(a.Launches) != 0 && a.Launches[len(a.Launches)-1].Agent != "" {
+				key = taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent)
+				break
+			}
+			prior = a.Previous
 		}
-		prior = a.Previous
+	}
+	if key != "" && attempt.Definition.Check != nil && attempt.Definition.Role != "acceptance" {
+		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil &&
+			taskAgentAuthoredDelivery(snapshot, delivery.Attempt, key) {
+			key = ""
+		}
 	}
 	if key != "" {
 		for _, input := range attempt.Inputs {
-			a, found := taskAttemptOf(snapshot, input.Attempt)
-			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
-			}) {
+			if input.Attests && taskAgentAuthoredReport(snapshot, input.Attempt, key) {
 				key = ""
 				break
 			}
@@ -379,6 +386,45 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	}
 	sum := sha256.Sum256([]byte(attempt.TaskKey))
 	return fmt.Sprintf("task-%x", sum[:12])
+}
+
+func taskAgentAuthoredDelivery(snapshot dispatch.WorkflowSnapshot, source, key string) bool {
+	visited := make(map[string]bool)
+	pending := []string{source}
+	for len(pending) != 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		if taskAgentAuthoredReport(snapshot, id, key) {
+			return true
+		}
+		attempt, found := taskAttemptOf(snapshot, id)
+		if !found {
+			continue
+		}
+		for _, edge := range attempt.Inputs {
+			input, found := taskAttemptOf(snapshot, edge.Attempt)
+			if !found || input.Delivered || !taskProducesWork(input.Definition) {
+				continue
+			}
+			if snapshot.Plan == nil || !slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool {
+				return task.MergeOf != "" && task.MergeOf == input.Definition.ID
+			}) {
+				pending = append(pending, input.ID)
+			}
+		}
+	}
+	return false
+}
+
+func taskAgentAuthoredReport(snapshot dispatch.WorkflowSnapshot, attempt, key string) bool {
+	a, found := taskAttemptOf(snapshot, attempt)
+	return found && a.Report != nil && slices.ContainsFunc(a.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return a.Report.Launch == launch.Number && taskAgentIdentity(launch.Agent) == key
+	})
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {

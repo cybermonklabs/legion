@@ -2298,6 +2298,41 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 	return true
 }
 
+// AuthoredCheckAgentIndependent compares the checker with the reporting launches of the delivery's contributors.
+func (w *TaskWorkflow) AuthoredCheckAgentIndependent(check *TaskAttempt, session, agent string) bool {
+	delivery := report.CheckDelivery(check.Definition.DependencyInputs)
+	if delivery == nil || agent == "" {
+		return false
+	}
+	source := w.Attempt(delivery.Attempt)
+	if source == nil {
+		return false
+	}
+	for _, contribution := range w.MergeContributors(source) {
+		if contribution.Report == nil {
+			return false
+		}
+		launch := receiptLaunch(contribution)
+		if launch == nil || launch.Agent == "" || canonicalTaskAgent(launch.Agent) == canonicalTaskAgent(agent) ||
+			session != "" && contribution.Report.Session == session {
+			return false
+		}
+	}
+	return true
+}
+
+// AuthoredCheckRecorder identifies the independent session that submitted this attempt's original receipt.
+func (w *TaskWorkflow) AuthoredCheckRecorder(check *TaskAttempt) string {
+	if check.Report != nil {
+		if launch := receiptLaunch(check); launch != nil &&
+			check.Report.ForLaunch(w.Issue, check.ID, uint64(launch.Number), launch.Session) &&
+			w.AuthoredCheckAgentIndependent(check, launch.Session, launch.Agent) {
+			return launch.Session
+		}
+	}
+	return ""
+}
+
 func canonicalTaskAgent(agent string) string {
 	if agent == "owner" {
 		return "architect"

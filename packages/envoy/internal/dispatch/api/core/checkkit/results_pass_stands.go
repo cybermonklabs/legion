@@ -24,7 +24,7 @@ func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 		check, receipt, launch := attempt.Definition.Check, attempt.Report, attempt.LatestLaunch()
 		if check == nil || !attempt.Current || attempt.Decision != report.TaskWaiting || receipt == nil ||
 			launch == nil || launch.Retired || !receipt.ForLaunch(workflow.Issue, attempt.ID, uint64(launch.Number), launch.Session) ||
-			!workflow.InputsCurrent(attempt) {
+			!workflow.InputsCurrent(attempt) || !workflow.AuthoredCheckAgentIndependent(attempt, launch.Session, launch.Agent) {
 			continue
 		}
 		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
