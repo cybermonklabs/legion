@@ -17,12 +17,14 @@ body: |-
   windows it writes.
   A primary refusal of an installation token's call that names its window (`X-RateLimit-Resource`
   and `X-RateLimit-Reset`, each well formed) is now recorded under
-  `installation:<id>/<resource>/<reset>` and holds, in every Dispatch process, only the calls whose
-  route last answered in that process on that window, for GitHub's own wait; it held every call of
-  the installation. A route is the method and the endpoint, with the owner, repository, commit,
-  numbered items and refs folded for each endpoint `githubrate.Route` knows and the path as it came
-  for any other, and a final answer of a redirected call is credited to the route of its first
-  request; only an answer with a used count, or a primary refusal, teaches a route its window. A
+  `installation:<id>/<resource>/<reset>` and holds, in every Dispatch process, the calls whose
+  route last answered in that process on that window, and every call whose route no answer in that
+  process has placed on a window, as the installation's own hold does, for GitHub's own wait; it
+  held every call of the installation. A route is the method and the endpoint, with the owner,
+  repository, commit, numbered items and refs folded for each endpoint `githubrate.Route` knows
+  and the path as it came for any other, and a final answer of a redirected call is credited to
+  the route of its first request; only an answer with a used count, or a primary refusal, teaches
+  a route its window. A
   hold matches a route's window where both resets lie nearest to one first reset the process holds
   of that window, within five minutes, while both are still ahead
   (`githubrate.Counter.MatchesWindow`), for `core`, `search` and every other resource. Of the rows

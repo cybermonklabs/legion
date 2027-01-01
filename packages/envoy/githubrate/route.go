@@ -283,8 +283,8 @@ func (c *Counter) LastWindow(installation, route string) (resource string, reset
 // reset, which no drift moves. A reset as near to two windows' first resets is no match, and
 // neither is a reset that has passed, the hold's or the route's: its window has left the live
 // ones, and the nearest first reset left is another window's, though GitHub's wait can outlast
-// that reset. A route no answer named is no match either: a call this Counter cannot place on the
-// held window is sent, and GitHub's own refusal, if it comes, teaches its route.
+// that reset. A route no answer named is no match either: the Counter cannot place it on any
+// window, and its caller decides whether a window's hold stops it (LastWindow).
 func (c *Counter) MatchesWindow(installation, route, resource string, reset time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

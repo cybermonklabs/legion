@@ -607,16 +607,30 @@ func heldRateLimit(row limitstate.Limit) *RateLimitError {
 	return &RateLimitError{Wait: row.Wait, Until: row.Until, Scope: row.Scope, Held: true, Recorded: row.Recorded()}
 }
 
+// routeHolds is whether the hold recorded under limitScope stops a call of route budgeted under
+// scope. The installation's own hold stops every call of it. A hold on one of its windows stops a
+// route whose last answer named that window (MatchesWindow), and every route this client cannot
+// place on a window because no answer named one (LastWindow), as the installation's own hold would:
+// such a call is held, not sent to learn its window.
 func (c *Client) routeHolds(scope, route, limitScope string) bool {
 	if limitScope == scope {
 		return true
 	}
-	installation, ok := installationOfScope(scope)
-	if !ok || c.rate == nil {
+	resource, reset, ok := windowOf(limitScope, scope)
+	if !ok {
 		return false
 	}
-	resource, reset, ok := windowOf(limitScope, scope)
-	return ok && c.rate.MatchesWindow(installation, route, resource, reset)
+	installation, ok := installationOfScope(scope)
+	if !ok {
+		return false
+	}
+	if c.rate == nil {
+		return true
+	}
+	if _, _, placed := c.rate.LastWindow(installation, route); !placed {
+		return true
+	}
+	return c.rate.MatchesWindow(installation, route, resource, reset)
 }
 
 // LimitScope is the scope the limit err carries is recorded under for a call budgeted under scope

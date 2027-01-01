@@ -449,11 +449,57 @@ func TestARefusalIsRecordedUnderItsOwnResetAndHoldsWithinTheDrift(t *testing.T) 
 				t.Errorf("%s: heldRoute = %v, want the route sent", row.name, held)
 			}
 		}
-		rows.rows = []string{WindowScope(InstallationScope(7), githubrate.Core, reset)}
-		if held, read := client.heldRoute(t.Context(), InstallationScope(7), githubrate.Route(http.MethodGet, "/repos/acme/web/pulls/2")); !read || held != nil {
-			t.Errorf("a route no answer named has hold %v, read=%t, want a read with no hold", held, read)
+		unplacedRow := WindowScope(InstallationScope(7), githubrate.Core, reset)
+		rows.rows = []string{unplacedRow}
+		if held, read := client.heldRoute(t.Context(), InstallationScope(7), githubrate.Route(http.MethodGet, "/repos/acme/web/pulls/2")); !read || held == nil || held.Scope != unplacedRow {
+			t.Errorf("a route no answer named has hold %v, read=%t, want a read held under %s, as the installation's own hold holds it", held, read, unplacedRow)
 		}
 	})
+}
+
+// A route no answer placed on a window is held by a window hold of its installation, as the
+// installation's own hold holds it, so it asks GitHub nothing: the delivery reconcile's PR-check
+// listing (delivery.Reconcile's read of the PR checks workflow's runs), a route the process has
+// not yet called, is held once another route's call met GitHub's primary refusal on core.
+func TestARouteNoAnswerPlacedIsHeldByAWindowHoldOfItsInstallation(t *testing.T) {
+	fake := startLimitGitHub(t)
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	windows := githubratetest.NewRateWindows(func(*http.Request) string { return "X" }, nil,
+		map[string]githubratetest.RateWindow{"X": {Used: 100, Limit: 15000, Reset: reset}})
+	fake.mu.Lock()
+	fake.windows = windows
+	fake.mu.Unlock()
+	database := storetest.Open(t)
+	counter := githubrate.NewCounter()
+	client := fake.newClient(t, WithLimits(ratelimit.New(database.Pool)), WithRateCounter(counter))
+	token, err := client.RepositoryToken(t.Context(), "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/1"); err != nil || status != http.StatusOK {
+		t.Fatalf("the read that names X: %d, %v", status, err)
+	}
+	windows.Set("X", githubratetest.RateWindow{Used: 15000, Limit: 15000, Reset: reset})
+	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/2"); err != nil || status != http.StatusForbidden {
+		t.Fatalf("the refused read: %d, %v; want GitHub's 403", status, err)
+	}
+	want := WindowScope(InstallationScope(7), githubrate.Core, reset)
+	var scope string
+	if err := database.Pool.QueryRow(t.Context(), `select scope from github_rate_limits where until > now()`).Scan(&scope); err != nil || scope != want {
+		t.Fatalf("the refusal was recorded under %q (%v), want the window %s alone", scope, err, want)
+	}
+	const listing = "/repos/acme/web/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs"
+	if _, _, placed := counter.LastWindow("7", githubrate.Route(http.MethodGet, listing)); placed {
+		t.Fatal("control: the PR-check listing's route has a window before any answer named one")
+	}
+	before := fake.count("GET /repos/acme/web/actions/workflows/")
+	_, _, _, err = client.Read(t.Context(), token, listing)
+	if sent := fake.count("GET /repos/acme/web/actions/workflows/") - before; sent != 0 {
+		t.Errorf("the PR-check listing under the hold on X sent GitHub %d requests, want 0: the installation's own hold sends none", sent)
+	}
+	if limited, ok := AsRateLimit(err); !ok || !limited.Held || limited.Scope != want {
+		t.Fatalf("the PR-check listing under the hold on X answered %v, want held under %s", err, want)
+	}
 }
 
 // Of the rows that apply to a call, the installation's own and each of its windows' that the
