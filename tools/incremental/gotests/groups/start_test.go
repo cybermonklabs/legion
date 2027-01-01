@@ -47,6 +47,13 @@ func packages(bb, idle string) map[string]string {
 	}
 }
 
+// asksForItsFile is a program with two files. The function that the test calls stands in the one of that name.
+func asksForItsFile(name string) map[string]string {
+	files := map[string]string{"c.go": "package c\n", "d.go": "package c\n"}
+	files[name] += "\nimport (\n\t\"path\"\n\t\"runtime\"\n)\n\nfunc Says() any {\n\t_, file, _, _ := runtime.Caller(0)\n\treturn path.Base(file)\n}\n"
+	return files
+}
+
 const importsCC, importsZZ = "\t_ \"example.com/c/cc\"\n", "\t_ \"example.com/c/zz\"\n"
 
 // startCases were each kept wrongly once.
@@ -84,6 +91,7 @@ var startCases = map[string]startCase{
 	"a package gets start-up code":                       {packages(importsZZ, "\nimport _ \"unsafe\"\n"), packages(importsZZ, "\nimport \"errors\"\n\nvar Err = errors.New(\"zz\")\n")},
 	"a new import beside one of an idle package":         {packages(importsZZ, ""), packages(importsCC+importsZZ, "")},
 	"an import goes away and one of an idle one is left": {packages(importsCC+importsZZ, ""), packages(importsZZ, "")},
+	"a function that asks for its file moves":            {asksForItsFile("c.go"), asksForItsFile("d.go")},
 }
 
 // each does something for every key at the same time, a few at once.
