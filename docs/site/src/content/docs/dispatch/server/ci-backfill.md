@@ -188,6 +188,7 @@ A suite that GitHub alone holds is not named if it has no check run.
 GitHub's list (`statusCheckRollup`) leaves out every check of a workflow run that was started by hand (`workflow_dispatch`), and the record keeps them.
 So a check of such a run that only the record has is no difference.
 It is one where GitHub has completed the suite and the record still has the check as not completed.
+The run reads only the first 100 suites of a head, so such a check of a later suite counts as not compared.
 A gap of such a check is a difference too, and the check then also counts as not compared.
 The run prints how many it did not compare at a head:
 

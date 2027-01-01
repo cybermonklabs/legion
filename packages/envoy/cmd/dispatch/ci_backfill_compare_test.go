@@ -343,14 +343,10 @@ func TestTheComparisonLeavesOutTheRunsStartedByHand(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			sha, build, suite := backfillSHA(n+1), test.first+10, test.first+20
 			rig.storeRun(sha, test.first+1, build, "build", false)
-			for i, name := range []string{"release", "publish"} {
-				statements := wholeRun(sha, test.first+2+int64(i), suite, name)
-				if test.suiteNotStored {
-					statements = statements[:1]
-				}
-				for _, statement := range statements {
-					rig.exec(statement)
-				}
+			rig.storeRun(sha, test.first+2, suite, "release", false)
+			rig.storeRun(sha, test.first+3, suite, "publish", false)
+			if test.suiteNotStored {
+				rig.exec(`delete from ci_check_suites where check_suite_id = $1`, suite)
 			}
 			if test.publish != "" {
 				rig.exec(`update ci_check_runs set `+test.publish+` where check_run_id = $1`, test.first+3)

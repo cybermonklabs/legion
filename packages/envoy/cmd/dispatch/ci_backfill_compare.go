@@ -230,11 +230,7 @@ func (r *ciCompareRun) compare(ctx context.Context, heads []compareHead) ([]comp
 				if err != nil {
 					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
 				}
-				events, err := record.SuiteEvents(ctx, r.pool)
-				if err != nil {
-					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
-				}
-				c.differences, c.running, c.byHand = compareRecord(answer, record, events)
+				c.differences, c.running, c.byHand = compareRecord(answer, record)
 			}
 		}
 	}
@@ -514,7 +510,7 @@ func gapKey(gap cievents.Gap) (resultKey, string) {
 
 const startedByHand = "workflow_dispatch"
 
-func compareRecord(answered headResults, record cievents.Head, events map[int64]string) (differences []string, running bool, byHand int) {
+func compareRecord(answered headResults, record cievents.Head) (differences []string, running bool, byHand int) {
 	github, checks := map[resultKey]string{}, 0
 	for _, suite := range answered.suites {
 		github[resultKey{scope: oneSuite, suite: suite.DatabaseID}] = strings.ToLower(suite.Status)
@@ -555,7 +551,7 @@ func compareRecord(answered headResults, record cievents.Head, events map[int64]
 		for key, value := range stored {
 			_, listed := newest[key]
 			stuck := runs[key].Status != cievidence.RunCompleted && github[resultKey{scope: oneSuite, suite: key.suite}] == "completed"
-			if events[key.suite] == startedByHand && !listed && !stuck {
+			if record.SuiteEvents[key.suite] == startedByHand && !listed && !stuck {
 				byHand++
 				continue
 			}
