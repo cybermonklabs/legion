@@ -321,7 +321,7 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 		// Preserve accepted legacy work only while the declared issue-level basis remains unchanged.
 		rows, err := r.q.Query(ctx, `
 			select distinct on (accepted.payload->>'receipt') accepted.payload->>'receipt',
-			       basis.blockers @> to_jsonb($4::text[]) and basis.blockers <@ to_jsonb($4::text[]),
+			       basis.blockers @> to_jsonb($3::text[]) and basis.blockers <@ to_jsonb($3::text[]),
 			       exists (
 					select 1 from events changed
 					where (changed.issue_key = $1 and changed.seq > accepted.seq and changed.payload->'changed' ? 'blocked_by')
@@ -335,8 +335,8 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 				  and jsonb_typeof(snapshot.payload->'blocked_by') = 'array'
 				order by snapshot.seq desc limit 1
 			) basis on jsonb_array_length(basis.blockers) > 0
-			where accepted.issue_key = $1 and accepted.type = $2 and accepted.payload->>'receipt' = any($3::text[])
-			order by accepted.payload->>'receipt', accepted.seq`, workflow.Issue, report.Event, receipts, workflow.blockedBy)
+			where accepted.issue_key = $1 and accepted.type = '`+report.Event+`' and accepted.payload->>'receipt' = any($2::text[])
+			order by accepted.payload->>'receipt', accepted.seq`, workflow.Issue, receipts, workflow.blockedBy)
 		if err != nil {
 			return nil, err
 		}

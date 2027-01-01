@@ -116,7 +116,7 @@ func TestACheckReadsWhatAWriteReadsWhileTheWriteHoldsItsOwner(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the ask for a write: %v", err)
 			}
-			check, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			check, err := database.Pool.Snapshot(ctx)
 			if err != nil {
 				t.Fatalf("begin the check: %v", err)
 			}

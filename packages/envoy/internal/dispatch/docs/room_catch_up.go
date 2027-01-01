@@ -10,7 +10,6 @@ import (
 	"weak"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -153,7 +152,7 @@ func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand
 	return bounds, err == nil && eligibleEditDocument(doc, maxItems), err
 }
 
-func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms store.SeparatePool, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
@@ -163,7 +162,7 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 	}
 	defer instance.catchUpTurn.Release(1)
 	for {
-		conn, err := rooms.Acquire(ctx)
+		conn, err := rooms.AcquireJudged(ctx)
 		if err != nil {
 			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
 		}
@@ -229,9 +228,11 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if len(rows) == 0 {
 		return catchUpCurrent, nil
 	}
+	var stored int64
 	versions := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		versions = append(versions, row.version)
+		stored += int64(len(row.update))
 	}
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
@@ -243,6 +244,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if !open {
 		return catchUpGone, nil
 	}
+	s.countTakenBytes(instance.resident, stored)
 	if err != nil {
 		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)
