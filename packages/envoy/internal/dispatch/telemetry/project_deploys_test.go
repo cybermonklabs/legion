@@ -92,7 +92,7 @@ func projectDeploysFixture(t *testing.T) *timelineFixture {
 	selected(d("23:11"), rocket(51, "shroud", d("22:00")), true)
 	selected(d("23:12"), rocket(52, "shroud", d("21:45")), false)
 	written(d("23:13"), rocket(51, "shroud", d("21:30")), deployCurrentProject)
-	selected(d("23:14"), rocket(53, "shroud", d("21:40")), false)
+	selected(d("23:14"), rocket(53, "shroud", d("21:45")), false)
 	// Once this release says a deploy is current after the older release's last write, earlier falses are final.
 	selected(d("23:21"), rocket(44, "stage", d("22:00")), false)
 	written(d("23:22"), rocket(42, "stage", d("21:00")), deployCurrentProject)
@@ -145,7 +145,8 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 		{"nozzle", "31", "deploy 31, whose event says nothing of current and so counts as one the pointer may name; " +
 			"not deploy 32 of a later time, whose false this release wrote after the older release's write"},
 		{"shroud", "52", "the greatest deployed_at of deploys 51 and 52: deploy 52's false is older than the older release's rewrite of deploy 51, " +
-			"and no write has said a deploy is current since; not deploy 51, nor deploy 53, whose false this release wrote after that rewrite"},
+			"and no write has said a deploy is current since; not deploy 51, nor deploy 53 of the same time and a greater id, whose false this " +
+			"release wrote after that rewrite"},
 		{"stage", "43", "the deploy this release said is current after the older release's last write, so deploy 44's earlier false stays final; " +
 			"not deploy 44 of the same time and a greater id"},
 	} {
