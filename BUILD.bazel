@@ -691,7 +691,10 @@ _LEGION_CLI_RELEASE_TOOL = "//tools/legion-cli-release/cmd/legion-cli-release"
 [
     genquery(
         name = family + "_release_" + output,
-        expression = "kind('%s', deps(set(%s)))" % (kind, " ".join(programs)),
+        expression = "kind('%s', deps(set(%s)))" % (
+            kind,
+            " ".join(programs),
+        ),
         opts = [
             "--noimplicit_deps",
             "--notool_deps",
