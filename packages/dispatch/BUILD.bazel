@@ -1836,6 +1836,10 @@ _GOING_BAR_TARGETS = {
         ],
         "specs": ["e2e/going-page-parts.e2e.ts"],
     },
+    "e2e_going_plan_documents": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-plan-documents.e2e.ts"],
+    },
     "e2e_going_plan_edits": {
         "projects": [
             "chromium",
