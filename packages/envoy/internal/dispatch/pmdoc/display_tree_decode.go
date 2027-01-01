@@ -1,19 +1,18 @@
 package pmdoc
 
-import (
-	"encoding/json"
-	"fmt"
-)
+import "fmt"
 
 func DecodeDisplayTree(encoded []byte) (*Node, error) {
-	var read jsonNode
-	if err := json.Unmarshal(encoded, &read); err != nil {
-		return nil, fmt.Errorf("pmdoc: decode the display tree: %w", err)
+	reader := JSONTreeDecoder{
+		subject: "the display tree",
+		convert: func(j *jsonNode) (*Node, error) {
+			if j.Type == "" {
+				return nil, fmt.Errorf("pmdoc: decode the display tree: the root names no type")
+			}
+			return j.displayNode()
+		},
 	}
-	if read.Type == "" {
-		return nil, fmt.Errorf("pmdoc: decode the display tree: the root names no type")
-	}
-	return read.displayNode()
+	return reader.FromJSON(encoded)
 }
 
 func (j *jsonNode) displayNode() (*Node, error) {

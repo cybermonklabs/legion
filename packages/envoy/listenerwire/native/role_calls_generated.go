@@ -82,3 +82,13 @@ const (
 
 // roleHoldersResults is every result, in ROLE_HOLDERS_RESULTS's order.
 var roleHoldersResults = []string{RoleHoldersResultPage, RoleHoldersResultUnavailable}
+
+// Generated from ROLE_GROUP_SIDES.
+const (
+	RoleGroupSideListener = "listener"
+	RoleGroupSideMoving   = "moving"
+	RoleGroupSideService  = "service"
+)
+
+// roleGroupSides is every side, in ROLE_GROUP_SIDES's order.
+var roleGroupSides = []string{RoleGroupSideListener, RoleGroupSideMoving, RoleGroupSideService}

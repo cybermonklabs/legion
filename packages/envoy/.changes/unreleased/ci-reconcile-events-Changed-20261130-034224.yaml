@@ -37,18 +37,15 @@ body: |-
   and each answer logs its requests. A branch push that names an open pull request in a merge
   commit subject GitHub wrote, on its base branch, or that deletes its head branch, leaves that
   pull request's row unread, so a lost `closed` event is read once.
-  Once an hour the CI-results repair compares the repositories projects default to with the
-  repositories the App's installations cover, and logs one WARNING, `dispatch: CI-results repair
-  skipped a repository it holds no token for`, with `repositories_without_app` and `count`, where
-  the App is missing from any. An installation whose repositories it cannot read is named at WARNING,
-  `dispatch: CI-results repair did not read the repositories of an App installation`, with its
-  `account` and `defaults_unchecked`, the repositories projects default to on that account, and the
-  check goes on with the other installations.
+  Once an hour the delivery reconcile checks whether the GitHub App covers each project's default
+  repository. Its warning names missing repositories in `repositories_without_app`. Warnings for
+  suspended or unreadable installations name the account and `defaults_unchecked`. The check
+  continues with the other installations.
   The pass line drops `list_pages`, `head_requests`, `heads_not_modified`, `heads_unchanged`,
   `heads_too_large`, `defaults_skipped`, `repositories_without_app`, `pace`, `cycle_complete` and
   the GraphQL and cursor fields, and adds `heads_unread`, `heads_recorded`, `heads_failed`,
   `heads_waiting`, `heads_held`, `heads_given_up`, `read_requests_read` and
-  `read_request_requests`; `GET /api/v1/ci-reconcile/passes` drops the GraphQL, 304, REST-head and
+  `read_request_requests`; the list of the reconcile passes drops the GraphQL, 304, REST-head and
   cursor fields, and its `heads_known` now counts the unread heads a pass took up rather than the
   open heads a listing knew. One migration adds the column null, so the first passes take up every
   open head once and read each from GitHub, since no record written before this release carries

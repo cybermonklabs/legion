@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func checkedStoredFrame(t *testing.T, subject string, data []byte) copyrules.StoredFrame {
@@ -474,8 +475,8 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
 	list.recordAbsent(errPrivateProjectsUnsynced, list.now())
-	if _, readable := list.current(); !readable || list.present() {
-		t.Fatal("UNKNOWN: the list is not one that was read and is not synced")
+	if state := list.visibilityList().State; state != visible.ListAbsent {
+		t.Fatalf("UNKNOWN: the list has state %d, not that none was ever written", state)
 	}
 	unsynced := &sessionRelays{sessions: rules.sessions, private: list}
 	if verdict := unsynced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict.action != frameGiveBack {
@@ -487,49 +488,70 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	}
 }
 
+func probeForgedFrame(t *testing.T, rig *sessionConsumerRig, reader, subject, data string) relayOutcome {
+	t.Helper()
+	rig.subscribe(t, consumerRegistration(reader, "epoch-1", "notifications.team.a"))
+	m := &sessionRelays{cfg: rig.harness.config, delivery: rig.deps.consumers, registry: rig.harness.registry,
+		sessions: rig.harness.sessions, machineID: "test-machine", logger: rig.harness.config.logger,
+		privateWithheld: newPrivateWithheldCounter(metrics.New())}
+	m.owned.Store(true)
+	info, err := rig.consumers.Info(t.Context(), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := m.probedFilter(t.Context(), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := rig.harness.client.JS().Publish(subject, []byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := rig.harness.client.StreamID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	standIn := startSessionStandIn(t, testnats.URL(t), reader, answerDone)
+	run := &relayRun{sessionID: reader, consumerName: info.Name, consumerCreated: info.Created, filter: filter}
+	run.probe = &relayFrame{subject: raw.Subject, streamSeq: raw.Sequence, storedAt: raw.Time, streamID: stream,
+		delivered: 1, acker: &failingAcker{}}
+	outcome, _ := m.probeNATS(t.Context(), run, false)
+	select {
+	case frame := <-standIn.frames:
+		t.Errorf("the forged pause probe delivered %+v", frame)
+	default:
+	}
+	return outcome
+}
+
 func TestThePauseProbeRefusesForgedStoredFrames(t *testing.T) {
 	t.Parallel()
-	for _, forged := range doorForgedFrames("ses_door_probe") {
+	const reader = "ses_door_probe"
+	for _, forged := range doorForgedFrames(reader) {
 		t.Run(forged.name, func(t *testing.T) {
 			rig := newSessionConsumerRig(t)
-			const reader = "ses_door_probe"
-			rig.subscribe(t, consumerRegistration(reader, "epoch-1", "notifications.team.a"))
-			m := &sessionRelays{cfg: rig.harness.config, delivery: rig.deps.consumers, registry: rig.harness.registry,
-				sessions: rig.harness.sessions, machineID: "test-machine", logger: rig.harness.config.logger,
-				privateWithheld: newPrivateWithheldCounter(metrics.New())}
-			m.owned.Store(true)
-			info, err := rig.consumers.Info(t.Context(), reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			filter, err := m.probedFilter(t.Context(), reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ack, err := rig.harness.client.JS().Publish(forged.subject, []byte(forged.data))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := rig.harness.client.JS().GetMsg(bus.Stream, ack.Sequence)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stream, err := rig.harness.client.StreamID(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			standIn := startSessionStandIn(t, testnats.URL(t), reader, answerDone)
-			run := &relayRun{sessionID: reader, consumerName: info.Name, consumerCreated: info.Created, filter: filter}
-			run.probe = &relayFrame{subject: raw.Subject, streamSeq: raw.Sequence, storedAt: raw.Time, streamID: stream,
-				delivered: 1, acker: &failingAcker{}}
-			outcome, _ := m.probeNATS(t.Context(), run, false)
+			outcome := probeForgedFrame(t, rig, reader, forged.subject, forged.data)
 			if outcome != relayRewind || !strings.Contains(rig.harness.logs.String(), `"reason":"forged_topic"`) {
 				t.Fatalf("pause-probe stored-frame door: outcome %d, logs %s; want a counted forged_topic refusal", outcome, rig.harness.logs.String())
 			}
-			select {
-			case frame := <-standIn.frames:
-				t.Errorf("the forged pause probe delivered %+v", frame)
-			default:
+		})
+	}
+}
+
+func TestThePauseProbeLeavesTheReportToTheSourceRuleThatRefusesFirst(t *testing.T) {
+	t.Parallel()
+	const reader = "ses_door_probe_source"
+	for _, forged := range doorForgedFrames(reader) {
+		t.Run(forged.name, func(t *testing.T) {
+			url := testnats.URL(t)
+			rig := newSessionConsumerRigOn(t, sourceRuleClient(t, url, true, heldClient(t)...), url)
+			outcome := probeForgedFrame(t, rig, reader, forged.subject, strings.Replace(forged.data, `"source":"agent"`, `"source":"dispatch"`, 1))
+			if got := forgedRefusals(rig.harness, forged.subject); outcome != relayRewind || got != 0 {
+				t.Fatalf("the pause probe of a message that both checks refuse: outcome %d and %d reports of its topic, want a rewind and none", outcome, got)
 			}
 		})
 	}

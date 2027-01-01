@@ -76,7 +76,19 @@ import {
 } from "./lease";
 import { hostIsDone, hostSince, refusedSince } from "./row";
 import { type Standstill as Still, type Watched, watch } from "./standstill";
-import { ask, hurried, isDue, pause, recall, startAgain, type Wait } from "./wait";
+import {
+  ask,
+  hurried,
+  isDue,
+  NO_STREAK,
+  pause,
+  recall,
+  type Streak,
+  startAgain,
+  streakAt,
+  streakPause,
+  type Wait,
+} from "./wait";
 
 export const END_MS = 10_000;
 
@@ -123,7 +135,7 @@ export type RoleEvent =
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "answer"; readonly call: number; readonly answer: RoleAnswer }
   | { readonly kind: "push"; readonly epoch: bigint }
-  | { readonly kind: "beat" }
+  | { readonly kind: "read-mail" | "beat" }
   | { readonly kind: "down" }
   | { readonly kind: "up" | "rights" }
   | { readonly kind: "no-rights" }
@@ -186,6 +198,7 @@ export interface Role {
   readonly readWait: PageWait | undefined;
   readonly lastRead: { readonly call: number; readonly epoch: bigint } | undefined;
   readonly after: bigint;
+  readonly drops: Streak;
   readonly endWaits: ReadonlyMap<string, Wait>;
   readonly letGoBy: number;
   readonly letsGo: number;
@@ -216,6 +229,7 @@ export function newRole(inputs: RoleInputs): Role {
     readWait: undefined,
     lastRead: undefined,
     after: 0n,
+    drops: NO_STREAK,
     endWaits: new Map(),
     letGoBy: 0,
     letsGo: 0,
@@ -350,6 +364,9 @@ class Step {
         break;
       case "push":
         if (event.epoch === epochOf(lease)) this.#set({ mail: pushed(mail) });
+        break;
+      case "read-mail":
+        this.#set({ mail: pushed(mail) });
         break;
       case "beat":
         this.#set({ lease: heartbeat(lease, now) });
@@ -566,8 +583,9 @@ class Step {
     }
     if (answer.result === "page") {
       this.#set({ readWait: undefined });
-      const { state, newer } = takePage(mail, after, answer, inputs.read);
+      const { state, newer, isDropped } = takePage(mail, after, answer, inputs.read);
       this.#set({ mail: state });
+      if (isDropped) this.#startsOver();
       for (const told of newer) this.#tell({ kind: "newer", ...told });
       return;
     }
@@ -578,6 +596,17 @@ class Step {
       return;
     }
     this.#epochEnded(call, answer.result);
+  }
+
+  #startsOver(): void {
+    const now = this.#now;
+    const { drops, inputs } = this.#role;
+    const streak = streakAt(drops, now);
+    const until = now + streakPause(streak, inputs.random);
+    this.#set({
+      drops: { length: streak.length + 1, at: until },
+      readWait: { since: now, missingSince: until, tries: 0, until },
+    });
   }
 
   #endAnswered(call: number, copy: string, wait: Wait, answer: RoleEndAnswer): void {

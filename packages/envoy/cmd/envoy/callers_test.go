@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -105,24 +106,52 @@ func skippedPath(path string) bool {
 
 type formCheck struct {
 	root  *cobra.Command
-	table []migrationRow
+	table []clikit.MigrationRow
 }
 
-func newFormCheck(table []migrationRow) formCheck {
+func newFormCheck(table []clikit.MigrationRow) formCheck {
 	return formCheck{root: newProgram(table).Root, table: table}
 }
 
-func (c formCheck) row(command string) (migrationRow, bool) {
+// oldCommand gives the word after envoy in the old form of a row of the migration table, or "" for
+// a row whose old form does not run envoy, such as the retired executable's.
+func oldCommand(row clikit.MigrationRow) string {
+	words := strings.Fields(row.Old)
+	if len(words) < 2 || words[0] != "envoy" {
+		return ""
+	}
+	return words[1]
+}
+
+// oldRow is what the check says of an old command: its class and the new forms of the first row of
+// the migration table that retires or splits it.
+type oldRow struct {
+	command      string
+	class        clikit.MigrationClass
+	replacements []string
+}
+
+func (c formCheck) row(command string) (oldRow, bool) {
 	for _, row := range c.table {
-		if row.Command == command && row.Class != unchanged {
+		if command != "" && oldCommand(row) == command && row.Class != unchanged {
+			return oldRow{command: command, class: row.Class, replacements: row.New}, true
+		}
+	}
+	return oldRow{}, false
+}
+
+// executableRow gives the row of the migration table whose old form runs the retired executable.
+func (c formCheck) executableRow() (clikit.MigrationRow, bool) {
+	for _, row := range c.table {
+		if row.Class == retiredName && strings.Contains(row.Old, retiredExecutable) {
 			return row, true
 		}
 	}
-	return migrationRow{}, false
+	return clikit.MigrationRow{}, false
 }
 
-func oldForm(row migrationRow) verdict {
-	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", row.Command, row.Class, strings.Join(row.Replacements, " or ")), replacements: row.Replacements, row: true}
+func oldForm(row oldRow) verdict {
+	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", row.command, row.class, strings.Join(row.replacements, " or ")), replacements: row.replacements, row: true}
 }
 
 func trimmed(token string) string {
@@ -196,9 +225,9 @@ func flagsOf(cmd *cobra.Command) *pflag.FlagSet {
 	return flags
 }
 
-// unknownFlag names the flag of a *pflag.NotExistError as envoy does, or gives "" for any other
-// result.
-func unknownFlag(err error) string {
+// unknownFlagName names the flag of a *pflag.NotExistError as envoy does, or gives "" for any
+// other result.
+func unknownFlagName(err error) string {
 	var unknown *pflag.NotExistError
 	switch {
 	case !errors.As(err, &unknown):
@@ -260,7 +289,7 @@ func (c formCheck) problem(words []word, p place) verdict {
 	loose.ParseErrorsAllowlist.UnknownFlags = true
 	_ = loose.Parse(rest)
 	strict := flagsOf(cmd)
-	unknown := unknownFlag(strict.Parse(rest))
+	unknown := unknownFlagName(strict.Parse(rest))
 	retiredGroup := func() (verdict, bool) {
 		if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root && cmd.HasSubCommands() {
 			return oldForm(row), true
@@ -418,8 +447,8 @@ func (c formCheck) judge(path string, readings []reading) textScan {
 			}
 		default:
 			form.problem = retiredExecutable + " is retired"
-			if row, ok := c.row("send"); ok && len(row.Replacements) > 0 {
-				form.replacements = row.Replacements[:1]
+			if row, ok := c.executableRow(); ok && len(row.New) > 0 {
+				form.replacements = row.New[:1]
 				form.problem += ": use " + form.replacements[0]
 			}
 		}
@@ -816,13 +845,13 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 }
 
 // TestTheFormCheckReadsTheMigrationTable shows that the old forms come from the table: without its
-// ps row, the check reads envoy ps in a code span as no command of envoy.
+// ps rows, the check reads envoy ps in a code span as no command of envoy.
 func TestTheFormCheckReadsTheMigrationTable(t *testing.T) {
 	text := []byte("Run `envoy ps` for the list.\n")
 	if found := newFormCheck(migration).text("docs/example.md", text); len(found.forms) != 1 || !strings.HasPrefix(found.forms[0].problem, "envoy ps ") {
 		t.Fatalf("with the table the check found %+v, want envoy ps", found.forms)
 	}
-	table := slices.DeleteFunc(slices.Clone(migration), func(row migrationRow) bool { return row.Command == "ps" })
+	table := slices.DeleteFunc(slices.Clone(migration), func(row clikit.MigrationRow) bool { return oldCommand(row) == "ps" })
 	if found := newFormCheck(table).text("docs/example.md", text); len(found.forms) != 1 || found.forms[0].problem != "envoy has no command ps" {
 		t.Fatalf("without the ps row the check found %+v, want no command ps", found.forms)
 	}

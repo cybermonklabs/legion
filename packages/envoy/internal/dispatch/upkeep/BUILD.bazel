@@ -46,6 +46,7 @@ go_test(
         "export_nohooks_test.go",
         "export_test.go",
         "fill_lock_test.go",
+        "gate_answer_test.go",
         "gate_test.go",
         "has_text_test.go",
         "issue_queue_test.go",

@@ -556,6 +556,13 @@ func Cases() []Case {
 			WantReason:          []string{"could not be read", "CLAUDE_CODE_SESSION_ID"},
 		},
 		{
+			Name:        "a read that fails below any harness with no session variable: no session",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": "image-check", "OMPCODE": "1"},
+			Processes:   UnderOhMyPi[:1],
+			AncestryErr: ErrUnreadable,
+			WantReason:  []string{"could not be read", "DISPATCH_SESSION_ID not a session id", "no variable names a session"},
+		},
+		{
 			Name:                "a nested PID namespace with no harness in the walk and a session variable: unknown identity",
 			Env:                 map[string]string{"OMP_SESSION_ID": SessionA, "OMPCODE": "1"},
 			Processes:           InNestedNamespace,

@@ -74,6 +74,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/testwait",
     ],
 )

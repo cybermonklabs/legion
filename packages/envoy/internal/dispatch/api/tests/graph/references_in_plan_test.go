@@ -19,11 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead(t *testing.T) {
-	t.Parallel()
+func checkReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead(t *testing.T, seed linkedIntoIssue) {
+	t.Helper()
 	ctx := context.Background()
-	seed := seedLinkedIntoIssue(t, 40, 500)
 	in := referencesInStatement(t, ctx, seed)
 	nonBlock := ownNonBlockNodes(t, ctx, seed)
 	t.Logf("the issue's own nodes that are no block: %d", nonBlock)
@@ -85,11 +83,9 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoIssue) i
 	return count
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T) {
-	t.Parallel()
+func checkReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T, seed linkedIntoIssue) {
+	t.Helper()
 	ctx := context.Background()
-	seed := seedLinkedIntoIssue(t, 40, 500)
 	if _, err := seed.served.Pool.Exec(ctx, `
 		with own_docs as (
 			select a.id, a.ref_key, row_number() over (order by a.id) as n

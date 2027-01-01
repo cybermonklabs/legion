@@ -334,8 +334,6 @@ func (p *farmPlan) removeUnshipped(r *farmReport, pool *store.Pool) {
 	err := pool.QueryRow(ctx, `with removed as (
 			delete from delivery_pull_requests where repo = $1 and number = any($2) and deployed_event_at is null
 			returning repo, number
-		), unattributed as (
-			delete from pull_request_deploys a using removed where a.repo = lower(removed.repo) and a.number = removed.number
 		)
 		select count(*) from removed`, p.settings.DeployRepo, p.shipped).Scan(&removed)
 	if err != nil {
@@ -415,12 +413,12 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 		r.fail("the deploy of run %d: %v", runID, err)
 		return
 	}
-	if _, err := writers["deployed"].pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower(pr.repo), pr.number, pr.merge_commit_sha, d.id
-		from delivery_pull_requests pr
-		join deploys d on d.source = 'delivery_run' and d.run_id = $2
-		where pr.repo = $1 and pr.merged_at >= $3 and pr.merged_at < $4 and pr.merge_commit_sha is not null
-		on conflict do nothing`, repo, runID, p.created(index-farmDeployEvery), created); err != nil {
+	if _, err := writers["deployed"].pool.Exec(ctx, `update delivery_pull_requests pr
+		set deploy_id = d.id, deploy_merge_sha = pr.merge_commit_sha, deploy_attributed_at = now()
+		from deploys d
+		where d.source = 'delivery_run' and d.run_id = $2
+			and pr.repo = $1 and pr.merged_at >= $3 and pr.merged_at < $4
+			and pr.merge_commit_sha is not null and pr.deploy_id is null`, repo, runID, p.created(index-farmDeployEvery), created); err != nil {
 		writers["deployed"].failures.Add(1)
 		r.fail("the attribution to the deploy of run %d: %v", runID, err)
 		return

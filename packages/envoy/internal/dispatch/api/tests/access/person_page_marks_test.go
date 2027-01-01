@@ -13,13 +13,13 @@ import (
 )
 
 type personNodesMarksRead struct {
-	Rows []struct {
+	Items []struct {
 		ID        string       `json:"id"`
 		Title     string       `json:"title"`
 		EditedAt  *time.Time   `json:"edited_at"`
 		DeletedAt *time.Time   `json:"deleted_at"`
 		DeletedBy *model.Actor `json:"deleted_by"`
-	} `json:"rows"`
+	} `json:"items"`
 	Total int `json:"total"`
 }
 
@@ -33,16 +33,16 @@ func TestAPersonPageMarksAnEditedCommentAndADeletedOne(t *testing.T) {
 	editedAt := apitest.EditThreadComment(t, handler, edited.ID, "Ship it on Thursday.\nReview is done.", person)
 	apitest.DeleteThreadComment(t, handler, deleted.ID, person)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/"+person+"/nodes", nil, reader)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person="+person, nil, reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s reads %s's page: status=%d body=%s", reader, person, response.Code, response.Body.String())
 	}
 	page := apitest.DecodeBody[personNodesMarksRead](t, response)
-	if page.Total != 2 || len(page.Rows) != 2 {
+	if page.Total != 2 || len(page.Items) != 2 {
 		t.Fatalf("%s's page = %s, want her two comments, the deleted one in its place", person, response.Body.String())
 	}
 	rows := map[string]int{}
-	for index, row := range page.Rows {
+	for index, row := range page.Items {
 		rows[row.ID] = index
 	}
 	editedIndex, editedListed := rows[edited.ID]
@@ -51,7 +51,7 @@ func TestAPersonPageMarksAnEditedCommentAndADeletedOne(t *testing.T) {
 		t.Fatalf("%s's page = %s, want the edited comment %s and the deleted comment %s", person, response.Body.String(), edited.ID, deleted.ID)
 	}
 
-	editedRow := page.Rows[editedIndex]
+	editedRow := page.Items[editedIndex]
 	if editedRow.EditedAt == nil || !editedRow.EditedAt.Equal(editedAt) {
 		t.Errorf("the edited comment's row edited_at = %v, want the edit's time %s", editedRow.EditedAt, editedAt)
 	}
@@ -59,7 +59,7 @@ func TestAPersonPageMarksAnEditedCommentAndADeletedOne(t *testing.T) {
 		t.Errorf("the edited comment's row = %+v, want its new first line standing, with no delete mark", editedRow)
 	}
 
-	deletedRow := page.Rows[deletedIndex]
+	deletedRow := page.Items[deletedIndex]
 	if deletedRow.DeletedAt == nil {
 		t.Errorf("the deleted comment's row deleted_at is absent, want the time of the delete: %s", response.Body.String())
 	}

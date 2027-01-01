@@ -12,4 +12,6 @@ func processAncestry() agentsession.Ancestry { return agentsession.ProcessAncest
 
 func socketTimeout() time.Duration { return 0 }
 
+func previewWithoutRead() bool { return false }
+
 func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection { return nil }

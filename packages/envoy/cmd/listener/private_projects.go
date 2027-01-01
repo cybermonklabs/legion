@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -64,7 +65,7 @@ import (
 // route writes in place of the 403, counted under its cause (registrationRefusals), and which the
 // client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
 // edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
-// judge the stored topics for want of a list it may act on (refusedTopics' one error), and, for a
+// judge the session's role claims or its stored topics for want of a list it may act on, and, for a
 // read, a removal, a filter repair or a known-session record write that failed, whatever its cause
 // - a consumer update the listener's grant denied included, which the store's answer would make a
 // 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
@@ -86,6 +87,29 @@ import (
 // What the row or the held filter still matches of the refused project is no leak: the route
 // narrowed the session's recorded projects first (narrowRecorded), and each listener's relay
 // withholds by those.
+//
+// topic_not_in_project (edgeTopicHold.refusal): an edge listener gets a topic of no project the
+// token lists, answered 403. So does any caller except Dispatch on a listener that is not an edge
+// for an explicit topic of a private project its own broker token does not name
+// (privateHold.refusedTopics). Where no known-session record holds a session's key and entryRule
+// refuses a caller with a broker token, the answer is 503 known_record_unreadable with
+// Retry-After: 1, whatever the topic.
+// Registration continuity is checked before dropRefusedStored holds the session's stored
+// interests and role claims to that rule. Where the listener found a newer registration, or has
+// no known-session store open, a registration with a broker token is refused without that.
+// With no store open, one without a broker token is answered known_record_unreadable, or 403
+// where the session's entry names a key. Wildcard interests stay accepted and their messages are
+// judged at delivery.
+//
+// registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
+// session's recorded projects to those the token of its registration names
+// (session.SessionRegistry.NarrowTokenProjectsWithin), or a listener that is not an edge refused a
+// caller other than Dispatch for a topic of a private project its own broker token does not name and
+// could not hold the session's stored interests to that rule. Its narrowing, its read of the interest
+// row from the bucket's leader, its judgement of a row missing there, its removal of the refused
+// topics, its storing again of the topics of a newer registration (keepNewerTopics), its strict
+// repair of the consumer's filter (sessionDelivery.refollowStrict) or its write of the known-session
+// record failed, answered 503 with Retry-After: 1.
 func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, sessionID string, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 	unavailable := func(what string, err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
@@ -473,6 +497,20 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
+func (p *privateProjects) visibilityList() visible.PrivateList {
+	if p == nil {
+		return visible.PrivateList{State: visible.ListWhole}
+	}
+	view := p.fresh()
+	switch {
+	case view == nil:
+		return visible.PrivateList{State: visible.ListUnread}
+	case view.absent:
+		return visible.PrivateList{State: visible.ListAbsent}
+	}
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0
@@ -485,11 +523,6 @@ func (p *privateProjects) absent() int64 {
 		return 1
 	}
 	return 0
-}
-
-func (p *privateProjects) present() bool {
-	view := p.fresh()
-	return view != nil && !view.absent
 }
 
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
@@ -703,6 +736,13 @@ func (h *privateHold) over(sessionID string) *privateHold {
 		return h
 	}
 	return h.asIssued()
+}
+
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{allowed: projects, issued: projects, source: p}
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {

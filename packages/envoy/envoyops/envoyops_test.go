@@ -183,16 +183,37 @@ func TestASocketThatFailsNeverFallsBack(t *testing.T) {
 	})
 }
 
+// A session change returns none of the other session's messages: after an earlier read bound A,
+// and on a reconnect during the inbox read itself (the first connection reads A and loses the
+// inbox read; the next reads B).
 func TestASessionChangeReturnsNothingOfTheOtherSession(t *testing.T) {
-	r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
-	ops := open(t, r)
-	answer, err := ops.Inbox(t.Context(), 10)
-	if code(err) != "SESSION_CHANGED" || len(answer.Messages) != 0 {
-		t.Fatalf("Inbox = %+v, %v; want SESSION_CHANGED and no message", answer, err)
-	}
-	if got := r.SocketRequests("/inbox"); len(got) != 0 {
-		t.Errorf("%d inbox reads; want none", len(got))
+	forB := agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`}
+	for _, tc := range []struct {
+		name   string
+		inbox  []agentsockettest.Answer
+		bind   bool
+		lookup int
+	}{
+		{"after a read that bound A", []agentsockettest.Answer{forB}, true, 0},
+		{"on a reconnect during the read", []agentsockettest.Answer{{Drop: true}, forB}, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+			r.Socket.Script(http.MethodGet, "/inbox", tc.inbox...)
+			ops := open(t, r)
+			if tc.bind {
+				if _, err := ops.Topics(t.Context()); err != nil {
+					t.Fatalf("Topics: %v", err)
+				}
+			}
+			answer, err := ops.Inbox(t.Context(), 10)
+			if code(err) != "SESSION_CHANGED" || len(answer.Messages) != 0 {
+				t.Fatalf("Inbox = %+v, %v; want SESSION_CHANGED and no message", answer, err)
+			}
+			if got := r.SocketRequests("/inbox"); len(got) != tc.lookup {
+				t.Errorf("%d inbox reads; want %d, none on B's connection", len(got), tc.lookup)
+			}
+		})
 	}
 }
 
@@ -219,12 +240,17 @@ func localWrites() []struct {
 	}
 }
 
+// A write after an earlier read bound A sees B on its own connection and writes nothing.
 func TestASessionChangeWritesNothingAsTheOtherSession(t *testing.T) {
 	for _, tc := range localWrites() {
 		t.Run(tc.route, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 			r.Socket.Script(http.MethodPost, tc.route, agentsockettest.Answer{Body: `{}`})
-			if err := tc.write(t.Context(), open(t, r)); code(err) != "SESSION_CHANGED" {
+			ops := open(t, r)
+			if _, err := ops.Topics(t.Context()); err != nil {
+				t.Fatalf("Topics: %v", err)
+			}
+			if err := tc.write(t.Context(), ops); code(err) != "SESSION_CHANGED" {
 				t.Fatalf("%s: %v; want SESSION_CHANGED", tc.route, err)
 			}
 			if got := r.SocketRequests(tc.route); len(got) != 0 {
@@ -237,7 +263,7 @@ func TestASessionChangeWritesNothingAsTheOtherSession(t *testing.T) {
 func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 	for _, start := range agentsockettest.FirstBindingStarts() {
 		t.Run(start.Body, func(t *testing.T) {
-			r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+			r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}`})
 			ops := open(t, r)
 			follow := func() error {
@@ -414,7 +440,7 @@ func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
 	} {
 		for _, start := range agentsockettest.FirstBindingStarts() {
 			t.Run(tc.route+"/"+start.Body, func(t *testing.T) {
-				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 				r.Socket.Script(http.MethodPost, tc.route, agentsockettest.Answer{Body: tc.answer})
 				ops := open(t, r)
 				if _, err := tc.write(t.Context(), ops); err == nil {
@@ -424,8 +450,8 @@ func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
 				if err != nil || session == nil || session.Session != sessionA {
 					t.Fatalf("the first valid session: %+v, %v; want session %s, which the write was checked against", session, err, sessionA)
 				}
-				if reads := len(r.SocketRequests("/session")); reads != 3 {
-					t.Errorf("%d session reads; want three, so the returned session cost no read after the write", reads)
+				if reads := len(r.SocketRequests("/session")); reads != 2 {
+					t.Errorf("%d session reads; want two, one for each write, so the returned session cost no read of its own", reads)
 				}
 				if self, err := ops.ViewSelf(t.Context()); err == nil && self.Session == sessionA {
 					t.Errorf("ViewSelf after the write = %+v; the fixture's next read must show another session", self)
@@ -915,6 +941,72 @@ func TestEachUnknownBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 	recovered, broadcast := body(t, sends[before].Body), body(t, lastToC)
 	if a, b := mustJSON(t, recovered), mustJSON(t, broadcast); a != b {
 		t.Errorf("the recovering send's body %s differs from the broadcast's write to %s %s; the listener keeps one key only for the same inputs", a, sessionC, b)
+	}
+}
+
+func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
+	const sessionD = "1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c"
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	keyC := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionC)).String()
+	keyD := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionD)).String()
+	rerunC := "envoy session send " + sessionC + " --idempotency-key " + keyC
+	rerunD := "envoy session send " + sessionD + " --idempotency-key " + keyD
+	sent := func(session string) listenerclienttest.Answer {
+		return listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + session + `","state":"connected"}`}
+	}
+	noReceipt := listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{}`}
+	busy := listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`}
+	for _, tc := range []struct {
+		name, applied, whose, reruns string
+		answers                      []listenerclienttest.Answer // to B, C and D; the last answers again
+	}{
+		{"alone", "", "answer_lost", rerunC, []listenerclienttest.Answer{sent(sessionB), noReceipt, sent(sessionD)}},
+		{"beside an unknown step", "unknown", "unknown or answer_lost", rerunC + "; " + rerunD, []listenerclienttest.Answer{sent(sessionB), noReceipt, busy}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"},{"session_id":"` + sessionC + `"},{"session_id":"` + sessionD + `"}]`})
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", tc.answers...)
+			ops := open(t, r)
+			_, err := ops.Broadcast(t.Context(), envoyops.BroadcastInput{InvocationID: invocation, Message: message("hello")})
+			p := envoyops.Problem(err)
+			wantHint := "A message may have landed. Send the same message again to each recipient whose step is " + tc.whose +
+				", with that step's key (" + tc.reruns + "): the listener does not deliver one key twice."
+			if string(p.Applied) != tc.applied || p.Hint != wantHint {
+				t.Fatalf("Problem(err) applied %q, hint %q; want %q and %q", p.Applied, p.Hint, tc.applied, wantHint)
+			}
+			lost := false
+			for _, step := range p.Steps {
+				lost = lost || step.Step == sessionC && step.Applied == "answer_lost" && step.Key == keyC
+			}
+			if !lost {
+				t.Fatalf("steps %+v; want %s answer_lost with key %s", p.Steps, sessionC, keyC)
+			}
+			var toC [][]byte
+			for _, request := range r.Requests("/v1/messages/send") {
+				if body(t, request.Body)["target_session"] == sessionC {
+					toC = append(toC, request.Body)
+				}
+			}
+			if len(toC) != 1 {
+				t.Fatalf("%d broadcast writes to %s; want one, as a 2xx answer is not sent again", len(toC), sessionC)
+			}
+			// The listener's answer to the caller's own key: its earlier message, marked duplicate, with
+			// its source (an answer without one is another sender's, KEY_TAKEN).
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","duplicate":true,"source":"agent","source_session":"` + sessionA + `","recipient":"` + sessionC + `","state":"connected"}`})
+			before := len(r.Requests("/v1/messages/send"))
+			receipt, err := ops.Send(t.Context(), envoyops.SendInput{Session: sessionC, Message: envoyops.Message{Text: "hello", IdempotencyKey: keyC}})
+			if err != nil || receipt.Value.EventID != "e-2" || !receipt.Value.Duplicate {
+				t.Fatalf("the recovering Send: %+v, %v; want the landed message's receipt, e-2, as a duplicate", receipt.Value, err)
+			}
+			sends := r.Requests("/v1/messages/send")
+			if len(sends) != before+1 {
+				t.Fatalf("the recovering Send made %d requests; want one", len(sends)-before)
+			}
+			if a, b := mustJSON(t, body(t, sends[before].Body)), mustJSON(t, body(t, toC[0])); a != b {
+				t.Errorf("the recovering send's body %s differs from the broadcast's write to %s %s; the listener keeps one key only for the same inputs", a, sessionC, b)
+			}
+		})
 	}
 }
 

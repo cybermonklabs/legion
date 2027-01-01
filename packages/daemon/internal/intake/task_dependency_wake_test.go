@@ -44,7 +44,7 @@ func receiveDependencyWake(t *testing.T, wake []byte) (offered []IssueHint, reco
 	}
 	consumers := Consumers{spec: spec}
 	delivery := newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, wake, 1, spec.Clock.Now())
-	if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
+	if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}) {
 		t.Fatalf("the issue receiver passed over the wake on %s", envelope.Topic)
 	}
 	return offered, recoveries

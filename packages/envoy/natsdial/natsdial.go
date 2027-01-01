@@ -1,7 +1,6 @@
 // Package natsdial opens the NATS connection of Envoy's native session library. Connect is one dial
 // over every server that the caller names and every address that each host resolves to, and it ends
-// with the caller's context. Whether and when to dial again is the caller's choice. Like natsconn and
-// natsurl, it is a public package, so that a program in another module can dial with it too.
+// with the caller's context. Whether and when to dial again is the caller's choice.
 //
 // # One bound
 //

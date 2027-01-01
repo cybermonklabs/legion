@@ -22,10 +22,12 @@ var authorizedStopDoors = map[string]int{
 	"dispatchIssue: managingParentPark":                   1, // reached once per issue fact; checks Dispatch's managing_parent role itself
 	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds where a person, the controller or a session made the park Dispatch accepted (R36)
 	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label; checked first
+	"labelRemoved: parkedLabelStop":                       1, // the same removal on an issue a park took out of the workflow; checked first
 	"leaveHolding: stopLeaving(status)":                   1, // the holding leave of an authorized writer
 	"stopLeaving: ApplyStop":                              1, // apply the stop before leaving its issue
 	"verificationPark: ApplyStop":                         1, // the controller's park keeps the issue's phase
 	"managingParentPark: ApplyStop":                       1, // R35's park holds what is beneath the child (R36), sparing the child
+	"parkedLabelStop: ApplyStop":                          1, // a removed label of a parked issue reaches the work beneath it (R36)
 	"ApplyStop: applyStop":                                1, // the public door's own body; ApplyStop's callers are its doors above
 	"applyStop: MarkStoppedBy":                            1, // the one workflow write of a stop source
 
@@ -200,7 +202,7 @@ func stopDoorOf(node ast.Node) string {
 	switch sel.Sel.Name {
 	case "MarkStopped", "MarkStoppedBy":
 		return sel.Sel.Name
-	case "dispatchIssue", "stopReached", "labelRemoved", "verificationPark", "managingParentPark", "ApplyStop", "applyStop":
+	case "dispatchIssue", "stopReached", "labelRemoved", "verificationPark", "managingParentPark", "parkedLabelStop", "ApplyStop", "applyStop":
 		if onEngine {
 			return sel.Sel.Name
 		}

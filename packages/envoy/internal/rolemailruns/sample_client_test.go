@@ -73,6 +73,8 @@ type held struct {
 
 	losses    int
 	silent    *call
+	ownSince  time.Time
+	ownTold   bool
 	barred    bool
 	noLease   bool
 	reading   *call
@@ -363,6 +365,7 @@ func (h *held) step() {
 	}
 	if h.asking == nil || c.breaks("claims while its release is open") {
 		switch {
+		case h.look != nil && h.lookWhy == "waits":
 		case h.who != "":
 			h.askWho()
 		case due:
@@ -480,7 +483,14 @@ func (h *held) sendClaim() {
 			h.asking = nil
 			asked, lost := h.asked, h.told == rolemailruns.ToldLost && !h.asked && !c.breaks("takes a lost role back with a late claim")
 			h.asked = h.asked && h.force
+			own := a.Holder != nil && a.Holder.ClientInstanceID == c.env.Process && a.Holder.Session == c.env.Session
+			if !own || lost {
+				h.ownSince, h.ownTold = time.Time{}, false
+			}
 			switch {
+			case own && !lost && !c.breaks("takes a refusal in its own name for a loss"):
+				h.asked = asked
+				h.refusedAsItself()
 			case a.Result == native.RoleClaimResultHeld:
 				h.gotHold(a.HolderEpoch, h.want && !lost)
 			case a.Reason == native.RoleClaimRefusalNotAllowed:
@@ -495,7 +505,30 @@ func (h *held) sendClaim() {
 					h.force, h.seen, h.claim = true, nil, true
 					return true
 				}
+				if hard := mode == native.RoleClaimModeHard; hard && a.Holder != nil && !lost && (a.Holder.HolderState != native.HolderLive || a.Holder.HandedBack) && !c.breaks("takes a holder that has gone for one that keeps the role") {
+					h.asked, h.claim = true, true
+					h.c.later(0, h.step)
+					return true
+				}
+				if asked && !lost && a.Holder != nil && a.Holder.HandedBack && a.Holder.HolderState == native.HolderLive && !c.breaks("takes a role that is being given up for a lost one") {
+					if h.drop(); h.told == rolemailruns.ToldHeld && !c.breaks("says nothing of a hold that is over before pending") {
+						h.tell(rolemailruns.ToldLost)
+						if c.breaks("takes the end of an old hold for the end of its wish") {
+							return true
+						}
+					}
+					h.asked = asked
+					if !c.breaks("does not say that a role is being given up") {
+						h.tell(rolemailruns.ToldPending)
+					}
+					h.claimIn(h.c.spread(doubled(5*time.Second, h.pendings, time.Minute)))
+					h.pendings++
+					return true
+				}
 				h.drop()
+				if h.told == rolemailruns.ToldPending && c.breaks("leaves a role at pending that its session has taken again") {
+					return true
+				}
 				if asked && c.broken == slow && h.told == rolemailruns.ToldLost {
 					h.told = ""
 				}
@@ -516,6 +549,23 @@ func (c *sample) process() string {
 		return "another process"
 	}
 	return c.env.Process
+}
+
+func (h *held) refusedAsItself() {
+	if h.ownSince.IsZero() {
+		h.ownSince = time.Now()
+		h.c.later(2*time.Minute, h.standsStill)
+	}
+	h.standsStill()
+	h.claimAgain()
+}
+
+func (h *held) standsStill() {
+	if h.ownSince.IsZero() || h.ownTold || !h.want || h.told == rolemailruns.ToldPending || time.Since(h.ownSince) < 2*time.Minute || h.c.breaks("says nothing while its own name refuses it") {
+		return
+	}
+	h.ownTold = true
+	h.c.w.Tell(h.role, rolemailruns.ToldSilent)
 }
 
 func (h *held) claimIn(d time.Duration) {
@@ -858,7 +908,16 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 		h.claim = true
 		return
 	}
+	waits := h.asked && !h.hard && h.asking != nil && h.asking.named && h.asking.verb == native.RoleCallVerbClaim
+	keeps := a.Holder != nil && a.Holder.Session != c.env.Session && (c.breaks("lets its wish go for any holder while its claim waits") ||
+		a.Holder.HolderState == native.HolderLive && !a.Holder.HandedBack && !(a.Holder.Session == h.before() && a.Holder.ClientInstanceID == c.env.Process))
 	switch {
+	case waits && keeps && !c.breaks("says nothing of a holder that it finds while its claim waits"):
+		h.dropWaitingClaim()
+		h.drop()
+		h.asked = false
+		h.tell(rolemailruns.ToldLost)
+	case why == "waits" && !h.held:
 	case a.Result == native.LeaseResultNotAllowed:
 		if h.held || why == "lost" {
 			h.notAllowed()
@@ -1332,6 +1391,8 @@ func (c *sample) beat() {
 						}
 					})
 				}
+			case k != nil && k.named && k.verb == native.RoleCallVerbClaim && c.broken != slow:
+				h.lookBeside("waits")
 			case k != nil:
 			case h.held && time.Since(c.changed) < 12*time.Minute && !c.changed.IsZero() && !c.breaks("only reads the holder after new rights"):
 				h.claim = true
@@ -1394,7 +1455,9 @@ func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 	h.words++
 	h.want, h.asked, h.claim, h.lastBack = false, false, false, handBack
 	h.told = ""
-	h.endLook()
+	if !c.breaks(beside) && h.lookWhy != "waits" {
+		h.endLook()
+	}
 	h.dropWaitingClaim()
 	if h.held && c.breaks("says held after the host gave the role up") {
 		c.later(0, func() { h.tell(rolemailruns.ToldHeld) })

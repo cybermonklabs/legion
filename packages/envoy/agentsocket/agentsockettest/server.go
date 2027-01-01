@@ -8,18 +8,22 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 )
 
 // Answer is one scripted response. Drop closes the connection after reading the request. Hold
 // reads the request and never answers: the handler returns when the client closes the connection.
+// Cut sends Status, the headers and Body under a Content-Length one byte longer than Body, and
+// then closes the connection, so the answer's body is cut short.
 type Answer struct {
 	Status int
 	Header http.Header
 	Body   string
 	Drop   bool
 	Hold   bool
+	Cut    bool
 }
 
 // Request is a recorded socket request.
@@ -209,6 +213,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		w.Header()[k] = slices.Clone(v)
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if answer.Cut {
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer.Body)+1))
+	}
 	if answer.Status != 0 {
 		w.WriteHeader(answer.Status)
 	}

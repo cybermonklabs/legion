@@ -23,13 +23,9 @@ func CreateAnswerListAsk(t *testing.T, handler http.Handler, issueKey, question 
 
 func CreateAnswerListIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	t.Helper()
-	created := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	return CreateIssue(t, handler, map[string]string{
 		"project": "TEST",
 		"title":   title,
 		"spec":    "A spec",
 	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create issue %q: status=%d body=%s", title, created.Code, created.Body.String())
-	}
-	return DecodeBody[model.Issue](t, created)
 }

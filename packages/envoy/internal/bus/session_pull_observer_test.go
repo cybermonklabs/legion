@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,41 +49,6 @@ func (o *recordingObserver) RequestSent(request PullRequest, err error) {
 func (o *recordingObserver) next(t *testing.T, what string) observedRequest {
 	t.Helper()
 	return testwait.Receive(t, what, o.calls)
-}
-
-type requestTap struct {
-	sub *nats.Subscription
-}
-
-func tapRequests(t *testing.T, subject string) *requestTap {
-	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to the pull requests on %s: %v", subject, err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription to %s: %v", subject, err)
-	}
-	return &requestTap{sub: sub}
-}
-
-func (tap *requestTap) next(t *testing.T, what string) *nats.Msg {
-	t.Helper()
-	msg, err := tap.sub.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return msg
-}
-
-func pullRequestOf(t *testing.T, msg *nats.Msg) sessionPullRequest {
-	t.Helper()
-	var body sessionPullRequest
-	if err := json.Unmarshal(msg.Data, &body); err != nil {
-		t.Fatalf("decode the pull request on %s: %v", msg.Subject, err)
-	}
-	return body
 }
 
 func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest, batch int) {

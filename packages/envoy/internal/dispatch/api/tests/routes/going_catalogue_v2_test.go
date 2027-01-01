@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -16,7 +15,7 @@ import (
 
 func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []core.ApiRouteForTest) {
 	v2 := goingtools.WritesV2()
-	if _, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest); err != nil {
+	if _, err := going.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest); err != nil {
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
 

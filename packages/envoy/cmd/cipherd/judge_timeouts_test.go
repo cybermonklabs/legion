@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"io"
 	"maps"
 	"net/http"
@@ -22,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// logTestTimeout prints the -test.timeout this test binary got. The entry16 startup-aggregate
-// controls require the line: it shows that their mutant run ends at the timeout they set.
-func logTestTimeout(t *testing.T) {
-	t.Helper()
-	t.Logf("test.timeout=%s", flag.Lookup("test.timeout").Value)
-}
 
 type judgeRoundTrip func(*http.Request) (*http.Response, error)
 
@@ -224,7 +216,6 @@ func TestStartupAndAccessUseTheSameClockAndRequestedBounds(t *testing.T) {
 
 func TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents(t *testing.T) {
 	t.Parallel()
-	logTestTimeout(t)
 	for _, parentFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "aggregate", true: "earlier parent"}[parentFirst], func(t *testing.T) {
 			fake := clocktest.Held()
@@ -392,7 +383,6 @@ func (c judgeAggregateClock) WithTimeout(ctx context.Context, bound time.Duratio
 
 func TestTheStartupAggregateStillOwnsTheAccessAccountPhase(t *testing.T) {
 	t.Parallel()
-	logTestTimeout(t)
 	fake := clocktest.Held()
 	entered := make(chan struct{}, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

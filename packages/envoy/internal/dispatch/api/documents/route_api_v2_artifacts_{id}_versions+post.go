@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,10 +18,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).createNamedVersionV2,
 		Resource: "versions", Kind: core.KindCollectionForAPI, Key: "{number}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateVersionInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateVersionInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.Version{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: core.V2DocumentIDs(),
+		IDs: documentkit.V2DocumentIDs(),
 		Refusals: core.DocumentWriteRefusals(core.PlanDocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
 			apicode.Refusal{Condition: apicode.VersionSummaryBlank, Code: apicode.InvalidVersion},

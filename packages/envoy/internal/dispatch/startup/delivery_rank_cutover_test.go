@@ -272,7 +272,7 @@ func TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := storetest.RunScript(ctx, w.database.Pool, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	rolledBack := w.state(t)
@@ -333,7 +333,7 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := storetest.RunScript(ctx, w.database.Pool, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 

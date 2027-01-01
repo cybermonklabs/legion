@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -151,7 +152,13 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	}
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
 	s := startBrokerStack(t, "probe-native", broker, natscallout.Deps{
-		Introspect: broker.Introspect,
+		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			answer, err := broker.Introspect(ctx, token)
+			if answer.Session == nativeSession {
+				answer.Authority = json.RawMessage(nativeAuthority)
+			}
+			return answer, err
+		},
 		Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			admission := sessionpath.Admission{Path: sessionpath.Legacy, Link: strings.Repeat("a", 64)}
 			if login.Session == nativeSession {
@@ -159,7 +166,7 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 			}
 			return admission, nil, nil
 		},
-		NativeGrant: func(session string) (natsgrant.Permissions, error) { return heartbeatGrant(session, contextID) },
+		NativeGrant: heartbeatGrant,
 		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 			return strings.Repeat("b", 64), nil, nil
 		},

@@ -289,22 +289,18 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 			st.lg.Printf("subscriber check: not made, no session registered the topic of a seeded %s", kind.name)
 			continue
 		}
-		template := "/api/v1" + kind.route
-		path := verdictHole.ReplaceAllLiteralString(template, id)
-		res := a.callRetry(ctx, http.MethodGet, path, who{}, nil)
-		if reportedSubscriberRefusal(template, "reported", res) {
-			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, res.status, res.code)
-			continue
-		}
-		if !res.ok() {
-			return fmt.Errorf("subscriber check: GET %s: %d %s %v, want 200", path, res.status, trunc(res.body), res.err)
-		}
+		template := "/api/v2" + kind.route
+		path := verdictHole.ReplaceAllLiteralString(template, id) + "?sort=session_id"
 		type subscriber struct {
 			SessionID string `json:"session_id"`
 		}
-		var subscribers []subscriber
-		if err := json.Unmarshal(res.body, &subscribers); err != nil {
-			return fmt.Errorf("subscriber check: GET %s: %w", path, err)
+		subscribers, err := readList[subscriber](ctx, a, path, who{})
+		if refused := (*listRefusal)(nil); errors.As(err, &refused) && reportedSubscriberRefusal(template, "reported", refused.res) {
+			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, refused.res.status, refused.res.code)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("subscriber check: %w", err)
 		}
 		if !slices.Contains(subscribers, subscriber{session}) {
 			return fmt.Errorf("subscriber check: GET %s names %d subscribers but not %s, which registered that %s's topic: the load would not measure reads that find a subscriber",

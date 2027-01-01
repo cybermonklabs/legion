@@ -1,4 +1,4 @@
-import { PaletteScope, ToolbarButton } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, PaletteScope, ToolbarButton } from "@legion/design/ui";
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -9,12 +9,7 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import {
-  borderDefault,
-  pressClearanceCompact,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+import { borderDefault, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
@@ -65,6 +60,7 @@ export interface PanelTriggerOptions {
   readonly align?: "left" | "right";
   readonly ariaDisabled?: boolean;
   readonly children: (close: () => void) => ReactNode;
+  readonly childrenAtOnce?: boolean;
   readonly control?: ControlName;
   readonly count?: number;
   readonly describedBy?: string;
@@ -91,6 +87,7 @@ export function PanelTrigger({
   appearance,
   ariaDisabled = false,
   children,
+  childrenAtOnce = false,
   control = CONTROL.panelTrigger,
   count,
   describedBy,
@@ -196,11 +193,12 @@ export function PanelTrigger({
         <PanelPopover
           align={align}
           anchorRef={trigger}
+          childrenAtOnce={childrenAtOnce}
           className={
             panelClassName ??
             (fields
               ? FIELDS_FRAME
-              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${pressClearanceCompact}` : ""}`)
+              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${CLEARANCE_FOR_32}` : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

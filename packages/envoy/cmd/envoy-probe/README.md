@@ -121,6 +121,8 @@ A probe with a session on the native path serves three more, with no `path`:
 | `envoy_probe_native_heartbeats_total` | counter | Each heartbeat, by `result`: `stands`, `refused`, `unanswered`, or `other` for an answer that cannot be read and for a heartbeat whose connection ended, or that the session gave up, while it waited. |
 | `envoy_probe_native_changes_total` | counter | Each change of what the probe says of the session, by `state`: `stands`, `lost`, `refused`, `not_offered`, or `other`, which the probe never writes. |
 
+A fleet reading adds each of the two counters.
+
 `testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
 
 ## Standard output

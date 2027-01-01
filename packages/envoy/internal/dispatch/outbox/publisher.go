@@ -50,7 +50,8 @@ const (
 	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
 	// takes longer is left undone, and the batch, or the row, is read again. It bounds the one read
 	// a turn starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile,
-	// so it gives the turn up.
+	// so it gives the turn up. The ends of a batch's refused copies (endRefusedSends) have it once
+	// together, before the batch's record has it.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -80,12 +81,19 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store           *store.Store
-	UnsentReads     *store.Pool
+	Store       *store.Store
+	UnsentReads *store.Pool
+	// Instance is the identity that the process's database sessions carry (store.WithIdentity), which
+	// the publisher hold's row then names, so that a process that replaces it can find them.
+	Instance        uuid.UUID
 	Publisher       Publisher
 	SessionCopyForm subjectnames.SessionCopyForm
-	// Broker wakes the outbox for every event this process commits.
+	// Broker appends the outbox's own events. Without Events it also wakes the outbox for every event
+	// this process commits.
 	Broker *events.Broker
+	// Events wakes the outbox after every commit of an event, whichever process made it: cmd/dispatch
+	// passes its listener hub's wake on events.EventsChannel. With nil the outbox listens on that
+	// channel itself.
 	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
@@ -124,8 +132,7 @@ type Deps struct {
 	KeptLanes KeptLaneReader
 	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
-	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
-	// sets either.
+	// one way to the other. It is the API server's own (core.Deps.RoleSender).
 	RoleSender rolesend.Sender
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
@@ -198,6 +205,7 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
+	late    *lateCopies
 	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
@@ -219,6 +227,12 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
+	// copyHolders is, at service alone, who holds each role that the copy decisions of one batch asked
+	// for (copyHolder), read once for all copies of the batch, whose loop alone uses it (sendChains). At
+	// listener, as outside a batch, it is nil and each decision reads anew: there the relay sends to the
+	// holder that it reads itself, so a session that took the role within the batch would get the mention
+	// and its copy.
+	copyHolders map[string]roleResolution
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -503,12 +517,17 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
 		deps.prior.note(owned)
 		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
-		// accepted and releases the rest.
-		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		defer cancel()
+		// accepted and releases the rest. The ends of the refused copies wait for their issues, and
+		// have one time together, since each keeps the publisher's lane lock while it waits. The
+		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
+		written := context.WithoutCancel(ctx)
+		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
+		defer endsOver()
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
+		var updated []int64
+		defer func() { deps.late.keep(settled, done.holds, updated) }()
 		for _, event := range owned {
 			if !event.due {
 				outcomes = append(outcomes, outcome{
@@ -517,7 +536,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			if !result.fenced {
-				endRefusedSends(record, deps, holder, event)
+				endRefusedSends(ends, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
@@ -536,13 +555,15 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				"events", len(outcomes))
 			return done, nil
 		}
+		record, cancel := context.WithTimeout(written, recordTimeout)
+		defer cancel()
 		inARole, err := sessionsInARole(record, deps, settled)
 		if err != nil {
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
 		}
 		reached := deliveredGraph(settled, inARole, time.Now())
-		holds, err := recordBatch(record, deps, outcomes, holder, reached)
-		done.holds = holds
+		holds, recorded, err := recordBatch(record, deps, outcomes, holder, reached)
+		done.holds, updated = holds, recorded
 		if err == nil {
 			for _, result := range outcomes {
 				if result.marks(holds) {
@@ -805,10 +826,9 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
-	reached []string
-	refused []refusedDestination
-	batched []string
-	// attempts and failure are the backed-off event's attempt count and why it failed.
+	reached  []string
+	refused  []refusedDestination
+	batched  []string
 	attempts int
 	failure  string
 	// delay is how long after the record a backed-off event falls due, or a blocked one whose
@@ -838,7 +858,7 @@ type outcome struct {
 // subject, the key that road asks by. A destination NATS refused for good is not owed either: one
 // an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
 // refused. The outbox never sends it again, and planChains lets the owner's later events go past
-// it. A role route is the exception: it is recorded as its role topic, not as
+// it. A role route is the exception: it is recorded as the old form of its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -942,7 +962,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	// running controller (sendState waiting): it blocks the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
+	answerLost := false
 	for _, send := range event.sends {
+		answerLost = answerLost || send.dest.forward.answerLost()
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
@@ -990,6 +1012,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	if release {
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
+		if answerLost {
+			result.attempts = d.countAttempt(event.pendingEvent)
+		}
 		return result
 	}
 	switch {
@@ -1043,16 +1068,19 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 	return d.backOffAttempt(result, item, cause)
 }
 
+func (d Deps) countAttempt(item pendingEvent) int {
+	attempts := item.attempts + 1
+	if attempts == retry.DeadLetterAttempts {
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", attempts)
+	}
+	return attempts
+}
+
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
-// record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
-// however the attempt itself was reported: an event given up on is a failure, one held for a
-// holder that never answered among them.
+// record adds to the database's clock.
 func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
-	result.attempts = item.attempts + 1
-	if result.attempts == retry.DeadLetterAttempts {
-		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
-	}
+	result.attempts = d.countAttempt(item)
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
 	return result
@@ -1146,7 +1174,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 }
 
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
-// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did.
+// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did,
+// and the ids of the events that it updated: one that another record published first is not of them.
 // The statement compares the take and not only holder, since the database can run a record late,
 // after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
 // and leaves its events as they were read. What is true whoever holds the hold is written
@@ -1184,9 +1213,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
 // role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
-func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
+func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, updated []int64, err error) {
 	if len(outcomes) == 0 {
-		return true, nil
+		return true, nil, nil
 	}
 	ids := make([]int64, 0, len(outcomes))
 	states := make([]string, 0, len(outcomes))
@@ -1209,8 +1238,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		states = append(states, string(result.state))
 		var attempt *int32
 		var failure *string
+		if result.attempts > 0 {
+			attempt = new(int32(result.attempts))
+		}
 		if result.state == backedOff {
-			attempt, failure = new(int32(result.attempts)), new(result.failure)
+			failure = new(result.failure)
 		}
 		attempts = append(attempts, attempt)
 		failures = append(failures, failure)
@@ -1247,13 +1279,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
-		return false, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
 	}
 	args = append(args, stored...)
-	var holds bool
 	var recordedWarnings []int64
 	var closed int64
 	if err := deps.lanes.statement(func() error {
@@ -1308,7 +1339,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when o.state = 'backed_off' and h.mine then o.failure
 					else e.publish_error
 				end,
-				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
+				attempt_count = case when h.mine then coalesce(o.attempts, e.attempt_count) else e.attempt_count end,
 				next_attempt_at = case
 					when o.marked then null
 					when not h.mine then e.next_attempt_at
@@ -1328,20 +1359,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.marked or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning o.marked as closed, d.id as warning_id
+			returning e.id, o.marked as closed, d.id as warning_id
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
-			(select array_agg(warning_id) from recorded where warning_id is not null)
+			(select array_agg(warning_id) from recorded where warning_id is not null),
+			(select array_agg(id) from recorded)
 		from event_record_hold
-	`, args...).Scan(&holds, &closed, &recordedWarnings)
+	`, args...).Scan(&holds, &closed, &recordedWarnings, &updated)
 	}); err != nil {
-		return false, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(closed)
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
-	return holds, nil
+	return holds, updated, nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
@@ -1352,6 +1384,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// At the end a session's copy goes from the list where the session's person may not see the event's
+// project now, and keeps the error that its send then fails with where that could not be read
+// (leaveOutUnseenCopies).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1402,7 +1437,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		found, err = loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 		if err != nil {
 			return err
 		}
@@ -1464,6 +1499,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
+	leaveOutUnseenCopies(ctx, deps, resolvable)
 	return nil
 }
 
@@ -1673,8 +1709,9 @@ type destinations struct {
 	// carries, and commentID the id of its comment, for a comment event that has intents. The
 	// comment's other copies go on their chains behind those intents, where the attempts of these
 	// mentions, and of no other mention of the comment, decide each one's skip or dedupe key
-	// (decidePostIntentCopy).
+	// (decidePostIntentCopy). lostAnswers are the ids of those whose answer was lost.
 	intentTargets []string
+	lostAnswers   []string
 	commentID     string
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
@@ -1688,6 +1725,7 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 	if d.commentID != "" {
 		dest.postIntentComment = d.commentID
 		dest.postIntentTargets = d.intentTargets
+		dest.postIntentLost = d.lostAnswers
 	}
 }
 
@@ -1774,7 +1812,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	if targeted || carriesMentionIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
-	d.intentTargets = intentTargetsOf(eventIntents)
+	d.intentTargets, d.lostAnswers = intentTargetsOf(eventIntents), lostAnswersOf(eventIntents)
 	if len(eventIntents) > 0 && !targeted {
 		comment, _ := commentOf(event)
 		d.commentID = comment.ID
@@ -2619,6 +2657,16 @@ func stepSummary(step model.StepRecordedEventPayload) string {
 func carriesMentionIntents(event model.Event) bool {
 	comment, _ := commentOf(event)
 	return (event.Type == "comment.created" || event.Type == "comment.edited") && len(comment.Mentions) > 0
+}
+
+func lostAnswersOf(intents []eventIntent) []string {
+	var lost []string
+	for _, one := range intents {
+		if one.answerLost {
+			lost = append(lost, one.intent.ID)
+		}
+	}
+	return lost
 }
 
 func intentTargetsOf(intents []eventIntent) []string {

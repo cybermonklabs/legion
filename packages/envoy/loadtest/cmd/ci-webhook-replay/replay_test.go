@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/githubbody"
 )
 
 type received struct {
-	guid, event, sum string
-	at               time.Time
-	signed           bool
+	guid, event, sum, copySum string
+	at                        time.Time
+	signed                    bool
 }
 
 type fakeListener struct {
@@ -41,8 +43,14 @@ func (l *fakeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mac.Write(body)
 	signed := err == nil && hmac.Equal([]byte(r.Header.Get("X-Hub-Signature-256")), []byte("sha256="+hex.EncodeToString(mac.Sum(nil))))
 	sum := sha256.Sum256(body)
+	copySum := ""
+	if copied, err := githubbody.ProjectCICopy(r.Header.Get("X-GitHub-Event"), body); err == nil {
+		sum := sha256.Sum256([]byte(copied))
+		copySum = hex.EncodeToString(sum[:])
+	}
 	l.mu.Lock()
-	l.got = append(l.got, received{guid: r.Header.Get("X-GitHub-Delivery"), event: r.Header.Get("X-GitHub-Event"), sum: hex.EncodeToString(sum[:]), at: time.Now(), signed: signed})
+	l.got = append(l.got, received{guid: r.Header.Get("X-GitHub-Delivery"), event: r.Header.Get("X-GitHub-Event"), sum: hex.EncodeToString(sum[:]),
+		copySum: copySum, at: time.Now(), signed: signed})
 	l.mu.Unlock()
 	if !signed {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -155,8 +163,8 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("sent line %+v names a delivery the listener never took", line)
-		case line.Event != r.event || line.SHA256 != r.sum || line.Class != line.Event:
-			t.Errorf("sent line %+v does not match the request (event %s, body sha256 %s)", line, r.event, r.sum)
+		case line.Event != r.event || line.SHA256 != r.sum || line.CopySHA256 != r.copySum || line.Class != line.Event:
+			t.Errorf("sent line %+v does not match the request (event %s, body sha256 %s, copy sha256 %s)", line, r.event, r.sum, r.copySum)
 		case line.Status != http.StatusAccepted || line.Time.IsZero() || line.Due.IsZero() || line.BadSignature:
 			t.Errorf("sent line %+v: want status 202, a due time, a send time and no bad signature", line)
 		}

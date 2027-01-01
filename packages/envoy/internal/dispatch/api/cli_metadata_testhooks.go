@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type cliPathUse struct {
@@ -107,7 +108,7 @@ type cliOperationInputs struct {
 	path          []string
 	query         core.QuerySchema
 	legacyQuery   reflect.Type
-	bodyKind      bodyKind
+	bodyKind      requestkit.BodyKind
 	discriminator core.CLIInput
 }
 
@@ -118,7 +119,7 @@ func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 		inputs.discriminator = core.CLIInput{In: core.PartBody, Name: "state"}
 	case core.BodyKindUnionForAPI:
 		if core.PatternNames(route.Pattern, "kind") {
-			inputs.discriminator = core.CLIInput{In: PartPath, Name: "kind"}
+			inputs.discriminator = core.CLIInput{In: requestkit.PartPath, Name: "kind"}
 		} else {
 			inputs.discriminator = core.CLIInput{In: core.PartBody, Name: "kind"}
 		}
@@ -134,7 +135,7 @@ func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 
 func (inputs cliOperationInputs) declares(input core.CLIInput, body reflect.Type) bool {
 	switch input.In {
-	case PartPath:
+	case requestkit.PartPath:
 		return slices.Contains(inputs.path, input.Name)
 	case core.PartQuery:
 		if input.Name == "session" {

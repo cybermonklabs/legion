@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "broker.go",
         "event_marks.go",
+        "event_read_ahead.go",
         "event_stream_relay.go",
         "event_stream_relay_nohooks.go",
         "event_stream_relay_testhooks.go",
@@ -43,6 +44,7 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -55,6 +57,7 @@ go_test(
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "event_read_ahead_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",

@@ -26,6 +26,8 @@ func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
 		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
 		SocketTimeout: socketTimeout(),
 		Detect:        detect(),
+		// PreviewWithoutRead is spec R15's outcome: false, its yes, in a production build.
+		PreviewWithoutRead: previewWithoutRead(),
 	})
 	if err != nil {
 		return nil, opsFailure(err)
@@ -34,9 +36,7 @@ func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
 }
 
 func emit(cmd *cobra.Command, kind clikit.Kind, body []byte, text string) error {
-	asJSON, _ := cmd.Flags().GetBool("json")
-	fields, _ := cmd.Flags().GetString("fields")
-	return clikit.Output{JSON: asJSON, Fields: fields}.Write(cmd.OutOrStdout(), kind, body, text)
+	return leafOutput(cmd).Write(cmd.OutOrStdout(), kind, body, text)
 }
 
 func emitValue(cmd *cobra.Command, kind clikit.Kind, value any, text string) error {

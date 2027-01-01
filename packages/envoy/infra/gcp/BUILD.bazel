@@ -7,6 +7,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude clusteredhub_config_automation_test.go
 # gazelle:exclude clusteredhub_file_automation_test.go
 # gazelle:exclude clusteredhub_file_kind_test.go
+# gazelle:exclude dispatch_migrate_job_automation_test.go
 
 go_library(
     name = "gcp",
@@ -19,6 +20,7 @@ go_library(
         "clusteredhub_kube.go",
         "clusteredhub_listener.go",
         "clusteredhub_listener_settings.go",
+        "clusteredhub_proofs.go",
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
@@ -38,6 +40,7 @@ go_library(
         "eventstore_backup.go",
         "eventstore_keeper.go",
         "eventstore_kube.go",
+        "listener_alarms.go",
         "nats_credential.go",
         "natshub.go",
         "natshub_protected.go",
@@ -50,6 +53,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/gcp",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/hubfile",
@@ -76,7 +81,10 @@ go_library(
         "//packages/envoy/natsversion",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/logging",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/monitoring",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/projects",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/secretmanager",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/serviceaccount",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/servicenetworking",
@@ -137,6 +145,7 @@ go_test(
         "clusteredhub_name_dns1035_test.go",
         "clusteredhub_own_listener_test.go",
         "clusteredhub_ping_live_test.go",
+        "clusteredhub_proofs_test.go",
         "clusteredhub_refusals_test.go",
         "clusteredhub_relabel_test.go",
         "clusteredhub_route_live_test.go",
@@ -181,6 +190,7 @@ go_test(
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
         "dispatch_regional_network_test.go",
+        "dispatch_role_delivery_test.go",
         "dispatch_roles_test.go",
         "dispatch_sandbox_test.go",
         "dispatch_secret_names_test.go",
@@ -199,11 +209,13 @@ go_test(
         "eventstore_test.go",
         "export_test.go",
         "fetch_key_test.go",
+        "listener_alarms_test.go",
         "listener_grace_test.go",
         "listener_seed_env_test.go",
         "natshub_callout_test.go",
         "natshub_clickhouse_test.go",
         "natshub_dispatch_durables_test.go",
+        "natshub_listener_alarms_test.go",
         "natshub_listener_test.go",
         "natshub_protected_test.go",
         "natshub_refusals_test.go",
@@ -248,10 +260,12 @@ go_test(
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/accountgatetest",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
@@ -311,6 +325,7 @@ go_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/emptypb",
         "@org_golang_google_protobuf//types/known/structpb",
         "@org_golang_x_net//http2",
     ],
@@ -445,32 +460,43 @@ exports_files(
 _GCPAUTOMATION_SRCS = [
     "clusteredhub_config_automation_test.go",
     "clusteredhub_file_automation_test.go",
+    "dispatch_migrate_job_automation_test.go",
     "export_test.go",
     "shell_test.go",
 ]
 
 _GCPAUTOMATION_DEPS = [
+    "//packages/envoy/clock",
+    "//packages/envoy/infra/accountgate",
     "//packages/envoy/infra/core",
     "//packages/envoy/infra/hubfile",
     "//packages/envoy/infra/internal/natschart",
     "//packages/envoy/infra/nats",
     "//packages/envoy/internal/testwait",
     "//packages/envoy/natslayout",
+    "//packages/envoy/natsproof",
     "//packages/envoy/natsversion",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/meta/v1:meta",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
+    "@com_github_pulumi_pulumi_sdk_v3//go/auto/optrefresh",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
     "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
     "@com_github_stretchr_testify//require",
     "@in_gopkg_yaml_v3//:yaml_v3",
+    "@io_k8s_api//apps/v1:apps",
+    "@io_k8s_client_go//kubernetes/scheme",
 ]
 
 _GCPAUTOMATION_PARTS = {
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
+    "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+    "gcp_gcpautomation_migrate_job_test": "TestTheMigrateJobIsReplacedOnAnyChange",
 }
 
 # keep
@@ -492,7 +518,10 @@ go_tagged_test(
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
     tag = "gcpautomation",
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["pulumi"],
     deps = _GCPAUTOMATION_DEPS,
 )
@@ -524,7 +553,6 @@ go_tagged_test(
     tags = ["manual"],
     deps = _GCPAUTOMATION_DEPS + [
         "//packages/envoy/infra/internal/kubeclient",
-        "//packages/envoy/natsproof",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_client_go//kubernetes",

@@ -45,7 +45,13 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
 		protectedTestName{name: "catchup-retirements", family: "catchup"},
+	)
+	for topic := 1; topic <= 12; topic++ {
+		names = append(names, protectedTestName{name: fmt.Sprintf("catchup-topic-%d", topic), family: "catchup"})
+	}
+	names = append(names,
 		protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"},
+		protectedTestName{name: "catchup-old-mail", family: "catchup", stream: "ENVOY_MAILBOXES"},
 	)
 	for generation := 1; generation <= 32; generation++ {
 		names = append(names, protectedTestName{name: fmt.Sprintf("keep-to-max-age-g%d", generation), family: "retention", generation: generation})
@@ -438,6 +444,13 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	ownerProjects[0] = "AB2"
 	all := natsgrant.Permissions{Publish: []string{">"}}
 	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", protectedTestGeneration(t, bus.RetentionDurable)), pc.Deny(all, owner).PublishDeny)
+}
+
+func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T) {
+	subject, err := listenerwire.ProjectWakeSubject("INFRA", true)
+	require.NoError(t, err)
+	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
+		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
 }
 
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {

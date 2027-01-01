@@ -203,23 +203,39 @@ var localWriteCalls = map[string][]string{
 	"/role":        {"role", "claim", "example-lead", "--json"},
 }
 
+// A session change during the inbox read (the first connection reads A and loses the read; the
+// next reads B) returns none of B's messages.
 func TestCommandSessionChange(t *testing.T) {
-	t.Run("inbox", func(t *testing.T) {
-		r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-		r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
-		expectFailure(t, rigEnvoy(t, r, "omp", "", "inbox", "view", "--json"), 1, "SESSION_CHANGED")
-		if got := r.SocketRequests("/inbox"); len(got) != 0 {
-			t.Errorf("%d inbox reads; want none", len(got))
-		}
-	})
-	for _, route := range agentsockettest.LocalWrites {
+	r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
+	expectFailure(t, rigEnvoy(t, r, "omp", "", "inbox", "view", "--json"), 1, "SESSION_CHANGED")
+	if got := r.SocketRequests("/inbox"); len(got) != 1 {
+		t.Errorf("%d inbox reads; want one, none on B's connection", len(got))
+	}
+}
+
+// Each local operation reads GET /session once (spec R17 P1): the socket's next answer would show
+// another session, and the command still sees only the first.
+func TestCommandLocalOperationReadsTheSessionOnce(t *testing.T) {
+	calls := map[string][]string{"/session": {"topic", "list", "--json"}, "/inbox": {"inbox", "view", "--json"}}
+	for route, args := range localWriteCalls {
+		calls[route] = args
+	}
+	for route, args := range calls {
 		t.Run(route, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{}`})
-			expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls[route]...), 1, "SESSION_CHANGED")
-			if got := r.SocketRequests(route); len(got) != 0 {
-				t.Errorf("%d writes to %s; want none", len(got), route)
+			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{"added":[],"already":[],"refused":[],"warnings":[],"removed":[],"kept":[],"role":"example-lead"}`})
+			r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+			if c := rigEnvoy(t, r, "omp", "", args...); c.exit != 0 {
+				t.Fatalf("exit %d, %q", c.exit, c.stderr)
 			}
+			if got := r.SocketRequests("/session"); len(got) != 1 {
+				t.Errorf("%d session reads; want one", len(got))
+			}
+			if got := r.SocketRequests(route); route != "/session" && len(got) != 1 {
+				t.Errorf("%d requests to %s; want one", len(got), route)
+			}
+			expectNothingSent(t, r)
 		})
 	}
 }
@@ -228,9 +244,14 @@ func TestCommandFirstBinding(t *testing.T) {
 	r := envoyopstest.New(t).WithSocket(t, "", agentsockettest.FirstBindingStarts()[0], envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["` + topic + `"],"already":[],"refused":[],"warnings":[]}`})
 	expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...), 1, "no_session")
-	expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...), 1, "SESSION_CHANGED")
 	if got := r.SocketRequests("/subscribe"); len(got) != 0 {
-		t.Errorf("%d writes; want none", len(got))
+		t.Errorf("%d writes after the refused start; want none", len(got))
+	}
+	if c := rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...); c.exit != 0 {
+		t.Fatalf("the first valid session: exit %d, %q", c.exit, c.stderr)
+	}
+	if got := r.SocketRequests("/subscribe"); len(got) != 1 {
+		t.Errorf("%d writes; want one, under the first valid session", len(got))
 	}
 }
 
@@ -268,7 +289,7 @@ func TestCommandGoHarnessLocalWrites(t *testing.T) {
 			writes     int
 		}{
 			{"a message turn", "refused", []agentsockettest.Answer{message}, 0},
-			{"the turn ends after the first read", "turn_over", []agentsockettest.Answer{assigned, over}, 0},
+			{"an ended turn", "turn_over", []agentsockettest.Answer{over}, 0},
 			{"an assigned turn", "", []agentsockettest.Answer{assigned}, 1},
 		} {
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
@@ -524,6 +545,100 @@ func TestCommandBroadcastPreviewThenSend(t *testing.T) {
 		if request.Query.Get("exclude_ids") != sessionA || request.Query.Get("machine") != envoyopstest.Machine || request.Query.Has("limit") || request.Query.Has("page_token") {
 			t.Errorf("list query %v; want the caller excluded, this machine, and no limit or page token", request.Query)
 		}
+	}
+}
+
+// Spec v58 R15 on both outcomes for session broadcast --dry-run, in text and --json. Its yes reads
+// the listener once for each run and lists the sessions. Declined (the test seam
+// ENVOY_TEST_PREVIEW_WITHOUT_READ=1), it makes no request to the listener or the socket, trades no
+// credential, and prints the filters the send uses. Without a socket the filters leave out the
+// detected session. With a socket they cannot name it, so the text and the JSON say that the send
+// also leaves out the session the socket names.
+func TestCommandBroadcastPreviewUnderEachOutcomeOfR15(t *testing.T) {
+	const socketLine = "The send also leaves out this session, which the agent socket names when the send runs.\n"
+	for _, tc := range []struct {
+		name            string
+		socket, without bool
+	}{
+		{"yes/no socket", false, false},
+		{"yes/socket", true, false},
+		{"declined/no socket", false, true},
+		{"declined/socket", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t)
+			if tc.socket {
+				r.WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+			} else {
+				r.UnderOhMyPi(sessionA)
+			}
+			if tc.without {
+				r.Env["ENVOY_TEST_PREVIEW_WITHOUT_READ"] = "1"
+			}
+			r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB, sessionC))
+			text := rigEnvoy(t, r, "omp", "", "session", "broadcast", "--dry-run", "--title", "example")
+			asJSON := rigEnvoy(t, r, "omp", "", "session", "broadcast", "--dry-run", "--title", "example", "--json")
+			for _, c := range []call{text, asJSON} {
+				if c.exit != 0 {
+					t.Fatalf("exit %d, stdout %q, stderr %q", c.exit, c.stdout, c.stderr)
+				}
+			}
+			var out struct {
+				Query                 map[string]string          `json:"query"`
+				Items                 []listenerwire.SessionInfo `json:"items"`
+				Total                 *int                       `json:"total"`
+				SocketSessionExcluded bool                       `json:"socket_session_excluded"`
+			}
+			if err := json.Unmarshal([]byte(asJSON.stdout), &out); err != nil {
+				t.Fatalf("--json output %q: %v", asJSON.stdout, err)
+			}
+			query := map[string]string{"machine": envoyopstest.Machine, "title": "example", "subagents": "false", "untitled": "false"}
+			if !tc.socket || !tc.without {
+				query["exclude_ids"] = sessionA
+			}
+			if !maps.Equal(out.Query, query) {
+				t.Errorf("--json query %v; want %v", out.Query, query)
+			}
+			socketReads := 0
+			if r.Socket != nil {
+				socketReads = len(r.Socket.Requests())
+			}
+			if tc.without {
+				expectNothingSent(t, r)
+				if socketReads != 0 {
+					t.Errorf("%d socket requests; want none from a preview that makes no connection", socketReads)
+				}
+				if out.Items != nil || out.Total != nil || out.SocketSessionExcluded != tc.socket {
+					t.Errorf("--json output %q; want only the query, and socket_session_excluded %t", asJSON.stdout, tc.socket)
+				}
+				for key, value := range query {
+					if !strings.Contains(text.stdout, "  "+key+": "+value+"\n") {
+						t.Errorf("text %q; want the filter %s: %s", text.stdout, key, value)
+					}
+				}
+				if strings.Contains(text.stdout, socketLine) != tc.socket {
+					t.Errorf("text %q; want the line %q only with a socket", text.stdout, socketLine)
+				}
+				return
+			}
+			reads := r.Requests("/v1/sessions")
+			if len(reads) != 2 || (tc.socket && len(r.SocketRequests("/session")) != 2) {
+				t.Fatalf("%d session reads and %d socket requests; want one session read for each run, and one GET /session each with a socket", len(reads), socketReads)
+			}
+			for _, read := range reads {
+				for key, value := range query {
+					if read.Query.Get(key) != value {
+						t.Errorf("list query %v; want %s=%s", read.Query, key, value)
+					}
+				}
+			}
+			if len(out.Items) != 2 || out.Total == nil || *out.Total != 2 || out.SocketSessionExcluded {
+				t.Errorf("--json output %q; want the query, both sessions and total 2", asJSON.stdout)
+			}
+			if !strings.Contains(text.stdout, sessionB+"\t") || !strings.Contains(text.stdout, "Would send to 2 sessions") || strings.Contains(text.stdout, socketLine) {
+				t.Errorf("text %q; want each session and the count", text.stdout)
+			}
+		})
 	}
 }
 
@@ -896,6 +1011,30 @@ func TestCommandSubscribeRefusedAsInvalid(t *testing.T) {
 			}
 			if got := r.SocketRequests("/subscribe"); len(got) != 2 {
 				t.Errorf("%d subscribe writes; want one for each call", len(got))
+			}
+			expectNothingSent(t, r)
+		})
+	}
+}
+
+func TestCommandRoleClaimRefusedByTheSocket(t *testing.T) {
+	for _, refusal := range agentsockettest.RoleRefusals() {
+		t.Run(refusal.Name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+			r.Socket.Script(http.MethodPost, "/role", refusal.Answer)
+			problem := expectFailure(t, rigEnvoy(t, r, "omp", "", "role", "claim", agentsockettest.RefusedRole, "--json"), 1, refusal.Code)
+			if problem["detail"] != refusal.Detail || problem["status"] != float64(refusal.Status) || problem["applied"] != "no" {
+				t.Errorf("problem %v; want Envoy's text %q as it came, status %d and applied no", problem, refusal.Detail, refusal.Status)
+			}
+			if retryable, given := problem["retryable"].(bool); !given || retryable != refusal.Retryable {
+				t.Errorf("problem %v; want retryable %t", problem, refusal.Retryable)
+			}
+			text := rigEnvoy(t, r, "omp", "", "role", "claim", agentsockettest.RefusedRole)
+			if text.exit != 1 || text.stdout != "" || !strings.HasPrefix(text.stderr, refusal.Code+": "+refusal.Detail+"\n") {
+				t.Errorf("text: exit %d, stdout %q, stderr %q; want exit 1 and the socket's error", text.exit, text.stdout, text.stderr)
+			}
+			if got := r.SocketRequests("/role"); len(got) != 2 {
+				t.Errorf("%d role writes; want one for each call", len(got))
 			}
 			expectNothingSent(t, r)
 		})

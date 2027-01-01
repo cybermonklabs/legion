@@ -3,6 +3,8 @@ import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } fro
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
+import { readPresses } from "./press-areas";
+import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
   MESSAGE_REFUSED,
@@ -228,6 +230,42 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
         await pressFaults(button, ':has(> [data-testid="agent-send-error"]) :is(p, button)'),
         name
       ).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two saves refused on their pages, and a second tab that finds the session ended.
+test("on a touch screen each Discard on the sign-in page takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "SIGN", name: "Signed out" });
+  const issues = [
+    await createIssue({ project: "SIGN", title: "First refused save" }),
+    await createIssue({ project: "SIGN", title: "Second refused save" }),
+  ];
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    for (const issue of issues) await refuseLabelSave(page, issue);
+
+    await context.clearCookies();
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect(other.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+
+    const discards = page
+      .getByRole("region", { name: "Kept changes" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    await expect(discards).toHaveCount(issues.length);
+    for (const { faults, press } of await readPresses(discards)) {
+      expect.soft(Math.min(press.height, press.width)).toBeGreaterThanOrEqual(44);
+      expect.soft(faults).toEqual([]);
     }
   } finally {
     await context.close();

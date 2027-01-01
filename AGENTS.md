@@ -20,7 +20,7 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
-  `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
+  `docs/kubernetes.md` says how it runs.
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
   `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
@@ -43,14 +43,16 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
+- `scripts/e2e/`: the end-to-end tests.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
-- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+- Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+
+- To try a change to Dispatch, the listener or the broker on running servers or in a browser, run `packages/envoy/scripts/dev-stack-pod.sh up <name>`: it starts [a stack of your own checkout](docs/testing/a-dispatch-of-your-own-branch.md), with no approval and no slot to wait for.
 
 ## Pull requests and merging
 
@@ -86,13 +88,11 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 - Guides and `ARCHITECTURE.md` files keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a file and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
-- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
+- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes.
 
 - Version control is jj (Jujutsu).
 
 ## Documentation
-
-- `docs/testing.md`: the rules a test must follow that the code does not show.
 
 - `skills/dispatch-writing-specs/references/anti-patterns.md`: the rules a spec, a requirement and a check follow, and the patterns to keep out of them.
 

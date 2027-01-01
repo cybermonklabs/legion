@@ -57,7 +57,7 @@ func SeedPriorityIssue(t *testing.T, handler http.Handler, project, title, statu
 	if len(advances) > 0 {
 		body["advances"] = advances
 	}
-	key := CreateAdvancingIssue(t, handler, body, "alice").Key
+	key := CreateIssue(t, handler, body, "alice").Key
 	if status != "" {
 		MoveTestIssue(t, handler, key, status, "alice")
 	}
@@ -66,9 +66,5 @@ func SeedPriorityIssue(t *testing.T, handler http.Handler, project, title, statu
 
 func MoveTestIssue(t *testing.T, handler http.Handler, key, status, login string) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
-		map[string]any{"status": status}, login)
-	if response.Code != http.StatusOK {
-		t.Fatalf("move %s to %s: status=%d body=%s", key, status, response.Code, response.Body.String())
-	}
+	ChangeIssue(t, handler, key, map[string]any{"status": status}, login)
 }

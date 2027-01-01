@@ -377,6 +377,14 @@ Where that row is the list's, the keeper reads it again and reconciles it with e
 A divergent list gets a durable incomplete entry, so neither a lost save answer nor a restored older database can make the transcript advance beside falsely whole evidence.
 A save the database refuses is logged and tried again at the next save, and the agent runs on.
 
+For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect hears when its conversation stays unsaved.
+When each pass of one minute left new lines of the conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first failure and the error of the last one.
+The daemon then queues one `message-refused` notice for the architect.
+The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
+A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
+Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
+Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.
+
 The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
 It names transcript rows, or a handled-message prefix, by position and SHA-256.
 The keeper saves, reads the named bytes back from the table and compares them before answering that they are saved.

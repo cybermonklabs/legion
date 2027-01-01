@@ -12,17 +12,18 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/inbox", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
-			"conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); and the counts " +
+			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); and the counts " +
 			"of the Inbox number, which are the caller's whole Inbox whatever the query narrows: asks_waiting (the asks " +
 			"waiting on them whose turn it is and that they have not snoozed past now), threads_unread (agent " +
 			"conversations included), needs_you (their sum) and by_type. state is inbox (the default), every thread in " +
 			"the Inbox, or unread; it narrows the thread entries and keeps every ask entry. waiting_on decides whose " +
 			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or " +
-			"anyone. type keeps the entries of the types it names (question, decision, approval, thread), and " +
+			"anyone. An entry of a project that the caller does not read, and a conversation with an agent of one, is " +
+			"left out, of the counts too. type keeps the entries of the types it names (question, decision, approval, thread), and " +
 			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
 			"are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no " +
 			"limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by " +
@@ -63,7 +64,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })
 

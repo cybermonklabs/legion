@@ -80,7 +80,7 @@ func TestTheStepAndACallerAreServedWhileMeaningGraphsBuild(t *testing.T) {
 				fake.Advance(phaseRead)
 				testwait.Until(t, "the pass to read that its build only waits", func() (int, bool) {
 					passed := read(`select count(*) from pg_stat_activity where datname = current_database() and application_name = $1
-						and state = 'idle' and query like '%pg_stat_progress_create_index%'`, store.MaintenanceIndexBuildApplication)
+						and state = 'idle' and query like '%pg_stat_progress_create_index%'`, store.IndexBuildApplication)
 					return passed, passed > 0 || read(building) > 1
 				})
 			}

@@ -24,6 +24,8 @@ Send the cancellation even when another server runs the answer.
 An answer goes to the credential that asked for it.
 Every personal token of a person counts as that credential while every project is public.
 Once a project is private, only the token that asked gets the answer, and nobody does who does not see the project of the question.
+A question of no project then answers `404` to an agent or a token whose list names a private project that its person does not see, even if they never were in it, because the answer can hold that project's words; a question that the person asked at their own sign-in still answers there.
+A question or a command run about a project that does not exist, or that its sender does not see, is refused then with `404 PROJECT_NOT_FOUND`, and one about such an issue with `404 ISSUE_NOT_FOUND`; nothing is stored.
 A question that a release before stored does not say which token asked it, so no personal token gets its answer then.
 
 An answer's prose can name an item the model was given before citing it, or without citing it at all.

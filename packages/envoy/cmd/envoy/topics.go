@@ -19,7 +19,8 @@ Settings file and listener:
 Session:
   ENVOY_AGENT_SOCKET                Socket of the calling session; its answer names the session.
   ENVOY_AGENT_SOCKET_KIND           go-harness: writes are bound to the harness's turn.
-  ENVOY_MACHINE_ID                  Machine whose sessions session broadcast selects; unset, the host name.
+  ENVOY_MACHINE_ID                  This machine for session list --local and session broadcast.
+  HOSTNAME                          This machine when ENVOY_MACHINE_ID is unset; unset, the output of hostname.
   ENVOY_SESSION_ID                  Session under any harness, checked before its own variables.
   OMP_SESSION_ID                    Session under Oh My Pi.
   CLAUDE_CODE_SESSION_ID            Session under Claude Code.
@@ -43,6 +44,10 @@ Broker credential, traded when no bearer is set:
   AGENT_SECRETS_PROJECTS            Projects the traded credential names.
   AGENT_SECRETS_SESSION             Session the trade names when no session is detected.
 
+Output:
+  NO_COLOR                          Not empty: no color on a terminal.
+  XDG_CACHE_HOME                    Holds legion/envoy/output, the rest of a cut answer; unset, HOME's .cache.
+
 ENVOY_CREDENTIAL_COMMAND and ENVOY_MAX_TIME, settings of the shell script, are not read.`
 
 const outputHelp = `Output
@@ -58,7 +63,12 @@ A failure prints one JSON problem object to stderr and leaves stdout empty.
 --fields takes a comma-separated list of declared field names or JSON Pointers.
 On a list, field selection applies to each item. Text shows one field's value
 alone, or name and value for several fields. Missing values are null in JSON.
+On a terminal, the names of several fields are bold unless NO_COLOR is not empty.
 
-session list --json prints one page as a bare array. With --all, it follows every
-page of one snapshot and returns an object with items and total. An incomplete
-snapshot exits 1.`
+Under Claude Code or Codex, text past 25000 characters is cut, and its last line
+names the file under $XDG_CACHE_HOME/legion/envoy/output that holds the rest.
+--json output is never cut.
+
+session list --json prints one bounded answer as a bare array. --all sends no
+limit and reads one complete answer, with no pages, and returns an object with
+items and total.`

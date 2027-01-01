@@ -135,7 +135,7 @@ func (j *jjCheckout) identity(ctx context.Context) ([]string, error) {
 	if name == "" || email == "" {
 		return nil, &refuse.Refusal{Kind: "no-identity", Subject: j.root,
 			Reason: "jj names no user.name or no user.email, and the carry's merge is made as the person's commit",
-			Next:   fmt.Sprintf("`jj -R %s config set --user user.name '<name>'` and `jj -R %s config set --user user.email '<email>'`, then %s", j.quotedRoot(), j.quotedRoot(), refuse.Retry(ctx))}
+			Next:   fmt.Sprintf("`jj -R %s config set --repo user.name '<name>'` and `jj -R %s config set --repo user.email '<email>'`, then %s", j.quotedRoot(), j.quotedRoot(), refuse.Retry(ctx))}
 	}
 	return []string{"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + email, "GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + email}, nil
 }

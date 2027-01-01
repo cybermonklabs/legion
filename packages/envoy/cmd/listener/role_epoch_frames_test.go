@@ -413,7 +413,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 			return nil
 		}})
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body) }()
+		go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body) }()
 		testwait.Receive(t, "the retry's read of the withdrawn frame's mark", reading)
 		rig.claim(rig.mux, b, role)
 		want := epochLeaderClaim(t, rig.harness.registry, role)
@@ -467,7 +467,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		toB := rig.relayed(b, answerDone)
 		body := keyedRoleMessage(t, role, crashSender, message)
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+		go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 		testwait.Receive(t, "the send's first forward, to "+a, failing)
 		rig.claim(rig.mux, b, role)
 		want := epochLeaderClaim(t, rig.harness.registry, role)

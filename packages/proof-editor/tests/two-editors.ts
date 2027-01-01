@@ -9,6 +9,7 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { createProofDoc } from "../src/proof-doc";
 import { withDomWindow } from "./dom-window";
 
 export const RELAY = "relay";
@@ -43,18 +44,18 @@ export async function withTwoEditors(
   options: RoomOptions = {}
 ): Promise<void> {
   const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
-  const server = new Y.Doc();
+  const server = createProofDoc();
   prosemirrorToYXmlFragment(parseMarkdown(markdown), server.getXmlFragment("prosemirror"));
   options.store?.(server);
   const peers = [
-    { name: "alice", doc: new Y.Doc(), access: "edit" },
-    { name: "bob", doc: new Y.Doc(), access: "edit" },
+    { name: "alice", doc: createProofDoc(), access: "edit" },
+    { name: "bob", doc: createProofDoc(), access: "edit" },
   ] as const;
   const browsers = [
     ...peers,
     ...(options.observerAccess === undefined
       ? []
-      : [{ name: "observer", doc: new Y.Doc(), access: options.observerAccess }]),
+      : [{ name: "observer", doc: createProofDoc(), access: options.observerAccess }]),
   ];
   const docs = [...browsers.map(({ doc }) => doc), server];
   const pending: { from: Y.Doc; update: Uint8Array }[] = [];

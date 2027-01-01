@@ -3,29 +3,20 @@
  */
 
 import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
-import type { DocumentFrame } from "./document-frames";
-import { documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
+import {
+  AGENTS_BLOCKS,
+  AGENTS_LAST_LINE,
+  carries,
+  deletedByThePageItself,
+  givePageHighYjsClient,
+  writtenByThePage,
+} from "./document-pieces";
+import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { storedRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const FIRST_JOIN_FRAME_BYTES = 64 * 1024;
-
-const times = (count: number, block: (index: number) => string) =>
-  Array.from({ length: count }, (_, index) => block(index));
-
-const MISSED_BLOCKS = [
-  times(1200, (index) => `- Item ${index}`).join("\n"),
-  ["| A | B |", "| - | - |", ...times(300, (index) => `| c${index} | d${index} |`)].join("\n"),
-  ...times(150, (index) => `> Quote ${index}.`).flatMap((quote, index) => [
-    quote,
-    `:::callout{#note-${index}}\nNote ${index}.\n:::`,
-  ]),
-  ':::ask{#way urgency="low" multiple="false"}\nWhich way?\n\n- Left: the short one\n- Right: the long one\n:::',
-  "The agent's last line.",
-].join("\n\n");
-
-const carries = ({ clocks, deletes }: DocumentFrame) => clocks.length + deletes.length > 0;
 
 for (const { name, during } of [
   { during: "", name: "sends no edit" },
@@ -63,7 +54,7 @@ for (const { name, during } of [
       await agentEdits("`Word` rest.", "**Word** rest.");
       await editArtifact(
         document,
-        { ops: [{ after: "Middle.", markdown: MISSED_BLOCKS, op: "insert" }] },
+        { ops: [{ after: "Middle.", markdown: AGENTS_BLOCKS, op: "insert" }] },
         { as: "agent" }
       );
       const before = await getArtifactText(document);
@@ -71,7 +62,7 @@ for (const { name, during } of [
       const cut = transport.serverFrames().length;
       transport.holdServerFrames();
       await transport.release();
-      await expect(documentEditor(page)).toContainText("The agent's last line.");
+      await expect(documentEditor(page)).toContainText(AGENTS_LAST_LINE);
       expect(sent().flatMap(({ deletes }) => deletes)).toEqual([]);
       if (during) {
         const writers = sent().flatMap(({ clocks }) => clocks.map(({ client }) => client));
@@ -79,6 +70,7 @@ for (const { name, during } of [
       } else {
         expect(sent()).toEqual([]);
         expect(await storedRows(page, document)).toEqual([]);
+        expect((await getArtifactText(document)).token).toBe(before.token);
       }
       const answer = transport.serverFrames().slice(cut).filter(carries);
       expect(answer.map(({ sync }) => sync)).toEqual(["step2"]);
@@ -90,6 +82,134 @@ for (const { name, during } of [
         .poll(async () => (await getArtifactText(document)).markdown)
         .toBe(`${before.markdown}\n${during || "Typed after."}\n`);
       await expect(documentEditor(page).locator("strong", { hasText: "Word" })).toHaveCount(1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the page's connection is cut twice, and its provider waits before it connects again.
+test("a page whose line breaks again right behind the answer that it missed sends no edit, and every block and mark stays", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "**Word** rest.\n\nMiddle.\n\nLast line.\n",
+    title: "Back after two breaks",
+  });
+  const document = issue.primary_artifact_id;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const transport = await documentTransport(page);
+    await openSpec(page, issue.key, "Last line.");
+    transport.hold();
+    await transport.sever();
+    await editArtifact(
+      document,
+      {
+        ops: [
+          { find: "**Word** rest.", op: "replace", with: "`Word` rest." },
+          { after: "Middle.", markdown: AGENTS_BLOCKS, op: "insert" },
+        ],
+      },
+      { as: "agent" }
+    );
+    await editArtifact(
+      document,
+      { ops: [{ find: "`Word` rest.", op: "replace", with: "**Word** rest." }] },
+      { as: "agent" }
+    );
+    const before = await getArtifactText(document);
+
+    transport.severAfter(carries);
+    await transport.release();
+    await expect.poll(() => transport.closes().filter(({ by }) => by === "sever").length).toBe(2);
+    await expect(documentEditor(page)).toContainText(AGENTS_LAST_LINE);
+    await expect(connectedDot(page)).toHaveText("connected");
+    expect(transport.clientFrames().flatMap(({ clocks }) => clocks)).toEqual([]);
+    expect(deletedByThePageItself(transport)).toEqual([]);
+    expect(await storedRows(page, document)).toEqual([]);
+    expect((await getArtifactText(document)).token).toBe(before.token);
+
+    await typeAtEnd(page, "Typed after.");
+    await expect
+      .poll(async () => (await getArtifactText(document)).markdown)
+      .toBe(`${before.markdown}\nTyped after.\n`);
+    expect(deletedByThePageItself(transport)).toEqual([]);
+    await expect(documentEditor(page).locator("strong", { hasText: "Word" })).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const { name, typed } of [
+  { name: "sends no edit", typed: "" },
+  { name: "sends only what was typed before the answer came", typed: "Typed first." },
+]) {
+  // SLOW(>=2s): the page's connection is cut, and its provider waits before it connects again.
+  test(`a page that comes back to a document that was empty as it opened it ${name}, and every block stays`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Empty at first" });
+    const document = issue.primary_artifact_id;
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(givePageHighYjsClient);
+      const transport = await documentTransport(page);
+      await page.goto(`/issues/${issue.key}/spec`);
+      await expect(documentEditor(page)).toBeVisible();
+      await expect(connectedDot(page)).toHaveText("connected");
+      expect(transport.clientFrames().filter(carries)).toEqual([]);
+
+      transport.hold();
+      await transport.sever();
+      await editArtifact(
+        document,
+        { ops: [{ after: "end", markdown: AGENTS_BLOCKS, op: "insert" }] },
+        { as: "agent" }
+      );
+      const before = await getArtifactText(document);
+      const answers = () => transport.serverFrames().slice(cut).filter(carries);
+      const cut = transport.serverFrames().length;
+      transport.holdServerFrames(carries);
+      await transport.release();
+      await expect.poll(() => answers().length).toBeGreaterThan(0);
+      if (typed) {
+        await documentEditor(page).click();
+        await page.keyboard.type(typed);
+      }
+      await transport.releaseServerFrames();
+      await expect(documentEditor(page)).toContainText(AGENTS_LAST_LINE);
+      if (typed) {
+        await expect
+          .poll(() => deletedByThePageItself(transport).length, "the page moves its own words")
+          .toBeGreaterThan(0);
+      } else {
+        expect(transport.clientFrames().filter(carries)).toEqual([]);
+        expect(await storedRows(page, document)).toEqual([]);
+        expect((await getArtifactText(document)).token).toBe(before.token);
+        await typeAtEnd(page, "Typed after.");
+      }
+      await expect
+        .poll(async () => (await getArtifactText(document)).markdown)
+        .toBe(
+          typed ? `${before.markdown.trimEnd()}${typed}\n` : `${before.markdown}\nTyped after.\n`
+        );
+      const writer = transport.clientFrames().find(carries)?.clocks[0]?.client;
+      expect(
+        deletedByThePageItself(transport).filter((item) => !item.startsWith(`${writer}:`)),
+        "what the page deleted of others' words"
+      ).toEqual([]);
+      if (typed) {
+        expect(
+          writtenByThePage(transport).replaceAll(typed, ""),
+          "what the page sent beside the typed words and their move"
+        ).toBe("");
+      }
     } finally {
       await context.close();
     }

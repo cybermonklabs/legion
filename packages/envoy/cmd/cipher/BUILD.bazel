@@ -27,11 +27,11 @@ GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
     "TestGitHubSessionNamesThePredicatesSessionToTheBrokerAndTheProxy",
-    "TestGitHubSessionRefusesASocketThatNamesNoSessionBeforeAnyBrokerCall",
     "TestGitHubSessionRenewsOrStopsAtExpiry",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
     "TestGitHubSessionStockCLI",
+    "TestGitHubSessionWithASocketThatNamesNoSessionGoesOnWithNoSession",
 ]
 
 # keep

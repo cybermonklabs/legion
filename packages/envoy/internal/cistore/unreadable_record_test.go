@@ -400,7 +400,7 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := OpenReader(conn, js)
+	reader, err := OpenReader(t.Context(), conn, js)
 	if err != nil {
 		t.Fatalf("open the reader: %v", err)
 	}

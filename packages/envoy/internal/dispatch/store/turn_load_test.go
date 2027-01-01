@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -288,4 +289,54 @@ func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {
 	if text := string(registry.Text("envoy_dispatch_owner_turn_wait_seconds")); !strings.Contains(text, within+"\n") {
 		t.Errorf("the waits of the edit and the comment read\n%s\nwant %s: neither waited a second", text, within)
 	}
+}
+
+func claimDocument(owner Owner, document string) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockOwner(ctx, tx, owner); err != nil {
+			return err
+		}
+		return ClaimDocument(tx, owner, document)
+	}
+}
+
+func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-check", defaultTurnLimits)
+	const document = "one-document"
+	checking := process.granted(process.start(turnRequestContext(t), "the first write", claimDocument(issues[0], document)), "the first write")
+	release := HoldTurn(checking)
+	alsoHeld := HoldTurn(checking)
+	requireTurnCommit(t, checking)
+	accept := process.start(turnRequestContext(t), "the accept", claimDocument(issues[0], document))
+	process.awaitCounts("the accept behind the first write", turnCounts{inMemory: 1, working: 1})
+	load := newParkedLoad(issues[0], false)
+	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, lockEach(issues[0]))
+	process.awaitCounts("the edit behind the first write", turnCounts{inMemory: 2, working: 1})
+	comment := process.start(turnRequestContext(t), "the comment", lockEach(issues[0]))
+	process.awaitCounts("the comment behind the first write", turnCounts{inMemory: 3, working: 1})
+
+	stands := func() bool {
+		process.pool.turns.mu.Lock()
+		defer process.pool.turns.mu.Unlock()
+		return slices.Contains(process.pool.turns.byLock[turnLock{owner: issues[0]}], turnOf(checking).writer.turn)
+	}
+	LeaveOwners(checking)
+	if !stands() {
+		t.Error("the first write gave its issue back while somebody else holds its whole turn too")
+	}
+	alsoHeld()
+	LeaveOwners(checking)
+	requireTurnCommit(t, process.granted(comment, "the comment, once the first write only checks its document"))
+	requireTurnCommit(t, process.granted(
+		process.start(turnRequestContext(t), "the edit of another document", claimDocument(issues[0], "another-document")), "the edit of another document"))
+	process.awaitCounts("the writes of the checked document", turnCounts{inMemory: 2, working: 1})
+	if got := process.connections(); got != 0 {
+		t.Errorf("%d connections are in use while two writes wait for a check, want none", got)
+	}
+	release()
+	requireTurnCommit(t, process.granted(accept, "the accept, which came first"))
+	requireTurnCommit(t, process.granted(edit, "the edit"))
+	process.requireNobodyLeft()
 }

@@ -5,11 +5,14 @@ import (
 	"debug/elf"
 	"debug/gosym"
 	"os"
+	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -116,4 +119,139 @@ func linkedPackages(t *testing.T, binary string) []string {
 
 func linksPackage(packages []string, path string) bool {
 	return slices.ContainsFunc(packages, func(pkg string) bool { return pkg == path || strings.HasPrefix(pkg, path+"/") })
+}
+
+// TestEnvoyLinksOnlyTheListedModules builds envoy as the release builds it, with CGO_ENABLED=0,
+// and fails on each module it links that testdata/linked-modules.txt does not hold. It reads the
+// modules of the build info when the binary carries them, and the packages of the function table
+// always, since a Bazel build may carry no module list.
+func TestEnvoyLinksOnlyTheListedModules(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "linked-modules.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			listed = append(listed, line)
+		}
+	}
+	if len(listed) == 0 {
+		t.Fatal("testdata/linked-modules.txt lists no module: UNKNOWN")
+	}
+	for _, tags := range [][]string{nil, {"testhooks"}} {
+		command := cmdtest.Command{Name: "envoy"}
+		if len(tags) > 0 {
+			command.Flags = []string{"-tags", strings.Join(tags, ",")}
+		}
+		binary := buildWithoutCgo(t, command)
+		info, err := buildinfo.ReadFile(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dep := range info.Deps {
+			if !slices.Contains(listed, dep.Path) {
+				t.Errorf("envoy (tags %q) links the module %s, which testdata/linked-modules.txt does not hold", tags, dep.Path)
+			}
+		}
+		used := map[string]bool{}
+		thirdParty := 0
+		for _, pkg := range linkedPackages(t, binary) {
+			first, _, _ := strings.Cut(pkg, "/")
+			if !strings.Contains(first, ".") || strings.HasPrefix(pkg, "type:") || strings.HasPrefix(pkg, "go:") {
+				continue
+			}
+			thirdParty++
+			module := ""
+			for _, candidate := range listed {
+				if (pkg == candidate || strings.HasPrefix(pkg, candidate+"/")) && len(candidate) > len(module) {
+					module = candidate
+				}
+			}
+			if module == "" {
+				t.Errorf("envoy (tags %q) links %s, of a module testdata/linked-modules.txt does not hold", tags, pkg)
+				continue
+			}
+			used[module] = true
+		}
+		if thirdParty == 0 {
+			t.Fatalf("envoy (tags %q) links no package outside the standard library: UNKNOWN", tags)
+		}
+		if len(info.Deps) == 0 {
+			t.Logf("envoy (tags %q) carries no module list in its build info: the check reads its function table only", tags)
+			continue
+		}
+		for _, module := range listed[1:] {
+			if !slices.ContainsFunc(info.Deps, func(dep *debug.Module) bool { return dep.Path == module }) {
+				t.Errorf("testdata/linked-modules.txt holds %s, which envoy (tags %q) does not link", module, tags)
+			}
+		}
+	}
+}
+
+// newPackages are the package paths that the envoy command's change adds. R29 wants each named in
+// the paths of its component's front matter under .dispatch/architecture.
+var newPackages = []string{
+	"packages/envoy/cmd/envoy",
+	"packages/envoy/clikit",
+	"packages/envoy/clikit/compat",
+	"packages/envoy/clikit/problem",
+	"packages/envoy/agentsession",
+	"packages/envoy/agentsession/agentsessiontest",
+	"packages/envoy/agentsocket",
+	"packages/envoy/agentsocket/agentsockettest",
+	"packages/envoy/envoyops",
+	"packages/envoy/envoyops/envoyopstest",
+	"packages/envoy/envoyops/envoyopstest/seam",
+	"packages/envoy/envoysettings",
+	"packages/envoy/listenerclient/listenerclienttest",
+	"packages/envoy/slackpost",
+}
+
+func TestNewPackagesNameTheirArchitectureComponent(t *testing.T) {
+	dir := testcheckout.In(t, "../../../../.dispatch/architecture")
+	named := architecturePaths(t, dir)
+	if !named["packages/envoy/cmd/listener"] {
+		t.Fatalf("control: the notes in %s name %d paths and not packages/envoy/cmd/listener, which envoy-listener.md names: UNKNOWN", dir, len(named))
+	}
+	for _, path := range newPackages {
+		if !named[path] {
+			t.Errorf("no component note in %s names %s in its paths", dir, path)
+		}
+	}
+}
+
+func architecturePaths(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	notes, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil || len(notes) == 0 {
+		t.Fatalf("%s holds no note (%v): UNKNOWN", dir, err)
+	}
+	named := map[string]bool{}
+	for _, note := range notes {
+		data, err := os.ReadFile(note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		inPaths := false
+		for _, line := range lines[1:] {
+			if line == "---" {
+				break
+			}
+			switch {
+			case strings.HasPrefix(line, "paths:"):
+				inline := strings.TrimSpace(strings.TrimPrefix(line, "paths:"))
+				inPaths = inline == ""
+				for _, path := range strings.Split(strings.Trim(inline, "[]"), ",") {
+					named[strings.TrimSpace(path)] = true
+				}
+			case inPaths && strings.HasPrefix(strings.TrimSpace(line), "- "):
+				named[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))] = true
+			default:
+				inPaths = false
+			}
+		}
+	}
+	return named
 }

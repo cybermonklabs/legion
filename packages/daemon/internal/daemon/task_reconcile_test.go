@@ -736,7 +736,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	const project, task = "LEGION", "check"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Stop-source proof"}, nil, asPerson)
 	create := func(title, parent string) string {
 		t.Helper()

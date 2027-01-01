@@ -20,17 +20,18 @@ import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
   type Delay,
+  endPane,
   type LegionClaim,
   legionPane,
   logLegion,
   paneDaemonClient,
-  ROLE_CLAIM_RETRY_MS,
-  ROLE_CLAIM_WAIT_MS,
   SAVED_MARKER_SUFFIX,
   startLegionClaim,
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
+import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -200,6 +201,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: (hook) => {
         regain = hook
       },
@@ -246,6 +248,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(remembered).toEqual([String(registered["claimToken"])])
@@ -354,6 +357,7 @@ test.each([
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -421,6 +425,7 @@ test("a claim that landed logs each of the listener's warnings about it on the p
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -470,6 +475,7 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -511,6 +517,7 @@ test("a role another live session holds stops the pane after it has said it is r
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -570,6 +577,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -593,6 +601,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     })),
   )
   expect(setRoles).toHaveLength(3)
@@ -647,6 +656,7 @@ test("the wait asks on its own interval until the live window passes, and the gr
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -702,6 +712,7 @@ test("a claim under this session's own id that is never granted stops the pane o
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -750,6 +761,7 @@ test("a registration the daemon failed (5xx) stops the pane without replaying", 
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -809,6 +821,7 @@ async function bootOn(
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -862,6 +875,7 @@ async function coldClaim(env: NodeJS.ProcessEnv) {
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: stop.signal,
@@ -1018,6 +1032,8 @@ async function registeredPane(options: {
   readonly env: Record<string, string>
   readonly beforeRegistration?: (submitPrompt: () => void) => void
   readonly registration?: Record<string, unknown>
+  readonly signal?: AbortSignal
+  readonly setRole?: (input: SetRoleInput) => Promise<SetRoleResult>
 }): Promise<{
   readonly submitPrompt: () => void
   readonly claim: LegionClaim
@@ -1052,6 +1068,7 @@ async function registeredPane(options: {
     client: {
       setRole: async (input): Promise<SetRoleResult> => {
         setRoles.push(input)
+        if (options.setRole !== undefined) return await options.setRole(input)
         return {
           claimed: true,
           interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
@@ -1064,9 +1081,10 @@ async function registeredPane(options: {
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
       stops += 1
@@ -1104,6 +1122,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(pane.remembered).toEqual([token])
@@ -1127,9 +1146,34 @@ test("a registration that replaces a session has the claim name that session as 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
       previousSessionID: "ses_replaced",
     },
   ])
+  expect(pane.stops()).toBe(0)
+})
+
+test("the server's stop cancels a role claim that is still on its way, and does not stop the pane again", async () => {
+  const stopping = new AbortController()
+  const asked = Promise.withResolvers<AbortSignal | undefined>()
+  const pane = await registeredPane({
+    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+    signal: stopping.signal,
+    setRole: async ({ signal }) => {
+      const cancelled = Promise.withResolvers<never>()
+      signal?.addEventListener("abort", () => cancelled.reject(signal.reason), { once: true })
+      asked.resolve(signal)
+      return await cancelled.promise
+    },
+  })
+  pane.submitPrompt()
+  const signal = await settled("the claim to reach the listener", asked.promise)
+  stopping.abort()
+  expect(signal?.aborted).toBe(true)
+  await settled("the claim to end", pane.claim.claimed)
+  expect(pane.setRoles).toHaveLength(1)
+  expect(pane.remembered).toEqual([])
+  expect(pane.lines).toEqual([])
   expect(pane.stops()).toBe(0)
 })
 
@@ -1244,3 +1288,102 @@ test("stopPane once the server's stop has begun writes nothing and ends nothing"
     pane.restore()
   }
 })
+
+const notSent = (recorded: number, current: number): string =>
+  `[legion] not sending SIGTERM: the pane's parent was process ${recorded} at this server's start and is process ${current} now, and only an unchanged parent above process 1 is the pane; this server stops when its input closes\n`
+
+test("endPane sends one SIGTERM to the parent this server started under while it is still the parent", () => {
+  const pane = paneServer()
+  try {
+    endPane()
+
+    expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
+    expect(pane.written).not.toHaveBeenCalled()
+  } finally {
+    pane.restore()
+  }
+})
+
+test("endPane signals nothing once this server's parent is not the one it started under, says both, and returns", () => {
+  const pane = paneServer()
+  const exits = spyOn(process, "exit").mockImplementation(() => {
+    throw new Error("endPane exited the process")
+  })
+  const started = process.ppid + 1
+  try {
+    endPane(pane.server.log, { recorded: started, current: process.ppid })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(exits).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([notSent(started, process.ppid)])
+  } finally {
+    exits.mockRestore()
+    pane.restore()
+  }
+})
+
+test("endPane signals no parent that is process 1, or process 0 outside this namespace", () => {
+  const pane = paneServer()
+  try {
+    endPane(pane.server.log, { recorded: 4242, current: 1 })
+    endPane(pane.server.log, { recorded: 1, current: 1 })
+    endPane(pane.server.log, { recorded: 0, current: 0 })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
+      notSent(4242, 1),
+      notSent(1, 1),
+      notSent(0, 0),
+    ])
+  } finally {
+    pane.restore()
+  }
+})
+
+test.skipIf(process.platform !== "linux")(
+  "a pane whose parent has exited sends no SIGTERM to the subreaper that adopted it",
+  async () => {
+    const observer = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "end-pane-orphan.ts"), "observer"],
+      {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    try {
+      const [report, stderr] = await settled(
+        "the observer, the pane's first parent and the orphaned pane to end",
+        Promise.all([
+          new Response(observer.stdout).text(),
+          new Response(observer.stderr).text(),
+          observer.exited,
+        ]),
+      )
+      expect({
+        exitCode: observer.exitCode,
+        signalCode: observer.signalCode,
+        stderr,
+      }).toMatchObject({ exitCode: 0, signalCode: null })
+      const {
+        observer: adopter,
+        parent,
+        pane,
+      } = JSON.parse(report) as {
+        readonly observer: number
+        readonly parent: number
+        readonly pane: readonly unknown[]
+      }
+      expect(pane).toEqual([
+        { ready: true, parent },
+        { ended: true, parent: adopter },
+      ])
+      expect(stderr.split("\n").filter((line) => line.startsWith("[legion]"))).toEqual([
+        notSent(parent, adopter).trimEnd(),
+      ])
+    } finally {
+      observer.kill("SIGKILL")
+    }
+  },
+)

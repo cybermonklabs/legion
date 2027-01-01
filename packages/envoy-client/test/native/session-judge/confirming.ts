@@ -6,16 +6,27 @@ import type { ListRequest } from "./types";
 
 type Change = Exclude<ListRequest, { readonly end: true }>;
 
-/** @internal The answered lists in a row that called newer removals saved. `through` is the newest save that one of them named, and
- * `at` when the last answer came. */
+/** @internal The answered lists in a row that called removals saved. `through` is the newest save that one of them
+ * named, `said` the save of each topic that a `stored` one has named, and `at` when the last answer came. `isForeign`
+ * holds while the newest answered list stands under other rights than the session's: the next one has to state these
+ * too. */
 export interface Confirming {
   readonly tries: number;
   readonly through: number;
+  readonly said: ReadonlyMap<string, number>;
   readonly at: number;
   readonly link: number;
+  readonly isForeign: boolean;
 }
 
-export const NOT_CONFIRMING: Confirming = { tries: 0, through: 0, at: 0, link: 0 };
+export const NOT_CONFIRMING: Confirming = {
+  tries: 0,
+  through: 0,
+  said: new Map(),
+  at: 0,
+  link: 0,
+  isForeign: false,
+};
 
 const newestSaved = (
   { removals: { words } }: Pick<Facts, "removals">,
@@ -27,32 +38,56 @@ const newestSaved = (
     .filter((savedAt) => savedAt <= saves)
     .reduce((newest, savedAt) => Math.max(newest, savedAt), 0);
 
+/** @internal Whether the list says once more what a `stored` one has said, since the removal has outlived that answer.
+ * Another answer takes nothing in, so what its call has said has to go again. */
+export const saysAgain = (
+  { confirming: { said }, removals: { words } }: Pick<Facts, "confirming" | "removals">,
+  saved: Iterable<string>
+): boolean =>
+  [...saved].some((topic) => said.has(topic) && said.get(topic) === words.get(topic)?.savedAt);
+
 /** @internal The parts of a long list count once, and so do the tries of one. */
 export function confirmingAfter(
   facts: Facts,
   request: Change,
   result: SessionListResult,
   { saves }: Moment,
-  now: number
+  { isUnderOwn, now }: { readonly isUnderOwn: boolean; readonly now: number }
 ): Confirming {
-  const { confirming, link } = facts;
+  const { link } = facts;
+  const isForeign = result.status === "no_list" ? facts.confirming.isForeign : !isUnderOwn;
+  const confirming = { ...facts.confirming, isForeign };
   const through = Math.max(confirming.through, newestSaved(facts, request, saves));
+  const isAgain = saysAgain(facts, request.saved);
+  const said = new Map(confirming.said);
+  for (const topic of request.saved) {
+    const savedAt = facts.removals.words.get(topic)?.savedAt;
+    if (result.status !== "stored") said.delete(topic);
+    else if (savedAt !== undefined && savedAt <= saves) said.set(topic, savedAt);
+  }
   if (result.status === "stored" && result.list.taken_off.size + result.added.length === 0)
     return { ...NOT_CONFIRMING, through };
-  return through > confirming.through
-    ? { tries: confirming.tries + 1, through, at: now, link }
-    : confirming;
+  return through > confirming.through || isAgain
+    ? { tries: confirming.tries + 1, through, said, at: now, link, isForeign }
+    : { ...confirming, said };
 }
 
-/** @internal A list that goes for newer removals alone waits longer each time that its answer names one more. */
+/** @internal A list that goes for removals alone waits longer each time that its answer names one more or leaves one
+ * standing. While no `stored` stands under the present rights the list goes for these too, since the reads wait for
+ * it. */
 export function confirmingFaults(facts: Facts, request: Change, now: number): readonly string[] {
-  const { at, link, through, tries } = facts.confirming;
+  const { at, isForeign, link, through, tries } = facts.confirming;
   const { add, remove, start, whole } = request;
   const isAlone =
-    !start && !whole && add.length + remove.length === 0 && facts.otherNamedAt === undefined;
+    !start &&
+    !whole &&
+    !isForeign &&
+    facts.storedList?.rights === facts.rights &&
+    add.length + remove.length === 0 &&
+    facts.otherNamedAt === undefined;
   return isAlone &&
     link === facts.link &&
-    newestSaved(facts, request) > through &&
+    (newestSaved(facts, request) > through || saysAgain(facts, request.saved)) &&
     now < at + pauseOf({ tries })
     ? ["calls: a list that only calls removals saved goes again before its pause"]
     : [];

@@ -745,6 +745,12 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 								got.Generation, got.Session, generation)
 						}
 						waitWithoutPublishing("while the queued fresh launch has no target session")
+						service.otherHolds(role, "")
+						listener.mu.Lock()
+						delete(listener.holders, role)
+						listener.mu.Unlock()
+						waitWithoutPublishing("while nobody holds the role and the queued fresh launch has no target session")
+						service.otherHolds(role, "ses_other")
 						if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: claim.Token(role), By: supervise.AskedByOperator}); err != nil {
 							t.Fatalf("retry the launch stopped before registration: %v", err)
 						}

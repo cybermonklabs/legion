@@ -7,6 +7,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	const issue = "LEGION-1"
 	namesOne := map[string]Fact{
 		"DispatchIssue":         DispatchIssue{Key: issue},
+		"TreeLeave":             TreeLeave{Issue: DispatchIssue{Key: issue}},
 		"DispatchArtifact":      DispatchArtifact{Key: issue},
 		"GateAboveDispatch":     GateAboveDispatch{Read: DispatchArtifact{Key: issue}},
 		"DispatchAskOpened":     DispatchAskOpened{Key: issue},

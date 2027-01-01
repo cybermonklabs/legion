@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -51,10 +52,38 @@ func (c *Caller) Sessions(ctx context.Context, q listenerwire.SessionsQuery) (Re
 }
 
 // SessionsList is every session one read of the listener's session list matched; Total is the
-// number of items.
+// number of items. Raw holds the listener's bytes of each item, in order, when the answer could be
+// split into them. Its JSON is {"items","total"}, each item the listener's bytes, so a member that
+// SessionInfo does not declare survives.
 type SessionsList struct {
 	Items []listenerwire.SessionInfo `json:"items"`
+	Raw   []json.RawMessage          `json:"-"`
 	Total int                        `json:"total"`
+}
+
+// RawItems are the listener's bytes of each item, or the encoded Items when Raw does not hold one
+// for each.
+func (l SessionsList) RawItems() []json.RawMessage {
+	if len(l.Raw) == len(l.Items) {
+		return slices.Clone(l.Raw)
+	}
+	items := make([]json.RawMessage, 0, len(l.Items))
+	for _, item := range l.Items {
+		data, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		items = append(items, data)
+	}
+	return items
+}
+
+// MarshalJSON encodes the list as its type's comment says.
+func (l SessionsList) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}{l.RawItems(), l.Total})
 }
 
 // AllSessions reads every session the selectors keep in one request with no limit (it drops any
@@ -67,5 +96,9 @@ func (c *Caller) AllSessions(ctx context.Context, q listenerwire.SessionsQuery) 
 	if err != nil {
 		return SessionsList{}, err
 	}
-	return SessionsList{Items: result.Value, Total: len(result.Value)}, nil
+	list := SessionsList{Items: result.Value, Total: len(result.Value)}
+	if json.Unmarshal(result.Raw, &list.Raw) != nil || len(list.Raw) != len(list.Items) {
+		list.Raw = nil
+	}
+	return list, nil
 }

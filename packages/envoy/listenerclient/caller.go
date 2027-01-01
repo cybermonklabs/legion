@@ -3,15 +3,18 @@ package listenerclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,7 +39,9 @@ const (
 // socket's session, or the detected session); when it is empty the broker client chooses the
 // trade's name from Lookup. Managed says the caller runs under a socket or the Go harness: with no
 // bearer it sends nothing unless a trade for OwnerSession succeeds. Transport carries the requests;
-// nil is http.DefaultTransport.
+// nil is http.DefaultTransport. An *http.Transport is copied once, so that the copy's connections
+// count the bytes the request wrote; through another RoundTripper, an open connection counts as a
+// byte of the request sent.
 type Options struct {
 	BaseURL      string
 	UserAgent    string
@@ -111,19 +116,21 @@ type Result[T any] struct {
 // Each request is a Client's: Client's code builds it with the bearer, sends it and reads its
 // answer. The Caller adds its User-Agent and, on a keyed write, the Envoy-Reads header; its own Doer
 // adds a traded credential. An answer whose body is cut short is judged by its status, as Client
-// judges it.
+// judges it, unless the caller's context ended while the body was read: that call is CANCELLED
+// with the answer's status, whatever the status, a refusal's or a failure's as a 2xx's.
 //
 // The retry schedule is the TypeScript transport's (packages/envoy-client/src/transport.ts, with
 // LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS and LISTENER_CALL_RETRY_DELAY_MS of
 // packages/contracts/src/envoy-session.ts): at most two attempts of at most 5 s each, and a pause
-// drawn at random from 125 to 250 ms between them. A call that failed before it had a connection to
-// the listener, so before any byte of the request reached it, takes the second attempt, a write with
-// no key too; a broker trade the call makes first is no such connection. A trade that fails inside a
-// call is NOT_SIGNED_IN, Applied "no", and takes the second attempt too. Once the call had that
-// connection, a read takes the second attempt after no answer, a 5xx or a 408, and so does a keyed
-// write, with the same key; a write with no key is never sent again, since a second copy could act
-// twice. The listener's subscribe route merges the topics it names into the session's topics, so a
-// subscribe that names one topic adds it and keeps the rest.
+// drawn at random from 125 to 250 ms between them. A call that failed before the first byte of its
+// request went out on a connection to the listener takes the second attempt, a write with no key
+// too; an open connection on which no byte went out and a broker trade the call makes first are
+// no such byte. A trade that fails inside a call is NOT_SIGNED_IN, Applied "no", and takes the
+// second attempt too. Once a byte of the request went out, a read takes the second attempt after
+// no answer, a 5xx or a 408, and so does a keyed write, with the same key; a write with no key is
+// never sent again, since a second copy could act twice. The listener's subscribe route merges the
+// topics it names into the session's topics, so a subscribe that names one topic adds it and keeps
+// the rest.
 type Caller struct {
 	listener       Client
 	agent, session string
@@ -340,14 +347,120 @@ func pause(ctx context.Context) bool {
 
 type traceKey struct{}
 
-type listenerTrace struct{ reached, connected atomic.Bool }
+// listenerTrace is what one attempt learns of its connections to the listener: whether the request
+// reached the listener's transport, and each connection it got with the bytes written on that
+// connection by then.
+type listenerTrace struct {
+	reached   atomic.Bool
+	mu        sync.Mutex
+	conns     []*countedConn
+	before    []int64
+	uncounted bool
+}
+
+func (t *listenerTrace) got(conn net.Conn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	counted := countedOf(conn)
+	if counted == nil {
+		t.uncounted = true
+		return
+	}
+	t.conns = append(t.conns, counted)
+	t.before = append(t.before, counted.written.Load())
+}
+
+// sent says whether a byte of the request went out on a connection to the listener. A connection
+// whose bytes are not counted counts as a byte sent once it is open. After the round trip returned,
+// the counts are final: an HTTP/1 transport ends its write before it reports an error.
+func (t *listenerTrace) sent() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.uncounted {
+		return true
+	}
+	for i, conn := range t.conns {
+		if conn.written.Load() > t.before[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// countedOf finds the counting connection under conn, through TLS. An HTTP/2 connection carries
+// the frames of other requests, so its count says nothing of one request, and it is not counted.
+func countedOf(conn net.Conn) *countedConn {
+	for {
+		switch c := conn.(type) {
+		case *countedConn:
+			return c
+		case *tls.Conn:
+			if c.ConnectionState().NegotiatedProtocol == "h2" {
+				return nil
+			}
+			conn = c.NetConn()
+		default:
+			return nil
+		}
+	}
+}
+
+// countedConn counts the bytes written on a connection to the listener.
+type countedConn struct {
+	net.Conn
+	written atomic.Int64
+}
+
+func (c *countedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.written.Add(int64(n))
+	return n, err
+}
+
+var countingTransports sync.Map
+
+// countingTransport is a copy of base, nil being http.DefaultTransport, whose dialed connections
+// count the bytes written on them. One copy serves every caller of the same base, so they share its
+// idle connections. A base that is not an *http.Transport is returned as it is, and the
+// connections of its own DialTLSContext or DialTLS are not counted.
+func countingTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	original, ok := base.(*http.Transport)
+	if !ok {
+		return base
+	}
+	if counting, ok := countingTransports.Load(original); ok {
+		return counting.(*http.Transport)
+	}
+	counting := original.Clone()
+	dial := counting.DialContext
+	if dial == nil && counting.Dial != nil {
+		legacy := counting.Dial
+		dial = func(_ context.Context, network, address string) (net.Conn, error) { return legacy(network, address) }
+	}
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	counting.Dial = nil
+	counting.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &countedConn{Conn: conn}, nil
+	}
+	stored, _ := countingTransports.LoadOrStore(original, counting)
+	return stored.(*http.Transport)
+}
 
 type listenerConnection struct{ base http.RoundTripper }
 
 func (t listenerConnection) RoundTrip(r *http.Request) (*http.Response, error) {
 	if trace, ok := r.Context().Value(traceKey{}).(*listenerTrace); ok {
 		trace.reached.Store(true)
-		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { trace.connected.Store(true) }}))
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { trace.got(info.Conn) }}))
 	}
 	return t.base.RoundTrip(r)
 }
@@ -367,8 +480,8 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 	}
 	got, err := c.listener.exchange(request)
 	if err != nil && ctx.Err() != nil {
-		connected := trace.connected.Load()
-		return Result[struct{}]{}, cancelled(method, key, ctx.Err(), connected), connected
+		sent := trace.sent()
+		return Result[struct{}]{}, cancelled(method, key, ctx.Err(), sent), sent
 	}
 	if err != nil && c.traded && !trace.reached.Load() {
 		e := localError("NOT_SIGNED_IN", "the broker did not trade a new listener credential for session "+c.session+" during the call")
@@ -376,15 +489,18 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 		return Result[struct{}]{}, e, false
 	}
 	if err != nil {
-		sent := trace.connected.Load()
+		sent := trace.sent()
 		return Result[struct{}]{}, transportFault(method, key, sent), sent
 	}
 	result := Result[struct{}]{Raw: got.body, Status: got.status, Headers: got.header}
+	if got.unread != nil && ctx.Err() != nil {
+		e := cancelled(method, key, ctx.Err(), true)
+		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
+		return result, e, true
+	}
 	if got.unread != nil && got.status/100 == 2 {
 		e := transportFault(method, key, true)
-		if cause := ctx.Err(); cause != nil {
-			e = cancelled(method, key, cause, true)
-		} else if method != http.MethodGet {
+		if method != http.MethodGet {
 			e.Applied, e.Retryable = AppliedAnswerLost, false
 		}
 		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
@@ -463,9 +579,7 @@ func keyTaken(raw []byte) bool {
 }
 
 func receiptProblem(raw []byte) string {
-	var receipt struct {
-		EventID string `json:"event_id"`
-	}
+	var receipt listenerwire.Envelope
 	if json.Unmarshal(raw, &receipt) != nil {
 		return "the listener's answer could not be read"
 	}

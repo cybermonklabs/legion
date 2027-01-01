@@ -15,7 +15,7 @@
 ["TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded"]	300
 ["TestACheckReportNamesNoStepToReturnTo"]	300
 ["TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused"]	300
-["TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded"]	300
+["TestACheckReportOfAPendingWithAWakeIsRefusedAndTheSameReportWithoutOneIsRecorded"]	300
 ["TestACheckReportOfAReplacedChecksLookIsRefused"]	300
 ["TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies"]	300
 ["TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants"]	300

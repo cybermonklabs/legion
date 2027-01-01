@@ -140,6 +140,18 @@ spec:
         # use rule gives a pod that cannot resume, and its deadline holds one full rerun after a
         # reclaim (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
+      # A reserved CPU does not keep a timed server from the other Jobs of its node: they share its
+      # caches, its memory bandwidth and the local SSD that holds PostgreSQL's data. So load, v2-tenfold
+      # and v1-tenfold take a node that runs no Job of any namespace, and the scheduler puts no Job
+      # beside them until they end. The render deletes this for the other modes.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaceSelector: {}
+              labelSelector:
+                matchExpressions:
+                  - {key: batch.kubernetes.io/job-name, operator: Exists}
       volumes:
         - name: scratch
           ephemeral:
@@ -194,6 +206,9 @@ spec:
               value: https://github.com/cybermonklabs/legion.git
             - name: ISSUE_LIST_WORK
               value: /scratch
+            - name: ISSUE_LIST_NODE             # the node the pod runs on, which run.txt names
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
             - name: ISSUE_LIST_CPUS             # the CPU limit: Dispatch's and the tests' GOMAXPROCS
               valueFrom:
                 resourceFieldRef: {resource: limits.cpu}

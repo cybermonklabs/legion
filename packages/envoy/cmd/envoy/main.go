@@ -13,20 +13,18 @@ import (
 
 func main() { os.Exit(newProgram(migration).Run(context.Background(), os.Args[1:])) }
 
-func newProgram(table []migrationRow) *clikit.Program {
+func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	plantRead("constructor")
 	root := &cobra.Command{Use: "envoy", Short: "Find Envoy sessions and exchange messages"}
 	program := &clikit.Program{
 		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: &settings,
-		Environment: environmentHelp, OutputHelp: outputHelp,
+		Environment: environmentHelp, OutputHelp: outputHelp, Migration: table,
 	}
 	session := group(root, "session", "Find sessions and send direct messages")
 	topic := group(root, "topic", "Publish messages and manage topic subscriptions")
 	inbox := group(root, "inbox", "Read received messages")
 	role := group(root, "role", "Look up and claim roles")
 	config := group(root, "config", "Inspect Envoy's settings")
-	slack := group(root, "slack", "Use the Slack integration")
-	message := group(slack, "message", "Send Slack messages")
 
 	addSessionList(program, session)
 	addSessionView(program, session)
@@ -41,27 +39,17 @@ func newProgram(table []migrationRow) *clikit.Program {
 	addRoleClaim(program, role)
 	addConfigView(program, config)
 	addConfigCheck(program, config)
-	addSlackMessageSend(program, message)
 
 	program.Before = func(args []string) (*cobra.Command, error) {
-		return retiredCall(root, role, table, args)
+		return nil, refuseOldForm(root, table, args)
 	}
-	program.GroupError = func(cmd *cobra.Command, _ []string) error {
-		if cmd == role {
-			for _, row := range table {
-				if row.Command == "role" && row.Class != unchanged {
-					return migrationError(row)
-				}
-			}
-		}
-		return nil
-	}
+	program.GroupError = groupRefusal(root, table)
 	program.Prepare()
 	flagError := root.FlagErrorFunc()
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		var unknown *pflag.NotExistError
 		if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "source" && unknown.GetSpecifiedShortnames() == "" {
-			return clikit.Usage("Remove --source. Envoy sends every message as source agent.")
+			return clikit.Usage(sourceRefusal)
 		}
 		return flagError(cmd, err)
 	})

@@ -1,0 +1,15 @@
+# nats-calls-unknown-start-counts-as-known: the first list after a move from an unknown place brings no gap.
+# package: ./internal/catchup/calls/
+# must fail: TestEachRecordOfAMoveSaysWhereTheSessionIs/moved_here_from_an_unknown_place
+# must fail: TestAMoveOfAnUnknownStartBringsItsGap
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -63,7 +63,7 @@
+ 	}
+ 	record := moveRecord{state: moveClosed, change: change.Place, onNewPath: change.Side == native.SideNative}
+ 	if start := change.Start; start != nil {
+-		record.log, record.start, record.startKnown, record.topics = start.Log, start.Seq, start.Reason == "", start.Topics
++		record.log, record.start, record.startKnown, record.topics = start.Log, start.Seq, true, start.Topics
+ 		record.began = change.At
+ 		if opened.Before(record.began) {
+ 			record.began = opened

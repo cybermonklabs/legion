@@ -47,24 +47,42 @@ func TestCommandSocketThatRefusesEveryDial(t *testing.T) {
 	})
 }
 
-func TestCommandLocalWriteWaitsForASocketThatRefusesAfterTheSessionRead(t *testing.T) {
+// A local operation waits the whole socket bound for a socket that refuses its dials: a write
+// whose every dial is refused, and an inbox read whose first connection read the session and lost
+// the read while every later dial is refused. Each local operation reads the session on the
+// connection it writes on, so a write has no session read before a refused dial.
+func TestCommandLocalOperationWaitsForASocketThatRefusesDials(t *testing.T) {
 	t.Parallel()
 	for _, route := range agentsockettest.LocalWrites {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
 			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
 			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{}`})
-			r.Socket.RefuseDials(func(dial int) bool { return dial > 1 })
+			r.Socket.RefuseDials(func(int) bool { return true })
 			expectTheWholeWait(t, rigEnvoy(t, r, "omp", "", localWriteCalls[route]...))
 			expectNothingSent(t, r)
-			if refused := r.Socket.Dials() - 1; refused <= 2 {
-				t.Errorf("%d refused dials after the session read; want a dial every 50 ms until the wait ended", refused)
+			if dials := r.Socket.Dials(); dials <= 2 {
+				t.Errorf("%d refused dials; want a dial every 50 ms until the wait ended", dials)
 			}
-			if writes, effects := len(r.SocketRequests(route)), len(r.Socket.Effects()); writes != 0 || effects != 0 {
-				t.Errorf("%d writes and %d stored effects at the socket; want none", writes, effects)
+			if requests, effects := len(r.Socket.Requests()), len(r.Socket.Effects()); requests != 0 || effects != 0 {
+				t.Errorf("%d requests and %d stored effects at the socket; want none", requests, effects)
 			}
 		})
 	}
+	t.Run("/inbox", func(t *testing.T) {
+		t.Parallel()
+		r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+		r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{"messages":[]}`})
+		r.Socket.RefuseDials(func(dial int) bool { return dial > 1 })
+		expectTheWholeWait(t, rigEnvoy(t, r, "omp", "", "inbox", "view", "--json"))
+		expectNothingSent(t, r)
+		if refused := r.Socket.Dials() - 1; refused <= 2 {
+			t.Errorf("%d refused dials after the lost read; want a dial every 50 ms until the wait ended", refused)
+		}
+		if reads := len(r.SocketRequests("/inbox")); reads != 1 {
+			t.Errorf("%d inbox reads; want only the lost one", reads)
+		}
+	})
 }
 
 func TestCommandGrantKeyedSendWhoseAnswerIsLostIsSentOnceMore(t *testing.T) {
