@@ -370,6 +370,20 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 
 func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 	t.Parallel()
+	trustsNoIssuerOfTheHostDirectory(t, "")
+}
+
+func TestCurlTrustsNoIssuerOfTheHostDirectoryInANamespace(t *testing.T) {
+	t.Parallel()
+	for _, place := range []string{"/etc/ssl/certs", "/etc/ssl/cert.pem"} {
+		t.Run(place, func(t *testing.T) {
+			t.Parallel()
+			trustsNoIssuerOfTheHostDirectory(t, place)
+		})
+	}
+}
+
+func trustsNoIssuerOfTheHostDirectory(t *testing.T, namespace string) {
 	w := declaredCurl(t)
 	var requests atomic.Int64
 	a := newAuthority(t, func(rw http.ResponseWriter, r *http.Request) {
@@ -475,36 +489,38 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 	}
 	hidden := curlArguments("-K", writeFile(t, "hidden", fmt.Sprintf("url = %q\n-n\x00%s:\ncacert = %q\nurl = %q\n", a.url, strings.Repeat("x", 124), w.roots, a.url)))
 	const hiddenName = "a -K file where curl, reading 127 bytes at a time up to a NUL, reads the -n: that a shell does not"
-	for _, r := range rows {
-		t.Run(r.name, func(t *testing.T) {
-			requests.Store(0)
-			got := w.runInput(t, r.env, r.stdin, r.args...)
-			if got.code != 60 || !slices.Equal(trusted(got.stderr), r.trust) {
-				t.Fatalf("curl exited %d trusting %q, want 60 trusting %q:\n%s", got.code, trusted(got.stderr), r.trust, got.stderr)
-			}
-			if n := requests.Load(); n != 0 {
-				t.Fatalf("the server answered %d requests, want none (every transfer fails verification):\n%s", n, got.stderr)
-			}
-		})
-	}
-	for _, r := range refused {
-		t.Run("refused: "+r.name, func(t *testing.T) {
-			requests.Store(0)
-			got := w.runInput(t, nil, r.stdin, r.args...)
-			if got.code != 2 || !strings.Contains(got.stderr, "curl wrapper: ") || !strings.Contains(got.stderr, r.message) {
-				t.Fatalf("curl exited %d, want 2 from the wrapper with %q:\n%s", got.code, r.message, got.stderr)
-			}
-			if n := requests.Load(); n != 0 {
-				t.Fatalf("the server answered %d requests, want none:\n%s", n, got.stderr)
-			}
-		})
-	}
-	t.Run(hiddenName, func(t *testing.T) {
-		requests.Store(0)
-		if got := w.run(t, nil, hidden...); got.code == 0 || requests.Load() != 0 {
-			t.Fatalf("curl exited %d and the server answered %d requests, want a failure and none:\n%s", got.code, requests.Load(), got.stderr)
+	if namespace == "" {
+		for _, r := range rows {
+			t.Run(r.name, func(t *testing.T) {
+				requests.Store(0)
+				got := w.runInput(t, r.env, r.stdin, r.args...)
+				if got.code != 60 || !slices.Equal(trusted(got.stderr), r.trust) {
+					t.Fatalf("curl exited %d trusting %q, want 60 trusting %q:\n%s", got.code, trusted(got.stderr), r.trust, got.stderr)
+				}
+				if n := requests.Load(); n != 0 {
+					t.Fatalf("the server answered %d requests, want none (every transfer fails verification):\n%s", n, got.stderr)
+				}
+			})
 		}
-	})
+		for _, r := range refused {
+			t.Run("refused: "+r.name, func(t *testing.T) {
+				requests.Store(0)
+				got := w.runInput(t, nil, r.stdin, r.args...)
+				if got.code != 2 || !strings.Contains(got.stderr, "curl wrapper: ") || !strings.Contains(got.stderr, r.message) {
+					t.Fatalf("curl exited %d, want 2 from the wrapper with %q:\n%s", got.code, r.message, got.stderr)
+				}
+				if n := requests.Load(); n != 0 {
+					t.Fatalf("the server answered %d requests, want none:\n%s", n, got.stderr)
+				}
+			})
+		}
+		t.Run(hiddenName, func(t *testing.T) {
+			requests.Store(0)
+			if got := w.run(t, nil, hidden...); got.code == 0 || requests.Load() != 0 {
+				t.Fatalf("curl exited %d and the server answered %d requests, want a failure and none:\n%s", got.code, requests.Load(), got.stderr)
+			}
+		})
+	}
 	for _, place := range []struct {
 		path, target string
 		named        []string
@@ -512,6 +528,9 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 		{"/etc/ssl/certs", "/etc/ssl/certs/" + hashedName(), []string{"SSL_CERT_FILE=" + w.roots, "SSL_CERT_DIR=/etc/ssl/certs"}},
 		{"/etc/ssl/cert.pem", "/etc/ssl/cert.pem", []string{"SSL_CERT_FILE=/etc/ssl/cert.pem"}},
 	} {
+		if place.path != namespace {
+			continue
+		}
 		t.Run("an issuer in "+place.path+" of a mount namespace", func(t *testing.T) {
 			named := w.namespaced(t, a, place.target, place.named, "", curlArguments(a.url)...)
 			if named.code != 0 || named.stdout != body {
