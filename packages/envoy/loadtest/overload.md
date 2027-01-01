@@ -47,7 +47,7 @@ The page of each run ends with the texts that the server reads again for a new v
 Most of those other documents have no text at all, and a few have hundreds.
 All other issues stay small, so the tables are smaller than production's.
 `OVERLOAD_LARGE_ISSUES=off` leaves the large issues out.
-`OVERLOAD_UNSENT` names the entries that no run sends, by default the recording of a deploy: on made-up issues it writes an event to each of them, and the events then come to about eight times production's.
+`OVERLOAD_UNSENT` names the entries that no run sends, by default the recording of a deploy: it writes an event to each issue with an open production check, a fifth of the made-up ones, and the events then come to about eight times production's.
 
 ## What the searches look for
 

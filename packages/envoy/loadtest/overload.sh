@@ -44,8 +44,9 @@
 #   OVERLOAD_LEFT_OUT      entries of the mix that the rig cannot send, separated by commas, beside those
 #                          that prepare finds and names in left-out.txt
 #   OVERLOAD_UNSENT        entries of the mix that no run sends, separated by commas (default: POST
-#                          /api/v1/deploys, since each recorded deploy writes an event to every
-#                          made-up issue, and reads of all events then wait for those writes)
+#                          /api/v1/deploys, since each recorded deploy writes an event to each
+#                          issue with an open production check, a fifth of the made-up ones, and
+#                          reads of all events then wait for those writes)
 #   OVERLOAD_MOST          the highest overload, as a multiple of the highest load (default 4)
 set -euo pipefail
 
