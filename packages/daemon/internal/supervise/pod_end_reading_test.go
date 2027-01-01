@@ -127,7 +127,8 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThi
 				h.observePodEnd(runtime.Gone, "")
 
 				h.wantState(StateLaunching)
-				h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: death})
+				// Each eviction's relaunch charges a launch failure, which ready keeps within the hour.
+				h.wantBudgets(Budgets{LaunchFailures: death, Deaths: death})
 				h.relaunched()
 				h.wantOwed(kind.task)
 			}
@@ -442,7 +443,9 @@ func TestAnEndFromOutsideThePodEndsTheTurnItInterruptedSoLaterDeathsAreNotCharge
 		t.Fatalf("the relaunched claim holds %+v, want the relaunch's record alone", p)
 	}
 
+	// Each run stays up for an hour before its end, so each end's launch failure starts the count over.
 	for death := 1; death <= limit+1; death++ {
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.observePodEnd(runtime.Gone, "")
 		if got := h.budgets(); got.Deaths != 0 {
 			t.Fatalf("death %d of the parked agent left budgets %+v, want no death charged: "+

@@ -221,7 +221,8 @@ func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	h.observe(runtime.Gone)
 	h.relaunched()
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantBudgets(Budgets{Deaths: 1})
+	// The death's relaunch charged a launch failure, which ready keeps within the hour.
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	before := h.store.load(h.token)
 	if before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {
 		t.Fatalf("before the take-back, store has state %s, pending %+v and deaths %d, want working with a confirmed task and one death",
