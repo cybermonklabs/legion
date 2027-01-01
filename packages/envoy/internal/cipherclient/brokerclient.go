@@ -973,7 +973,6 @@ func brokerIOError(err error) error {
 		timeout:   nettimeout.InChain(err),
 		handshake: tlstimeout.IsTimeout(err),
 	}
-	errors.As(err, &failure.dial)
 	return failure
 }
 
