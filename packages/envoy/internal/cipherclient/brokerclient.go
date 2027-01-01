@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -966,17 +967,20 @@ func brokerIOError(err error) error {
 	default:
 		text = redact.ClassRequestFailed
 	}
-	return &brokerIOFailure{
+	failure := &brokerIOFailure{
 		text:      text,
 		matches:   func(target error) bool { return errors.Is(err, target) },
 		timeout:   nettimeout.InChain(err),
 		handshake: tlstimeout.IsTimeout(err),
 	}
+	errors.As(err, &failure.dial)
+	return failure
 }
 
 type brokerIOFailure struct {
 	text               string
 	matches            func(error) bool
+	dial               *net.OpError
 	timeout, handshake bool
 }
 
@@ -984,6 +988,14 @@ func (e *brokerIOFailure) Error() string        { return e.text }
 func (e *brokerIOFailure) Is(target error) bool { return e.matches(target) }
 func (e *brokerIOFailure) Timeout() bool        { return e.timeout }
 func (e *brokerIOFailure) Temporary() bool      { return e.timeout }
+
+func (e *brokerIOFailure) As(target any) bool {
+	dial, ok := target.(**net.OpError)
+	if ok && e.dial != nil {
+		*dial = e.dial
+	}
+	return ok && e.dial != nil
+}
 
 func (e *brokerIOFailure) Unwrap() error {
 	if e.handshake {
