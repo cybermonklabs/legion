@@ -76,6 +76,7 @@ type taskCheckState struct {
 	pullChecks         *PublishedPullChecks
 	scopePending       bool
 	scopeStampMismatch bool
+	basisOwed          bool
 }
 
 // PublishedPullChecks records which published states belong to each pull.
@@ -136,6 +137,7 @@ type taskPullState struct {
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	namedObservationOnly                            bool
 	reviewCheckPolicy                               *taskPullWindowReadiness
 	// unprovedReceipts, for a merged pull request only, are the carried receipts whose counting carry
 	// proves no joined input: the gate recorded it with no joined approval at its base, as while a
@@ -158,6 +160,7 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	namedPullObservations []TaskPull
 	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
@@ -714,6 +717,11 @@ func (w *TaskWorkflow) launchBinding(attempt string, number int64) string {
 	return w.byAttempt[attempt].launchBindings[number]
 }
 
+// LaunchHasBinding compares an input with the saved binding without exposing it on the snapshot.
+func (w *TaskWorkflow) LaunchHasBinding(attempt string, number int64, binding string) bool {
+	return binding != "" && w.launchBinding(attempt, number) == binding
+}
+
 // Slot finds the custody slot by its stable task key, not its current slug.
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if key == PlanningTaskKey {
@@ -1134,6 +1142,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests, s.pull_checks, s.event_seq, coalesce(s.check_artifact_id::text, ''),
 		       exists (select from check_state_pull_scope_owed o where o.issue_key = s.issue_key),
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
+		       v.basis_owed is not null or v.parent_verification_owed is not null,
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0),
 		       c.ci_result_id, c.ci_log_url, c.ci_job_name
 		from check_state_sets s left join check_state_serials v using (issue_key)
@@ -1142,14 +1151,14 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		where s.issue_key = $1 order by s.repo, s.head_sha, ids.id`, func(row pgx.Rows) error {
 		var repo, head, artifact string
 		var serial int64
-		var current, scopePending bool
+		var current, scopePending, basisOwed bool
 		var pullRequests []int
 		var scope *PublishedPullChecks
 		var scopeSeq int64
 		var id *string
 		var check TaskCheck
 		var ci taskCIObservation
-		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &id, &check.State, &check.Reason,
+		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &basisOwed, &id, &check.State, &check.Reason,
 			&check.CI, &check.Cursor, &ci.resultID, &ci.logURL, &ci.jobName); err != nil {
 			return err
 		}
@@ -1160,7 +1169,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 				w.checkState = make(map[taskCheckHead]taskCheckState)
 			}
 			w.checkState[taskCheckHead{repo, head}] = taskCheckState{pullRequests: pullRequests, checkArtifact: artifact, pullChecks: scope,
-				scopePending: scopePending, scopeStampMismatch: scope != nil && (scopeSeq == 0 || scope.EventSeq != scopeSeq)}
+				scopePending: scopePending, basisOwed: basisOwed, scopeStampMismatch: scope != nil && (scopeSeq == 0 || scope.EventSeq != scopeSeq)}
 		}
 		if id != nil {
 			check.ID = *id
@@ -1448,8 +1457,10 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 			serial = max(serial, set.Serial)
 		}
 		facts := w.checkFacts(set)
-		if usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
-			facts.scopePending = false
+		if set != nil && usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
+			published := *set
+			facts.scopePending, published.Current = false, !facts.basisOwed
+			set = &published
 		}
 		if !scopeCurrent(set, facts) || set.Serial == 0 {
 			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
@@ -1566,9 +1577,13 @@ func (w *TaskWorkflow) pullObservations() iter.Seq[*TaskPull] {
 // Pull returns the latest observation stored under the pull's lowercased name; PullRequests can hold
 // several spellings of one name, each its own observation.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
+	return w.pullByName(w.PullRequests, repo, number)
+}
+
+func (w *TaskWorkflow) pullByName(pulls []TaskPull, repo string, number int) *TaskPull {
 	var found *TaskPull
-	for i := range w.PullRequests {
-		p := &w.PullRequests[i]
+	for i := range pulls {
+		p := &pulls[i]
 		if strings.EqualFold(p.Repository, repo) && p.Number == number {
 			if w.pullFacts(p).latest {
 				return p
@@ -1595,6 +1610,10 @@ func (w *TaskWorkflow) addPull(pull TaskPull, facts taskPullState) {
 	}
 	pull.RepositoryID, pull.PullID = facts.repositoryID, facts.pullRequestID
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
+	if facts.namedObservationOnly {
+		w.namedPullObservations = append(w.namedPullObservations, pull)
+		return
+	}
 	w.PullRequests = append(w.PullRequests, pull)
 }
 
@@ -1604,6 +1623,21 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 		return nil
 	}
 	return w.Pull(pull.Repository, pull.Number)
+}
+
+func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {
+	pull := ResultPullRequest(attempt)
+	if pull == nil {
+		return nil
+	}
+	current := w.Pull(pull.Repository, pull.Number)
+	if w.pullFacts(current).latest {
+		return current
+	}
+	if observation := w.pullByName(w.namedPullObservations, pull.Repository, pull.Number); observation != nil {
+		return observation
+	}
+	return current
 }
 
 func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
