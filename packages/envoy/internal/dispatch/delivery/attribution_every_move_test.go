@@ -705,3 +705,72 @@ func TestReviewATaskBindingOfALegacyForkIsHeldByTheForksIdAlone(t *testing.T) {
 		})
 	}
 }
+
+// TestAnOwnRepositoryTaskBindingStandsWhereItsRepositoryIDIsUnheld shows the verdict main gives a
+// merged pull request whose head is its own repository's and whose credit a task binding gave: it
+// stands, with no check of the repository ID (main's lockStoredPullRequests and
+// storeCompletedPullRequest). In the second case the issue's project records another GitHub ID for
+// acme/gadgets, so RepositoryIDHeld answers false. The stored pass keeps the credit, and the
+// merge's completion leaves the delivery row's inputs fresh, so no read of GitHub is owed. A fork's
+// binding is held to the fork's ID (TestReviewATaskBindingOfALegacyForkIsHeldByTheForksIdAlone).
+func TestAnOwnRepositoryTaskBindingStandsWhereItsRepositoryIDIsUnheld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		unheld bool
+	}{
+		{name: "control: the project records the repository's ID"},
+		{name: "the project records another ID for the repository", unheld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			const number = 2134
+			issue := m.issues.own
+			pull := firstSourcePull{title: "Tidy", branch: "topic", merged: true, headRepo: gadgetsRepo, commits: []string{"Tidy"}}
+			at := firstSourceMerged
+			if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
+				Repo: gadgetsRepo, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+				State: "merged", IssueKey: &issue, AttributionSource: string(sourceTaskBinding), AttributionComplete: true,
+				MergeCommitSHA: strings.Repeat("e", 40), Title: pull.title, URL: firstSourceURL(number), MergedAt: &at, EventAt: &at,
+				CheckedAt: &at, PullRepositoryID: testRepositoryID(gadgetsRepo), PullRequestID: testPullRequestID(gadgetsRepo, number),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set attribution_rule = 20 where repo = $1 and number = $2`, gadgetsRepo, number); err != nil {
+				t.Fatal(err)
+			}
+			if tc.unheld {
+				seedProjectRepositoryID(t, m.ctx, m.pool, "GDGT", gadgetsRepo, testRepositoryID(gadgetsRepo)+1)
+			}
+			held, _, err := RepositoryIDHeld(m.ctx, m.pool, issue, testRepositoryID(gadgetsRepo))
+			if err != nil || held == tc.unheld {
+				t.Fatalf("setup: RepositoryIDHeld(%s, %d) = %v, %v; want %v", issue, testRepositoryID(gadgetsRepo), held, err, !tc.unheld)
+			}
+			storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, &issue)
+			m.stored()
+			if head := creditedTo(readHead(t, m.ctx, m.pool, gadgetsRepo, number).IssueKey); head != issue {
+				t.Errorf("after the stored pass the head is credited to %q, want %q: main keeps a binding's credit", head, issue)
+			}
+			inputs := attributionInputsFrom(attributionFacts{Repo: gadgetsRepo, URL: firstSourceURL(number), Title: pull.title, HeadRef: pull.branch, CommitMessages: pull.commits})
+			inputs.HeadRepo = new(gadgetsRepo)
+			if _, err := NewAttributor().storeCompletedPullRequest(m.ctx, m.pool, DeliveryPullRequest{
+				Repo: gadgetsRepo, Number: number, Title: pull.title, URL: firstSourceURL(number), Author: "octocat",
+				CreatedAt: &at, MergedAt: &at, Attribution: &inputs,
+			}, &at); err != nil {
+				t.Fatalf("store the merge of #%d: %v", number, err)
+			}
+			var stale bool
+			if err := m.pool.QueryRow(m.ctx, `select attribution_inputs_stale from delivery_pull_requests where repo = $1 and number = $2`,
+				gadgetsRepo, number).Scan(&stale); err != nil {
+				t.Fatalf("read #%d's stale mark: %v", number, err)
+			}
+			if stale {
+				t.Errorf("the merge's completion marked #%d's inputs stale, which owes a read of GitHub; want them fresh, as main leaves them", number)
+			}
+			if head := creditedTo(readHead(t, m.ctx, m.pool, gadgetsRepo, number).IssueKey); head != issue {
+				t.Errorf("after the completion the head is credited to %q, want %q", head, issue)
+			}
+		})
+	}
+}

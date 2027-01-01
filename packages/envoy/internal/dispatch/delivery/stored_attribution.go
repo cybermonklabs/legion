@@ -386,10 +386,15 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
-			if identified && j.out.answer == identitySame && head.source == sourceTaskBinding && head.issue != nil && row.heldID > 0 {
-				held, _, err := RepositoryIDHeld(ctx, tx, *head.issue, row.heldID)
-				if err != nil {
-					return err
+			if head.source == sourceTaskBinding && head.issue != nil {
+				// A binding's credit stands, as on main, except for a fork's pull request held to its
+				// head repository: that keeps it only where the head repository's ID holds the issue.
+				held := !identified || !j.out.fork
+				if !held && j.out.answer == identitySame && row.heldID > 0 {
+					var err error
+					if held, _, err = RepositoryIDHeld(ctx, tx, *head.issue, row.heldID); err != nil {
+						return err
+					}
 				}
 				if held {
 					j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
@@ -683,6 +688,11 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 }
 
 func (a *Attributor) completedAttribution(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, out identityOut, heldID int64, headSource, headIssue *string) (*string, error) {
+	taskBound := headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil
+	// A binding's credit of a pull request whose head is its own repository's stands, as on main.
+	if taskBound && !out.fork {
+		return headIssue, nil
+	}
 	if out.answer != identitySame {
 		return nil, nil
 	}
@@ -696,7 +706,9 @@ func (a *Attributor) completedAttribution(ctx context.Context, tx pgx.Tx, pr Del
 	if err != nil {
 		return nil, err
 	}
-	if headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil && heldID > 0 {
+	// A fork's pull request held to its head repository keeps a binding's credit only where that
+	// repository's ID holds the issue.
+	if taskBound && heldID > 0 {
 		held, _, err := RepositoryIDHeld(ctx, tx, *headIssue, heldID)
 		if err != nil {
 			return nil, err
