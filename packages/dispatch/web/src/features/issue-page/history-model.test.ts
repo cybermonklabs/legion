@@ -1056,7 +1056,7 @@ test("a delivery kept for a role names the role by its address, never an agent",
     (entry) => (entry.kind === "event" ? [entry.description] : [])
   );
   expect(lines).toEqual([
-    ["could not deliver a comment mention to ", CONTROL_LABELS.unnamed_recipient],
+    ["could not deliver a comment mention to ", role],
     [
       "queued a comment mention for ",
       { sessionId: "reviewer", storedTitle: undefined },

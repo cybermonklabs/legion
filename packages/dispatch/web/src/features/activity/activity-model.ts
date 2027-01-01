@@ -112,12 +112,11 @@ export function recipient(
 }
 
 function deliveredTo(
-  state: string,
   sessionId: string | null,
   title: string | undefined,
   target: string | undefined
 ): AgentPart {
-  return state === "queued" && target !== undefined && keptForRole(target, sessionId)
+  return target !== undefined && keptForRole(target, sessionId)
     ? target
     : recipient(sessionId, title, target);
 }
@@ -270,12 +269,7 @@ function describe(
     case "comment.answered":
       return "answered a comment";
     case "comment.delivery": {
-      const to = deliveredTo(
-        event.payload.state,
-        event.payload.session_id,
-        undefined,
-        event.payload.target
-      );
+      const to = deliveredTo(event.payload.session_id, undefined, event.payload.target);
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
           ? ["kept a comment mention for ", to, `; ${keptForRoleWait}`]
@@ -361,12 +355,7 @@ function describe(
           ? `the post's delete ended a message to ${target}`
           : `could not deliver a message to ${target}`;
       }
-      const to = deliveredTo(
-        event.payload.state,
-        event.payload.session_id,
-        event.payload.title,
-        event.payload.target
-      );
+      const to = deliveredTo(event.payload.session_id, event.payload.title, event.payload.target);
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
           ? ["kept a message for ", to, `; ${keptForRoleWait}`]

@@ -290,6 +290,17 @@ test("a mention receipt kept for a role says the role's next session gets it", (
   ).toEqual(["queued a comment mention for ", PLANNER, QUEUED]);
 });
 
+test("a mention and a message that reached no session of a role name the role", () => {
+  const nobody = { error: "no session holds the role", session_id: "", target: "role:reviewer" };
+  expect(activityDescription(commentDelivery({ ...nobody, state: "failed" }))).toEqual([
+    "could not deliver a comment mention to ",
+    "role:reviewer",
+  ]);
+  expect(activityDescription(messageDelivery("failed", nobody))).toEqual([
+    "could not deliver a message to role:reviewer",
+  ]);
+});
+
 test("a mention receipt the post's delete appended says the delete ended the mention", () => {
   expect(
     activityDescription(commentDelivery({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" }))
