@@ -86,3 +86,75 @@ func TestOpenVerifiedTakesOnlyTheRegularFileItSaw(t *testing.T) {
 		t.Fatalf("a missing file = %v; want ErrNotExist", err)
 	}
 }
+
+func TestOpenVerifiedRefusesAnEntrySwappedAfterInspection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	held := filepath.Join(dir, "held")
+	if err := os.WriteFile(held, []byte("held\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	targets, unlock, err := lockTargets(map[string]bool{held: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	heldDir := targets[held].dir
+	for _, tc := range []struct {
+		what, base string
+		swap       func(path string) error
+		refused    func(err error) bool
+	}{
+		{"an entry left alone", "kept", func(string) error { return nil }, nil},
+		{"a FIFO", "to-fifo", func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return unix.Mkfifo(path, 0o600)
+		}, func(err error) bool { return strings.Contains(err.Error(), "not a regular file") }},
+		{"another regular file", "to-file", func(path string) error {
+			if err := os.WriteFile(path+".new", []byte("other\n"), 0o644); err != nil {
+				return err
+			}
+			return os.Rename(path+".new", path)
+		}, func(err error) bool { return strings.Contains(err.Error(), "changed while it was opened") }},
+		{"a symbolic link to the inspected file", "to-link", func(path string) error {
+			if err := os.Rename(path, path+".moved"); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Base(path)+".moved", path)
+		}, func(err error) bool { return errors.Is(err, unix.ELOOP) }},
+	} {
+		path := filepath.Join(dir, tc.base)
+		if err := os.WriteFile(path, []byte("inspected\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		entry := target{name: path, base: tc.base, dir: heldDir}
+		var seen unix.Stat_t
+		if err := heldDir.lstat(tc.base, &seen); err != nil {
+			t.Fatal(err)
+		}
+		if err := tc.swap(path); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			f, _, err := openSeen(entry, &seen, os.O_RDONLY, false)
+			if f != nil {
+				_ = f.Close()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if tc.refused == nil && err != nil {
+				t.Errorf("%s was refused: %v", tc.what, err)
+			}
+			if tc.refused != nil && (err == nil || !tc.refused(err)) {
+				t.Errorf("%s swapped in after inspection was opened: %v; want the open to refuse it", tc.what, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("opening %s swapped in after inspection blocked", tc.what)
+		}
+	}
+}
