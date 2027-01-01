@@ -86,6 +86,13 @@ func (r editAgainRig) opens(t *testing.T, document editedDocument) {
 	}
 }
 
+func (r editAgainRig) closes(t *testing.T, document editedDocument) {
+	t.Helper()
+	if err := r.documents.Evict(t.Context(), document.id); err != nil {
+		t.Fatalf("close the document: %v", err)
+	}
+}
+
 func (r editAgainRig) storesWaitingUpdate(t *testing.T, document editedDocument) {
 	t.Helper()
 	peer := crdt.New()
@@ -108,10 +115,8 @@ func (r editAgainRig) writesElsewhere(t *testing.T, document editedDocument) {
 	}
 }
 
-func (r editAgainRig) typesElsewhere(t *testing.T, document editedDocument, typed []byte, waits bool) {
+func (r editAgainRig) sendsFromPage(t *testing.T, page *apitest.SyncedPeer, document editedDocument, typed []byte, waits bool) {
 	t.Helper()
-	page := apitest.ConnectBrowserPeer(t, r.second.documents, document.id)
-	testcleanup.Add(t, page.Close)
 	if err := page.Connection().Write(ygsync.EncodeUpdate(typed)); err != nil {
 		t.Fatalf("send what a page typed: %v", err)
 	}
@@ -119,20 +124,38 @@ func (r editAgainRig) typesElsewhere(t *testing.T, document editedDocument, type
 		parts := apitest.CountRows(t, r.database, `select count(*) from doc_guarded_ranges where artifact_id = $1`, document.id)
 		return parts, parts > 0 == waits
 	})
+}
+
+func (r editAgainRig) typesElsewhere(t *testing.T, document editedDocument, typed []byte, waits bool) {
+	t.Helper()
+	page := apitest.ConnectBrowserPeer(t, r.second.documents, document.id)
+	testcleanup.Add(t, page.Close)
+	r.sendsFromPage(t, page, document, typed, waits)
 	page.CloseAndWait(t)
 	if err := r.second.documents.Evict(t.Context(), document.id); err != nil {
 		t.Fatalf("close the document in the page's server: %v", err)
 	}
 }
 
-func (r editAgainRig) sendsWaitingEdit(t *testing.T, document editedDocument) {
+func (r editAgainRig) typesWaitingEdit(t *testing.T, document editedDocument) []byte {
 	t.Helper()
 	page := decodedState(t, r.stored(t, document))
 	text := textsOf(page.GetXmlFragment("prosemirror"))[3]
 	r.typed.first = docspeer.Transact(page, func(transaction *crdt.Transaction) { text.Insert(transaction, 0, typedFirst, nil) })
 	r.typed.next = crdt.ID{Client: page.ClientID(), Clock: page.StateVector()[page.ClientID()]}
-	next := docspeer.Transact(page, func(transaction *crdt.Transaction) { text.Insert(transaction, len(typedFirst), typedNext, nil) })
-	r.typesElsewhere(t, document, next, true)
+	return docspeer.Transact(page, func(transaction *crdt.Transaction) { text.Insert(transaction, len(typedFirst), typedNext, nil) })
+}
+
+func (r editAgainRig) sendsWaitingEdit(t *testing.T, document editedDocument) {
+	t.Helper()
+	r.typesElsewhere(t, document, r.typesWaitingEdit(t, document), true)
+}
+
+func (r editAgainRig) sendsWaitingEditHere(t *testing.T, document editedDocument) {
+	t.Helper()
+	page := apitest.ConnectBrowserPeer(t, r.documents, document.id)
+	testcleanup.Add(t, func() { page.CloseAndWait(t) })
+	r.sendsFromPage(t, page, document, r.typesWaitingEdit(t, document), true)
 }
 
 func (r editAgainRig) sendsMissingEdit(t *testing.T, document editedDocument) {
@@ -296,7 +319,11 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 	}{
 		{name: "nothing happens"},
 		{name: "a closed document holds a waiting update", before: []step{editAgainRig.storesWaitingUpdate}},
-		{name: "an open document that is free holds a waiting update", before: []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens}},
+		{
+			name:   "an open document that is free holds a waiting update",
+			before: []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens},
+			want:   workUnderLock{again: accesslog.EditWaitingUpdate},
+		},
 		{
 			name:   "a closed document holds a page's waiting edit",
 			before: []step{editAgainRig.sendsWaitingEdit},
@@ -336,6 +363,35 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 			name: "an open document that is busy and lacks no write holds a waiting update", timeStops: true,
 			before:    []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens},
 			meanwhile: []step{editAgainRig.staysBusyUntilTheCommit},
+			want:      workUnderLock{again: accesslog.EditWaitingUpdate},
+		},
+		{
+			name: "a waiting update and a write since the copy of an open document", timeStops: true,
+			before:    []step{editAgainRig.opens},
+			meanwhile: []step{editAgainRig.storesWaitingUpdate, editAgainRig.writesElsewhere},
+			want:      workUnderLock{again: accesslog.EditWaitingUpdate}, texts: []string{writtenElsewhere},
+		},
+		{
+			name: "a page's waiting edit and a write since the copy of an open document", timeStops: true,
+			before:    []step{editAgainRig.opens},
+			meanwhile: []step{editAgainRig.sendsWaitingEditHere, editAgainRig.writesElsewhere},
+			want:      workUnderLock{again: accesslog.EditWaitingUpdate}, texts: []string{writtenElsewhere}, gone: []string{typedNext},
+		},
+		{
+			name: "a waiting edit of another server's page and a write since the copy of an open document", timeStops: true,
+			before:    []step{editAgainRig.opens},
+			meanwhile: []step{editAgainRig.sendsWaitingEdit, editAgainRig.writesElsewhere},
+			texts:     []string{writtenElsewhere}, gone: []string{typedNext},
+		},
+		{
+			name: "a closed document opens after the load", timeStops: true,
+			meanwhile: []step{editAgainRig.opens},
+			want:      workUnderLock{again: accesslog.EditOpenedDocument},
+		},
+		{
+			name: "an open document closes and opens again after the copy", timeStops: true,
+			before: []step{editAgainRig.opens}, meanwhile: []step{editAgainRig.closes, editAgainRig.opens},
+			want: workUnderLock{again: accesslog.EditOpenedDocument},
 		},
 		{
 			name: "an open document that is busy holds a waiting update", timeStops: true,

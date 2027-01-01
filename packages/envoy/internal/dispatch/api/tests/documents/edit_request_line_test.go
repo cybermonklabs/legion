@@ -402,7 +402,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 		},
 		{
 			name: "a page opens during the load before the lock, so the edit changes the open document", project: "FIRST", conditional: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "30", "edit_load_ms": "200"},
+			want: map[string]string{"edit_lock_held_ms": "30", "edit_load_ms": "200", "edit_again_under_lock": "opened_document"},
 			ops:  deleteRow(1),
 		},
 		{

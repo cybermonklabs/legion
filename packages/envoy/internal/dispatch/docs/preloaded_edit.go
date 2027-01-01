@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -292,17 +293,12 @@ func (s *Service) StoredHistoryBytes(ctx context.Context, pool *store.Pool, arti
 	return bytes, nil
 }
 
-func preloadedFor(ctx context.Context, write *liveWrite) *preloadedEdit {
-	edit := preloadedEditOf(ctx, write.artifactID)
-	if edit == nil || edit.loaded.Doc == nil {
-		return nil
-	}
-	return edit
-}
-
 func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
+	if edit.loaded.Doc == nil {
+		return roomPoint{}, pointRead{}, nil
+	}
 	if edit.room == nil || edit.room != s.instanceOf(live) {
-		edit.drop("")
+		edit.drop(accesslog.EditOpenedDocument)
 		return roomPoint{}, pointRead{}, nil
 	}
 	point, read, err := s.pointNow(edit.artifactID, live)
@@ -324,7 +320,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		})
 	}
 	if !followed {
-		edit.drop(edit.commits.tooMany())
+		edit.drop(cmp.Or(edit.commits.lostTo, accesslog.EditWaitingUpdate))
 		return roomPoint{}, pointRead{}, nil
 	}
 	edit.seq = point.seq
@@ -342,6 +338,7 @@ type commitFollower struct {
 	commits   []followedCommit
 	bytes     int
 	lost      bool
+	lostTo    accesslog.EditCase
 }
 
 type followedCommit struct {
@@ -373,11 +370,16 @@ func (f *commitFollower) take(commit crdt.LoggedUpdate, seq uint64, noted bool) 
 		return
 	}
 	f.bytes += len(commit.Update) + followedCommitBytes
-	if !noted || len(commit.Parked) > 0 || len(commit.Guarded) > 0 || f.bytes > maxFollowedBytes {
-		f.commits, f.lost = nil, true
+	switch {
+	case len(commit.Parked) > 0 || len(commit.Guarded) > 0:
+		f.lostTo = accesslog.EditWaitingUpdate
+	case f.bytes > maxFollowedBytes:
+		f.lostTo = accesslog.EditManyChanges
+	case noted:
+		f.commits = append(f.commits, followedCommit{seq: seq, update: commit.Update})
 		return
 	}
-	f.commits = append(f.commits, followedCommit{seq: seq, update: commit.Update})
+	f.commits, f.lost = nil, true
 }
 
 func (f *commitFollower) between(after, through uint64) (updates [][]byte, whole bool) {
@@ -399,16 +401,9 @@ func (f *commitFollower) between(after, through uint64) (updates [][]byte, whole
 	return updates, after == through
 }
 
-func (f *commitFollower) tooMany() accesslog.EditCase {
-	if f.bytes > maxFollowedBytes {
-		return accesslog.EditManyChanges
-	}
-	return ""
-}
-
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
-	edit := preloadedFor(ctx, write)
-	if edit == nil {
+	edit := preloadedEditOf(ctx, write.artifactID)
+	if edit == nil || edit.loaded.Doc == nil {
 		return nil, nil
 	}
 	if edit.room != nil {

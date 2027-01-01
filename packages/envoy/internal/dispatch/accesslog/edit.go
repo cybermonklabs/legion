@@ -33,9 +33,9 @@ type editFacts struct {
 type EditCase string
 
 const (
-	// EditWaitingUpdate: the open document holds an update that waits for a missing one, so the edit
-	// could not copy it before its lock, and another request held that document under the lock while it
-	// still lacked a stored write.
+	// EditWaitingUpdate: the open document held an update that waits for a missing one when the edit came,
+	// or took one in after the edit's copy of it. The edit then copied it under the lock, or loaded it
+	// there where another request held it while it still lacked a stored write.
 	EditWaitingUpdate EditCase = "waiting_update"
 	// EditNewSchema: a new block schema was installed between the edit's load and its commit.
 	EditNewSchema EditCase = "new_schema"
@@ -52,6 +52,10 @@ const (
 	// EditManyChanges: other writes added more changes to the open document between the edit's copy of it
 	// and its lock than a copy follows, which is 1 MiB, so the edit copied and read the document again.
 	EditManyChanges EditCase = "many_changes"
+	// EditOpenedDocument: the document opened, or closed and opened again, after the edit's load, or the
+	// open document lacked a stored write and got it while the edit had the lock. The edit then copied
+	// the open document.
+	EditOpenedDocument EditCase = "opened_document"
 )
 
 // StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The

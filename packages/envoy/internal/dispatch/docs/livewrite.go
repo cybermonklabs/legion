@@ -494,7 +494,7 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 	seq := write.state.creditSeq.Load()
 	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
 	var copied preloadedEdit
-	if edit := preloadedFor(ctx, write); edit != nil {
+	if edit := preloadedEditOf(ctx, write.artifactID); edit != nil {
 		copied = edit.take()
 	}
 	point, read, err := s.catchUpOpen(&copied, live)
@@ -561,6 +561,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		return nil, err
 	}
 	if live != nil {
+		accesslog.EditOf(ctx).WorkedAgain(accesslog.EditOpenedDocument)
 		return s.warmFork(ctx, write, live)
 	}
 	write.passedOpenRoom = s.srv.GetDoc(write.artifactID) != nil && !closedIssueCommentMark(ctx, write)

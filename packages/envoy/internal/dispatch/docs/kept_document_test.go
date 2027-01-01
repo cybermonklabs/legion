@@ -357,6 +357,8 @@ func TestASaveHoldsItsDocumentOpenOnlyOnceItHasItsLock(t *testing.T) {
 		if err := lockOwner(t.Context(), holder, id); err != nil {
 			t.Fatal(err)
 		}
+		waits := make(chan struct{}, 1)
+		service.awaitingRetirement = func(string) { signal(waits) }
 		saved := make(chan settleOutcome, 1)
 		go func() { saved <- settleAtOnce(context.Background(), service, id) }()
 		storetest.WaitForLockWaiters(t, holder, 1)
@@ -365,12 +367,23 @@ func TestASaveHoldsItsDocumentOpenOnlyOnceItHasItsLock(t *testing.T) {
 		go func() { closed <- closesForRebuild(testwait.Context(t), service, id) }()
 		testwait.Receive(t, "the document to start its close", closing)
 		unlock()
-		if outcome := testwait.Receive(t, "the save to end beside the close", saved); !errors.Is(outcome.err, errRoomReplaced) {
-			t.Errorf("the save beside the close = %v, want it to stop with %v and start again", outcome.err, errRoomReplaced)
+		select {
+		case <-waits:
+		case outcome := <-saved:
+			t.Errorf("the save ended beside the close with %v, want it to wait for the close and start again", outcome.err)
+			saved <- outcome
+		case <-testwait.Context(t).Done():
+			t.Fatal("the save neither ended nor waited for the close")
 		}
 		letClose()
 		if !testwait.Receive(t, "the close to end", closed) {
 			t.Error("the document stays open for the rebuild")
+		}
+		if outcome := testwait.Receive(t, "the save to end after the close", saved); outcome.err != nil {
+			t.Errorf("the save after the close = %v, want none", outcome.err)
+		}
+		if owed, _, err := readOwedSettlement(t.Context(), service.store.Pool, id); err != nil || owed {
+			t.Errorf("the document still owes its save: %t (%v)", owed, err)
 		}
 	})
 }
