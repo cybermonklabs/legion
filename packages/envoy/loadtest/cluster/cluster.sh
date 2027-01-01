@@ -12510,7 +12510,7 @@ run_job_file_search_check() {
   dispatch_env_split "$@"
   file_search_fits "run-job: $1" "$(given_settings)" "$record"
   [[ $1 != shape || " $* " != *" --base-build "* ]] || base=1
-  [ -z "$ready" ] || [ -n "$waits" ] || copy_ready_named "run-job: $1" "$ready" "$base"
+  [ -z "$ready" ] || [ -n "$waits" ] || copy_ready_named "run-job: $1" "$ready"
 }
 
 cmd_run_job() {
@@ -13047,8 +13047,8 @@ scratch_delete_exit() {
   local rc=$? stopped
   trap - EXIT
   checker_tmp_remove
-  replay_prewarm_stream_end
-  after_hour_streams_end
+  replay_prewarm_stream_stop
+  after_hour_streams_stop
   if stopped=$(server_log_stopped); then
     note "$CMD: the log of $stopped"
     ((rc != 0)) || rc=1
