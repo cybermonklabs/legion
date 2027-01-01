@@ -81,10 +81,9 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 		return err
 	}
 	names.SeesSession = func(session string) bool { return sessions[session] }
-	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
-		if err := cut.apply(sees, seesEveryProject, names); err != nil {
+		if err := cut.apply(viewer, seesEveryProject, names); err != nil {
 			return fmt.Errorf("cut what event %d names: %w", cut.event.ID, err)
 		}
 	}
@@ -97,15 +96,16 @@ func SessionsBesideAuthors(cuts []EventCut) ([]string, error) {
 		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
 			named[session] = true
 			return true
-		}); err != nil {
+		}, func(string, string) bool { return true }); err != nil {
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
 		}
 	}
 	return slices.Collect(maps.Keys(named)), nil
 }
 
-func (cut EventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
+func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
+	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesCited := func(reference contracts.DispatchReference) bool {
 		id, _ := citedItem(reference)
 		return names.Cited[id]
@@ -118,7 +118,9 @@ func (cut EventCut) apply(sees func(project string) bool, seesEveryProject func(
 	if err != nil {
 		return err
 	}
-	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession)
+	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, func(target, session string) bool {
+		return access.ReadsDelivery(viewer, target, session)
+	})
 	if err != nil {
 		return err
 	}
