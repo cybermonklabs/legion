@@ -108,6 +108,7 @@ It also fires at the first deploy of `ENVOY_PROBE_NATIVE_SESSION_ID` where the b
 
 Look first at the probe's last line with `"event":"native"` on its standard output.
 Its `result` and `code` say what the last heartbeat, connection or sign-in showed, and `detail` gives the error (`cmd/envoy-probe/README.md`, "Standard output").
+The hub in this table is the servers that this session dials: those of `NATIVE_NATS_URLS`, or of `NATS_URLS` where that is empty.
 
 | `result` and `code` | Where to look |
 | --- | --- |
