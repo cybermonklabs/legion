@@ -320,6 +320,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
 	}
 	sup.deps.Registered = recorder.Registered
+	if runs := p.agentRuns; runs != nil {
+		sup.deps.Registered = func(ctx context.Context, c supervise.Claim) {
+			recorder.Registered(ctx, c)
+			runs.sessionRegistered(c.Token)
+		}
+	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed

@@ -9,15 +9,17 @@ import (
 )
 
 // TestBuildJobRenderMakesEveryRunNameTheJobs: the route writes its run's name and ref into labels,
-// annotations and other containers' env, and each becomes the dispatched Job's.
+// annotations and the test container's env, and each becomes the dispatched Job's. The Job keeps
+// the template's one-shot settings as they are: RT_ONE_SHOT, and RT_CLAIM_BUCKET and
+// RT_CLAIM_PREFIX, which name where the test container claims its run.
 func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	t.Parallel()
 	template := strings.Replace(string(rigNativeJob), `"spec":{"initContainers"`, `"spec":{"activeDeadlineSeconds":10800,"initContainers"`, 1)
-	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"}`, 1)
+	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"},{"name":"RT_ONE_SHOT","value":"1"},{"name":"RT_CLAIM_BUCKET","value":"claim-bucket"},{"name":"RT_CLAIM_PREFIX","value":"claims/"}`, 1)
 	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour,
 		RemoteCache: "grpcs://cache.example.invalid", CacheCredentialHelper: "cache.example.invalid=/bin/cache-auth"}
 	commit := strings.Repeat("c", 40)
-	raw, _, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	raw, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,10 +46,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 				} `json:"metadata"`
 				Spec struct {
 					ActiveDeadlineSeconds int64 `json:"activeDeadlineSeconds"`
-					InitContainers        []struct {
-						Env []struct{ Name, Value string } `json:"env"`
-					} `json:"initContainers"`
-					Containers []struct {
+					Containers            []struct {
 						Name string
 						Env  []struct{ Name, Value string } `json:"env"`
 					} `json:"containers"`
@@ -66,15 +65,12 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	if token := job.Spec.Template.Metadata.Labels["example.invalid/run-token"]; token != "token" {
 		t.Fatalf("pod template token = %q, want token", token)
 	}
-	claim := job.Spec.Template.Spec.InitContainers[0].Env
-	if claim[0].Value != "mbb-1-plan" || claim[1].Value != "out/legion/mbb-1-plan/one-shot-claim" {
-		t.Fatalf("the claim container's env %+v", claim)
-	}
 	env := map[string]string{}
 	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 		env[e.Name] = e.Value
 	}
-	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" ||
+	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" || env["RT_ONE_SHOT"] != "1" ||
+		env["RT_CLAIM_BUCKET"] != "claim-bucket" || env["RT_CLAIM_PREFIX"] != "claims/" ||
 		!strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") || !strings.Contains(env["RT_CMD"], "MB_PREFIX='out/legion/'") ||
 		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") ||
 		!strings.Contains(env["RT_CMD"], "MB_REMOTE_CACHE='grpcs://cache.example.invalid'") ||
@@ -83,7 +79,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 	kata := strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"from-template"},{"name":"RT_STORE_KEY","value":"store-key"}`, 1)
 	s.KataJob = json.RawMessage(kata)
-	kataRaw, _, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
+	kataRaw, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
 		Commit: commit, Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64),
 		Labels: []string{"//p:userns_test", "//q:userns_test"}})
 	if err != nil {
@@ -131,7 +127,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		t.Fatalf("the Kata Job's generateName is %q", kataJob.Metadata.GenerateName)
 	}
 	s.Deadline = 4 * time.Hour
-	raw, _, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	raw, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +155,7 @@ func TestBuildJobWithoutRemoteCacheCarriesNoCache(t *testing.T) {
 		{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata, Commit: commit,
 			Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64), Labels: []string{"//p:userns_test"}},
 	} {
-		raw, _, err := s.renderJob(req)
+		raw, err := s.renderJob(req)
 		if err != nil {
 			t.Fatal(err)
 		}

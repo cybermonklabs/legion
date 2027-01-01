@@ -27,7 +27,7 @@ func TestTheFilteredPassVisitsNoItemOfAnotherProject(t *testing.T) {
 	options.Clock, options.Tracer = w.clock, tracer
 	_, _, _, w.served = testserver.NewRegisteredTestServer(t, options)
 	const rows = 100
-	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = rows
 		return budget
 	}
@@ -75,7 +75,7 @@ func TestTheFilteredPassReadsOneEntryPastItsRowLimit(t *testing.T) {
 	options := filteredServerOptions(t, w.database)
 	options.Clock, options.Tracer = w.clock, tracer
 	_, _, _, w.served = testserver.NewRegisteredTestServer(t, options)
-	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = rows
 		return budget
 	}
@@ -158,6 +158,6 @@ func TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows(t *testing.T) {
 	eachFiltered(t, filteredFilters, []string{filteredFar, ""}, func(t *testing.T, kind string, filter filteredFilter, project string) {
 		got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: filteredAmpleRows, rows: rows})
 		w.requireAnswer(t, got, w.exactCodeAnswer(kind, project, filter), "")
-		requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+		requireFilteredPass(t, got, kind, core.MeaningFilteredComplete)
 	})
 }
