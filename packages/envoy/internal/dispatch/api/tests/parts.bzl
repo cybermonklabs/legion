@@ -282,6 +282,14 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_targets_test": _part(
+        ["hidden_targets"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
         check = _SKIPS_CHECK,
