@@ -572,5 +572,5 @@ func singleNodeTreeSpec(name, role string) string {
 const singleNodeTreeInstructions = `# Single-node acceptance run: a tree a person rearranges and stops
 
 These issues hold no work. The driver changes a child's parent, moves a root to backlog, and reads what Legion does.
-Register no plan and no gate, write to no repository or pull request, create no issue, change no issue's status, labels or parent, and communicate with nobody outside the issue. Answer each notice, reminder and task with one line saying you are standing by.
+Register no plan, write to no repository or pull request, create no issue, change no issue's status, labels or parent, and communicate with nobody outside the issue. Answer each notice, reminder and task with one line saying you are standing by.
 `

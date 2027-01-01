@@ -1083,7 +1083,7 @@ func multiTaskInstructions(repo string) string {
 		"Its one repository is `" + repo + "`, whose default branch is `main`.\n" +
 		"Work as your role says, with these facts of this deployment:\n\n" +
 		"- A person wrote each issue's spec and approved it as it stands.\n" +
-		"  An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.\n\n" +
+		"  An architect changes no issue's primary document and writes no spec of its own. Dispatch reads that approval itself, so there is nothing to register for it.\n\n" +
 		"- Each issue's spec gives its plan as `plan_task` blocks in a fenced block.\n" +
 		"  A root's architect registers its own issue's plan.\n" +
 		"  A child becomes eligible for admission once it stands in todo with its own `legion` label, and then runs the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.\n" +

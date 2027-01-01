@@ -317,7 +317,7 @@ func singleNodeMergeDeliveries(r *deliveryRig, pulls []singleNodePull) error {
 const singleNodeWorkInstructions = `# Single-node acceptance run
 
 Use only the supplied plan-md and verification-md, both version 1. The design gate is off.
-For the architect: read plan-md version 1 and register it unchanged with the legion tool's register_plan. If refused, say so and stop. If accepted, use register_gate with the issue's spec as your role says.
+For the architect: read plan-md version 1 and register it unchanged with the legion tool's register_plan. If refused, say so and stop: do nothing more on the issue. Once the plan registers, carry on as your role says. The spec needs no approval, and there is nothing to register for it: Dispatch reads the approval of the issue's documents itself.
 For every role: do your work on your issue's own branches of acme/single-node. Do not set the issue to done or ask anyone to close it. Report your own work through Legion and let its workflow and Dispatch close the issue.
 For timing, left's reviewer reports completion once GitHub shows the open ready pull request titled "test: right <issue key>". The right implementer opens that pull request and stays in implementation until GitHub's default branch serves the left file and Dispatch records a start time for follow's follow-check step. Read the start with dispatch steps --issue <issue key>. Bound the wait to 15 minutes and report if either observation is missing.
 `
