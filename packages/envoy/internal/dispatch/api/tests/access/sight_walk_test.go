@@ -391,8 +391,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 				t.Errorf("%s discloses private report fields %v to a signed worker of %s: %s", name, fields, apitest.SightSeen, hidden.Body)
 			}
 		}
-		// The proven outsider of the run report's seed names HIDDEN, whom only a private HIDDEN hides
-		// from them; the world where no project is private reads that row as its own readers alone.
 		if world == sightWhilePrivate {
 			if matched, witnessed := f.WitnessRunReportRead(t, tour, route); matched {
 				reportRows++

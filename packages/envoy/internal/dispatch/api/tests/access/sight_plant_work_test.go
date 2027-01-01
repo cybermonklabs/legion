@@ -85,9 +85,6 @@ func (p sightPlanter) plantPriority() {
 	p.plantAgentsPriority()
 }
 
-// plantAgentsPriority has an agent at work in HIDDEN write a strategic priority. A priority belongs to
-// the whole deployment, so whoever writes one publishes it to every full member, and a limited member
-// sees no priority.
 func (p sightPlanter) plantAgentsPriority() {
 	p.t.Helper()
 	const session = "session-of-control-writing-a-priority"

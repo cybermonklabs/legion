@@ -34,8 +34,6 @@ type sightDecision struct{ lets, link string }
 
 const sightItemKind, sightOpenKind, sightCountedKind, sightSourceKind = "item", "open", "counted", "source"
 
-// sightPriorityKind is what a strategic priority shows, and sightPriorityWord the word planted in the
-// title of one that an agent at work in HIDDEN wrote.
 const sightPriorityKind, sightPriorityWord = "priority", "planted127priority"
 
 var sightTellingKinds = []string{sightOpenKind, sightCountedKind, sightSourceKind}
@@ -119,7 +117,7 @@ func parseSightDecided(file string) (decided []sightDecided, problems []string) 
 }
 
 func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call apitest.SightCall, body string) string {
-	here, listed := map[string][]sightDecided{}, len(j.agentWords) > 0 && !j.strict
+	here, listed := map[string][]sightDecided{}, len(j.agentSaid) > 0 && !j.strict
 	for _, one := range j.decided {
 		if one.route == sightRouteName(route) {
 			here[one.field] = append(here[one.field], one)
@@ -133,7 +131,7 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 	if len(markers) == 0 || json.Unmarshal([]byte(body), &answer) != nil {
 		return body
 	}
-	values := map[string][]string{sightAgentWordKind: j.agentWords}
+	values := map[string][]string{sightAgentWordKind: j.agentSaid}
 	for _, entries := range here {
 		for _, one := range entries {
 			if values[one.kind] == nil {
@@ -698,7 +696,7 @@ func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 		j.markers = append(j.markers, "planted70commented")
 		j.world, j.decided = world, world.decided(t)
 		if world == sightWhilePublic {
-			j.agentWords = []string{"planted70commented"}
+			j.agentSaid = []string{"planted70commented"}
 		}
 		return j
 	}
@@ -754,8 +752,9 @@ func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 			j := judge(t, world)
 			j.tells(core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/a-row"}}, sightLimitedReader,
 				apitest.SightCall{Target: row.target + " (a step)"}, sightAnswerOf(http.StatusForbidden, `{}`), sightAnswerOf(http.StatusNotFound, `{}`))
-			if got := reported(j); !slices.Equal(got, want) {
-				t.Errorf("a 403 at %s, in world %d: the walk names %q, want %q", row.name, world, got, want)
+			passed := j.let[sightDecided{sightTypedAgentKind, "GET /api/v2/a-row", told}][sightLimitedReader]
+			if got := reported(j); !slices.Equal(got, want) || passed == (len(want) > 0) {
+				t.Errorf("a 403 at %s, in world %d: the walk names %q and counts it as passed: %t; want %q", row.name, world, got, passed, want)
 			}
 		}
 	}

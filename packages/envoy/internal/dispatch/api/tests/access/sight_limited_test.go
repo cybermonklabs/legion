@@ -14,17 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// sightWorld is the world that a part of the walk reads, and it says who its readers are.
 type sightWorld int
 
 const (
-	// sightWhilePrivate is the world of TestTheMountedServerHoldsAHiddenViewerOnEveryRow: HIDDEN
-	// has turned private, and its readers are the people and credentials that its list does not
-	// name.
 	sightWhilePrivate sightWorld = iota
-	// sightWhilePublic is the world of TestALimitedMemberSeesNoUnlistedProjectOnEveryRow: no
-	// project is private, and its readers are a limited member, whom HIDDEN's list does not name,
-	// and their credentials.
 	sightWhilePublic
 )
 
@@ -129,7 +122,6 @@ func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, se
 	return testserver.SightFixtureWhilePublicOn(t, rig, seed)
 }
 
-// agentsPerson is the person for whom the agents among the readers work.
 func (world sightWorld) agentsPerson() string {
 	if world == sightWhilePrivate {
 		return apitest.SightControl
@@ -137,7 +129,6 @@ func (world sightWorld) agentsPerson() string {
 	return apitest.SightRestricted
 }
 
-// reportReader is the person for whom a signed worker of SEEN asks for HIDDEN's run report.
 func (world sightWorld) reportReader() string {
 	if world == sightWhilePrivate {
 		return apitest.SightOutsider
@@ -145,12 +136,8 @@ func (world sightWorld) reportReader() string {
 	return apitest.SightRestricted
 }
 
-// limitedKnownRowsFile lists what a reader of the world where no project is private still gets of
-// HIDDEN, one line for each route, field and reader, with the issue that repairs it. A row that
-// shows it and has no line fails, and so does a line whose row is right now.
 const limitedKnownRowsFile = "testdata/limited_known_rows.tsv"
 
-// knownFile is the file that lists what the world's readers still get of HIDDEN, and its cells.
 func (world sightWorld) knownFile() (string, []string) {
 	if world == sightWhilePrivate {
 		return sightKnownLeaksFile, []string{"route", "field", "reader"}
@@ -199,10 +186,6 @@ func (j *sightJudge) typesAgentAlone(call apitest.SightCall) bool {
 	return rest != address && !slices.ContainsFunc(j.markers, func(marker string) bool { return marker != "" && strings.Contains(rest, marker) })
 }
 
-// admitLimited gives the readers of the world where no project is private: the limited member
-// stands where the outsider stands in the walk, their credentials where the member's stand, and
-// the restricted member and the shared token of the walk are no readers here, since the one is
-// this member and the other sees every public project.
 func (w *sightWalk) admitLimited() {
 	w.t.Helper()
 	person := apitest.SightRestricted

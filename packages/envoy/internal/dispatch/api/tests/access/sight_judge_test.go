@@ -44,28 +44,28 @@ func (l sightLeak) asked() string {
 func (l sightLeak) String() string { return l.route + "\t" + l.field + "\t" + l.reader }
 
 type sightJudge struct {
-	t          *testing.T
-	f          *testserver.SightFixture
-	world      sightWorld
-	place      string
-	markers    []string
-	witnesses  []string
-	known      map[sightLeak]bool
-	found      map[sightLeak]string
-	asked      map[string]map[string]bool
-	seen       map[string]map[string]bool
-	kinds      map[string]map[string]bool
-	proving    map[string]bool
-	shown      map[string]map[string]bool
-	searching  sync.Mutex
-	searched   map[string]map[string]bool
-	steps      map[string]string
-	own        map[string]map[string]bool
-	echoed     map[string]bool
-	strict     bool
-	decided    []sightDecided
-	let        map[sightDecided]map[string]bool
-	agentWords []string
+	t         *testing.T
+	f         *testserver.SightFixture
+	world     sightWorld
+	place     string
+	markers   []string
+	witnesses []string
+	known     map[sightLeak]bool
+	found     map[sightLeak]string
+	asked     map[string]map[string]bool
+	seen      map[string]map[string]bool
+	kinds     map[string]map[string]bool
+	proving   map[string]bool
+	shown     map[string]map[string]bool
+	searching sync.Mutex
+	searched  map[string]map[string]bool
+	steps     map[string]string
+	own       map[string]map[string]bool
+	echoed    map[string]bool
+	strict    bool
+	decided   []sightDecided
+	let       map[sightDecided]map[string]bool
+	agentSaid []string
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
@@ -89,7 +89,7 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 		}
 		switch {
 		case held[0] == "*" && world != sightWhilePrivate && held[1] == sightAgentWordKind && held[2] == "*":
-			j.agentWords = append(f.OfKind(sightAgentWordKind), sightAgentWords...)
+			j.agentSaid = append(f.OfKind(sightAgentWordKind), sightAgentWords...)
 		case held[0] == "*":
 			t.Fatalf("%s:%d stands for no form that the walk knows, want %q: %q", file, at+1, "*\t"+sightAgentWordKind+"\t*", line)
 		default:
@@ -551,7 +551,7 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 		j.t.Errorf("%s lists %d rows that are right now, so take them out:\n%s", file, len(gone), strings.Join(gone, "\n"))
 	}
 	shown := slices.ContainsFunc(slices.Collect(maps.Keys(j.let)), func(one sightDecided) bool { return one.kind == sightAgentWordKind && one.route == sightAgentWordAt })
-	if len(j.agentWords) > 0 && !j.strict && len(j.asked[sightAgentWordAt]) > 0 && !shown {
+	if len(j.agentSaid) > 0 && !j.strict && len(j.asked[sightAgentWordAt]) > 0 && !shown {
 		file, _ := j.world.knownFile()
 		j.t.Errorf("%s shows no reader an agent's title, folder or machine any more: let sightAgentWordAt name another route of the KNOWN lines that the parts print, or take %q out of %s where no part prints one",
 			sightAgentWordAt, sightAgentWordKind, file)
