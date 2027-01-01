@@ -159,7 +159,7 @@ function ReferencesDisclosure({
   return (
     <div className={`rounded-lg border p-3 ${borderDefault}`}>
       <div
-        className={`grid min-h-9 grid-cols-1 text-sm font-semibold md:min-h-7 ${textSecondaryOnSurface}`}
+        className={`grid min-h-8 grid-cols-1 text-sm font-semibold md:min-h-8 ${textSecondaryOnSurface}`}
       >
         <DisclosureButton dense onClick={() => setOpen(!open)} open={open}>
           {`${label} (${count})`}
