@@ -819,7 +819,7 @@ case $1 in
   search) cmd_search ;;
   four) cmd_four ;;
   burst) cmd_burst "$(build_of "${2:-}")" "${3:-}" ;;
-  series | page | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
+  series | page | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" "${@:3}" ;;
   all)
     cmd_prepare
     cmd_search
