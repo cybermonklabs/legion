@@ -1,9 +1,9 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -2545,7 +2545,7 @@
- 			}
- 			msg.Delivered -= earlier[msg.StreamSeq]
+@@ -2753,7 +2753,7 @@
  		}
+ 		raw := msg
+ 		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
 -		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +		checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
  		checked, rules := m.sourceVerdict(msg, checked, refusal)
