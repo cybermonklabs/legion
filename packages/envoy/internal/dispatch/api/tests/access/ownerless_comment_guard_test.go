@@ -335,6 +335,7 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.useBothTokens(t)
 	ownerlessBefore, walkFrom := thread.walkStart(t)
