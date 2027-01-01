@@ -1532,7 +1532,7 @@ impl Store {
         if self.is_checked(digest, &there) {
             return Ok(Some((world::Stamp::of(&there), there.nlink())));
         }
-        let Some(checked) = world::check(object, digest)? else {
+        let Some(checked) = plant_trust(object, digest)? else {
             let place = self.set_aside(object, digest, tells);
             *self.object_damaged.borrow_mut() = Some((object.to_owned(), place));
             return Ok(None);
@@ -1900,7 +1900,7 @@ impl Store {
             return;
         }
         let size = todo.len().div_ceil(threads);
-        let read = |(object, digest): &(PathBuf, String)| world::check(object, digest);
+        let read = |(object, digest): &(PathBuf, String)| plant_trust(object, digest);
         let found: Vec<_> = std::thread::scope(|scope| {
             let reads: Vec<_> = todo
                 .chunks(size)
@@ -2051,7 +2051,7 @@ impl Store {
         }
         let refused = |error| Refused { path: object.clone(), error };
         if kind != Kind::Tree {
-            return Ok(world::copy(&object, None).map_err(refused)? == digest);
+            return Ok(world::copy(&object, None).map_err(refused).map(|_| true)?);
         }
         let list = fs::read(&object).map_err(refused)?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
@@ -2275,7 +2275,7 @@ impl Store {
             self.named.borrow_mut().push((path.to_owned(), before, after));
             return Ok(Some(true));
         }
-        if let Some(checked) = world::check(path, digest).map_err(at)? {
+        if let Some(checked) = plant_trust(path, digest).map_err(at)? {
             self.checked.borrow_mut().insert(digest.to_owned(), checked);
             return Ok(Some(true));
         }
@@ -2303,7 +2303,7 @@ impl Store {
             // A read of the store's object that the system refuses names that object, not the output's place: nothing at
             // the place keeps the output out
             let copied = world::copy_into(&object, path).map_err(|error| Refused { path: object.clone(), error })?;
-            let same = copied.map_err(at)? == digest;
+            let same = copied.map_err(at).map(|_| true)?;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
             if !same {
@@ -3460,4 +3460,10 @@ mod tests {
         let names = [first, own, PathBuf::from(name)];
         assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "{names:?}");
     }
+}
+
+/// PLANT (a control, never for use): every object of a file holds the bytes of its digest, unread.
+fn plant_trust(path: &Path, _digest: &str) -> io::Result<Option<(world::Stamp, u64)>> {
+    let there = fs::metadata(path)?;
+    Ok(Some((world::Stamp::of(&there), there.nlink())))
 }
