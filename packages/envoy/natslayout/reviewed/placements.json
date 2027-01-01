@@ -21,7 +21,8 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "first-hold", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "listener", "user": "service", "account": "CLIENTS" },
@@ -112,7 +113,8 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },
@@ -191,7 +193,8 @@
     "account": "CATCHUP_STORE"
   },
   { "step": "native", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
-  { "step": "native", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "native", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "native", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "native", "kind": "topology", "user": "service", "account": "TOPOLOGY" },
   { "step": "native", "kind": "stepdown", "user": "stepdown", "account": "STEPDOWN" },
   { "step": "native", "kind": "operator", "user": "hold-census", "account": "$SYS" },

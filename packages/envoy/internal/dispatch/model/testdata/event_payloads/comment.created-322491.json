@@ -44,9 +44,7 @@
     "resolved_by": null,
     "artifact_name": "lorem ipsum dolo",
     "artifact_slug": "lorem ipsum dolo",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "suppress_route": false
   }
 }

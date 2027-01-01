@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -48,7 +49,7 @@ func aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn(t *testing.T, routes
 		}
 		return response
 	}
-	requireAuthor := func(t *testing.T, what string, author *core.ReasoningAuthorForTest, session string) {
+	requireAuthor := func(t *testing.T, what string, author *graphkit.ReasoningAuthorForTest, session string) {
 		t.Helper()
 		switch {
 		case session == "" && author != nil:

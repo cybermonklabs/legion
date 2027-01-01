@@ -13,14 +13,14 @@ import (
 
 const fillRecordReread = time.Second
 
-const fillRecordReadBound = 10 * time.Second
+const FillRecordReadBound = 10 * time.Second
 
-type fillState int32
+type FillState int32
 
 const (
-	fillNotDone fillState = iota
-	fillDone
-	fillUnread
+	FillNotDone FillState = iota
+	FillDone
+	FillUnread
 )
 
 type fillRecordRead struct {
@@ -29,7 +29,7 @@ type fillRecordRead struct {
 	reads    singleflight.Group
 }
 
-func (r *fillRecordRead) state(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) fillState {
+func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) FillState {
 	if last, held := r.held(c); held {
 		return last
 	}
@@ -38,18 +38,18 @@ func (r *fillRecordRead) state(ctx context.Context, c clock.Clock, read func(con
 			return last, nil
 		}
 		reread := c.Now().Add(fillRecordReread).UnixNano()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fillRecordReadBound)
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FillRecordReadBound)
 		defer cancel()
 		done, err := read(readCtx)
-		state := fillNotDone
+		state := FillNotDone
 		switch {
 		case err != nil:
 			if ctx.Err() == nil {
 				slog.Warn(warning, "error", err)
 			}
-			state = fillUnread
+			state = FillUnread
 		case done:
-			state = fillDone
+			state = FillDone
 		}
 		r.last.Store(int32(state))
 		r.rereadAt.Store(reread)
@@ -57,14 +57,14 @@ func (r *fillRecordRead) state(ctx context.Context, c clock.Clock, read func(con
 	})
 	select {
 	case result := <-answer:
-		return result.Val.(fillState)
+		return result.Val.(FillState)
 	case <-ctx.Done():
-		return fillUnread
+		return FillUnread
 	}
 }
 
-func (r *fillRecordRead) held(c clock.Clock) (last fillState, held bool) {
+func (r *fillRecordRead) held(c clock.Clock) (last FillState, held bool) {
 	held = c.Now().UnixNano() < r.rereadAt.Load()
-	last = fillState(r.last.Load())
-	return last, held || last == fillDone
+	last = FillState(r.last.Load())
+	return last, held || last == FillDone
 }

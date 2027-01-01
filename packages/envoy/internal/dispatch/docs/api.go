@@ -32,9 +32,9 @@ type API interface {
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
-	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error
+	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
-	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
+	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad)
 	StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type openAPIRepresentation struct {
@@ -19,6 +20,8 @@ type openAPIRepresentation struct {
 }
 
 type ServedOpenAPI struct {
+	root                string
+	render              func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error)
 	routes              []core.ApiRoute
 	invocationsDeclared bool
 	once                sync.Once
@@ -30,20 +33,20 @@ type ServedOpenAPI struct {
 func (document *ServedOpenAPI) load() error {
 	document.once.Do(func() {
 		started := time.Now()
-		plain, err := renderV2OpenAPIDocument(document.routes, document.invocationsDeclared)
+		plain, err := document.render(document.routes, document.invocationsDeclared)
 		document.routes = nil
 		if err != nil {
-			document.err = err
+			document.err = fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
 			return
 		}
 		compressed, err := gzipOpenAPIDocument(plain)
 		if err != nil {
-			document.err = fmt.Errorf("gzip the /api/v2 OpenAPI document: %w", err)
+			document.err = fmt.Errorf("gzip the %s OpenAPI document: %w", document.root, err)
 			return
 		}
 		document.plain = openAPIRepresentation{body: plain, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(plain))}
 		document.gzip = openAPIRepresentation{body: compressed, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(compressed))}
-		slog.Info("dispatch: rendered the /api/v2 OpenAPI document",
+		slog.Info("dispatch: rendered an OpenAPI document", "root", document.root,
 			"bytes", len(plain), "gzip_bytes", len(compressed), "took_ms", time.Since(started).Milliseconds(),
 			"etag", document.plain.tag, "gzip_etag", document.gzip.tag)
 	})
@@ -66,19 +69,34 @@ func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
 }
 
 func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
+	s.answerOpenAPI(w, r, &s.openAPI)
+}
+
+func (s *server) getOpenAPIInternal(w http.ResponseWriter, r *http.Request) {
+	s.answerOpenAPI(w, r, &s.openAPIInternal)
+}
+
+func (s *server) prepareOpenAPI() error {
 	if err := s.openAPI.load(); err != nil {
+		return err
+	}
+	return s.openAPIInternal.load()
+}
+
+func (s *server) answerOpenAPI(w http.ResponseWriter, r *http.Request, document *ServedOpenAPI) {
+	if err := document.load(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	representation := &s.openAPI.plain
+	representation := &document.plain
 	gzipped := core.AcceptsEncoding(r.Header.Get("Accept-Encoding"), core.CompressedEncoding)
 	if gzipped {
-		representation = &s.openAPI.gzip
+		representation = &document.gzip
 	}
 	header := w.Header()
 	header.Set("Cache-Control", "max-age=300")
 	header.Set("ETag", representation.tag)
-	if callerAllowsNotModified(r) && core.IfNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
+	if requestkit.CallerAllowsNotModified(r) && core.IfNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

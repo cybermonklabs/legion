@@ -20,7 +20,7 @@ const TEAM = "notifications.team.deploys"
 const OTHER_TEAM = "notifications.team.reviews"
 const ALICE = { kind: "user", id: "alice" }
 
-const removal: RelayedFrame = {
+const removal = (): RelayedFrame => ({
   subject: legacyAgentSubject(THREAD),
   payload: JSON.stringify({
     event_id: EVENT,
@@ -34,11 +34,12 @@ const removal: RelayedFrame = {
     payload: JSON.stringify({
       issue_key: "CORE-2",
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: ALICE,
       payload: { session_id: THREAD, by: ALICE, topics: [TOPIC] },
     }),
   }),
-}
+})
 
 const forms = (topics: readonly string[] = []): readonly string[] =>
   FORMS.filter((topic) => topics.includes(topic))
@@ -56,7 +57,7 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
     await run.start(journal)
     if (how === "as a message") {
       expect(forms(run.registrations.at(-1)?.topics)).toEqual(FORMS)
-      run.send(removal)
+      run.send(removal())
     }
     await run.until("the report", () => run.unsubscribeReports.length > 0)
     expect(run.releases).toContain(RELEASE)
@@ -76,7 +77,7 @@ async function cutOff() {
   const journal = run.rollout({ made: 1 })
   run.refuseReleases(true)
   await run.start(journal)
-  run.send(removal)
+  run.send(removal())
   await run.until("the unsubscribe at the listener", () => run.releases.includes(RELEASE))
   return { run, journal }
 }
@@ -208,7 +209,7 @@ test("a list of follows that waited behind the save of an unsubscribe does not b
   const saves = followSavesHeldFromTheClaimOn(run.root)
   run.refuseReleases(true)
   await run.start(journal, { preload: saves.preload })
-  run.send(removal)
+  run.send(removal())
   await run.until("the save of the claim", () => saves.isReached(1))
   run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
   await run.until(

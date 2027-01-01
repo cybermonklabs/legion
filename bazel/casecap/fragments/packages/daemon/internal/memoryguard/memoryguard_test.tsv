@@ -63,7 +63,6 @@
 ["TestGuestWritesOneUnnamedLineWithTheRisesMemoryWhenNoProcessShowsTheKill"]	300
 ["TestMemoryGuardActsOnANewRiseOnlyAfterTheReadingFellBelowTheMark"]	300
 ["TestMemoryGuardActsOnAnonPagesNotOnACounterAMappedFileRaises"]	300
-["TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent"]	300
 ["TestMemoryGuardAfterAGiveUpAssessesNothingWhileTheReadingMovesByLessThanOnePercent"]	300
 ["TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead"]	300
 ["TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero"]	300

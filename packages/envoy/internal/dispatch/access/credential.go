@@ -66,7 +66,7 @@ func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) C
 // the project each write names with that project's visibility, which each check reads in the
 // statement or the transaction that reads the project, before the write. The project check of a
 // retraction asks it once more, for the check's issue, before any other layer reads the request
-// (api's secondProjectResolverFor), and a status change asks it once more for the issue it names,
+// (api's SecondProjectResolverFor), and a status change asks it once more for the issue it names,
 // under its planner's owner locks (api's planStatusChangeUnderLocks). seenBy calls it the same way
 // to leave out of an answer each issue that the caller cannot see: the issues of a 409
 // PARENT_STATUS_CONFLICT (seenConflictIssues) and the children of a 409 FOREIGN_CHILD_OPEN.

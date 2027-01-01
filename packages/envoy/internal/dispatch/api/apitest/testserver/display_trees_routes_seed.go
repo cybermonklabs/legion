@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -84,7 +86,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	}
 	apitest.WantStatus(t, "publish the architect for the workflow text fixtures", PeopleRequest(t, f.Tour, http.MethodPut,
 		f.Path+"/role-holder-session-set", f.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 
@@ -204,6 +206,10 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the placed ask's answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+placed.ID+"/answer", map[string]any{
 		"selected": []string{"The *stored* one"}, "text": "The order the **tree** keeps.", "expected_edited_at": nil,
 	}, http.StatusOK)
+	write("a mark on the placed ask's answer, whose words and label the conversation view answers as a superseded answer", http.MethodPost,
+		"/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
+			"op": "create", "kind": "supersession", "under": "dispatch://" + issue + "/ask/" + placed.ID, "of": "answer",
+		}}}, http.StatusOK)
 
 	described := apitest.DecodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -477,7 +483,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), api.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
+	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), apiasks.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

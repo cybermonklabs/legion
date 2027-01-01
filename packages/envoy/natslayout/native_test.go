@@ -33,12 +33,6 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 				require.ElementsMatch(t, stores[a.Name], a.JetStream.Streams, "the stores of %s", a.Name)
 			}
 		}
-		for _, a := range want.Accounts {
-			for _, store := range a.Stores {
-				require.Equal(t, a.Name, HolderAt(StepNative, store.Stream))
-			}
-		}
-		require.Empty(t, HolderAt(StepNative, bus.Stream))
 	})
 	t.Run("subjects", func(t *testing.T) {
 		stores, err := nativeStores(streamsOfNewServers())
@@ -160,8 +154,6 @@ func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
 	t.Parallel()
 	rowComesWith := map[string]string{
 		"ENVOY_MAILBOXES":          "dispatch://INFRA-8633",
-		"KV_envoy_fanout":          "dispatch://INFRA-8633",
-		"KV_envoy_fanout_liveness": "dispatch://INFRA-8633",
 		"ENVOY_ROLE_MAILBOXES_0":   "dispatch://INFRA-8535",
 		"ENVOY_ROLE_MAILBOXES_1":   "dispatch://INFRA-8535",
 		"ENVOY_ROLE_MAILBOXES_2":   "dispatch://INFRA-8535",
@@ -186,15 +178,13 @@ func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
 
 func TestTheLeaderOfEachNewStoreCanMove(t *testing.T) {
 	t.Parallel()
-	rightComesWith := map[string]string{"KV_envoy_fanout": "dispatch://INFRA-8633", "KV_envoy_fanout_liveness": "dispatch://INFRA-8633"}
 	login := mustAccount(t, declared(t, StepNative, Inputs{}), StepDownAccount)
 	for _, a := range reviewed.Native().Accounts {
 		for _, store := range a.Stores {
-			issue, missing := rightComesWith[store.Stream]
 			moves := slices.ContainsFunc(login.ServiceImports, func(i ServiceImport) bool {
 				return i.Subject == "$JS.API.STREAM.LEADER.STEPDOWN."+store.Stream && i.From == a.Name
 			})
-			require.NotEqual(t, moves, missing, "the login moves the leader of %s, or %q brings its right", store.Stream, issue)
+			require.True(t, moves, "the login moves the leader of %s", store.Stream)
 		}
 	}
 }

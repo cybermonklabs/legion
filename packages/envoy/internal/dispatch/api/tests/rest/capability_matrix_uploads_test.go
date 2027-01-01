@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,7 +85,7 @@ func fillCapabilityMatrixUploads(t *testing.T, fill capabilityMatrixFill) error 
 		t.Helper()
 		response := fill.AsPerson(t, http.MethodPost, "/api/v1/issues/"+matrixUpload(number)+"/artifacts", map[string]any{"name": name, "content": "# Standing notes\n\nThe text an upload replaces.\n"})
 		apitest.RequireTaken(t, "upload "+name+" to "+matrixUpload(number), response, http.StatusCreated)
-		return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response).Artifact.ID
+		return apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response).Artifact.ID
 	}
 	for _, number := range []int{matrixUploadBlank, matrixUploadReplaced, matrixUploadReplacedNamingAToken} {
 		document(number, matrixStandingDocument)
@@ -158,7 +159,7 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixUpload(matrixUploadRoleName)}, policy: map[string]any{"name": "plan.md", "content": ""},
 		want: matrixIssuesWant(apitest.WantDenied("ARTIFACT_ROLE_NAME"), nil)},
 	{tool: "dispatch_artifact", state: "key-past-its-bound",
-		targets: map[string]string{"issue": matrixUpload(matrixUploadLongName)}, policy: map[string]any{"name": strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest), "content": ""},
+		targets: map[string]string{"issue": matrixUpload(matrixUploadLongName)}, policy: map[string]any{"name": strings.Repeat("a", documentkit.MaxNewArtifactKeyBytesForTest), "content": ""},
 		want: matrixIssuesWant(apitest.WantDenied("INVALID_ARTIFACT"), nil)},
 	{tool: "dispatch_artifact", state: "markdown-over-a-file",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadOverAFile)}, policy: map[string]any{"name": matrixUploadedFile, "content": ""},

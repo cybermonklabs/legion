@@ -330,6 +330,8 @@ func (v visibleProjects) redact(project, eventType string, payload json.RawMessa
 		if withoutIssue != nil {
 			redacted = withoutIssue
 		}
+	case eventType == model.ResultSuperseded.Type():
+		changed = len(v.hidden) > 0 && contracts.HideDispatchResult(fields)
 	case eventType == model.CheckStateChangedEventType:
 		changed, err = v.hideResults(project, fields)
 	default:

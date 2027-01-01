@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -172,10 +170,22 @@ func owedStops(stops []pauseStopRecord) int {
 	return n
 }
 
-// TestAStartThePacingMadeLaunchesAgainAfterAPauseStopCutsItShortAndTheResumeLandsMeanwhile: the wake pacing's turn
-// starts a worker that has recorded no process yet. No outbox row stands behind that start, so nothing retries it
-// the way the outbox retries a start row. The pause's stop cuts the start short, and the project is resumed before
-// the stop's end is decided. The end leaves the worker queued; the worker must then launch exactly once more.
+func (r *cutShortRig) seedEarlierPause() store.Pause {
+	r.t.Helper()
+	held := r.pauseLegion()
+	if stops := r.stops(held.ID, claim.RoleImplementer); len(stops) != 1 || stops[0] != (pauseStopRecord{}) {
+		r.t.Fatalf("pause %d holds stops %+v, want one open stop of the launching implementer", held.ID, stops)
+	}
+	return held
+}
+
+// legacyPauseEnd models the end an earlier daemon already dispatched from a seeded stop row.
+func legacyPauseEnd(held store.Pause, token claim.Token) supervise.RequestEnd {
+	return supervise.RequestEnd{Claim: token, Pause: held.ID, Reason: "the earlier daemon asked for the pause stop"}
+}
+
+// A start released by the wake pacing has no outbox row to retry it.
+// When an older daemon's stop cuts that start short and its end lands after Resume, the worker must launch once more.
 func TestAStartThePacingMadeLaunchesAgainAfterAPauseStopCutsItShortAndTheResumeLandsMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newCutShortRig(t, false, nil)
@@ -200,53 +210,31 @@ func TestAStartThePacingMadeLaunchesAgainAfterAPauseStopCutsItShortAndTheResumeL
 		t.Fatalf("the premise: the outbox holds start rows %+v for the implementer, want none behind the pacing's start", rows)
 	}
 
-	held := r.pauseLegion()
-	passes, logs := &factCollector{}, &testlog.Buffer{}
-	stopRunner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: r.sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now,
-		handlers:      append([]intake.Handler{passes}, r.handlers...),
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	held := r.seedEarlierPause()
 	stopped := make(chan error, 1)
-	go func() {
-		stopped <- stopRunner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
-			Role: claim.RoleImplementer, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now()))
-	}()
+	go func() { stopped <- r.machine.Handle(r.ctx, legacyPauseEnd(held, r.worker.Token)) }()
 	testwait.Receive(t, "the stop cutting the pacing's start short", r.start.cut)
 	ended := r.resume()
 	close(r.start.release)
 	if n := testwait.Receive(t, "the pacing's turn to end", fired); n != 1 {
 		t.Fatalf("timers fired at the implementer's pacing turn = %d, want one", n)
 	}
-	stopErr := testwait.Receive(t, "the stop row's answer", stopped)
+	stopErr := testwait.Receive(t, "the earlier stop's end", stopped)
 	if c := r.machine.Claim(); stopErr != nil || c.State != supervise.StateQueued || c.Locator != nil {
 		t.Fatalf("the stop that cut the pacing's start short, with the resume landed meanwhile, answered %v and left the implementer %s with process %+v; want it ended and queued",
 			stopErr, c.State, c.Locator)
 	}
 
 	if !r.relaunches(t) {
-		var resumedFor []int64
-		for _, fact := range passes.facts {
-			if resume, ok := fact.(intake.ProjectResumed); ok {
-				resumedFor = append(resumedFor, resume.Pause)
-			}
-		}
 		view := r.machine.View()
-		t.Fatalf("within %s (%s) of the stop's answer the implementer launched %d time(s), want a second launch after the start pause %d cut short; it is %s with process %+v, wake %+v and start rows %+v; the late resume's pass ran for pauses %v\nstop row log:\n%s\nlog:\n%s",
-			pauseWakeWait, pauseWakeWaitWhy, r.launches(), ended.ID, view.State, view.Locator, view.WakeWaiting, r.starts(claim.RoleImplementer),
-			resumedFor, logs.String(), r.logs.String())
+		t.Fatalf("within %s (%s) of the earlier stop's end the implementer launched %d time(s), want a second launch after pause %d ended; it is %s with process %+v, wake %+v and start rows %+v\nlog:\n%s",
+			pauseWakeWait, pauseWakeWaitWhy, r.launches(), ended.ID, view.State, view.Locator, view.WakeWaiting, r.starts(claim.RoleImplementer), r.logs.String())
 	}
 	r.requireOneRelaunch(t, held.ID)
 }
 
-// TestAStartAPauseStopCutShortStartsAgainWhenItsEndFailsOnceAndTheClaimsOwnRetryEndsItAfterTheResume: a pause's stop
-// cuts a worker's start short, and the end of that start fails once while the pause stands, so the claim arms its own
-// retry of the end (supervise's cutShortEndFailed). The project is resumed before that retry. The stop row, tried
-// again, finds its pause ended and does nothing, so the outbox's late resume (resumeAfterALateEnd) never runs. The claim's
-// retry then ends the start after the resume. That end must itself leave the worker one start: the launch the pause
-// owes, recorded once, which starts a worker whose process the daemon starts exactly once more, and for a Dispatch task
-// worker, whose process the roster alone starts, a new read of the task roster, asked only once the retry's decision
-// has published the claim queued. The control's retry ends the start while the pause still stands, so the resume
-// itself starts the worker once.
+// An earlier daemon's stop cut the worker's start short, and its end failed while the pause stood.
+// The claim's own retry can land after Resume, so it must record the owed launch and ask the task roster to read the queued claim when the roster owns the start.
 func TestAStartAPauseStopCutShortStartsAgainWhenItsEndFailsOnceAndTheClaimsOwnRetryEndsItAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -327,18 +315,18 @@ func startCutShortWhoseEndFailsOnceStartsAgain(t *testing.T, task, retryBeforeRe
 		testwait.Receive(t, "the pacing's start reaching the runtime", r.start.entered)
 	}
 
-	held := r.pauseLegion()
+	held := r.seedEarlierPause()
 	stopRunner := (&workflowRuntime{pool: r.pool, records: record.NewStore(), projectID: "legion", dispatchProject: "LEGION",
 		log: r.pauses.log, handlers: r.handlers, taskIssues: r.tasks}).newOutbox(nil, r.sup, r.st, nil, false)
 	stopRow := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
 		Role: claim.RoleImplementer, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
 	failStands.Store(true)
 	stopped := make(chan error, 1)
-	go func() { stopped <- stopRunner.execute(r.ctx, stopRow) }()
+	go func() { stopped <- r.machine.Handle(r.ctx, legacyPauseEnd(held, r.worker.Token)) }()
 	testwait.Receive(t, "the stop cutting the start short", r.start.cut)
 	close(r.start.release)
 	startErr := testwait.Receive(t, "the cut-short start's answer", started)
-	stopErr := testwait.Receive(t, "the stop row's first answer", stopped)
+	stopErr := testwait.Receive(t, "the earlier stop's first end", stopped)
 	if !task && startErr != nil {
 		t.Fatalf("the premise: %v", startErr)
 	}
