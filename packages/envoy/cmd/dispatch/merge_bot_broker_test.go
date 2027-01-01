@@ -636,6 +636,7 @@ const brokerWaitLine = "dispatch: the secrets broker does not answer; the start 
 
 func awaitBrokerWait(t *testing.T, logged *logtest.Buffer, ended <-chan error) {
 	t.Helper()
+	gaveUp := testwait.Context(t).Done()
 	for {
 		written, changed := logged.Snapshot()
 		if strings.Contains(written, brokerWaitLine) {
@@ -645,6 +646,8 @@ func awaitBrokerWait(t *testing.T, logged *logtest.Buffer, ended <-chan error) {
 		case err := <-ended:
 			t.Fatalf("the start ended with %v while the broker did not answer; want it to wait", err)
 		case <-changed:
+		case <-gaveUp:
+			t.Fatalf("the start logged no %q while the broker did not answer: %s", brokerWaitLine, written)
 		}
 	}
 }

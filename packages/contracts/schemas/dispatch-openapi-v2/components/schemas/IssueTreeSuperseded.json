@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "by": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "proposed",
+        "settled"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "by",
+    "state"
+  ],
+  "type": "object"
+}

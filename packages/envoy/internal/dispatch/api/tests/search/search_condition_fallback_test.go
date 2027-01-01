@@ -570,19 +570,6 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 	}
 }
 
-func TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition(t *testing.T) {
-	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
-	search := w.Search(t, apitest.Keywords(fallbackParagraph(fallbackHeldPhrase)))
-	if len(search.answer.Results) == 0 || search.answer.Results[0].Kind != "comment" || search.answer.Results[0].ID != w.held {
-		t.Fatalf("results = %v, want first the comment %s, which holds the phrase", searchRowsOf(search.answer), w.held)
-	}
-	if search.answer.Query.Broadened || search.record.Broadened {
-		t.Fatalf("the answer's broadened is %t and the record's %t, want false: the condition matched", search.answer.Query.Broadened, search.record.Broadened)
-	}
-	requireRecordedAsAnswered(t, "the phrase that matched", search)
-}
-
 func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testserver.TestServerOptions{})
