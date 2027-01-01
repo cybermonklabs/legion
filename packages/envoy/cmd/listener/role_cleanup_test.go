@@ -515,7 +515,9 @@ func TestAnEdgeListenerLeavesARoleThatItsSessionTookThroughAnotherListener(t *te
 		}
 		held = rig.claimsDirectly(t, sidesHolder, sidesPrivate)
 	}})
-	rig.requireLease(t, "after the clean-up at the listener that the session left", sidesPrivate, sidesHolder, held)
+	if epoch := rig.requireHolder(t, "after the clean-up at the listener that the session left", sidesPrivate, sidesHolder, "epoch-1"); epoch != held {
+		t.Fatalf("after the clean-up at the listener that the session left the session holds the role with epoch %d, want the %d of its claim", epoch, held)
+	}
 
 	rig.endPause(t, roleCleanupPause)
 	rig.passAfter(t, registers)
