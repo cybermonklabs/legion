@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `DispatchClient` reads an issue's check-in with `issueCheckIn` and a session's check-ins with
+    `sessionCheckIns`, and records a due reminder with `recordCheckInReminder`, which returns
+    `recorded`, `not_due`, `replaced`, `refused`, `answer_lost` or `in_flight`. A `recorded` result
+    includes the reminder's `repeated` field. `dispatch read --issue` shows the issue's check-in
+    and the event log names check-in events.
+time: 2026-12-30T18:32:52Z

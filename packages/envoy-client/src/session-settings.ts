@@ -169,6 +169,7 @@ export async function sessionDispatchSettings(
     readonly cwd: string;
     readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly tokenFiles?: boolean | undefined;
+    readonly brokerFirst?: boolean | undefined;
   } & SessionNameOption
 ): Promise<SessionDispatch> {
   if (file.path === null)
@@ -182,6 +183,7 @@ export async function sessionDispatchSettings(
     commands: options.commands,
     session: broker.thread ?? options.session,
     tokenFiles: options.tokenFiles,
+    brokerFirst: options.brokerFirst,
   });
   return {
     dispatch: bindCodexDispatch(dispatch, broker.thread),

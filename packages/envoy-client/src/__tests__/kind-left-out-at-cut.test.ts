@@ -9,7 +9,7 @@ import {
   replay,
 } from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
-import { ReadCut } from "../dispatch-commands/as-of";
+import { LEFT_OUT, ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
 import { readPictures } from "../dispatch-picture-tools";
 
@@ -67,6 +67,28 @@ describe("a document whose kind Dispatch left out at the cut", () => {
 
 const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
 
+type Output = ReturnType<typeof outputOf>;
+
+function replacedOnce(text: string, from: string, to: string): string {
+  const parts = text.split(from);
+  if (parts.length !== 2) {
+    throw new Error(`the base output holds ${from} ${parts.length - 1} times`);
+  }
+  return parts.join(to);
+}
+
+function withCheckInLeftOut(output: Output, cut: string): Output {
+  const named = replacedOnce(
+    output.stdout,
+    `: ${LEFT_OUT.issueReferences}, `,
+    `: ${LEFT_OUT.issueReferences}, ${LEFT_OUT.checkIn}, `
+  );
+  return {
+    ...output,
+    stdout: replacedOnce(named, "\nReferences:\n", `\nCheck-in: left out at ${cut}\nReferences:\n`),
+  };
+}
+
 describe("the current server's answers keep the base reader's output", () => {
   test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
     expect(
@@ -80,8 +102,9 @@ describe("the current server's answers keep the base reader's output", () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];
       if (expected === undefined) throw new Error(`Missing base invocation ${name}`);
+      const output = outputOf(expected);
       expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
-        outputOf(expected)
+        name.endsWith("-issue") ? withCheckInLeftOut(output, base.cut) : output
       );
     });
   }

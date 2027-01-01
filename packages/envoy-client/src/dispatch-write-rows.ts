@@ -9,7 +9,11 @@ import {
   messageFields,
   versionFields,
 } from "@legion/contracts";
-import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
+import {
+  type CheckInReminderRecord,
+  type IssueCheckInAnswer,
+  WriteRecipientsSchema,
+} from "@legion/contracts/dispatch-api-v2";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 
@@ -28,6 +32,8 @@ export const writeRecipientsRow = /* @__PURE__ */ lazySchema("writeRecipientsRow
 });
 
 export type WriteRecipientRow = z.output<typeof writeRecipientsRow>["items"][number];
+
+export type CheckInReminderRow = Readonly<CheckInReminderRecord & { repeated: boolean }>;
 
 export const writeRecipientFields = /* @__PURE__ */ lazySchema("writeRecipientFields", () => ({
   write_recipients: z.unknown().optional(),
@@ -529,5 +535,26 @@ export const WRITE_ROWS = {
         z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
       ),
     })
+  ),
+  recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
+    z.looseObject({
+      check_in_reminder: z
+        .looseObject({
+          id: z.string(),
+          due_at: z.string(),
+          recorded_at: z.string(),
+          message: z.string(),
+          repeated: z.boolean(),
+        } satisfies Record<keyof CheckInReminderRow, z.ZodType>)
+        .optional(),
+      check_in: z
+        .looseObject({
+          id: z.string(),
+          session_id: z.string(),
+          next_due_at: z.string().nullable(),
+          now: z.string(),
+        })
+        .nullish(),
+    } satisfies Record<keyof Pick<IssueCheckInAnswer, "check_in" | "check_in_reminder">, z.ZodType>)
   ),
 } satisfies Record<string, z.ZodType>;
