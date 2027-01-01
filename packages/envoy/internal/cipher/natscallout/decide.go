@@ -69,12 +69,6 @@ type Deps struct {
 	// calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
-	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
-	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
-	LetsIn []sessionpath.Path
-	// NeedsLayout refuses each sign-in at a server that names no layout step. Without it such a server's
-	// clients stand in the one account of Settings.Account.
-	NeedsLayout bool
 }
 
 func (d Deps) now() time.Time {
@@ -183,7 +177,6 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
-	labelHeld              = "held"
 	labelUserJWTInvalid    = "user_jwt_invalid"
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
@@ -194,8 +187,6 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
-	labelPathNotHere       = "path_not_here"
-	labelNoAccount         = "no_account"
 )
 
 func credentialKind(req Request) string {
@@ -349,18 +340,9 @@ const operatorLife = 10 * time.Minute
 
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 
-// heldReason is the refusal of every client but the operator and the connection-cut login, which has
-// its own (connectionCutHeldReason), while the hold row holds held; its label in the decision counter
-// is labelHeld.
-const heldReason = "held: the NATS writer hold is set, and admits only its operator"
-
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
-	switch {
-	case err != nil:
+	if _, err := deps.Hold.phase(ctx); err != nil {
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
-	case phase == natsgrant.OperatorPhaseHeld:
-		return Decision{}, refuse(labelHeld, heldReason)
 	}
 	decision.Grant = deps.answered(decision.Grant)
 	return decision, nil
@@ -374,7 +356,7 @@ func (d Deps) answered(grant natsgrant.Permissions) natsgrant.Permissions {
 }
 
 func operatorNotHeldReason(user string) string {
-	return "operator_user_not_held: the user " + user + " gets in while the NATS writer hold is held, where its server's layout step places it, and outside a hold only as the operator of a store account on a server at the step native"
+	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
 }
 
 func operatorDecision(entry config.NATSService, user string, layout natslayout.Layout, phase natsgrant.OperatorPhase) (decision Decision, admitted bool, err error) {
@@ -402,15 +384,10 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
 	default:
 		store, declared := storeAccountOf(layout, user)
-		switch {
-		case !declared, !held && layout.Step != natslayout.StepNative:
+		if !held || !declared {
 			return Decision{}, false, nil
-		case held:
-			grant = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name))
-		default:
-			grant = natsgrant.OperatorReleasedIn(phase, store.JetStream.Streams)
 		}
-		account = store.Name
+		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
 	}
 	grant, err = scopeGrant(entry, grant)
 	if err != nil {
@@ -455,12 +432,12 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // but those two makes or changes a stream, and only the operator's removes one, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
-// phase's (decideOperator), and natsgrant.Operator's of no phase while the hold row cannot be read.
-// Every other client it would admit is refused while the row holds held or cannot be read
-// (outsideTheHold), but for the connection-cut login, which is refused while the row reads held
-// and admitted while it cannot be read (decideConnectionCut). Each reads the row once, after the
-// credential verified, so a client refused for its credential costs the broker's Postgres nothing.
-// A session's answer is held to its deadline after each later step of its
+// phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
+// phase, and every other client it would admit is refused (outsideTheHold), but for the
+// connection-cut login, which is refused while that row reads held and admitted while it cannot
+// be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
+// client refused for its credential costs the broker's
+// Postgres nothing. A session's answer is held to its deadline after each later step of its
 // decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
 // its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
@@ -471,7 +448,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	if req.Received.IsZero() {
 		return Decision{}, errors.New("the request names no time of receipt: Request.Received is set where the service takes the hub's request")
 	}
-	layout, refused := deps.requestLayout(req)
+	layout, refused := requestLayout(req)
 	if refused != nil {
 		return Decision{}, refused
 	}
@@ -492,11 +469,9 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 
 const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 
-var clickHouseReader = natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser}
-
-func clickHouseDecision(userKey string, layout natslayout.Layout) (decision Decision, placed bool) {
-	account, placed := placeOf(layout, clickHouseReader)
-	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Account: account}, placed
+func clickHouseDecision(userKey string, layout natslayout.Layout) Decision {
+	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(),
+		Account: layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser})}
 }
 
 func decideClickHouse(deps Deps, req Request, layout natslayout.Layout) (Decision, error) {
@@ -531,10 +506,7 @@ func decideClickHouse(deps Deps, req Request, layout natslayout.Layout) (Decisio
 	if err != nil {
 		return Decision{}, err
 	}
-	decision, placed := clickHouseDecision(user.Subject, layout)
-	if !placed {
-		return Decision{}, noAccount(clickHouseReader)
-	}
+	decision := clickHouseDecision(user.Subject, layout)
 	decision.Expires, decision.Labels = expires, labels
 	return decision, nil
 }
@@ -793,10 +765,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSTopology {
 		deps.StreamsOperatorMade = false
 	}
-	decision, placed := serviceDecision(*entry, req.User, grant, layout)
-	if !placed {
-		return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
-	}
+	decision := serviceDecision(*entry, req.User, grant, layout)
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return outsideTheHold(ctx, deps, decision)
 }
@@ -823,22 +792,17 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
-	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
+	decision := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return decision, nil
 }
 
-func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
-	var account string
-	switch entry.Kind {
-	case config.NATSConnectionCut:
-		account, placed = natslayout.SystemAccount, true
-	case config.NATSJSRead:
-		account, placed = placeOfReader(layout, user)
-	default:
-		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
+func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) Decision {
+	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})
+	if entry.Kind == config.NATSConnectionCut {
+		account = natslayout.SystemAccount
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {

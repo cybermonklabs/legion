@@ -1,7 +1,6 @@
 package natscallout
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,9 +56,7 @@ const drainBound = 5 * time.Second
 const minimumDecision = 100 * time.Millisecond
 
 type Settings struct {
-	URLs []string
-	// URLsSetting is the setting that gave URLs, for the error of a dial, and BROKER_NATS_URLS where it is "".
-	URLsSetting                            string
+	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
@@ -128,9 +125,9 @@ func (s *Service) beatWhileTurning() {
 	}
 }
 
-func Livez(running func() []*Service) http.Handler {
+func Livez(service func() *Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		for _, s := range running() {
+		if s := service(); s != nil {
 			if age := s.clock.Now().Sub(time.Unix(0, s.beat.Load())); age > s.settings.bound {
 				http.Error(w, fmt.Sprintf("the NATS auth service's loop last turned %s ago", age.Round(time.Second)), http.StatusServiceUnavailable)
 				return
@@ -208,7 +205,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	}
 	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
 	if err != nil {
-		return nil, connectError(settings, err)
+		return nil, connectError(settings.URLs, err)
 	}
 	s := &Service{
 		hub:   hub,
@@ -231,7 +228,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	hub.start(func() (*nats.Conn, error) {
 		conn, err := dial()
 		if err != nil {
-			return nil, connectError(settings, err)
+			return nil, connectError(settings.URLs, err)
 		}
 		return conn, nil
 	}, s.deliver)
@@ -247,11 +244,10 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	return s, nil
 }
 
-func connectError(settings Settings, err error) error {
-	setting := cmp.Or(settings.URLsSetting, "BROKER_NATS_URLS")
-	entries := fmt.Sprintf("%d %s entries", len(settings.URLs), setting)
-	if len(settings.URLs) == 1 {
-		entries = "1 " + setting + " entry"
+func connectError(urls []string, err error) error {
+	entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(urls))
+	if len(urls) == 1 {
+		entries = "1 BROKER_NATS_URLS entry"
 	}
 	return fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 }

@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -103,24 +101,14 @@ type Cutover struct {
 }
 
 type Store struct {
-	Pool   *pgxpool.Pool
-	Schema string
-	// Set is the set of NATS servers whose stop the store keeps. Each has tables of its own, since a broker
-	// that does not know the sets reads the whole log and every journal of today's.
-	Set       signedrecord.Set
+	Pool      *pgxpool.Pool
+	Schema    string
 	effective func(Row, time.Time) Effective
 }
 
 const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig`
 
-// table leads nowhere for the cutover rows of another set than today's: only today's log has readers whose
-// names a stop changes.
-func (s Store) table(name string) string {
-	if s.Set != "" {
-		name = "nats_hold_" + string(s.Set) + strings.TrimPrefix(name, "nats_hold")
-	}
-	return pgx.Identifier{s.Schema, name}.Sanitize()
-}
+func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
 func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, pgx.TxOptions{AccessMode: access}, fn)

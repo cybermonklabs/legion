@@ -126,7 +126,7 @@ func TestASignInTakesOneTripForEachStatement(t *testing.T) {
 	unused(holds)
 	for n := range 2 {
 		requireTrips(fmt.Sprintf("read %d of the hold on a connection", n+1), 1, func() {
-			_, _, err := natshold.Store{Pool: holds, Schema: login.Schema}.Read(t.Context())
+			_, _, err := natshold.Read(t.Context(), holds, login.Schema)
 			require.NoError(t, err)
 		})
 	}
@@ -134,7 +134,7 @@ func TestASignInTakesOneTripForEachStatement(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(ended.Close)
 	unused(ended)
-	isEnded, readHold := ends.Store{Pool: ended, Schema: login.Schema}.IsEndedTogether(1), natshold.Store{Pool: holds, Schema: login.Schema}.ReadTogether(1)
+	isEnded, readHold := ends.Store{Pool: ended, Schema: login.Schema}.IsEndedTogether(1), natshold.ReadTogether(holds, login.Schema, 1)
 	for n := range 2 {
 		requireTrips(fmt.Sprintf("read %d that logins may share", n+1), 2, func() {
 			_, err := isEnded(t.Context(), "", "", time.Now())
