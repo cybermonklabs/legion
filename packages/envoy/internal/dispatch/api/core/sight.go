@@ -83,7 +83,7 @@ func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, 
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen || !viewer.Restricted && !access.WritesByItsListAlone(token) {
+	if seen || !viewer.Restricted && (token == nil || !token.ResultsOnly) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)

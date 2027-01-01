@@ -49,7 +49,8 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
 	stranger := w.mintToken(t, w.outsider, "the outsider's token that lists the private project, which they never were in", apitest.PrivateTestProject)
-	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger)
+	daemon := w.daemonOf(t, "the private project's daemon, whose person never was in it", apitest.UnlistedPerson, apitest.PrivateTestProject)
+	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger, daemon)
 	agent, tokens := w.agents[0], w.tokens()
 	const hidden, public = apitest.PrivateTestProject, apitest.BrokerTestProject
 	only := func(callers ...goingCaller) []goingCaller { return callers }
@@ -75,6 +76,8 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 		{name: "with a token that doesn't see its project", asker: w.open, project: hidden, before: tokens},
 		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent)},
 		{name: "with an agent, of the private project", asker: agent, project: hidden, before: only(agent), after: only(agent)},
+		{name: "with the private project's daemon, of every project", asker: daemon, before: only(daemon), after: only(daemon), left: only(daemon)},
+		{name: "with the private project's daemon, of the private project", asker: daemon, project: hidden, before: only(daemon), after: only(daemon), left: only(daemon)},
 		{name: "at the sign-in, stored without its asker", asker: w.member, unnamed: true, before: only(w.member), after: only(w.member), left: only(w.member)},
 		{name: "with a token, stored without its asker", asker: w.hidden, unnamed: true, before: tokens},
 		{name: "with an agent, stored without its asker", asker: agent, unnamed: true, before: only(agent), after: only(agent)},
