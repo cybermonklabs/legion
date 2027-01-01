@@ -951,7 +951,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
   Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
   That ends once every waiting event has a mark.
-  The lookup path writes a recipient row only for a destination whose send NATS confirmed.
+  The lookup path writes a recipient row of a session only once NATS has confirmed its send.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
@@ -1225,7 +1225,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
   The `Link` to the document stays the one of the address in hand, also on a kept answer.
   The row, or the facts of the mount, name each program that the call is for; the names are shown in the document and give no right.
-  The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
+  The index `GET /api/v2`, the public OpenAPI documents and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
   They change together with the program that calls them, so they carry no promise to another client.
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
@@ -1972,9 +1972,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
   Two loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
-  The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
-  Those readers, the relay of the live feeds among them, do not also listen for the insert triggers' notification, so that one commit wakes each of them once.
-  So the relay reads an event for the open pages up to about 125 ms after its commit.
+  The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write would take one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
+  Neither an append nor an insert into the search queue notifies `dispatch_events`, so only that read, and each new connection of the process's listener hub, wakes those readers, the relay of the live feeds among them.
+  So the relay nominally reads an event for the open pages within 125 ms of its commit.
+  That is the period of the read, not a bound: a read that is slow, fails or is cancelled after a second leaves its wake to the next.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
   The read of the event log proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
   A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
@@ -2371,24 +2372,16 @@ The four share one module, which pins their dependency versions, and one image; 
   Total time includes connection acquisition and snapshot cleanup; PostgreSQL time covers query calls and row consumption but excludes pool acquisition and the independent cleanup context.
   The role and session phases sum their calls, so calls made in parallel can sum to more than total elapsed time.
 
-- Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
-  A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
-  The layers a request meets and the judges the route runs for them come from one ordered table, so the route decides a step's rules in the order its write meets them.
-  `JudgeCallerRule` judges the caller rule of a step's route, for the kinds of rule that the judged routes declare; a check of a route with any other kind fails until that function judges the kind.
-  The route judges in one read-only transaction and writes nothing.
-  When a route leaves a missing target to its handler, the check stops target-row reads but still reads session ownership on the same transaction for an actor rule that the handler asks first.
-  One function, `commandCallOf`, turns a tool's arguments into what the dispatch command sends for them, and no judge knows the forms an argument takes.
-  It reads nothing, because it runs before any rule: a target named by anything but its id is looked up in the layer that resolves id prefixes, after the limited-token refusals and only on an owner that the caller reads.
-  A value that only the command finds stays a stand-in id, which no answer shows; the rules that do not read it are judged, and the rest is at-call `INPUT_NOT_RESOLVED`.
-  That function is a copy, written by hand, of what the commands of `packages/envoy-client` send, and so are the requests that `TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt` compares it with.
-  No test fails when a command changes what it sends for an argument: the author of that change changes the function and the requests too, or the route's verdicts are wrong.
-  Tests hold the rules by real calls: the capability matrices ask about a call and then make it, for each class of credential, and `TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets` takes its routes from the judges' own registry.
-  A rule that a write gains with no judge that calls it, and no paired call that meets it, fails no test: the advice then says `allowed`, and the write refuses.
-  A refusal that rests on a body member a command can leave out names that member (`apicode.RefuseInput`), so the route answers at-call there.
-  No tool checks this, so the author adds the member to the drives of `TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut`.
+- The gates that a request meets in front of its handler, and the judges that say whether a caller would pass them, come from one ordered table, and a gate and its judge ask one predicate.
+  So `GET /api/v2/issues/{key}/tree?view=conversation` says what its caller may write without making the write (`judgeStep`).
+  Some gates that can refuse a write have no judge (`JudgesNothing`): the fence of a Legion daemon, the check that the caller's login and credential still stand, a going run's bounds and the claim of an `Idempotency-Key`.
+  So a caller whom every judge lets through can still be refused when it makes the write.
+  The judges run in the read's own read-only transaction and write nothing; a rule that only a write's handler asks is not in their answer.
+  `JudgeCallerRule` judges the kinds of caller rule that such a write declares, and fails for any other kind until it judges that kind too.
+  The functions that `DeclareCapabilityJudge` takes are copies of the rules of each write's handler, and nothing calls them.
+  A change of a handler's rule leaves its copy as it is, unless the copy stops the build.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
-  Capability advice keeps each planned write's limited-token refusal before target resolution, so a denied limited credential learns no hidden target.
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
 
 - Dispatch writes the `controller.feed` events itself, in a trigger on `events` that runs at commit as the table's owner.
@@ -4484,7 +4477,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That refusal is one of an ended credential too, so it says nothing about the caller (`core.ForgetEndedCaller`).
   The spent proof of a token, the record of the daemon's own session, and that session's use in `agent_sessions` precede the check and are stored at any epoch.
   A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
-  `POST /api/v2/me/capability-checks` names no fence rule for a step: the check is itself a write, so a daemon's epoch is judged before any step is, and no command raises a fence.
   Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
   The write keeps the first refusal of that check (`core.FenceRefusal`), and each writer of a refusal then answers `STALE_EPOCH` in place of its own, so code that drops the error of a refused transaction cannot hide it.
   Those writers do not see a `2xx`, so the settlement and the read of the checks that come before a close ask for that refusal, and the close ends there.

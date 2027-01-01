@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -636,7 +637,9 @@ func TestAHeldAnswerHandsOnAllThatItsRefusalTells(t *testing.T) {
 		}
 	}
 	short, long := refuse("refused"), refuse(strings.Repeat("a", core.KeyedAnswerKeptForTest))
-	stored := func(w http.ResponseWriter) { core.WriteJSON(w, http.StatusCreated, map[string]string{"stored": "a"}) }
+	stored := func(w http.ResponseWriter) {
+		routing.WriteJSON(w, http.StatusCreated, map[string]string{"stored": "a"})
+	}
 	told := reflect.TypeFor[toldAnswer]()
 	for i := range told.NumField() {
 		if reflect.ValueOf(answerTold(short)).Field(i).IsZero() {

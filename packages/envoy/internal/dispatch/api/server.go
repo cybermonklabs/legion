@@ -67,6 +67,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1245,7 +1246,7 @@ func resultsOnlyRefusal(routes []core.ApiRoute) string {
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	var refused []string
 	for _, route := range routes {
-		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly {
+		if route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
@@ -1272,7 +1273,7 @@ func withoutAsOf(r *http.Request) *http.Request {
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
-	answers := route.Read.AsOf == core.AsOfAnswersForAPI
+	answers := route.Read.AsOf == routing.AsOfAnswers
 	queryDecoded := route.Decoded()
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
 	gated := !core.CallerKindFactsOf(route.Caller.Kind).NoCredential

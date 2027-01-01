@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -414,7 +415,7 @@ func (cutWriter) Write([]byte) (int, error) {
 func TestAnAnswerThatCannotBeSentIsLoggedOnce(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]string{"answer": "stored"})
+		routing.WriteJSON(w, http.StatusOK, map[string]string{"answer": "stored"})
 	})
 	request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
 	request.Header.Set("X-Dispatch-User", "alice")

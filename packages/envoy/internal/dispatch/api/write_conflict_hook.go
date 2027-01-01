@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -79,7 +80,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 	hook.Mu.Lock()
 	hook.Cases = append(hook.Cases, armed)
 	hook.Mu.Unlock()
-	core.WriteJSON(w, http.StatusCreated, writeConflictArmed{ID: armed.Id})
+	routing.WriteJSON(w, http.StatusCreated, writeConflictArmed{ID: armed.Id})
 }
 
 func (s *server) disarmWriteConflict(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +108,7 @@ func (s *server) readWriteAttempts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hook.Mu.Unlock()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {

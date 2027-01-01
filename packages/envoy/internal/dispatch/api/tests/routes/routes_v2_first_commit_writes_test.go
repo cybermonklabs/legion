@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -93,7 +94,7 @@ func newSessionMoveRig(t *testing.T) sessionMoveRig {
 			http.NotFound(w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
+		routing.WriteJSON(w, http.StatusOK, map[string]string{"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
 			"proof_hash": apitest.MoveProofHash(movedRegistrationProof), "key_thumbprint": box.Jkt})
 	}))
 	testcleanup.Add(t, listener.Close)
