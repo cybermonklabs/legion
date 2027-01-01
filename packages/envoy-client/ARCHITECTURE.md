@@ -342,6 +342,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Of two lists from the same state, the one whose line comes first counts, wherever each was made.
   Where the named record is gone, the list counts where its line stands, and so it does for an older plugin, which does not know the name.
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
+  Where that process ends before this read, the saved list has lost for the next start a topic that was asked for before `envoy-agent` wrote its file and that the row lacks.
   A time in the list's `ended` names no leave either: it is when the session lost a controller's role, and the session still follows the topic of that role.
   A topic that the list names as left counts as left at the time of that file and not of the list, since `envoy-agent` left nothing after it wrote the file, and an unsubscribe that the list only copies is older still.
   A file that names another session is left alone, and where its words are damaged, all of the row stays.
