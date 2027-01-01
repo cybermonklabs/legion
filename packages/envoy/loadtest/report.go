@@ -18,6 +18,7 @@ const reportSchema = 1
 type report struct {
 	Schema             int                  `json:"schema"`
 	Run                reportRun            `json:"run"`
+	Seed               string               `json:"seed,omitempty"`
 	Measures           []measure            `json:"measures"`
 	Fleet              *reportFleet         `json:"fleet,omitempty"`
 	CPU                *reportCPU           `json:"cpu,omitempty"`
