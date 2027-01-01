@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -666,7 +668,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			line.Fields = append(line.Fields, keptGoingField(field, nil))
 			continue
 		}
-		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
+		writer, newer, err := goingLaterWriter(ctx, reader.Q, reader.viewer, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
@@ -803,31 +805,36 @@ var goingUnwrittenKinds = []string{
 	"workflow.task.github_readiness.changed", "workflow.wait.acknowledged",
 }
 
-func goingLaterWriter(ctx context.Context, q core.Queryer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
-	return goingLaterWriterAmong(ctx, q, issue, run, field, after, created, goingUnwrittenKinds)
+func goingLaterWriter(ctx context.Context, q core.Queryer, viewer model.Viewer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
+	return goingLaterWriterAmong(ctx, q, viewer, issue, run, field, after, created, goingUnwrittenKinds)
 }
 
-func goingLaterWriterAmong(ctx context.Context, q core.Queryer, issue, run, field string, after int, created bool, unwritten []string) (*goingplan.UndoWriter, bool, error) {
-	var who goingplan.UndoWriter
-	err := q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '') from (
-			select e.id, e.actor from events e
+func goingLaterWriterAmong(ctx context.Context, q core.Queryer, viewer model.Viewer, issue, run, field string, after int, created bool, unwritten []string) (*goingplan.UndoWriter, bool, error) {
+	var actor model.Actor
+	var kind, project string
+	var seen bool
+	sight := `coalesce(` + core.EventLogSightSQL("$7", "false") + `, false)`
+	err := q.QueryRow(ctx, `select actor, type, project, seen from (
+			select e.id, e.actor, e.type, coalesce(e.project_key, `+access.KeyProjectSQL("e.issue_key")+`) as project, `+sight+` as seen from events e
 			where e.issue_key = $1 and e.seq > $2 and e.actor->'act'->>'run' is distinct from $3
 			and ((e.type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(e.payload->'changed', '[]'::jsonb) ? $4)
 			or ($4 = 'claim' and e.type in ('issue.claimed', 'issue.released'))
 			or ($5 and e.type <> all($6::text[])))
 			union all
-			select e.id, e.actor from issues c join events e on e.issue_key = c.key and e.type = 'issue.created'
+			select e.id, e.actor, e.type, coalesce(e.project_key, c.project_key), `+sight+` from issues c join events e on e.issue_key = c.key and e.type = 'issue.created'
 			where $5 and c.parent_key = $1 and e.actor->'act'->>'run' is distinct from $3
 		) later
-		order by id desc limit 1`, issue, after, run, field, created, unwritten).Scan(&who.Kind, &who.ID)
+		order by id desc limit 1`, issue, after, run, field, created, unwritten, access.VisibilityArgument(viewer)).Scan(&actor, &kind, &project, &seen)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	if who.ID == "" {
+	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
+	if !seen || actor.ID == "" ||
+		!access.SeesEveryRow(viewer) && contracts.DispatchWorkflowActorScoped(kind) && core.HidesDispatchActor(actor, project, sees) {
 		return nil, true, nil
 	}
-	return &who, true, nil
+	return &goingplan.UndoWriter{Kind: actor.Kind, ID: actor.ID}, true, nil
 }
