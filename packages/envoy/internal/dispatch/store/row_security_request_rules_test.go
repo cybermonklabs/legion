@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -63,8 +66,8 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
 		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
 		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
-		"migrations/20270101141018_request_keys_closed.up.sql":          {"request_keys"},
-		"migrations/20270101141019_request_key_steps_closed.up.sql":     {"request_key_steps"},
+		"migrations/20270101171104_request_keys_closed.up.sql":          {"request_keys"},
+		"migrations/20270101171105_request_key_steps_closed.up.sql":     {"request_key_steps"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
@@ -105,7 +108,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "retired_content" && err != nil {
 			t.Fatalf("retired partition prevents rollout: %v", err)
 		}
-		if name == "required_content" && !ReadSQLState(err).Is("42P01") {
+		if name == "required_content" && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
 	}
@@ -134,7 +137,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is("42P01") {
+	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("retired partition without its required parent = %v, want SQLSTATE 42P01", err)
 	}
 }

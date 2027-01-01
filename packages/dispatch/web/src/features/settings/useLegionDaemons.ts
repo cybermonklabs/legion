@@ -1,11 +1,13 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 
+import { errorWorthRetry } from "../../api/client";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
 import type { LegionSetting, Project } from "../../api/types";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
   readonly projects: readonly Project[] | undefined;
+  readonly error: unknown;
   readonly isPending: boolean;
   readonly isError: boolean;
   readonly isFetching: boolean;
@@ -23,6 +25,9 @@ export function useLegionDaemons(): LegionDaemons {
             .flatMap((result) => (result.data == null ? [] : [result.data]))
             .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
         : undefined,
+      error: errorWorthRetry(
+        results.filter((result) => result.isError).map((result) => result.error)
+      ),
       isError: results.some((result) => result.isError),
       isFetching: results.some((result) => result.isFetching),
       isPending: results.some((result) => result.isPending),
@@ -33,6 +38,7 @@ export function useLegionDaemons(): LegionDaemons {
   const ready = projects.isSuccess && reads.daemons !== undefined;
   return {
     daemons: ready ? reads.daemons : undefined,
+    error: projects.error ?? reads.error,
     isError: projects.isError || reads.isError,
     isFetching: projects.isFetching || reads.isFetching,
     isPending: projects.isPending || reads.isPending,
