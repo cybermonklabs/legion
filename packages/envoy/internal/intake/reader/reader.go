@@ -135,6 +135,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 			reserved += count
 			go func() {
 				began := r.config.Clock.Now()
+				// arch: sends id=cloud-queue-listener-webhooks in="Envoy listener" to="Cloud queues" via="Google Pub/Sub over gRPC or Amazon SQS over HTTPS" crosses="Requests to collect webhooks and the queued GitHub and Slack deliveries returned" direction="two-way" when="ENVOY_INTAKE_READ_OTHER"
 				batch, err := config.Queue.Take(call, count)
 				cancel()
 				if earliest := r.config.Clock.Now().Add(-takeTimeout); began.Before(earliest) {

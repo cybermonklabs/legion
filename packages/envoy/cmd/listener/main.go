@@ -982,6 +982,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
+	// arch: sends id=listener-broker-nats-admission in="Envoy listener" to="Secrets broker" via="NATS (authorization callout)" crosses="Listener service credentials and the broker's access decision" direction="two-way" when="NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE"
 	client := connectListener(cfg, edge, instance, logger, start)
 	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()

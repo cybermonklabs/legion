@@ -219,6 +219,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 }
 
 func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject, report wakeReport) (held bool, err error) {
+	// arch: sends id=listener-daemon-wake in="Envoy listener" to="Legion daemon" via="NATS (JetStream)" crosses="Agent, role, and followed-topic wake reports" when="dispatch_url on the daemon"
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
 		return false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)

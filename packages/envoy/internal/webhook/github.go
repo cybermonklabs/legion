@@ -221,6 +221,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				fields = mergeGroupFields(item.Payload)
 			}
 			item = carried.prepare(answer, publisher, item)
+			// arch: sends id=listener-dispatch-github-events in="Envoy listener" to="Dispatch server" via="NATS (JetStream)" crosses="GitHub activity, including pull request and workflow events" when="ENVOY_WEBHOOKS includes github"
 			held, err := publishOne(answer, publisher, item, hold, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
 				item = carried.omit(item, err.Error())
@@ -499,6 +500,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		var original contracts.Envelope
 		for i, item := range items {
 			var ok bool
+			// arch: sends id=listener-agent-webhook-events in="Envoy listener" to="Agents (their plugins and worker shim)" via="NATS (JetStream and Core) or the listener WebSocket relay" crosses="Followed GitHub and Slack updates and pull request merge status" when="ENVOY_WEBHOOKS"
 			if original, ok = publish(item, bodyCopy != nil && i == len(items)-1); !ok {
 				return
 			}
@@ -507,6 +509,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if ordinary && options.repositoryCache {
 			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
 				item.EventID = id.New()
+				// arch: sends id=listener-daemon-repository-cache in="Envoy listener" to="Legion daemon" via="NATS (JetStream publish, Core subscription)" crosses="Repository and branch identities for cached data that needs refreshing" when="ENVOY_GITHUB_REPOSITORY_CACHE=on"
 				if _, ok := publish(item, false); !ok {
 					return
 				}

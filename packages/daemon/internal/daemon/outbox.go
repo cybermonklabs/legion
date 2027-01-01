@@ -215,6 +215,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	if keep {
 		publish = r.notices.PublishKept
 	}
+	// arch: sends id=daemon-agent-role-notice in="Legion daemon" to="Agents (their plugins and worker shim)" via="HTTP, HTTPS or NATS, then NATS or the listener WebSocket relay" crosses="Work notices for the agent holding a role" when="dispatch_url"
 	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
 		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
@@ -3182,6 +3183,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 		message.Events, message.Seq, size = append(message.Events, event), row.StateSeq, grown
 	}
 	summary := fmt.Sprintf("%s state %d-%d", project, message.FirstSeq, message.Seq)
+	// arch: sends id=daemon-dispatch-state in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS to Envoy listener, then NATS (JetStream)" crosses="Issue changes, admissions, and boot settings" when="dispatch_url"
 	if _, err := r.notices.Publish(ctx, notify.StateTopic(r.project), summary, message, record.OutboxPublishKey(head.ID, head.CreatedAt)); err != nil {
 		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, err)
 	}

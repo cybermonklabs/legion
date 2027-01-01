@@ -816,6 +816,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 				return original, err
 			}
+			// arch: sends id=listener-agent-mail in="Envoy listener" to="Agents (their plugins and worker shim)" via="NATS (Core and JetStream) or the listener WebSocket relay" crosses="Direct messages, role messages, and topic events sent by agents" when="ENVOY_NATS_URL or ENVOY_INBOUND=listener on the agent"
 			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 		}
 		duplicate := false

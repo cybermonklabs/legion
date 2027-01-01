@@ -325,6 +325,7 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
 			return err
 		}
+		// arch: sends id=receiver-cloud-webhook-queue in="Webhook intake receiver" to="Cloud queues" via="Google Pub/Sub over gRPC or Amazon SQS over HTTPS" crosses="Verified GitHub and Slack webhook deliveries"
 		err = queue.PutWork(ctx, out, msg, lane, r.config.Backlog)
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
