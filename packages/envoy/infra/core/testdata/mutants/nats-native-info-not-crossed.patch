@@ -1,6 +1,6 @@
 # nats-native-info-not-crossed: fan-out's account takes calls on stores without the server's own answer.
 # package: ./infra/core/
-# must fail: TestEachProgramReachesItsStoresAtNative/fanout-service
+# must fail: TestEachProgramReachesItsStoresAtNative/fanout-fanout
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
 @@ -237,7 +237,7 @@
