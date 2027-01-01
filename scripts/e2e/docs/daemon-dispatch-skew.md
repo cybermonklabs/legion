@@ -60,7 +60,7 @@ Just after go test it prints `wal_lsn_after_go_test=<LSN>` and `wal_bytes_during
 The WAL position covers every database of the server, so it also counts the writes of a test database that the test dropped before it ended.
 A reading that fails, that is no LSN, or after go test that is not one LSN, one space and a whole number, is `UNKNOWN (<reason>)` on its line.
 The script does not judge these readings itself:
-the pass arm of the manual Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
+the pass arm of the Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, the script passes the prefix as `--prefix`, and the default prefix is `daemon-dispatch-skew`.
 For the current daemon fixture, tests that take a pooled NATS server need client and monitoring URLs, which the script passes on from the caller's environment.
 `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name comma-separated servers in the same order.
@@ -117,10 +117,12 @@ A test of a published release runs on the Job's own image helper, which runs the
 It runs this script twice against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
 once with one named database test, which must pass, and once with a selector that matches no test, which the script must reject.
 The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub.
-The launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
+The launcher records the memory and CPU limits of its container's cgroup with no verdict.
 These pages describe the parts of the test:
 
 - [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which checks the two prebuilt binaries against their build records, runs both arms, checks what each arm leaves behind and keeps the evidence.
+
+- [`daemon-dispatch-skew-build.sh`](daemon-dispatch-skew-build.md), which builds one pack's binary, the daemon's test binary or Dispatch, offline in a `SkewGoBuild` action and writes its build record.
 
 - [`skew-postgres`](skew-postgres.md), the Go program that starts the script's Postgres through Testcontainers, checks its limits, reads the server without `docker exec`, and takes the final evidence before it removes the container.
 
@@ -130,7 +132,7 @@ These pages describe the parts of the test:
 
 - [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into the test's scratch repository.
 
-- [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from go test's JSON output.
+- [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from the test binary's events under `go tool test2json`.
 
 - [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the fetch script downloads the Go modules that the commit pins.
 
