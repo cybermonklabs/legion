@@ -73,16 +73,16 @@ func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params,
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	}
-	counted := func(rows string) string {
-		return "(select count(*) from (select 1 from search_items s where " + rows + filters + "\n   limit " + strconv.Itoa(searchTotalCap+1) + ") matched)"
-	}
-	return fmt.Sprintf(`(select s.kind, s.ctid::text, 0 as matched
-  from search_items s
- where %[1]s%[2]s
- limit %[3]s)
+	return fmt.Sprintf(`with readable as materialized (
+  select s.kind, s.ctid::text as item
+    from search_items s
+   where %[1]s%[2]s
+   limit %[3]s)
+select kind, item, 0 from readable
 union all
-select '', '', %[4]s + case when %[3]s is null then 0 when %[5]s > %[6]d then %[6]d + 1 else %[7]s end`,
-		met, filters, most, projected, counted(met), searchTotalCap, counted(searchConditionOf(projects, p)))
+select '', '', %[4]s + case when %[3]s is null or (select count(*) from readable) > %[5]d then 0
+  else (select count(*) from (select 1 from search_items s where %[6]s%[2]s
+   limit %[7]d) matched) end`, met, filters, most, projected, searchTotalCap, searchConditionOf(projects, p), searchTotalCap+1)
 }
 
 func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
@@ -102,9 +102,6 @@ func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine s
 	rows, err := p.readableOf(ctx, tx, engine, asked, met, len(met) <= most)
 	if err != nil {
 		return found, fmt.Errorf("read which rows that meet the search's condition its reader may read: %w", err)
-	}
-	if len(met) > most {
-		rows.scanEach(asked)
 	}
 	return rows, setSearchRemainingBound(ctx, tx, p, deadline, 0)
 }
@@ -129,17 +126,17 @@ func (p SearchParameters) rowsThatMeetTheCondition(ctx context.Context, tx pgx.T
 }
 
 func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, met []string, whole bool) (searchConditionRows, error) {
-	found, matched := searchConditionRows{kinds: []string{}, items: []string{}}, int64(0)
+	found, counted := searchConditionRows{kinds: []string{}, items: []string{}}, int64(0)
 	var most *int64
 	if !whole {
-		most = new(int64)
+		most = new(int64(searchTotalCap + 1))
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(searchConditionReadableSQL(p.projectScope(), p.conditionWindow(), asked), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
 		var kind, item string
-		var counted int64
-		_, err := pgx.ForEachRow(rows, []any{&kind, &item, &counted}, func() error {
-			if matched += counted; kind != "" {
+		var apart int64
+		_, err := pgx.ForEachRow(rows, []any{&kind, &item, &apart}, func() error {
+			if counted += apart; kind != "" {
 				found.add(kind, item)
 			}
 			return nil
@@ -149,9 +146,18 @@ func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine sear
 	for _, setting := range searchConditionScanReset {
 		store.QueueExec(batch, "set the settings back", setting)
 	}
-	err := tx.SendBatch(ctx, batch).Close()
-	found.matched = new(min(matched+int64(len(found.items)), searchTotalCap+1))
-	return found, err
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return found, err
+	}
+	if whole || len(found.items) > searchTotalCap {
+		counted += int64(len(found.items))
+	}
+	found.matched = new(min(counted, searchTotalCap+1))
+	if !whole {
+		found.kinds, found.items = []string{}, []string{}
+		found.scanEach(asked)
+	}
+	return found, nil
 }
 
 func searchConditionRowsCTE(after int) string {
