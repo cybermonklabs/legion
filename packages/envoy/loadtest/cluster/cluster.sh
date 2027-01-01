@@ -2407,6 +2407,9 @@ RESTORE_SECONDS=86400
 SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
 PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' else 'filling' end from public.meaning_vectors_fill where singleton"
+# The functions that the fill of meaning_vectors runs, each with the md5 of its definition, and whether that fill is done. PostgreSQL
+# records no dependency for a body of plpgsql, so a function counts as called where its name stands before a parenthesis.
+PREPARE_FILL_RULES_SQL="with recursive f as materialized (select p.proname::text as bare, p.oid::regprocedure::text as name, pg_get_functiondef(p.oid) as def from pg_proc p join pg_language l on l.oid = p.prolang where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')), called as (select * from f where bare = 'meaning_vectors_fill_batch' union select f.* from called c join f on c.def ~ ('\\m' || f.bare || '\\s*\\(')) select case (select done from public.meaning_vectors_fill) when true then 'done' else 'open' end || coalesce((select string_agg(';' || name || '=' || md5(def), '' order by name) from called), '')"
 PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
 PREPARE_SEARCH_BUILD_START_RE='msg="dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
 PREPARE_SEARCH_BUILD_END_RE='msg="dispatch: (built the search indexes in the background|another process built the search indexes)'

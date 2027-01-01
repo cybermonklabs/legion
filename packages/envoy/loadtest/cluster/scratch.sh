@@ -757,7 +757,7 @@ cmd_prepare() {
 
 prepare_run() {
   local part=$1 delete_after=$2 private=$3 name started snapshot multiple i
-  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]'
+  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]' PREPARE_FILL_RULES=""
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
@@ -864,6 +864,8 @@ prepare_mark() {
     die "$what: the guard (--guard-sql) ended with $rc on the marked copy, so every check of it would refuse it: $(grep -E 'ERROR|FATAL|error:' "$log" | tail -n 1)"
   }
   PREPARE_GUARD_AFTER=passed
+  # A seed holds no vector, so its fill ends after the migrate step, by this commit's functions.
+  [ -n "$SEED_MANIFEST" ] || prepare_fill_rules "$log"
   restore_delete
   note "$what: marked instance $name; the guard $PREPARE_GUARD_BEFORE before the mark and $PREPARE_GUARD_AFTER after it"
   scratch_step mark "$started"
@@ -925,7 +927,35 @@ prepare_migrate() {
   copy_guard "$CMD: the migrate step" ", so no migrate Job ran; its message is above"
   started=$(utc_ms)
   migrate_job_run "${P}dispatch" || die "$CMD: $MIGRATE_ERROR"
-  if [ "$CMD" = prepare ]; then scratch_step migrate "$started"; fi
+  if [ "$CMD" = prepare ]; then
+    scratch_step migrate "$started"
+    [[ $PREPARE_FILL_RULES != done* ]] || prepare_fill_rules_kept
+  fi
+}
+
+prepare_fill_rules() {
+  local rc=0
+  PREPARE_FILL_RULES=$(sql_pod_psql 600 dispatch -c "$PREPARE_FILL_RULES_SQL" 2>>"$1") || rc=$?
+  [[ $rc == 0 && $PREPARE_FILL_RULES =~ ^(open|done)(\;[^\;=]+=[0-9a-f]{32})*$ ]] || {
+    restore_delete
+    die "prepare: reading the functions of the meaning_vectors fill on dispatch ended with $rc ('$PREPARE_FILL_RULES'); $1 says why"
+  }
+}
+
+# No server runs an ended fill again, so after a migrate step that changes its functions the copy would keep the rows of the older ones.
+prepare_fill_rules_kept() {
+  local before=$PREPARE_FILL_RULES changed
+  sql_pod_up "prepare: the functions of the meaning_vectors fill"
+  prepare_fill_rules "$RUN_DIR/logs/sql-fill-rules.log"
+  restore_delete
+  [[ $PREPARE_FILL_RULES == done* ]] || {
+    note "prepare: the migrate step opened the fill of meaning_vectors again, so this commit's functions write its rows"
+    return 0
+  }
+  changed=$(tr ';' '\n' <<<"$before;$PREPARE_FILL_RULES" | sort | uniq -u | sed 's/=[0-9a-f]*$//' | sort -u | paste -sd' ' -)
+  [ -z "$changed" ] ||
+    die "prepare: the migrate step changed $changed, which the dump's ended fill of meaning_vectors ran, so the copy's vectors stand by the older rule; take a dump whose fill ran with this commit's functions"
+  note "prepare: the migrate step left the $(tr -cd ';' <<<"$before" | wc -c) functions of the dump's ended fill as they were"
 }
 
 prepare_fill_resume() {
