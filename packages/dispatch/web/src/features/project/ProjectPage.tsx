@@ -264,7 +264,7 @@ function ProjectPageContent(): ReactNode {
   ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (projects.data === undefined) {
+  if (project === undefined && projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {

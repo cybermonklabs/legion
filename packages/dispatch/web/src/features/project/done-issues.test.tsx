@@ -570,6 +570,14 @@ test("a later read of the projects that fails leaves the page and its list", asy
   expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
 });
 
+test("a list of projects without the project, whose next read fails, says that it could not load", async () => {
+  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  openProject("/projects/CORE/issues?view=done", (client) =>
+    client.setQueryData(projectsQuery().queryKey, [])
+  );
+  expect(await screen.findByText("Could not load this project.")).toBeVisible();
+});
+
 test("a project page whose projects were never read says that it could not load", async () => {
   answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
   openProject();
