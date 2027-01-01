@@ -530,6 +530,7 @@ type PendingMessageDelivery struct {
 	project       string
 	message       model.Message
 	anyPrivate    bool
+	protected     access.ProtectedProjects
 }
 
 func (s *Server) recordPendingMessageDelivery(

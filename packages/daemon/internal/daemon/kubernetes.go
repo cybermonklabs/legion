@@ -340,7 +340,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:       cfg.LeakCheck,
-		PrepushRepositories:    cfg.PrepushRepositories,
 		Contracts:              sandboxContracts(),
 		BootTimeout:            cfg.WorkerBootTimeout,
 		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
@@ -518,6 +517,7 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 		held func() bool) (runtime.Runtime, error) {
 		opts := *configured
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)
