@@ -221,6 +221,8 @@ function ReadersTree({
     () => withoutRows(withAnswered(readTree, lines.answered), cut.gone),
     [cut.gone, lines.answered, readTree]
   );
+  const drawnNow = useRef(tree);
+  drawnNow.current = tree;
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
@@ -706,14 +708,18 @@ function ReadersTree({
     [issueKey, mayWrite, reader, tree, zoom]
   );
 
+  /** Where a row stands in the tree drawn now: the parent and the row before it. */
   const standingPlace = useCallback(
-    (row: TreeRow): { readonly under: string; readonly after?: string } | undefined => {
+    (id: string): { readonly under: string; readonly after?: string } | undefined => {
+      const drawn = drawnNow.current;
+      const row = drawn.rows.get(id);
+      if (row === undefined) return undefined;
       const siblings =
-        row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
+        row.parent === null ? drawn.roots : (drawn.rows.get(row.parent)?.children ?? []);
       const at = siblings.indexOf(row.id);
-      return placeAmong(issueKey, tree, row.parent, at > 0 ? (siblings[at - 1] ?? null) : null);
+      return placeAmong(issueKey, drawn, row.parent, at > 0 ? (siblings[at - 1] ?? null) : null);
     },
-    [issueKey, tree]
+    [issueKey]
   );
 
   const mayDelete = useCallback(
@@ -741,7 +747,7 @@ function ReadersTree({
       }
       const key = encodeURIComponent(issueKey);
       const own = encodeURIComponent(node.id);
-      const place = standingPlace(row);
+      const place = standingPlace(id);
       const gone: WriteRequest =
         node.kind === "comment"
           ? deleteCommentRequest(node.id)
@@ -750,14 +756,18 @@ function ReadersTree({
               method: "POST",
               path: `/api/v1/asks/${own}/resolve`,
             };
+      // The place is worked out again once the read is back, on the tree drawn then: rows may have
+      // come in before this one while the read was out.
       const read: Promise<Record<string, unknown> | undefined> =
         place === undefined
           ? Promise.resolve(undefined)
           : node.kind === "comment"
-            ? api.getComment(node.id).then((held) => commentAgain(held.comment, node, place))
+            ? api
+                .getComment(node.id)
+                .then((held) => commentAgain(held.comment, node, standingPlace(id) ?? place))
             : client
                 .fetchQuery({ ...askThreadQuery(node.id), staleTime: 0 })
-                .then((held) => askAgain(held.ask, node, place));
+                .then((held) => askAgain(held.ask, node, standingPlace(id) ?? place));
       void read
         .catch(() => undefined)
         .then((body) => {
