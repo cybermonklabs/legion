@@ -410,7 +410,7 @@ test.describe(() => {
       );
       await openIssue(page, seed);
       await pressConversation(page);
-      const panel = viewPanel(page, "All");
+      const panel = viewPanel(page, "Conversation");
       await Promise.all([
         expect
           .soft(

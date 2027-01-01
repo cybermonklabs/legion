@@ -1045,6 +1045,8 @@ skill table (`packages/pi-shared/src/role-skills.json`) and nothing of another r
 Legion's own skills from the repository's `skills/`, `@sjawhar/pi-legion`'s task agents
 (`packages/pi-legion/agents/`) in Claude Code's
 agent format and the phase reminder's hooks (`legion/roles/<role>/legion/hooks/hooks.json`).
+`legion/roles/<role>/agents` holds the same task agents once more, for a Claude Code that loads none of these
+plugins: their `skills:` lines name the role's skills without a prefix.
 `superpowers` and `compound-engineering` each hold the row's skills of that community package,
 copied whole from the release this package pins in its `devDependencies`, with its LICENSE, under
 the plugin name the package gives itself: a community skill calls its siblings by that name
@@ -1506,22 +1508,25 @@ with the `dispatch` section of a `<cwd>/.envoy/envoy.json` merged over it: its s
 token beside it, and its token only beside its own server. An `envoy` section in that checkout's
 file is not read, which the channel server's notice says, and a checkout's file that is not valid
 refuses Dispatch alone, only while `DISPATCH_URL` is unset. The chosen file's `dispatch` section
-(`enabled`, `serverUrl`, `token`) and `envoy` section (`enabled`, `url`, `natsUrls`, `token`,
-`natsSeed`, `natsAuth`, `inbound`) are resolved each on its own; `enabled: false` turns one off, a
-missing file contributes nothing (each section is then on only when its variables name it), and a
-`token` or `natsSeed` starting with `!` is a command whose trimmed output is the value.
+(`enabled`, `serverUrl`, `token`) and `envoy` section (`enabled`, `url`, `natsUrls`,
+`nativeNatsUrls`, `token`, `natsSeed`, `natsAuth`, `inbound`) are resolved each on its own;
+`enabled: false` turns one off, a missing file contributes nothing (each section is then on only
+when its variables name it), and a `token` or `natsSeed` starting with `!` is a command whose
+trimmed output is the value.
 `DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`, `ENVOY_URL`, `ENVOY_NATS_URL`,
-`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_AUTH` and
-`ENVOY_INBOUND` each override their own field; a file's token or seed goes with a variable's server
-only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
-`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects. With
+`ENVOY_NATIVE_NATS_URL`, `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`,
+`NATS_NKEY_SEED`, `NATS_AUTH` and `ENVOY_INBOUND` each override their own field; a file's token or
+seed goes with a variable's server only when it is the file's own. A `wss://` NATS URL uses TLS
+WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust, reconnects and the
+servers of Envoy's native path (`envoy.nativeNatsUrls`, `ENVOY_NATIVE_NATS_URL`). With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
 `"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
 listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
 own broker token, rather than over NATS, and a `/clear` or `/new` opens the socket again for the
-new id; it is refused beside `ENVOY_NATS_URL` or `envoy.natsUrls`, naming both, with a bearer for
+new id; it is refused beside a NATS server of either path, naming both settings, with a bearer for
 the listener, with no broker route, and for a process that names no session. With the setting, a
 listener at a plain http address of another machine turns Envoy off as a whole, its tools
 included, a NATS server named or not (the token would cross the network unencrypted; a conflict

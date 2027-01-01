@@ -4,8 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, useWholeRouteRead } from "../refs/reference-target";
-import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
+import { useWholeRouteRead } from "../refs/reference-queries";
+import { askQuery, commentQuery } from "../refs/reference-target";
+import {
+  askInDocument,
+  commentInDocument,
+  type DispatchReferenceRoute,
+  documentAddress,
+} from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
@@ -70,21 +76,16 @@ export function useItemLanding(
   const resolved =
     route.kind === "ask"
       ? {
-          artifactID:
-            ask.data?.ask.anchor?.artifact_id ??
-            ask.data?.ask.block_artifact?.id ??
-            ask.data?.ask.approval?.artifact_id,
-          blockID: ask.data?.ask.block_id ?? undefined,
+          inDocument: askInDocument(ask.data?.ask),
           item: ask.data?.ask,
           query: ask,
         }
       : {
-          artifactID: comment.data?.comment.anchor?.artifact_id,
-          blockID: undefined,
+          inDocument: commentInDocument(comment.data?.comment),
           item: comment.data?.comment,
           query: comment,
         };
-  const { artifactID, blockID, item, query } = resolved;
+  const { inDocument, item, query } = resolved;
   if (query.isPending) {
     return { kind: "pending" };
   }
@@ -109,22 +110,12 @@ export function useItemLanding(
         };
   }
 
-  if (artifactID === undefined) {
+  if (inDocument === undefined) {
     return { kind: "turn" };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
-  const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
-  if (artifact === undefined || artifact.kind !== "doc") {
-    return { kind: "turn" };
-  }
-  return {
-    kind: "redirect",
-    to: documentItemPath(artifact, {
-      blockID,
-      id: route.id,
-      kind: route.kind === "ask" ? "ask" : "comment",
-    }),
-  };
+  const to = documentAddress(inDocument, issue.artifacts);
+  return to === undefined ? { kind: "turn" } : { kind: "redirect", to };
 }

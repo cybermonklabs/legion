@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "List the files and images of an agent's conversation, oldest first. " + ArtifactRowText +
 			" slug=<slug> keeps the one at ref_key agent/<session_id>/<slug>, as dispatch://agent/<session_id>/artifact/<slug> " +
@@ -23,12 +24,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET " +
 			"/api/v1/agents/{session_id}/artifacts/{slug} does.",
 		Handler:  (&Server{Server: s}).listAgentArtifactsV2,
-		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
 		Query:       agentArtifactsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[documentkit.ArtifactV2]{}},
-		Authorities: []core.AuthorityRuleForAPI{agentArtifactListAuthority},
+		Authorities: []routing.AuthorityRule{agentArtifactListAuthority},
 		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal,
 			apicode.Refusal{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired}),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

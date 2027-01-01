@@ -35,8 +35,8 @@ function within(root: string, path: string): boolean {
 }
 
 export async function loadBaseReleaseReader(directory: string): Promise<BaseReleaseReader> {
-  const runfile = process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON;
-  const runfiles = process.env.TEST_SRCDIR;
+  const runfile = process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON"];
+  const runfiles = process.env["TEST_SRCDIR"];
   if (runfile === undefined || runfiles === undefined) {
     throw new Error(
       "the archived base reader needs //packages/envoy-client:bun_test_base_release and its declared source archive"

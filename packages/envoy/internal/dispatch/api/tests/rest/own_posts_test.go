@@ -257,6 +257,34 @@ func TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead(t *testing.T) 
 	}
 }
 
+// TestTheAskRewriteSideQuestionNamesTheHiddenProjectOfItsAsk: while an ask's project is private, the frame of its Rewrite's side
+// question names that project in protected_projects, though the post is of no project and no broker's token placed its reader.
+// Production change that fails it: a relay that reads a direct post's projects from its agents alone, or a question whose text no
+// longer gives the ask's id where store.RewrittenAskSQL reads it.
+func TestTheAskRewriteSideQuestionNamesTheHiddenProjectOfItsAsk(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"}, apitest.RefineRule(t))
+	id := rig.Ask(apitest.RewriteQuestion)
+	apitest.SeedExec(t, rig.Database, "make the ask's project private", `update projects set visibility = 'private', owner = 'alice' where key = 'RWD'`)
+	rig.Rewrite(id)
+	rig.WaitRewrite(id, model.RewriteRewritten)
+	frames := rig.DefinitionFrames(rig.SideQuestionOf(id))
+	if len(frames) != 1 {
+		t.Fatalf("the Rewrite sent %+v, want one side question", frames)
+	}
+	var sent struct {
+		Event struct {
+			Protected []string `json:"protected_projects"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(frames[0].Payload), &sent); err != nil {
+		t.Fatalf("decode the side question's frame %s: %v", frames[0].Payload, err)
+	}
+	if !slices.Equal(sent.Event.Protected, []string{"RWD"}) {
+		t.Errorf("the side question of a private project's ask names the hidden projects %q, want RWD: %s", sent.Event.Protected, frames[0].Payload)
+	}
+}
+
 // TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer: a Define's side question is a
 // direct post's frame from Dispatch's reviewer to the writer whose post id and delivery comment_id
 // are the definition's id, whose attempts are none and whose header is a frame no stored event

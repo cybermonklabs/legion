@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -257,29 +259,46 @@ var withheldAttemptsQuery = hiddenDirectPostsQuery(access.ConversationClause("c"
 var hiddenOfAttemptsQuery = withheldAttemptsQuery + `
 	union all
 	select c.id::text from comment_deliveries d join comments c on c.id = d.reply_id
-	where d.comment_id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null and not ` + access.PostClause("c", "$2")
+	where d.comment_id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null and not ` + access.PostClause("c", "$2") + `
+	union all
+	select d.comment_id::text || ' ' || d.target || ' ' || d.attempt::text from comment_deliveries d join comments c on c.id = d.comment_id
+	where d.comment_id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null
+	  and d.error_author->>'kind' = 'session' and not ` + access.SessionClause(`d.error_author->>'id'`, "$2")
 
-func WithoutUnreadReply(ctx context.Context, q Queryer, attempt model.CommentDelivery) (model.CommentDelivery, error) {
-	if attempt.ReplyID == nil {
-		return attempt, nil
-	}
-	hidden, err := hiddenDirectPosts(ctx, q, unreadPostsQuery, []string{*attempt.ReplyID})
-	if err != nil {
-		return model.CommentDelivery{}, err
-	}
-	if hidden[*attempt.ReplyID] {
+func reasonKey(attempt model.CommentDelivery) string {
+	return attempt.CommentID + " " + attempt.Target + " " + strconv.Itoa(attempt.Attempt)
+}
+
+func withoutHidden(attempt model.CommentDelivery, hidden map[string]bool) model.CommentDelivery {
+	if attempt.ReplyID != nil && hidden[*attempt.ReplyID] {
 		attempt.ReplyID = nil
 	}
-	return attempt, nil
+	if attempt.Error != nil && hidden[reasonKey(attempt)] {
+		attempt.Error = new(contracts.HiddenDeliveryCause)
+	}
+	return attempt
+}
+
+// ReadersAttempt is an attempt less the reply and the reason of its failure that the request's viewer may not read, and whether they
+// may not read at all what became of it (access.ConversationClause). The reason goes by the agent that gave it, also once an answer
+// took it out of the stored attempt, since an attempt that was kept before still holds it. An attempt of a post on an issue or a
+// document stays whole.
+func ReadersAttempt(ctx context.Context, q Queryer, attempt model.CommentDelivery) (shown model.CommentDelivery, withheld bool, err error) {
+	hidden, err := hiddenDirectPosts(ctx, q, hiddenOfAttemptsQuery, []string{attempt.CommentID})
+	if err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	return withoutHidden(attempt, hidden), hidden[attempt.CommentID], nil
 }
 
 // WithholdAttempts gives a reader who may not read what the session of a direct conversation answers (access.ConversationClause) the
 // attempts to deliver a post of it as they were committed. The agent that wrote the post reads the post all the same. Any other
-// reader gets an attempt whose reply they may not read as an unanswered one. The posts and the replies are one set, as an attempt and
-// its reply are of one conversation.
+// reader gets each attempt as ReadersAttempt shows it. The posts and the replies are one set, as an attempt and its reply are of one
+// conversation. A read at a past time gives some members of an attempt only once something became of it, so there an attempt as it was
+// committed has none of them.
 func WithholdAttempts(ctx context.Context, q Queryer, posts []model.Comment) error {
 	hidden, err := hiddenDirectPosts(ctx, q, hiddenOfAttemptsQuery, directPostIDs(posts))
-	cutAttempts(posts, hidden)
+	cutAttempts(ctx, posts, hidden)
 	return err
 }
 
@@ -296,32 +315,43 @@ func QueueWithheldAttempts(ctx context.Context, b *pgx.Batch, posts []model.Comm
 		hidden, err = scanHiddenDirectPosts(rows)
 		return err
 	})
-	return func() { cutAttempts(posts, hidden) }
+	return func() { cutAttempts(ctx, posts, hidden) }
 }
 
-func cutAttempts(posts []model.Comment, hidden map[string]bool) {
+func cutAttempts(ctx context.Context, posts []model.Comment, hidden map[string]bool) {
 	if len(hidden) == 0 {
 		return
 	}
+	_, past := asof.CutFrom(ctx)
 	for index := range posts {
 		attempts := posts[index].Deliveries
-		if hidden[posts[index].ID] {
-			posts[index].Deliveries = AttemptsAsCommitted(attempts)
+		if !hidden[posts[index].ID] {
+			for at := range attempts {
+				attempts[at] = withoutHidden(attempts[at], hidden)
+			}
 			continue
 		}
-		for attempt := range attempts {
-			if reply := attempts[attempt].ReplyID; reply != nil && hidden[*reply] {
-				attempts[attempt].ReplyID = nil
-			}
+		attempts = AttemptsAsCommitted(attempts)
+		if past && len(attempts) != 0 {
+			attempts[0].Delivery, attempts[0].RequestedBy, attempts[0].Urgency, attempts[0].ConnectedOnly = "", nil, nil, false
 		}
+		posts[index].Deliveries = attempts
 	}
 }
 
-// AttemptsWithheld tells whether the request's viewer gets the attempts to deliver the post id only as they were committed
+// AttemptsWithheld tells whether the request's viewer gets the attempts to deliver one of the posts ids only as they were committed
 // (access.ConversationClause).
-func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
-	withheld, err := hiddenDirectPosts(ctx, q, withheldAttemptsQuery, []string{id})
+func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, error) {
+	withheld, err := hiddenDirectPosts(ctx, q, withheldAttemptsQuery, ids)
 	return len(withheld) != 0, err
+}
+
+// SupersededText is what Dispatch itself says of an attempt to deliver a what, a mention or a post, once a later attempt superseded it.
+func SupersededText(what string, untried bool) string {
+	if untried {
+		return "not sent: a later attempt of this " + what + " superseded it"
+	}
+	return "superseded by a later attempt of this " + what + "; it may already have been delivered"
 }
 
 // AttemptsAsCommitted is what the writer of a direct post knew of its attempts when the post was stored. It tells nothing of the

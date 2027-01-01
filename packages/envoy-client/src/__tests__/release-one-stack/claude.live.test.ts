@@ -114,7 +114,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
       await mentionOf(`session:${s2.sid}`, cardBody);
       await until("S2's card of the issue post", () =>
         turnsOf("S2", cardMark).some((turn) =>
-          JSON.stringify(turn.request.body.messages ?? null).includes(cardBody)
+          JSON.stringify(turn.request.body["messages"] ?? null).includes(cardBody)
         )
       );
 

@@ -18,7 +18,7 @@ import {
   type ThreadComment,
   useMarginCommentEdit,
 } from "../margin/useMarginItems";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, Avatar, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -26,7 +26,6 @@ import { postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
-import { Avatar } from "./Avatar";
 import { CommentDeliveryList, useMentionRetry } from "./CommentDeliveryList";
 import { agentThreadOf, type BeginReply, type ReplyTarget, replyTargets } from "./composer-model";
 import { type Conversation, targetHasPost } from "./conversation-model";

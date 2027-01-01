@@ -135,6 +135,8 @@ func (w *sightWalk) answers(writer sightCaller) {
 				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
 				ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+				ask("the question's rewrite put", put, v+"/asks/{id}/rewrite", at+"/rewrite", nil)
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			}
 			ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
@@ -199,7 +201,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 		priority := "p-" + writer.who + "-" + v[len("/api/"):]
 		ask("a priority that cites a hidden issue", post, v+"/priorities", v+"/priorities", map[string]any{"id": priority, "title": "A priority by " + writer.who, "description": "See dispatch://" + cited + "."})
 		ask("that priority reworded", patch, v+"/priorities/{id}", v+"/priorities/"+priority, map[string]any{"description": "Look at dispatch://" + cited + "."})
-		ask("that priority removed", remove, v+"/priorities/{id}", v+"/priorities/"+priority, nil)
+		if !first {
+			ask("that priority removed", remove, v+"/priorities/{id}", v+"/priorities/"+priority, nil)
+		}
 		key := fmt.Sprintf("NEW%d", w.tour.Keys.Add(1))
 		ask("a new project", post, v+"/projects", v+"/projects", map[string]any{"key": key, "name": "A project by " + writer.who})
 		pair("a broadcast to the hidden agent", post, v+"/broadcasts", v+"/broadcasts", map[string]any{"body": "To all.", "delivery": "btw", "session_ids": []string{hidden}})

@@ -331,7 +331,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		}
 	}
 
-	sameSource := builds.previousIsThisSource(t)
 	before := postCountsOf(t, builds)
 	guarded := false
 	for _, repeat := range []struct {
@@ -362,7 +361,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			if again.status >= http.StatusInternalServerError {
 				t.Errorf("the comment's keyed repeat on the %s answered %s", builds.previousName(), again)
 			}
-		case sameSource:
+		case builds.previousWritesComments(t):
 			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first {
 				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post %s replayed",
 					repeat.what, builds.previousName(), again, replayed, repeat.first)
@@ -524,12 +523,6 @@ func postCountsOf(t *testing.T, builds *twoBuilds) postCounts {
 		t.Fatalf("count the posts: %v", err)
 	}
 	return counts
-}
-
-func (b *twoBuilds) previousIsThisSource(t *testing.T) bool {
-	t.Helper()
-	_, commit := twoBuildCurrentSource(t)
-	return b.build.commit == commit
 }
 
 func (b *twoBuilds) previousWritesComments(t *testing.T) bool {

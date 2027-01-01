@@ -110,7 +110,7 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			lower:     nodes[1],
 			firstRow:  "insert into comments (",
 			rowLabel:  "the comments row of " + first.ID,
-			holdRow:   `insert into comments (id, issue_key, author, body, created_at) values ($1::uuid, $2, $3::jsonb, 'held', $4)`,
+			holdRow:   `insert into comments (id, issue_key, author, body, created_at, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', $4, null)`,
 			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeMessages,
 			keyColumn: "id",

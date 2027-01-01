@@ -8,10 +8,11 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func RouteUsesControllerRule(route core.ApiRoute) bool {
-	return RouteWrites(route) && CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI
+	return RouteWrites(route) && CallerRuleAlternative(route.Caller) == routing.ControllerRule
 }
 
 // DecodeFileUpload reads the members of a step whose call sends them as the fields of a multipart

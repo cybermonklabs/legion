@@ -84,67 +84,28 @@ It carries:
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
   — jj's git backend requires git >= 2.42, so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes runs `/usr/bin/git --version`, the real git behind the wrapper below;
 
-- Legion's wrappers of those two and their pre-push hook, which make a pod's own pushes pass Legion's leak guard before a byte reaches a remote, all but a push that can only write to a local path (the next item):
-  `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH`, and `/opt/legion/githooks/pre-push`, root's hook in a root-owned directory no role can write (`packages/daemon/docker/git`, `docker/jj` and `docker/githooks/pre-push`).
+- Legion's wrappers of those two: `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH` (`packages/daemon/docker/git` and `docker/jj`).
   The git wrapper changes two commands, a commit and a push, and runs every other one unchanged.
   A commit goes to `legion git --real /usr/bin/git`, which adds the commit's `Omp-Session` and `Legion-Role` trailers and then runs the real git.
   It adds each line only when its value is valid, and only when git alone would accept the commit's message and the two lines change nothing else.
-  It adds none when the caller asks git for an isolated configuration, as hermetic tests do: `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, or `GIT_CONFIG_GLOBAL=/dev/null`.
+  It adds none when the caller asks git for an isolated configuration, as hermetic tests do:
+  `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, or `GIT_CONFIG_GLOBAL=/dev/null`.
   The two lines record which session and which role made the commit, and they guard nothing.
-  A push runs with `-c core.hooksPath=/opt/legion/githooks` immediately before the subcommand, after the caller's own global options, and with every spelling git reads as `--no-verify` taken out (`--no-veri`, `--no-verif` and `--no-verify`):
-  git itself computes the update lines and hands them to that hook, which runs `legion leak-check pre-push`, and `jj git push` makes its push by shelling out to the `git` its `PATH` names, so this one wrapper catches a role's own push and jj's.
-  git takes the last `-c` of a name, so that placement outranks a caller's own `-c core.hooksPath` and the runtime's `core.hooksPath=/dev/null` pin alike, and the pin still holds for every other command.
-  When a Kubernetes container supplies numbered Git includes, the wrapper omits those includes from pushes without changing the role's configuration for fetches.
+  When a Kubernetes container supplies numbered Git includes (`LEGION_POD_GIT_INCLUDES`), the wrapper hands a push to `legion git --real /usr/bin/git`, which runs the real git without those includes, so the push goes to the destination the repository names and not where an include routes it; fetches keep the role's configuration.
+  Every other push runs the real git unchanged, and no hook runs on it: the runtime pins `core.hooksPath=/dev/null` for every command.
   The jj wrapper gives jj that wrapper as `git.executable-path` on every command line, and once more as the line's last layer after a push, which outranks every configuration file and a `[[--scope]]` for one command alike.
-  It reads a command as jj does, aliases and `ui.default-command` expanded, runs the expansion it read, and before a `jj git push` or a `jj gerrit upload` checks that the git jj would run is that wrapper, by `PATH` and by jj's own `git.executable-path`, refusing in the shared check's own setup-error words where it is not, or where it cannot read the command.
+  It reads a command as jj does, aliases and `ui.default-command` expanded, runs the expansion it read, and before a `jj git push` or a `jj gerrit upload` checks that the git jj would run is that wrapper, by `PATH` and by jj's own `git.executable-path`, refusing the push with exit 2 and a `legion jj wrapper: refusing the push:` line where it is not, or where it cannot read the command, since jj's push would then run without the git wrapper and the includes would stay on it.
   Then it hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, which runs the push step and then the real jj with the line it read, but for a revision argument whose meaning the rewrite changed, which then names the commits it named before the step, as the step left them, and with `--ignore-working-copy` where the step took its one snapshot of the working copy, so the push takes no second one (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
   The step gives each commit the push sends the author of the role its first `Legion-Role` trailer names, from `LEGION_ROLE_IDENTITIES` (contract entry `20261125161436` in [Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), and prints one `legion jj:` line for each commit it rewrote.
   It sets no author on an immutable commit, one a remote bookmark holds, one only a git tag names or one whose role has no identity, nor, but for an empty author, where it prints that it could not.
-  The step that runs the image's probes asserts that each wrapper is first on `PATH` with the real binary behind it and that the hook is root's and executable;
+  The step that runs the image's probes asserts that each wrapper is first on `PATH` with the real binary behind it;
 
-- what that hook clears with no check, a push that can only write to a local path:
-  `legion leak-check pre-push` clears it before the leak guard runs, with exit 0 and nothing printed (`Guard.StaysLocal`, `packages/daemon/internal/leakguard/local.go`).
-  A push can only write to a local path when all of these hold:
-
-  - the URL git hands the hook begins with `/`, `./`, `../` or `file:///` and holds no `::`, and so does every fetch and push URL of every remote of the repository, read after `insteadOf` and `pushInsteadOf`, the remotes of the legacy `remotes` and `branches` files included;
-
-  - no key of the repository's configuration, in any scope down to the command line's, is `remote.<name>.vcs` or `remote.<name>.receivepack`;
-
-  - every name of the hook's environment that begins with `GIT_` is one the leak guard knows, and every key of that configuration's section `remote` is a `remote.<name>.<variable>` key with a name that is not empty and a variable the leak guard knows (`knownGitNames` and `knownRemoteKeys` in `local.go`):
-    a name or a key it does not know, `GIT_CONFIG`, `GIT_NAMESPACE` and `remote.<name>.proxy` among them, keeps the push guarded, as does a key of that section with no name, such as `remote.pushDefault`, or with an empty one, such as `remote..receivepack`, which git applies to the remote named `.receivepack`;
-    the guard reads the configuration as the push reads it, with no `GIT_CONFIG`, which `git config` alone reads;
-
-  - the git wrapper did not mark the push as one that names its own receive-pack program: it exports `LEGION_PUSH_NAMES_RECEIVE_PACK=1` for a push with a word after the subcommand that is `--<P>` or `--<P>=<value>`, `<P>` a prefix of `receive-pack` or of `exec` of one letter or more, and the hook clears no push that carries that variable;
-
-  - `GIT_EXEC_PATH` is unset or names git's own exec path.
-
-  Such a push copies bytes already on the pod's disk, and a later push of them to a host through the git wrapper meets the hook again.
-  A cleared push runs the destination repository's own hooks, and a hook there that pushes onward runs the real git with no wrapper and no leak guard, since git puts its own exec path (`/usr/lib/git-core`) first on a hook's `PATH`.
-  Every other push gets the leak guard, then the push step below where the destination is listed, and then one reread of its sources as git's push resolves them, the local refs matched first and an object name read only where none matches; a source that moved during either is refused.
-  A source can still move between that reread and the transport sending the push, after the hook exits;
-
-- the push step that hook runs once the leak guard clears a push that is not local, for a destination on the deployment's trusted list (`prepush-repositories.txt`, [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), which is empty, so that no push runs the step, until the deployment lists a repository:
-  `/opt/legion/githooks/prepush-check`, root's, beside the hook in the same root-owned directory (`packages/daemon/docker/githooks/prepush-check`), and its work, `/opt/legion/githooks/prepush-work`, root's beside it (`packages/daemon/docker/githooks/prepush-work`).
-  `legion leak-check pre-push` reads the list after the leak guard has cleared the push, and for a URL the list does not hold it starts nothing, prints nothing and reads nothing more (`prepushStepOf`, `packages/daemon/cmd/legion/leak_check.go`).
-  For a listed destination it runs the script as a child, with its own environment, git's update lines on standard input, byte for byte as git handed them to the hook, and three arguments: the remote's name, the URL, and the remote-tracking ref of the destination's default branch; a nonzero status is the hook's, and a zero status is followed by the source reread.
-  That ref is `refs/remotes/<remote>/HEAD` when git names a remote, for a push to a URL that ref of the first remote, in `git remote` order, whose URL names the same listed repository, and empty for none (`Guard.DefaultBranchRef`, `packages/daemon/internal/leakguard/push.go`).
-  Its reads, `git remote` and `git remote get-url`, share one bound of 5 seconds; a `git remote` that fails, or a read the bound stops, prints one `prepush:` line, `prepush: the default branch's remote-tracking ref was not read within 5 s` for the bound, and leaves the ref empty, and a remote whose `git remote get-url` fails is passed over with nothing printed.
-  A list that cannot be read trusts no repository, with one `prepush:` line that says so.
-  A script that cannot start, since its standard input cannot be kept for it or it cannot be run, prints `prepush: the push step could not start (<what failed>), not checked` and lets the push go on to the source reread.
-  The script reads each pushed commit's own `bazel/prepush.sh` out of that commit and runs it as `bazel/prepush.sh <commit> <ref>` once on each pushed commit, all of them under one bound of 240 seconds, and prints `prepush: started at <epoch seconds>, bound 240 s` and then one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
-  A commit whose tree holds no `bazel/prepush.sh` is incomplete, `prepush <commit>: incomplete, the commit holds no bazel/prepush.sh`, and the push goes on.
-  The verdict is that script's exit status: 0 a pass, 1 a FAIL, 3 incomplete, and any other status incomplete; the script's header states the rest of what it gives `bazel/prepush.sh` and reads back from it.
-  Once the work has ended, on every path, the script kills the work's session and reads each commit's native failure records before it removes anything, and a nonempty record makes the commit a FAIL whatever its script's exit status, so a check that failed before a kill still refuses the push.
-  With no ref, or one the repository lacks, it prints `prepush: no remote-tracking ref of the destination's default branch here, not checked`.
-  It exits 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and the bound let the push go on; 1 for a FAIL, with a line below the checks' own output that names each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it; git stops the push on any status but 0.
-  It runs its work, `prepush-work` by its path, in a session of its own under `setsid -w timeout -k 10 215`, reads that session's id with `ps`, and once the work has ended sends every process left in that session SIGTERM with `pkill -s`, waits up to 3 seconds while `pgrep -s` finds one, and sends each one left SIGKILL, so a process that started a session of its own, as Bazel's process-wrapper does for each action, is ended by its parent on that SIGTERM; the image installs `procps` (`pgrep`, `pkill`, `ps`) and `util-linux` (`setsid`) for it (`worker.Dockerfile`);
-
-- the rules engine that hook and those wrappers run:
+- the rules engine `legion gh` and `legion leak-check` run:
   `legion leak-check` is the shell door to `packages/daemon/internal/leakguard`, and the engine the rules run through, gitleaks, is linked into the `legion` binary as a library, so no pod can meet an absent engine.
   The binary embeds no rule file of a deployment's, and the guard runs none: it runs the shared public leak check.
   One form, `legion leak-check credentials <kind>`, runs gitleaks' default rules and no shared check ([The leak check's credentials form](the-leak-checks-credentials-form.md#the-leak-checks-credentials-form)).
 
-- the shared public leak check those wrappers and that hook run, which is not in the image:
+- the shared public leak check `legion gh` and `legion leak-check text` run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
   The deployment names the check with one operator setting of two values, set together or not at all: the repository it is published from (`owner/name`) and the check's manifest digest at that tag (64 lowercase hex digits).
   The digest hashes the `sha256sum` output for the tag's home files in the order that tag's `shared/leakcheck/install-files.txt` lists them.
@@ -170,7 +131,7 @@ It carries:
   The launcher installs it once per launcher process, before any role starts:
   it unpacks the check into a staging directory, records the tag there, runs the check once with `--help` to see that it names its own shapes, and renames the result over `/legion/scratch/leak-check/` (`checkInstall`, `internal/launcher/leakcheck.go`).
   Every role is told that copy as `PUBLIC_LEAK_CHECK`, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` (`mainEnvironment`, `internal/runtime/sandbox/manifest.go`, which names the install's own constant).
-  The digest a role is told is the one its pod was built under, which the pod's template records (`legion.dev/leak-checker-manifest-sha256`): a pod kept after the deployment moved its worker image's pin and its `manifest_sha256` together holds the install of the old pin, so a role started in it is told the old digest and starts, and every push it makes but one that can only write to a local path is checked by the old pin's check (`keptPod.checker`, `launch.leakChecker`).
+  The digest a role is told is the one its pod was built under, which the pod's template records (`legion.dev/leak-checker-manifest-sha256`): a pod kept after the deployment moved its worker image's pin and its `manifest_sha256` together holds the install of the old pin, so a role started in it is told the old digest and starts, and each leak check it runs, for a gh call or a text, is the old pin's check (`keptPod.checker`, `launch.leakChecker`).
   A recorded digest other than the setting's is drift that drains (`leakCheckDrift`): it opens no update round, and the pod keeps its pin until the pod is next made, so a corrected digest, or a moved repository, reaches each issue's next pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   A pod that records none was built under no setting or by a daemon before the record.
   If its reconnected launcher holds no install, the daemon computes the manifest of the tarball it will push to that exact session, records and tells that served digest before the first slice, then starts the role only after that session installs it.
@@ -178,7 +139,7 @@ It carries:
   If its launcher holds an install from before, the role is told none and that install runs unhashed, as every check did before the setting, until the pod is next replaced.
   The role's name for the digest is not the daemon's, so a configuration a role loads, `legion config check` among them, never reads one half of the daemon's setting without the other.
   Each role's `legion worker-shim` only reads the install, and starts no agent when the install is absent, records another tag, its tag file is refused, or it has a manifest digest other than the one the role is told (`leakguard.Installed`, read by `spawnOnce`, `internal/shim/shim.go`): so a pin moved without the deployment's `manifest_sha256` starts no role.
-  Under the digest, the guard of every write but a push that can only write to a local path holds the check it finds to it as well: a check whose manifest digest is anything else, or that misses a file of it, refuses the call, a `legion gh` read included, with `LEAK CHECK SETUP ERROR: <the write>: the shared public leak check found is not the one the deployment names`, naming the digest told and the digest found (`Guard.sharedCheck`, `internal/leakguard/check.go`).
+  Under the digest, the guard of every write holds the check it finds to it as well: a check whose manifest digest is anything else, or that misses a file of it, refuses the call, a `legion gh` read included, with `LEAK CHECK SETUP ERROR: <the write>: the shared public leak check found is not the one the deployment names`, naming the digest told and the digest found (`Guard.sharedCheck`, `internal/leakguard/check.go`).
   Where the environment names no check, the shim names the install for everything it starts.
   The pod holds no credential for that repository and reads nothing of Dispatch.
 
@@ -202,21 +163,16 @@ It carries:
   A start whose check could not be installed is never sent, and is charged as a launch failure.
   The claim then carries the refusal's sentence as `leakCheckCause`, which begins `the shared public leak check could not be installed:` and says what failed.
   The daemon and the image pins move together, and a rollback of one is a rollback of the other:
-  an older daemon pushes nothing and tells no digest, so a new image's shim starts the role, and every write it makes but a push that can only write to a local path is refused for the check its environment names and its pod does not hold.
+  an older daemon pushes nothing and tells no digest, so a new image's shim starts the role, and every write the guard checks is refused for the check its environment names and its pod does not hold.
   A tag of that repository need not be protected for a role to run under the check the deployment named: a tag force-moved to other bytes has another manifest digest, which every shim and guard told the deployment's refuses; the daemon serves its earlier copy of the tag until it restarts.
   A tmux pane installs nothing, because no pin is set there and such a machine carries the check through the check's own installer.
   The daemon resolves that machine's check once per launch and tells the pane where it is, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` where the deployment names one (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are");
 
 - the leak guard's answers to a role: a refused write is a command that wrote nothing and one of three lines on standard error:
-  `LEAK CHECK: refusing <the write>: <the reason>` names a finding or a source ref that moved.
+  `LEAK CHECK: refusing <the write>: <the reason>` names a finding.
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` means a check or a necessary read failed, not that the write names something private.
-  `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
-  `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
-  For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
-  A SIGINT, SIGTERM or SIGHUP that reaches the hook before the push step starts ends the hook with 128 plus the signal and starts no step; one that reaches it while the step runs is sent on to the step, whose 128 plus the signal is then the hook's, as it is for a step that exits 0 after it, and a step that has not ended 240 seconds after it, the length of its own bound, is killed.
-  A signal sent to the hook's process alone reaches the step once; a terminal's signal goes to the whole foreground group, the step among it, so the step gets it twice, and the step's `stop` ignores the repeat.
-  `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](running-a-workload-in-the-cluster-from-a-role.md#running-a-workload-in-the-cluster-from-a-role));
+  `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was;
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
   two scripts a role runs, `scripts/e2e/lib/install-plugin-profile.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`), resolve the Oh My Pi pin with `mise where` and `mise x`.

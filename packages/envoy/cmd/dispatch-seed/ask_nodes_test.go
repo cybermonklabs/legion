@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,15 +22,6 @@ import (
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// kept for one release: decisions-step
-	owed, err := graphcensus.ObjectsOwed(ctx, database)
-	if err != nil {
-		t.Fatalf("ask graphcensus.ObjectsOwed over the seeded database: %v", err)
-	}
-	if owed {
-		t.Error("graphcensus.ObjectsOwed answers true over the seeded database, so a server's boot runs the object backfill before it serves")
-	}
-
 	var followerRows, followersUnnamed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (
@@ -225,35 +215,6 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	if len(wrong) > 0 {
 		t.Errorf("%d seeded asks are withdrawn as no close withdraws one, the first few: %v",
 			len(wrong), wrong[:min(5, len(wrong))])
-	}
-}
-
-// kept for one release: decisions-step
-func assertSettleRefusesAnAskWithNoNode(t *testing.T, run *seedRun) {
-	t.Helper()
-	ctx := context.Background()
-	if err := run.settleOwedWork(ctx); err != nil {
-		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
-	}
-	var taken string
-	if err := run.database.Pool.QueryRow(ctx, `
-		update graph_nodes set state = $2
-		where kind = $1 and id = (select id::text from asks order by id limit 1)
-		returning id
-	`, graphstore.KindAsk, graphstore.StateGone).Scan(&taken); err != nil {
-		t.Fatalf("take away the node of one ask: %v", err)
-	}
-	err := run.settleOwedWork(ctx)
-	if _, restored := run.database.Pool.Exec(ctx, `update graph_nodes set state = $3 where kind = $1 and id = $2`,
-		graphstore.KindAsk, taken, graphstore.StateLive); restored != nil {
-		t.Fatalf("put back the node of ask %s: %v", taken, restored)
-	}
-	if err == nil {
-		t.Fatalf("the settle step passed a data set whose ask %s has no node", taken)
-	}
-	if !strings.Contains(err.Error(), "graphcensus.ObjectsOwed") {
-		t.Errorf("the settle step refused the data set whose ask %s has no node without naming graphcensus.ObjectsOwed: %v",
-			taken, err)
 	}
 }
 

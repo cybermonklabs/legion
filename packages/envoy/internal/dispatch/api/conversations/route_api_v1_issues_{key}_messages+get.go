@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -22,10 +23,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listIssueMessages(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/messages").ThreadsAt("/issues/{key}/message-threads"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the message threads that existed then, each message with the text that it had at the cut. " + asOfDeletedMessageAtACut + " " + core.AsOfThreadPageAtACut},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the message threads that existed then, each message with the text that it had at the cut. " + asOfDeletedMessageAtACut + " " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []messageRead{}, Params: issueMessagesQuery{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: messageThreadPage{}}},
+		Also: []routing.StatusBody{{Status: http.StatusOK, Body: messageThreadPage{}}},
 	},
 	AbsentFields: slices.Concat(asof.MessageFields("/*/message"), asof.MessageFields("/*/replies/*")),
 })

@@ -1,13 +1,13 @@
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 
-import type { CommentDelivery, MessageDeliveryMode } from "../../api/types";
+import type { AgentComment, CommentDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,
   keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
-import type { TargetedMessageAttempt } from "../conversation/delivery-headline";
+import { failedText, type TargetedMessageAttempt } from "../conversation/delivery-headline";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
@@ -22,6 +22,30 @@ export function withdrawnFromSession(
     if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
   }
   return false;
+}
+
+export function latestAttempt(source: AgentComment, sessionId: string): CommentDelivery | undefined {
+  const attempts = source.deliveries ?? [];
+  const targets = new Set(
+    attempts
+      .filter((tried) => tried.session_id === sessionId || tried.target === `session:${sessionId}`)
+      .map((tried) => tried.target)
+  );
+  return attempts
+    .filter(
+      (tried) =>
+        tried.session_id === sessionId ||
+        ((tried.session_id ?? "") === "" && (targets.size === 0 || targets.has(tried.target)))
+    )
+    .at(-1);
+}
+
+export function failedSend(source: AgentComment, latest: CommentDelivery): string | undefined {
+  if (latest.state !== "failed" || latest.withdrawn_at != null) return undefined;
+  const accepted = latest.accepted_as === "user_turn";
+  if (!accepted && (source.author.kind !== "user" || latest.reply_id != null)) return undefined;
+  const [attempt] = deliveryAttempts([latest], "");
+  return attempt === undefined ? undefined : failedText(attempt);
 }
 
 type StoredAttempt = Pick<
@@ -41,6 +65,7 @@ type StoredAttempt = Pick<
   readonly target?: string;
   readonly withdrawn_at?: string | null;
 };
+
 export function deliveryAttempts(
   deliveries: readonly StoredAttempt[],
   targetName: AgentPart,

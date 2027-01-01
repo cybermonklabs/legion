@@ -84,7 +84,7 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 		t.Fatalf("the mention's attempt reads %s with error %v, want failed with the listener's words", attempt.state, attempt.failure)
 	}
 
-	if _, err := rig.database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1 and published_at is null`, later.ID); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1 and published_at is null`, later.ID); err != nil {
 		t.Fatalf("make the later message due: %v", err)
 	}
 	awaitFiring(t, timers, "the later message on "+session+"'s subject once the mention gave its key up", func() bool {
@@ -514,7 +514,7 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	}
 
 	listener.answer(former, answersStored)
-	ageIntent(t, rig.database, second.ID, model.IntentMaxRetryAge)
+	ageIntent(t, rig.database, second.ID, model.RoleMaxTryAge)
 	dueIntent(t, rig.database, second.ID)
 	awaitFiring(t, timers, "the Retry given up", func() bool {
 		return intentByID(t, rig.database, second.ID).State == model.IntentFailed

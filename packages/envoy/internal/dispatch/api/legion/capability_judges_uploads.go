@@ -80,8 +80,8 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 		return core.RuleAtCallOf(apicode.PreconditionFailed,
 			"the document service checks the token the upload names against the live document, which only the call itself reads"), nil
 	}
-	return core.RuleAtCallOf(apicode.InvalidMarkdown,
-		"the document service replaces the live document's text, which only the call itself writes"), nil
+	return core.RuleAtCallOf(apicode.PreconditionRequired,
+		"an upload that names no token replaces only a live document Dispatch can't read, and only the call itself reads it"), nil
 }
 
 func (s *Server) judgeUploadDestination(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (documentkit.UploadDestination, error) {
@@ -106,16 +106,12 @@ func judgeUploadReplacing(ctx context.Context, q core.Queryer, writer core.Issue
 	return err
 }
 
-// oneFileOfEachKind holds a file of each kind an upload stores (artifactKind).
 var oneFileOfEachKind = []core.UploadFile{
 	{ContentType: "text/markdown"},
 	{ContentType: "image/png", Content: []byte("\x89PNG\r\n\x1a\n")},
 	{ContentType: "application/octet-stream"},
 }
 
-// judgeFileUpload judges an upload of a file that the check does not see, once for each kind the
-// file can have. It is refused only where each kind meets one refusal: any other answer rests on
-// the file.
 func (s *Server) judgeFileUpload(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, target core.ArtifactTarget) (*core.RuleAtCall, error) {
 	body := step.Decoded.Body.(documentkit.JsonArtifactUpload)
 	var writer core.IssueWriter
@@ -174,7 +170,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer c
 	if err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
-	return apidocuments.FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing())
+	return apidocuments.DestinationFileRefusal(ctx, q, destination, kind, input)
 }
 
 func blankUploadAtCall(destination documentkit.UploadDestination) *core.RuleAtCall {

@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -37,7 +36,7 @@ func TestTheBestTextLeadsAmongNamesThatScoreAlikeOnTheOneKeywordList(t *testing.
 	theBestTextLeadsAmongNamesThatScoreAlike(t, oneList)
 }
 
-func theBestTextLeadsAmongNamesThatScoreAlike(t *testing.T, lists core.SearchKeywordListsForTest) {
+func theBestTextLeadsAmongNamesThatScoreAlike(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	best := apitest.CreateInteractionIssue(t, handler, "RTIED", "Orrery 0", "Orrery orrery orrery: the orrery's gears, the orrery's case.")
@@ -83,7 +82,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+		for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
 			read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: c.q, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists}), time.Minute)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
@@ -109,7 +108,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWordOnTheOneKeywordList(t *test
 	aTitleListReadsOnlyTheNamesThatHoldEveryWord(t, oneList)
 }
 
-func aTitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aTitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := t.Context()
@@ -231,7 +230,7 @@ func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filte
 	tb.Helper()
 	viewer := searchkit.SearchParamForTest(searchkit.SearchBM25ParamsViewerOfForTest(searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)))
 	filter := searchkit.SearchBM25OwnerFilterForTest(searchkit.SearchOneProjectForTest, viewer)
-	if strings.HasSuffix(read, core.SearchKeywordListReadOrderForTest) {
+	if strings.HasSuffix(read, searchkit.SearchKeywordListReadOrderForTest) {
 		return keywordListReadReplacingOwnerFilters(tb, read, viewer, replace)
 	}
 	if !strings.Contains(read, filter) {

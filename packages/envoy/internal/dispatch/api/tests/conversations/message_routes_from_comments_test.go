@@ -1608,7 +1608,7 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register the session's consumer: %v", err)
 	}
-	pull, err := consumers.Pull(ctx, "s1", start.Name)
+	pull, err := consumers.Pull(ctx, "s1", start.Name, nil)
 	if err != nil {
 		t.Fatalf("start the session's delivery: %v", err)
 	}

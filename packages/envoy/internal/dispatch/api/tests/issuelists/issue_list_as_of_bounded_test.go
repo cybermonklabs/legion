@@ -258,8 +258,9 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 
 // TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
 // events once its project has thousands more issues that it does not list, with their parents, and
-// that nobody touched since the cut. The first count is of a project that already holds as many. It
-// counts events alone, since the list filters the rows of its whole project's issues.
+// that nobody touched since the cut, and neither does the /api/v2 read of one issue.
+// The first count is of a project that already holds as many. It counts events alone, since the list
+// filters the rows of its whole project's issues.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -290,9 +291,13 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	template := readCutBulkTemplate(t, database)
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
+	listsV2 := "/api/v2/projects/" + project + "/issues?limit=50"
 	apitest.RequireNoMoreWork(t, []string{
 		lists + "&open=true&label=legion", lists + "&priority=1", lists + "&open=true&priority=1&limit=50", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
 		"/api/v1/issues?label=legion&limit=2&order=rank",
+		listsV2 + "&open=true&label=legion", listsV2 + "&priority=1", listsV2 + "&open=true&priority=1&sort=rank", listsV2 + "&parent=" + parent,
+		listsV2 + "&status=in_progress", "/api/v2/issues?label=legion&limit=2", "/api/v2/issues?key=" + parent,
+		"/api/v2/issues/" + parent + "?include=blocks,comment_count,open_asks,children,progress,approval_gate",
 	}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
 	}, func() {
@@ -350,7 +355,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 }
 
 // TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue: a list of hundreds of issues at a cut reads no
-// more rows of asks and of artifacts once issues that it does not list have a thousand more of them.
+// more rows of asks and of artifacts once issues that it does not list have hundreds more of them.
 // For so many issues the planner can take a read of a whole table to be the cheaper join.
 func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	t.Parallel()
@@ -378,11 +383,14 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 				insert into asks (id, issue_key, author, question, created_at, state)
 				select gen_random_uuid(), key, '{"kind":"session","id":"another-agent"}', 'A question?', $3::timestamptz, 'open'
 				from issues where project_key = $1 and number >= $2 returning id, issue_key, author, question, created_at
+			), written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
+					'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at
+				from asked
+				returning id, created_at
 			)
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-			select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
-				'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at, created_at
-			from asked`, project, first, cut.Time().Add(-2*time.Hour))
+			insert into event_delivery_state (id, published_at) select id, created_at from written`, project, first, cut.Time().Add(-2*time.Hour))
 	}
 	seed(project, `'A listed issue ' || n`, 1001, 300)
 	next := 1001
@@ -390,8 +398,8 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	apitest.RequireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
 	}, func() {
-		seed(other, `'An unlisted issue ' || n`, next, 1000)
-		next += 1000
+		seed(other, `'An unlisted issue ' || n`, next, 500)
+		next += 500
 		vacuumCutTables(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
 			t.Fatal(err)

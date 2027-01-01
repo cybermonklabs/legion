@@ -3,12 +3,15 @@
 # must fail: TestAccountGateCompareWritesNoProofThatARestartUndoes
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -81,7 +81,7 @@
- 		}
- 		away, gets := err != nil, getsTemplate(hub, i)
+@@ -103,10 +103,8 @@
+ 		s := server{name: name, place: i}
  		has := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision
--		if !has || !gets {
-+		if !has {
- 			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, gets: gets, onlyIfDue: has || away && gets})
- 		}
- 	}
+ 		switch gets := startsWithTemplate(hub, i); {
+-		case has && gets:
++		case has:
+ 			continue
+-		case has:
+-			s.lack = reverts
+ 		case gets && away:
+ 			s.lack = comesBack
+ 		case gets && (inRoll(hub, i) || pod.DeletionTimestamp != nil):

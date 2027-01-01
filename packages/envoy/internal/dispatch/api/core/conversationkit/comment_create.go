@@ -14,12 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type storedSuggestion struct {
@@ -112,7 +112,7 @@ func ValidateCommentMentions(input core.CommentInput, body []text.Located) (stri
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
-		if !ValidDelivery(delivery) {
+		if !listenerwire.IsDeliveryMode(delivery) {
 			return "", threads.Parties{}, core.Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
@@ -502,7 +502,7 @@ func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader mo
 	if root := place.thread.ReplyRoot; root != nil {
 		return place, core.ClaimCommented(tx, *root)
 	}
-	return place, s.claimAnchorDocument(ctx, tx, owner, input.Anchor)
+	return place, s.claimAnchorDocument(ctx, tx, owner, input.Anchor, core.CommentMarkKind(input))
 }
 
 func (s *Server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner core.Owner, route commentRoute, write core.ClosedWrite) (store.OwnerLock, *string, error) {
@@ -609,7 +609,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	bodyParties := MentionedInBody(r.Context(), pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins))
+	bodyParties := MentionedInBody(r.Context(), pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins))
 	delivery, parties, err := ValidateCommentMentions(input, bodyParties)
 	if direct != nil {
 		delivery, parties, err = direct.mentions(input)
@@ -743,10 +743,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			return
 		}
 	}
-	markKind := docs.MarkComment
-	if input.Suggestion != nil {
-		markKind = docs.MarkSuggestion
-	}
+	markKind := core.CommentMarkKind(input)
 	var advice *displaymodel.WriteAdvice
 	if owner.IssueKey != nil && status != nil {
 		appending := "comment.created"
@@ -825,6 +822,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	comment.Note = onMessageRoute && actor.Kind == "session" && comment.ReplyTo == nil && len(comment.Mentions) == 0
 	stored, err := QueueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads,
 		append(threadTarget.Under.tuples(graphstore.KindComment, rowID, actor, reads.CreatedAt), ranked...)...)
 	if err != nil {
@@ -888,17 +886,10 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	if replyRoot != nil {
 		root := *replyRoot
 		if replyReopensRoot(root) {
-			if err := core.QueueExec(ledger, `
-				update comments
-				set resolved = false, resolved_by = null, resolved_at = null
-				where id = $1
-			`, root.ID); err != nil {
+			if err := QueueReopen(ledger, &root); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			root.Resolved = false
-			root.ResolvedBy = nil
-			root.ResolvedAt = nil
 			reopenedRoot = &root
 			s.RegisterCommentAnchor(ledger, root, actor)
 			reopenedArtifactName, err = s.CommentArtifactName(r.Context(), tx, root)
@@ -1148,6 +1139,7 @@ func (s *Server) PrepareStateReason(
 	if err != nil {
 		return nil, err
 	}
+	prepared.comment.Note = author.Kind == "session"
 	prepared.people, err = core.VisiblePersonMentions(ctx, tx, prepared.mention(), threads.PeopleIn(prepared.comment.Body, s.Deps.Origins), nil)
 	if err != nil {
 		return nil, err
@@ -1207,6 +1199,19 @@ func (s *Server) QueuePreparedIssueComment(
 func replyReopensRoot(root model.Comment) bool {
 	decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
 	return root.Resolved && !decided
+}
+
+// QueueReopen queues on ledger the write that reopens comment, and reopens it in place.
+func QueueReopen(ledger *docs.Ledger, comment *model.Comment) error {
+	if err := core.QueueExec(ledger, `
+		update comments
+		set resolved = false, resolved_by = null, resolved_at = null
+		where id = $1
+	`, comment.ID); err != nil {
+		return err
+	}
+	comment.Resolved, comment.ResolvedBy, comment.ResolvedAt = false, nil, nil
+	return nil
 }
 
 func CommentRowID() string {
@@ -1275,11 +1280,11 @@ func QueueCommentRow(
 	if err := core.QueueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, direct_session_id, broadcast_id, broadcast_position, author, body, anchor, reply_to,
 		                      ask_id, turn, suggestion, replies_to_block, replies_to_quote, replies_to_occurrence, answers, node_kind,
-		                      node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+		                      node_address, created_at, note)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, comment.BroadcastID, comment.BroadcastPosition, author,
 		comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn, suggestion, comment.RepliesToBlock, quote, occurrence,
-		comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, comment.Note); err != nil {
 		return CommentStoreWrite{}, err
 	}
 	return stored, nil

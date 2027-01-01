@@ -51,6 +51,21 @@ const DocumentCreditsSQL = `
 // so people are left out, and so is a session credit with no id, which has no topic either.
 const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
 
+// threadUp is the CTE up: each comment of comments (a uuid[] expression), as key, with itself and
+// the comments above it in its thread, to MaxDepth.
+func threadUp(comments string) string {
+	return `up as (
+		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
+		from comments c
+		where c.id = any(` + comments + `)
+		union
+		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
+		from up u
+		join comments c on c.id = u.reply_to
+		where u.depth < ` + maxDepthSQL + `
+	)`
+}
+
 // Recipients reads the sessions a person's reply under each comment of comments (a uuid[]
 // expression) reaches by the comment's thread, to MaxDepth. Each row is the comment's id,
 // a session's id and how the session follows the thread (HowExplicit, HowWriter, HowDocument). The
@@ -76,16 +91,7 @@ const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 func Recipients(comments string) string {
 	return `
 	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
-		from comments c
-		where c.id = any(` + comments + `)
-		union
-		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < ` + maxDepthSQL + `
-	),
+	` + threadUp(comments) + `,
 	roots as (
 		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
 		from up
@@ -158,16 +164,7 @@ func Recipients(comments string) string {
 func Leaves(comments string) string {
 	return `
 	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, 0 as depth
-		from comments c
-		where c.id = any(` + comments + `)
-		union
-		select u.key, c.id, c.reply_to, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < ` + maxDepthSQL + `
-	),
+	` + threadUp(comments) + `,
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
 		from up u
@@ -205,10 +202,11 @@ func Leaves(comments string) string {
 // person has no Envoy topic.
 const IssueSessionClaimantSQL = `coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, '')`
 
-// ReachesSpecCredits reports whether a person's comment on an issue reaches the sessions the
-// issue's primary document credits (PrimaryDocumentAuthors), given the issue's route and its
-// session claimant (IssueSessionClaimantSQL): only where the issue has neither, since the holder
-// of either hears the comment in their place.
+// ReachesSpecCredits reports whether a person's comment on an issue, or a question that names
+// nobody to answer it, reaches the sessions the issue's primary document credits
+// (PrimaryDocumentAuthors), given the issue's route and its session claimant
+// (IssueSessionClaimantSQL): only where the issue has neither, since the holder of either hears it
+// in their place.
 func ReachesSpecCredits(route *string, claimant string) bool {
 	return claimant == "" && (route == nil || *route == "")
 }

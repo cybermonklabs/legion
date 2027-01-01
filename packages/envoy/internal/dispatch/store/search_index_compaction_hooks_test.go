@@ -58,6 +58,7 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 	if !step.Ran || step.Levels[0] >= before.Levels[0] || !slices.Equal(step.LevelsBefore, before.Levels) {
 		t.Errorf("the step answered %+v from %v, want a join that leaves fewer segments at level 0", step, before.Levels)
 	}
+	seedSearchItemsExec(t, s, "the rows of the owed join gone", `delete from search_items where id like 'joined-%'`)
 	requireSearchItems(t, commentsOf(storedSearchItems(t, s)), commentsOf(expectedSearchItems(t, s)))
 }
 

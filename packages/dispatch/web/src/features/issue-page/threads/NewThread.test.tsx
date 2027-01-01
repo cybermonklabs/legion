@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type { IssueCollaboratorAgent } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -6,13 +6,18 @@ import { http } from "msw";
 
 import { movedMessage } from "../../../__tests__/comment-fixture";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
+import { realClock, tick } from "../../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../../__tests__/held-press";
+import { lostThenRefused } from "../../../__tests__/late-endings";
 import { answerRequests } from "../../../__tests__/network";
+import { refusedBeforeKey } from "../../../__tests__/refused-before-key";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
@@ -244,15 +249,27 @@ describe("New thread (R10, R11, R15)", () => {
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      expect(sendButton(), "Send is offered with no agent and no words").toBeDisabled();
+      expect(sendButton(), "Send is offered with no agent and no words").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.type(messageField(), WORDS);
-      expect(sendButton(), "Send is offered with no agent chosen").toBeDisabled();
+      expect(sendButton(), "Send is offered with no agent chosen").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       expect(option(PLANNER_ROLE)).toHaveAttribute("aria-selected", "true");
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "false");
-      expect(sendButton(), "Send is not offered once an agent and words are there").toBeEnabled();
+      expect(
+        sendButton(),
+        "Send is not offered once an agent and words are there"
+      ).not.toHaveAttribute("aria-disabled");
       await user.clear(messageField());
-      expect(sendButton(), "Send is offered with no words").toBeDisabled();
+      expect(sendButton(), "Send is offered with no words").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
     } finally {
       at.done();
     }
@@ -434,7 +451,10 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       await user.click(messageField());
       await user.paste(" \n\t\n ");
-      expect(sendButton(), "Send is offered for whitespace alone").toBeDisabled();
+      expect(sendButton(), "Send is offered for whitespace alone").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.clear(messageField());
       await user.paste("\n    code\n1) b  \n");
       await user.click(sendButton());
@@ -492,6 +512,47 @@ describe("New thread (R10, R11, R15)", () => {
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
       expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
     } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("Send of the same words keeps the doubt of a message that may be there, and other words start without it", async () => {
+    const at = drawWithParties();
+    const create = spyOn(api, "createComment").mockImplementation(
+      lostThenRefused(`/api/v1/issues/${KEY}/comments`)
+    );
+    try {
+      const opener = userEvent.setup();
+      await openNewThread(opener);
+      await opener.click(option(PLANNER_ROLE) as HTMLElement);
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      const pressSend = async () => {
+        await user.click(
+          within(
+            document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body
+          ).getByRole("button", { name: CONTROL_LABELS.send })
+        );
+        await tick(2_000);
+        return inPanel().getByRole("alert").textContent;
+      };
+      const doubt = `${stoppedWriteNote("your message", "delivered", {
+        method: "POST",
+        stopped: leftOpenBy(refusedBeforeKey(), "under-key"),
+      })}${CONTROL_LABELS.retry}`;
+      await user.type(messageField(), WORDS);
+      expect(await pressSend()).toBe(doubt);
+      expect(create).toHaveBeenCalledTimes(2);
+
+      expect(await pressSend()).toBe(doubt);
+      expect(create).toHaveBeenCalledTimes(3);
+
+      await user.type(messageField(), " And more.");
+      expect(await pressSend()).toBe(`${refusedBeforeKey().message}${CONTROL_LABELS.retry}`);
+      expect(create).toHaveBeenCalledTimes(4);
+    } finally {
+      realClock();
       create.mockRestore();
       at.done();
     }

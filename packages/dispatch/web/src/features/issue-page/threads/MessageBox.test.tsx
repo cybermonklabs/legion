@@ -136,6 +136,16 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
       },
     ],
     [
+      "the session that holds the thread's role is known by its record alone and lists no capabilities",
+      (client) => {
+        const recorded = [
+          plannerAgent({ capabilities: [], from_record: true, state: "unresponsive" }),
+        ];
+        seedTarget(client, recorded);
+        states.mockImplementation(statesOf(recorded));
+      },
+    ],
+    [
       "no listed session holds the thread's role, beside a listed session that takes no message",
       (client) => {
         const unheld = [plannerAgent({ capabilities: [], roles: [] })];

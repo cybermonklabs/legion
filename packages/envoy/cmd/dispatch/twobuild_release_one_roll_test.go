@@ -81,7 +81,7 @@ func runReleaseOneMigrateStep(t *testing.T, url string, current twoBuildExecutab
 	}
 	defer database.Pool.Close()
 	page := lanePage(t)
-	commit := requireLaneMigrate(t, database, page, startLaneMigrate(t, current, url, page))
+	commit := requireLaneMigrate(t, database, page, startLaneMigrate(t, current, url, page, nil))
 	migrateSQL(t, database, `insert into twobuild_harness.lane_steps values (2, $1, 'migrate')`, commit)
 	t.Logf("phase=head migration elapsed=%s", time.Since(started))
 }

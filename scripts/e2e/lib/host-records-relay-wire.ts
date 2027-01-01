@@ -282,7 +282,7 @@ export class Relay {
     assert(created.ok || created.status === 409, `POST /api/v2/projects: HTTP ${created.status}`);
     const issue = await this.post(
       this.rig.dispatch,
-      "/api/v1/issues",
+      "/api/v2/issues",
       { project: projectKey, title, force: true },
       true
     );

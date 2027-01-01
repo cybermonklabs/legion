@@ -266,7 +266,7 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
-		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved,
+		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {

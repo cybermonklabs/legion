@@ -199,7 +199,7 @@ func requireReleaseOneRepliesReachTheirAgents(
 	}
 	testwait.Until(t, "the events of the replies "+when+" to be published", func() (int, bool) {
 		waiting := releaseOneCount(t, roll.database, "read the replies' events",
-			`select count(*) from events where type = 'comment.created' and payload ->> 'id' = any($1) and published_at is null`, ids)
+			`select count(*) from event_delivery where type = 'comment.created' and payload ->> 'id' = any($1) and published_at is null`, ids)
 		return waiting, waiting == 0
 	})
 	for _, reply := range replies {

@@ -287,7 +287,6 @@ const R6_COLUMNS = ["Key", "Title", "Status", "Claimed by", "Updated", "Project"
 const OTHER_COLUMNS = [
   "Priority",
   "Queue",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",
