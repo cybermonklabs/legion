@@ -61,6 +61,19 @@ const (
 		where seq > 1000000000000 and seq < 2000000000000`
 )
 
+var anotherValue = map[string]string{
+	"supertag": `'another'`, "visibility": `'author'`, "state": `'gone'`, "attributes": `'{"title": "Another"}'::jsonb`,
+	"made_at": `made_at + interval '1 hour'`, "made_by": `'{"kind":"session","id":"another"}'::jsonb`, "source_event": `source_event + 1`,
+	"project_key": `'OTHER'`, "from_kind": `'another'`, "from_id": `'another'`, "kind": `'another'`, "to_kind": `'another'`, "to_id": `'another'`,
+	"at": `at + interval '1 hour'`, "who": `'{"kind":"session","id":"another"}'::jsonb`, "asserted": `not asserted`,
+}
+
+func withAnother(columns []string, column string) string {
+	values := slices.Clone(columns)
+	values[slices.Index(columns, column)] = anotherValue[column]
+	return strings.Join(values, ", ")
+}
+
 func copyRun(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -291,7 +304,8 @@ func TestEachWriteOfAnOldStoreReachesTheGraphInItsOwnTransaction(t *testing.T) {
 	project := func(id string) string {
 		return copyOne[string](t, database, `select coalesce(project_key, '-') from graph_nodes where kind = 'step' and id = $1`, id)
 	}
-	for _, write := range []struct{ name, statement string }{
+	type write struct{ name, statement string }
+	writes := []write{
 		{"a new node", `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			values ('step', 'new', 'step', 'project', 'live', '{}', now(), ` + copyMaker + `, 0)`},
 		{"its fields", `update workflow_nodes set attributes = attributes || '{"issue": "CORE-3", "task": "one"}' where kind = 'step' and id = 'new'`},
@@ -303,10 +317,16 @@ func TestEachWriteOfAnOldStoreReachesTheGraphInItsOwnTransaction(t *testing.T) {
 		{"a node that goes away", `delete from workflow_nodes where kind = 'step' and id = 'new'`},
 		{"a priority", `insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			values ('priority', 'p3', 'priority', 'project', 'live', '{"title": "Three"}', now(), ` + copyMaker + `, 0)`},
-		{"its state", `update priority_nodes set state = 'gone', attributes = '{"title": "Drei"}' where id = 'p3'`},
 		{"its facts", `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('priority', 'p3', 'title', 'value', 'Drei', now(), ` + copyMaker + `, 0), ('issue', 'CORE-3', 'advances', 'priority', 'p1', now(), ` + copyMaker + `, 0)`},
-	} {
+			values ('priority', 'p3', 'title', 'value', 'Three', now(), ` + copyMaker + `, 0), ('issue', 'CORE-3', 'advances', 'priority', 'p1', now(), ` + copyMaker + `, 0)`},
+	}
+	for table, id := range map[string]string{"priority_nodes": "p1", "workflow_nodes": "s1"} {
+		for _, column := range copiedNodeColumns[2:] {
+			writes = append(writes, write{column + " of " + table + " alone", `update ` + table + ` set ` + column + ` = ` + anotherValue[column] + ` where id = '` + id + `'`})
+		}
+		writes = append(writes, write{"a row of " + table + " that goes away", `delete from ` + table + ` where id = '` + id + `'`})
+	}
+	for _, write := range writes {
 		copyRun(t, database, write.statement)
 		wantTheGraphEqual(t, database, write.name)
 		if write.name == "its fields" && project("new") != "CORE" {
@@ -339,7 +359,7 @@ func TestACopyBesideWritersAndASecondJobLosesNoRow(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { jobs.Wait(); close(done) }()
-	writes := 0
+	writes, during := 0, 0
 	for open := true; open; writes++ {
 		select {
 		case <-done:
@@ -356,10 +376,22 @@ func TestACopyBesideWritersAndASecondJobLosesNoRow(t *testing.T) {
 				`update workflow_nodes set attributes = attributes || jsonb_build_object('issue', 'CORE-1', 'task', $1::text) where id in ($1, 's2', 'plan1')`,
 				`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
 				('step', $1, 'part_of', 'issue', 'CORE-1', now(), ` + copyMaker + `, 0), ('step', 's2', 'task', 'value', $1, now(), ` + copyMaker + `, 0)`,
+				`insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('priority', $1, 'priority', 'project', 'live', '{}', now(), ` + copyMaker + `, 0)`,
+				`update priority_nodes set attributes = attributes || jsonb_build_object('title', $1::text) where id in ($1, 'p1')`,
+				`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+				('priority', $1, 'title', 'value', $1, now(), ` + copyMaker + `, 0), ('priority', 'p1', 'title', 'value', $1, now(), ` + copyMaker + `, 0)`,
 			} {
 				if _, err := tx.Exec(ctx, statement, fmt.Sprintf("beside-%d", writes)); err != nil {
 					return err
 				}
+			}
+			var copying bool
+			if err := tx.QueryRow(ctx, `select copy_started_at is not null and proved_at is null from table_copies where copy = 'graph_stores'`).Scan(&copying); err != nil {
+				return err
+			}
+			if copying {
+				during++
 			}
 			return nil
 		}); err != nil {
@@ -369,31 +401,49 @@ func TestACopyBesideWritersAndASecondJobLosesNoRow(t *testing.T) {
 	if ctx.Err() != nil || !copyProved(t, database) {
 		t.Fatalf("the copy is not proved after %d writes beside it (%v)", writes, ctx.Err())
 	}
+	if during == 0 {
+		t.Errorf("none of the %d writes ran between the first step of the copy and its proof", writes)
+	}
 	wantTheGraphEqual(t, database, fmt.Sprintf("after a copy beside %d writes", writes))
 }
 
 func TestADifferenceIsNamedAndGivesNoProof(t *testing.T) {
 	t.Parallel()
-	node := func(kind, id, attributes string) string {
-		return fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-			values ('%[1]s', '%[2]s', '%[1]s', 'project', 'live', '%[3]s', '2026-12-03Z', %[4]s, 0, 'CORE')`, kind, id, attributes, copyMaker)
+	var spoiledNodes, spoiledFacts, openNodes, openFacts []string
+	nodeColumns, oldColumns := append(slices.Clone(copiedNodeColumns), "project_key"), strings.Join(copiedNodeColumns, ", ")
+	for _, column := range nodeColumns[2:] {
+		spoiledNodes = append(spoiledNodes,
+			`insert into workflow_nodes (`+oldColumns+`) select kind, '`+column+`', `+strings.Join(copiedNodeColumns[2:], ", ")+` from workflow_nodes where id = 's1'`,
+			`insert into graph_nodes (`+oldColumns+`, project_key) select `+withAnother(nodeColumns, column)+`
+			from (select `+oldColumns+`, 'CORE' as project_key from workflow_nodes where id = '`+column+`') held`)
+		openNodes = append(openNodes, "step "+column+" "+column)
 	}
-	for _, differs := range []struct{ name, change, back, open string }{
-		{"a field", node("step", "s1", `{"issue": "CORE-1"}`), `delete from graph_nodes where kind = 'step' and id = 's1'`, "step s1 attributes"},
-		{"a node that no old store holds", node("plan", "made-up", `{}`), `delete from graph_nodes where id = 'made-up'`, "plan made-up only in the graph"},
-		{"a fact", `insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select seq + 1000000000000, from_kind, from_id, kind, to_kind, 'Another', at, who, source_event from priority_tuples where seq = (select min(seq) from priority_tuples)`,
-			`delete from graph_tuples where to_id = 'Another'`, "priority_tuples 1 to_id"},
+	for index, column := range copiedTupleColumns {
+		seq := strconv.Itoa(index + 1)
+		spoiledFacts = append(spoiledFacts, `insert into graph_tuples (seq, `+strings.Join(copiedTupleColumns, ", ")+`)
+			select seq + 1500000000000, `+withAnother(copiedTupleColumns, column)+` from workflow_tuples where seq = `+seq)
+		openFacts = append(openFacts, "workflow_tuples "+seq+" "+column)
+	}
+	for _, differs := range []struct {
+		name   string
+		change []string
+		back   string
+		open   []string
+	}{
+		{"a node that no old store holds", []string{`insert into graph_nodes (` + oldColumns + `) values ('plan', 'made-up', 'plan', 'project', 'live', '{}', '2026-12-03Z', ` + copyMaker + `, 0)`},
+			`delete from graph_nodes where id = 'made-up'`, []string{"plan made-up only in the graph"}},
+		{"each column of a node", spoiledNodes, `delete from graph_nodes where kind = 'step'`, openNodes},
+		{"each column of a fact", spoiledFacts, `delete from graph_tuples where seq > 1500000000000`, openFacts},
 	} {
 		t.Run(differs.name, func(t *testing.T) {
 			t.Parallel()
 			database := storeWithOldRecords(t)
-			beforeTheCopy(t, database, differs.change)
+			beforeTheCopy(t, database, differs.change...)
 			if _, err := stepsUntil(t, database, func(_ copyPlace, err error) bool { return err != nil }); !errors.Is(err, errStoreCopyDiffers) {
 				t.Fatalf("the comparison answers %v", err)
 			}
-			const open = `select coalesce(string_agg(concat_ws(' ', kind, id, detail), ', '), '') from table_copy_open where copy = 'graph_stores' and why = 'differs'`
-			if held := copyOne[string](t, database, open); held != differs.open {
+			const open = `select coalesce(array_agg(concat_ws(' ', kind, id, detail)), '{}') from table_copy_open where copy = 'graph_stores' and why = 'differs'`
+			if held := slices.Sorted(slices.Values(copyOne[[]string](t, database, open))); !slices.Equal(held, slices.Sorted(slices.Values(differs.open))) {
 				t.Errorf("the open rows are %q, want %q", held, differs.open)
 			}
 			if copyOne[bool](t, database, `select compared_at is not null or proved_at is not null from table_copies where copy = 'graph_stores'`) {
@@ -403,7 +453,7 @@ func TestADifferenceIsNamedAndGivesNoProof(t *testing.T) {
 			var lines bytes.Buffer
 			beforeTheCopy(t, database, differs.back)
 			testCopy(database, slog.New(slog.NewTextHandler(&lines, &slog.HandlerOptions{Level: slog.LevelError}))).run(t.Context())
-			if held := copyOne[string](t, database, open); held != "" || !copyProved(t, database) || lines.Len() > 0 {
+			if held := copyOne[[]string](t, database, open); len(held) > 0 || !copyProved(t, database) || lines.Len() > 0 {
 				t.Errorf("after the repair the open rows are %q, and the log says %s", held, lines.String())
 			}
 			wantTheGraphEqual(t, database, "after the repair")
@@ -462,9 +512,10 @@ func TestAStepThatEndsInADeadlockIsTakenAgain(t *testing.T) {
 			return new;
 		end $$`,
 		`create trigger deadlock_twice before insert on graph_tuples for each row execute function deadlock_twice()`)
-	testCopy(database, noLog).run(t.Context())
-	if !copyProved(t, database) {
-		t.Fatal("the copy is not proved")
+	var lines bytes.Buffer
+	testCopy(database, slog.New(slog.NewTextHandler(&lines, &slog.HandlerOptions{Level: slog.LevelError}))).run(t.Context())
+	if !copyProved(t, database) || lines.Len() > 0 {
+		t.Fatalf("the copy is not proved, or its log holds a deadlock as an error: %s", lines.String())
 	}
 	wantTheGraphEqual(t, database, "after the deadlocks")
 }
@@ -504,8 +555,8 @@ func TestTheProofWaitsForEachTransactionThatWasOpenBeforeTheLastStep(t *testing.
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the end of the copy", ended)
-	if !copyProved(t, database) {
-		t.Error("the copy waits for a transaction that began after its last step")
+	if _, err := later.Exec(t.Context(), `select`); err != nil || !copyProved(t, database) {
+		t.Errorf("the copy waits for a transaction that began after its last step (%v)", err)
 	}
 }
 
