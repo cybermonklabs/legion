@@ -7,6 +7,7 @@ import {
   type Cleanup,
   deleteRelayCapturingStreams,
   messageStream,
+  natsConnection,
   ompRoot,
   type Request,
   type Rpc,
@@ -41,7 +42,7 @@ export function createSurfaceFixture() {
   const caseCleanup: Cleanup = [];
   beforeAll(async () => {
     if (skip) return;
-    const probe = await connect({ servers: setup().nats });
+    const probe = await natsConnection(connect, setup().nats, "the check that NATS is real");
     try {
       if (typeof probe.getServer !== "function") {
         throw new Error("NATS is mocked; run the surface tests with `bun run test:delivery-omp`");
@@ -289,7 +290,7 @@ async function startSession(
     },
     closed
   );
-  const connection: NatsConnection = await connect({ servers: nats });
+  const connection: NatsConnection = await natsConnection(connect, nats, "the session's frames");
   teardown.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

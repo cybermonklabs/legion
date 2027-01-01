@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestAWritesCommittedCallbackRunsOnceItsRowIsStored catches a callback that runs before the
@@ -52,7 +55,7 @@ func TestAWritesCommittedCallbackRunsOnceItsRowIsStored(t *testing.T) {
 						t.Errorf("the callback found %d stored rows, %v, want the write's one", stored, err)
 					}
 				}, nil
-			})
+			}, nil)
 			err := row.write(ctx, id)
 			if (err == nil) != row.stores {
 				t.Fatalf("the write answered %v, want stored=%t", err, row.stores)
@@ -124,7 +127,7 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 					t.Errorf("the check ran after %d connections were taken, want none", held)
 				}
 				return nil, refused
-			}), id); !errors.Is(err, refused) {
+			}, nil), id); !errors.Is(err, refused) {
 				t.Errorf("the refused write answered %v, want the check's refusal", err)
 			}
 			if rows := stored(); rows != 0 {
@@ -139,12 +142,85 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 						t.Errorf("the callback found %d stored rows, want the write's one", rows)
 					}
 				}, nil
-			}), id); err != nil {
+			}, nil), id); err != nil {
 				t.Fatal(err)
 			}
 			if checks != 1 || commits != 1 {
 				t.Errorf("the admitted write was checked %d times and confirmed %d times, want once each", checks, commits)
 			}
 		})
+	}
+}
+
+// TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork catches a check moved
+// behind BEGIN, into a read-only transaction, or onto independent bookkeeping.
+func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	refused := errors.New("refused before acquiring a connection")
+	var checks atomic.Int64
+	ctx := WithBeforeWrite(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) (func(), error) {
+		if got := checks.Add(1); got > 3 {
+			t.Errorf("independent work re-entered the check at call %d", got)
+			return nil, refused
+		}
+		if poolguard.HoldsPooledConnection(ctx) {
+			t.Error("the check ran with a pooled connection held")
+		}
+		if acquired := database.Pool.Stat().AcquiredConns(); acquired != 0 {
+			t.Errorf("the check ran after %d connections were acquired, want none", acquired)
+		}
+		var one int
+		if err := database.Pool.QueryRow(ctx, `select 1`).Scan(&one); err != nil || one != 1 {
+			t.Errorf("the check could not use the pool before acquisition: %d, %v", one, err)
+		}
+		independent := WithoutBeforeCommit(ctx)
+		tx, err := database.Pool.Begin(independent)
+		if err != nil {
+			t.Fatalf("the check could not resolve through independent work: %v", err)
+		}
+		_ = tx.Rollback(independent)
+		return nil, refused
+	}, nil)
+	for _, begin := range []func() (pgx.Tx, error){
+		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}) },
+	} {
+		if tx, err := begin(); !errors.Is(err, refused) {
+			if tx != nil {
+				_ = tx.Rollback(ctx)
+			}
+			t.Errorf("write transaction answered %v, want the check's refusal", err)
+		}
+	}
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("the three write entries made %d checks, want three", got)
+	}
+	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {BeginQuery: "begin isolation level repeatable read read only"}} {
+		tx, err := database.Pool.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatalf("open a read-only transaction: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+			t.Errorf("read the snapshot: %v", err)
+		}
+		if nested, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			if nested != nil {
+				_ = nested.Rollback(ctx)
+			}
+			t.Errorf("nested transaction answered %v, want the existing pool guard", err)
+		}
+		_ = tx.Rollback(ctx)
+	}
+	for _, independent := range []context.Context{t.Context(), WithoutBeforeCommit(ctx)} {
+		tx, err := database.Pool.Begin(independent)
+		if err != nil {
+			t.Fatalf("open independent work: %v", err)
+		}
+		_ = tx.Rollback(independent)
+	}
+	if got := checks.Load(); got != 3 {
+		t.Errorf("read-only, nested or independent work made %d additional checks, want none", got-3)
 	}
 }

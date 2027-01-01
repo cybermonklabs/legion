@@ -587,6 +587,11 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = "event.withheld"
+
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -869,6 +874,18 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 // apart.
 const DocumentAdmissionRevokedCloseCode = 4412
 const DocumentAdmissionRevokedCloseReason = "DOC_ADMISSION_REVOKED"
+
+// UncountedImageAttributes are the attributes of an image that schema_creatable leaves out
+// (pmdoc.SchemaCreatable), although a build creates them: the link around a picture and its title.
+// An editor built before them drops them from its copy of a document and takes no text with them,
+// so it is judged by the document: it is read-only where one held a linked picture when its page
+// connected, and writes everywhere else. This is an exception for these two. The number guards
+// every other element, and an attribute whose loss costs text does not belong here. Generated from
+// UNCOUNTED_IMAGE_ATTRIBUTES in packages/contracts, so each server and each page count alike.
+var UncountedImageAttributes = []string{
+	"link",
+	"linkTitle",
+}
 
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's

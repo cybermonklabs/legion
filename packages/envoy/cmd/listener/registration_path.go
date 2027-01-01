@@ -175,7 +175,7 @@ func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept
 	}
 	held := m.heldStream.Load()
 	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
-	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, told) ||
+	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, held.firstSeq, told) ||
 		!m.expiryRelays().frontGap(body.SessionID, point.StreamID, point.Seq, held.firstSeq, confirmedGap(body)) {
 		return nil
 	}

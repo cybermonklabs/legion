@@ -170,6 +170,24 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 	}
 }
 
+func TestARebuildFromGivenTextKeepsAFieldThatTheDocumentHoldsAndThisBuildDoesNotCreate(t *testing.T) {
+	t.Parallel()
+	const held = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
+	if _, _, _, err := pmdoc.ParseWritten(held, nil); err == nil {
+		t.Fatal("this build creates a task's role, so the rebuild below proves nothing")
+	}
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before\n")
+	service := storeLatestVersion(t, database, artifactID, held)
+	given := held + "\nRebuilt.\n"
+	if _, _, err := rebuildDocument(t, service, artifactID, &given); err != nil {
+		t.Fatalf("rebuild the document from text that holds its field: %v", err)
+	}
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != given {
+		t.Errorf("the rebuilt document reads %q (%v), want %q", text, err, given)
+	}
+}
+
 func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
 	t.Parallel()
 	pair := newBusProcessPair(t, func(pair processPair) {

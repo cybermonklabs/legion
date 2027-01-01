@@ -125,7 +125,11 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	ctx := context.Background()
 	requireMissing := func(want []string, when string) {
 		t.Helper()
-		missing, err := store.MissingSearchIndexes(ctx)
+		ranking, err := store.SearchRanking(ctx, store.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the search ranking: %v", when, err)
+		}
+		missing, err := missingSearchIndexes(ctx, store.Pool, ranking)
 		if err != nil {
 			t.Fatalf("%s: read which search indexes are missing: %v", when, err)
 		}
@@ -136,10 +140,10 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 			}
 		}
 		if !slices.Equal(named, want) || (missing == 0) != (len(want) == 0) {
-			t.Fatalf("%s: MissingSearchIndexes answered %b, naming %q; want %q", when, missing, named, want)
+			t.Fatalf("%s: missingSearchIndexes answered %b, naming %q; want %q", when, missing, named, want)
 		}
 		if missing.Has("search_items_pkey") {
-			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
+			t.Fatalf("%s: missingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
 		}
 	}
 	present := make([]string, len(searchIndexesOfThePresent))
@@ -162,7 +166,7 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 		t.Fatalf("the build with %s alone dropped returned %+v, %v; want %+v", passIndex, rebuilt, err, want)
 	}
 	requireSearchIndexesReady(t, store, true, "once "+passIndex+" is built again")
-	dropped := []string{searchIndexesOfThePresent[1].Name, searchIndexesOfThePresent[len(searchIndexesOfThePresent)-1].Name}
+	dropped := []string{"search_items_name_bm25_issue", "search_items_bm25"}
 	for _, name := range dropped {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)

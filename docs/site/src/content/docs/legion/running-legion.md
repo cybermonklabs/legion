@@ -666,6 +666,11 @@ Dispatch read them, delete the files, then install every App from
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
   both.
+- **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
+  block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
+  `model-gateway-callers`, in the cluster where the model gateway reads it. It has no create, no
+  delete, no list and no watch. The record, and what the daemon does without the grant, are in
+  `docs/kubernetes/configuration.md` in the repository, "Caller records".
 
 ## The worker image
 
@@ -745,7 +750,11 @@ What each part is for:
   and exits 0. Remove the key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
-  merger asks for a fresh approval after merging the base where the repository requires it. With
+  merger asks for a fresh approval after merging the base where the repository requires it. Where
+  GitHub still counts the earlier approval and it covers the pull request's changes, nobody asks for
+  a new one, and a clean merge needs no separate review. The reviewer checks a conflict resolved by
+  hand: it posts `COMMENT` when the resolution is correct and `REQUEST_CHANGES` when it has a
+  defect. With
   `comment`, the reviewer submits a `COMMENT` review and the merger asks the reviewer for no approval.
   In both modes the reviewer's Dispatch task report supplies the `pass` or `fail` verdict for the
   reviewed revision. GitHub's review continues to serve the repository's merge rules.

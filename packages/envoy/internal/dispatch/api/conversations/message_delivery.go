@@ -72,6 +72,11 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
 		return
 	}
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
 	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
@@ -84,8 +89,13 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.AwaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
-		settled, err := core.LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
+	awaited := intentsOfRetry(committed)
+	if withheld {
+		core.WithholdWriteRecipients(r.Context())
+		attempt, awaited = core.AttemptsAsCommitted([]model.MessageDelivery{attempt})[0], nil
+	}
+	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
+		settled, err := core.LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
 		}
@@ -596,7 +606,7 @@ func finishPendingMessageDelivery(
 	message model.Message,
 	pending *PendingMessageDelivery,
 ) error {
-	if err := core.HydrateMessageReplyBlocks(ctx, tx, core.EveryReader, &message); err != nil {
+	if err := core.HydrateMessageReplyBlocksForServer(ctx, tx, &message); err != nil {
 		return err
 	}
 	thread, err := loadMessageReplyThread(ctx, tx, message)
@@ -875,6 +885,12 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+		if answer.IssueKey == nil {
+			if err := core.RefuseUnreadDirectMessage(r.Context(), tx, answer.ID, core.ErrMessageMissing); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 		}
 		if err := CommandOutcomeFollowUpRefusal(input.CommandOutcome != nil && followUp && input.Body != nil, answer, actor); err != nil {
 			s.WriteHandlerError(w, r, err)

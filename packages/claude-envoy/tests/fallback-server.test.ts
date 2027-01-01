@@ -1638,13 +1638,12 @@ describe("executeFallbackTool state on failure", () => {
       },
     } as never
 
+    const topics = ["notifications.topic.alpha"]
     await expect(
-      executeFallbackTool(identity, failClient, tracker, "envoy_subscribe", {
-        topics: ["notifications.topic.alpha"],
-      }),
+      executeFallbackTool(identity, failClient, tracker, "envoy_subscribe", { topics }, false),
     ).rejects.toThrow("network error")
     expect(calls).toBe(1)
-    expect(tracker.topics()).toHaveLength(0)
+    expect([...tracker.followed]).toEqual([])
 
     let subscribeResult = {}
     const succeedClient = {
@@ -1655,33 +1654,48 @@ describe("executeFallbackTool state on failure", () => {
       },
     } as never
 
-    await executeFallbackTool(identity, succeedClient, tracker, "envoy_subscribe", {
-      topics: ["notifications.topic.alpha"],
-    })
+    await executeFallbackTool(
+      identity,
+      succeedClient,
+      tracker,
+      "envoy_subscribe",
+      { topics },
+      false,
+    )
     expect(calls).toBe(2)
-    expect(tracker.topics()).toContain("notifications.topic.alpha")
+    expect([...tracker.followed]).toEqual(["notifications.topic.alpha"])
   })
 
   test("an empty topic in a subscribe is refused by name, and the others are registered", async () => {
     const tracker = createTopicTracker()
     const topic = "notifications.topic.alpha"
+    const registered: (readonly string[])[] = []
     const client = {
-      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => ({ topics }),
+      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => {
+        registered.push(topics)
+        return { topics }
+      },
     } as never
-    const identity = { id: "test-session", directory: "/work" }
-    const answer = await executeFallbackTool(identity, client, tracker, "envoy_subscribe", {
-      topics: ["", topic],
-    })
+    const answer = await executeFallbackTool(
+      { id: "test-session", directory: "/work" },
+      client,
+      tracker,
+      "envoy_subscribe",
+      { topics: ["", topic] },
+      false,
+    )
     expect(answer).toEqual({
       added: [topic],
-      topics: [topic],
+      already: [],
+      refused: [],
       warnings: ['Envoy refused the empty topic ""'],
     })
+    expect(registered).toEqual([[topic]])
   })
 
   test("unsubscribe failure: tracker retains topics when client throws", async () => {
     const tracker = createTopicTracker()
-    tracker.add(["notifications.topic.alpha"])
+    tracker.followed.add("notifications.topic.alpha")
     const identity = { id: "test-session", directory: "/work" }
     let calls = 0
     const failClient = {
@@ -1691,13 +1705,12 @@ describe("executeFallbackTool state on failure", () => {
       },
     } as never
 
+    const topics = ["notifications.topic.alpha"]
     await expect(
-      executeFallbackTool(identity, failClient, tracker, "envoy_unsubscribe", {
-        topics: ["notifications.topic.alpha"],
-      }),
+      executeFallbackTool(identity, failClient, tracker, "envoy_unsubscribe", { topics }, false),
     ).rejects.toThrow("unsubscribe network error")
     expect(calls).toBe(1)
-    expect(tracker.topics()).toContain("notifications.topic.alpha")
+    expect([...tracker.followed]).toEqual(["notifications.topic.alpha"])
 
     const succeedClient = {
       unsubscribe: async () => {
@@ -1710,11 +1723,64 @@ describe("executeFallbackTool state on failure", () => {
       succeedClient,
       tracker,
       "envoy_unsubscribe",
-      { topics: ["notifications.topic.alpha"] },
+      { topics },
+      false,
     )) as { removed: string[]; kept: string[] }
     expect(calls).toBe(2)
     expect(result.removed).toContain("notifications.topic.alpha")
-    expect(tracker.topics()).toHaveLength(0)
+    expect([...tracker.followed]).toEqual([])
+  })
+
+  test("the subscription tools answer in the shared form, and refuse while the server stops", async () => {
+    const tracker = createTopicTracker()
+    const inbox = "notifications.agent.test-session"
+    const [topic, wide] = ["notifications.topic.alpha", "notifications.topic.alpha.>"]
+    const listed = new Set<string>()
+    const client = {
+      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => {
+        for (const each of topics) listed.add(each)
+        return { session_id: "test-session" }
+      },
+      unsubscribe: async ({ topics }: { readonly topics: readonly string[] }) => {
+        for (const each of topics) listed.delete(each)
+      },
+    } as never
+    const call = (name: string, args: object, stopping = false) =>
+      executeFallbackTool(
+        { id: "test-session", directory: "/work" },
+        client,
+        tracker,
+        name,
+        args,
+        stopping,
+      )
+
+    expect(await call("envoy_subscribe", { topics: [wide] })).toEqual({
+      added: [topic, wide],
+      already: [],
+      refused: [],
+      warnings: [],
+    })
+    expect(await call("envoy_subscribe", { topics: [topic, inbox] })).toEqual({
+      added: [],
+      already: [topic, inbox],
+      refused: [],
+      warnings: [],
+    })
+    expect(await call("envoy_unsubscribe", { topics: [wide] })).toEqual({
+      removed: [wide],
+      kept: [],
+    })
+    expect([...listed]).toEqual([topic])
+    await expect(call("envoy_subscribe", { topics: [wide] }, true)).rejects.toThrow(
+      "this session is stopping, so it subscribes to nothing",
+    )
+    await expect(call("envoy_unsubscribe", {}, true)).rejects.toThrow(
+      "this session is stopping, so it unsubscribes nothing",
+    )
+    expect([...listed]).toEqual([topic])
+    expect(await call("envoy_unsubscribe", {})).toEqual({ removed: [topic], kept: [inbox] })
+    expect([...listed]).toEqual([])
   })
 })
 
@@ -3649,7 +3715,7 @@ describe("binary with Envoy integration", () => {
         (unsubResult.content as Array<{ text: string }>)[0]?.text ?? "{}",
       )
       expect(unsubContent["removed"]).toContain("notifications.topic.alpha")
-      expect(unsubContent["kept"]).toContain("notifications.topic.beta")
+      expect(unsubContent["kept"]).toEqual([])
 
       await waitUntil("unsubscribe call", () => envoy.unsubscribes.length > 0)
       const unsub = envoy.unsubscribes[envoy.unsubscribes.length - 1] as Record<string, unknown>

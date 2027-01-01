@@ -79,11 +79,13 @@ Change the source and regenerate; never edit these by hand.
   on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
-  `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
+  `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`, which checks the sources and the scripts, each with their tests (`tsconfig.json`).
   Other packages compile these sources with stricter flags of their own.
   `//packages/contracts:typecheck_readers` therefore checks the sources, without their tests, with all of those strictness flags together (`tsconfig.readers.json`), but not with each package's own libraries and types; a package that adds a stricter flag adds it there.
   `src/dispatch-api-owned.ts` is left out: it compares zod's types with the document's, no other package compiles it, and `exactOptionalPropertyTypes` tells `x?: T | undefined` from `x?: T`.
   The local `bun run typecheck` script still regenerates the API first.
+  Both targets also hold the scripts, so the `include` and `exclude` patterns of each tsconfig find the same files in CI as in a checkout, and CI fails where `bun run typecheck` fails.
+  A pattern that names another directory needs that directory in both targets' `data` too.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles/openapifilestest` package.
 
 - `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.

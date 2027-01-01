@@ -87,8 +87,8 @@ type IssueTreeDocumentNode struct {
 // message's uuid, a document's ref_key, and a block's address in its document, `<ref_key>#<block
 // id>` (refs.BlockAddress); BlockID is a block's id within its document alone, which another
 // document's block may share. Supertag is a typed block's type, and every other node's kind. Role
-// is `tree` for a node of the tree and `context` for a node the page answers because a node of
-// the page names it, as its parent or at a tuple's far end.
+// is `tree` for a node of the tree, `query` for a Plan task or role, and `context` for a node the
+// page answers because a node of the page names it, as its parent or at a tuple's far end.
 //
 // Parent is the node it stands under, its store kind and id, its supertag and the first line of
 // its words, null on the issue's own node and on a context node. A message stands under the
@@ -113,6 +113,10 @@ type IssueTreeDocumentNode struct {
 // issue's title, an ask's question, conversation prose, or a typed block's Markdown. Context uses
 // an edge's words, except for a source whose own read supplies complete text. TextTree is present
 // only for `Dispatch-Trees: 1` and uses the source read's display mode and footnote definitions.
+// AttributeTrees is present under the same header for known non-empty prose attributes alone:
+// constraints' standard, reference, measurement, value and taken_where; risks' heading,
+// early_warning and prevention; lenses' verdict; and lens_kind and interaction words. These
+// attributes use the latest display mode their own source reads use.
 //
 // Document is where a typed block stands. The branch reads the node's own text;
 // the ask and decisions reads supply the option and decision details.
@@ -172,6 +176,7 @@ type IssueTreeNode struct {
 	WithdrawnAt      *time.Time              `json:"withdrawn_at,omitempty"`
 	WithdrawnBy      *model.Actor            `json:"withdrawn_by,omitempty"`
 	Attributes       map[string]string       `json:"attributes" nullable:"false"`
+	AttributeTrees   map[string]DisplayTree  `json:"attribute_trees,omitempty"`
 	Text             string                  `json:"text"`
 	TextTree         DisplayTree             `json:"text_tree,omitempty"`
 	Document         *IssueTreeDocument      `json:"document,omitempty"`
@@ -207,15 +212,17 @@ type IssueTreeOn struct {
 // gave it for them in By's act, when (At, the time of its latest change), the labels of the options
 // it chose, [] for none, and its words, null for none. FirstAt is the time of the first answer the
 // ask holds since it last held none: equal to At where the answer never changed, and the time of
-// the new first answer where the ask opened again and was answered anew. TextTree is the words'
-// display tree under `Dispatch-Trees: 1`.
+// the new first answer where the ask opened again and was answered anew. Under
+// `Dispatch-Trees: 1`, SelectedTrees holds each label's display tree, in the order of Selected, and
+// TextTree is the words' display tree.
 type IssueTreeAnswer struct {
-	By       model.Actor `json:"by"`
-	At       time.Time   `json:"at"`
-	FirstAt  time.Time   `json:"first_at"`
-	Selected []string    `json:"selected" nullable:"false"`
-	Text     *string     `json:"text"`
-	TextTree DisplayTree `json:"text_tree,omitempty"`
+	By            model.Actor   `json:"by"`
+	At            time.Time     `json:"at"`
+	FirstAt       time.Time     `json:"first_at"`
+	Selected      []string      `json:"selected" nullable:"false"`
+	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
+	Text          *string       `json:"text"`
+	TextTree      DisplayTree   `json:"text_tree,omitempty"`
 }
 
 // IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer

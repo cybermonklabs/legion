@@ -73,10 +73,28 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
-# stub_recordings_test reads the Dispatch document in packages/contracts and the GitHub proxy's contract in githubapi.
-STUB_RECORDINGS = 'packages/dispatch'
-STUB_RECORDINGS_INPUTS = {DISPATCH + '/githubapi'}
-STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
+DISPATCH_WEB = 'packages/dispatch'
+DISPATCH_TEST_INPUTS = {
+    'bazel/sh': {'browser_cover_pod_test'},
+    'packages/contracts': {
+        'e2e_cross_build_roster', 'expert_path_access_test', 'fake_broker_pane_sessions_test', 'harness_restart_test',
+        'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
+        'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
+        'stub_recordings_test',
+    },
+    DISPATCH + '/githubapi': {'stub_recordings_test'},
+    DISPATCH + '/pmdoc': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    DISPATCH + '/pmdoc/heavybodies': {'heavy_bodies_digests_test'},
+    DISPATCH + '/refs': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    'packages/design': {'route_budget_test'},
+    'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
+    'packages/test-fixtures': {
+        'fake_broker_pane_sessions_test', 'fake_github_pull_ids_test', 'harness_restart_test',
+        'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
+        'run_server_test', 'stub_recordings_test',
+    },
+    'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
+}
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -101,7 +119,7 @@ RELATED_TESTS = {
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
-    STUB_RECORDINGS: {'stub_recordings_test'},
+    DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -328,9 +346,6 @@ def dead_code_targets(changed):
 
 def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
-    if unnamed := script_tests - RELATED_TESTS['scripts']:
-        sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
-                 'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
@@ -347,9 +362,12 @@ def related_targets(changed, definitions, script_tests):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if changed & STUB_RECORDINGS_INPUTS or any(
-            name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
-        targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
+    if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
+                          if any(within(package, tree) for package in changed) for name in names}:
+        targets[DISPATCH_WEB] = dispatch_tests
+    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
+        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
+                 'guards them.')
     return labels_in(targets, definitions)
 
 
@@ -382,6 +400,10 @@ def has_no_vet(path, paths):
     return True
 
 
+def is_go_file(path, mode):
+    return path.endswith('.go') and mode not in ('040000', '160000')
+
+
 def workspace_go(paths):
     """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
     manifest = workspace_manifest(paths)
@@ -402,9 +424,9 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if module not in NATIVE_VETS:
             prefix = f'{module}/' if module else ''
-            files = [path for path in paths if path.startswith(prefix) and path.endswith('.go')]
+            files = [path for path, mode in paths.items() if path.startswith(prefix) and is_go_file(path, mode)]
             if not module and root_module(paths):
-                files = [path for path in files if paths[path] != '040000' and has_no_vet(path, paths)]
+                files = [path for path in files if has_no_vet(path, paths)]
             if files:
                 sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]}')
             continue
@@ -488,15 +510,23 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     return labels
 
 
-def base_tests(base, packages, related, extra_tests):
+def base_tests(base, packages, related, extra_tests, protected):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
     labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
-    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS)
+    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
 
 
-def check_demotions(missing, packages):
+def refuse_missing_extra_tests(missing):
+    if missing:
+        sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(missing))}\n'
+                 'Keep a small nonmanual test at each label, or first merge a selector that names the new test '
+                 'while keeping the old one. Remove the old test in a second merge.')
+
+
+def check_demotions(missing, packages, protected):
+    refuse_missing_extra_tests(missing & protected)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
     refused = False
@@ -548,16 +578,16 @@ def gazelle_changed(base, head):
         return True
     fields = iter(git('diff', '--name-status', *diff).split('\0')[:-1])
     changes = list(zip(fields, fields, strict=True))
-    for commit, statuses in ((head, 'AMT'), (base, 'D')):
+    for commit, statuses in ((head, 'AMT'), (base, 'DT')):
         changed = [(status, path) for status, path in changes
                    if status in statuses and (path.endswith('.go') or status in 'AD')]
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if is_go_file(path, mode)}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-            if path.endswith('.go'):
+            if is_go_file(path, paths[path]):
                 package = next((parent for parent in parents if parent in builds), '')
                 if 'testdata' not in PurePosixPath(path.removeprefix(package + '/' if package else '')).parts[:-1]:
                     return True
@@ -575,11 +605,10 @@ def select(base, head, mode='required'):
      notes_changed, script_tests) = changed_inputs(base, head)
     related, previous, guarded = set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
-    gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
-    extra_tests = {GAZELLE_TEST} if gazelle else set()
+    extra_tests = set()
     if mode == 'required':
-        if notes_changed:
-            extra_tests.add(NOTE_CHECK)
+        triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
+        extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
         compared = related_targets(changed, old_tree, script_tests)
@@ -587,22 +616,21 @@ def select(base, head, mode='required'):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
                        if label[2:].partition(':')[0] not in packages}
-        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests)
+        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests, triggered.keys())
+    workspace_tests = ()
     if workspace_changed(base, head):
-        extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
+        workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
-                          extra_tests=extra_tests)
+                          extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
-        check_demotions(previous - labels, new_tree.keys())
-        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
-        if unselected:
-            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
+        refuse_missing_extra_tests(extra_tests - labels)
+        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
-        check_kept(required.intersection(KNOWN_FAILURES), new_tree.keys())
+        check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())
         listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
         labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):

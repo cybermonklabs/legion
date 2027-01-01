@@ -263,6 +263,16 @@ Give each commit a `LOADTEST_ROOT` of its own.
 `loadgen server-latency --window` reduces the request lines of the requests the step sent; `loadgen read-limits-verdict` checks that the load was delivered and judges each route, and `verdict.md` ends with the verdict.
 `loadgen refs-census` and `loadgen listener-census` take a new census from a running Dispatch and listener, by counts alone.
 
+### The comparison of a new question
+
+`dispatch ask` can compare a new question with the answered ones before it creates it, and `loadgen ask-comparison` measures what that costs the person who asks, between any two builds of Dispatch.
+A block asks questions of one Dispatch at a steady rate: at the head it starts a comparison, reads it every 500 ms for at most 15 seconds and then creates the question, and at the merge base and the negative control it sends the same creates alone.
+It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
+The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`.
+A read that Dispatch does not answer within those 15 seconds counts with the time of its line, whose status is 499.
+`report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
+`loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
+
 ### Reading the server's time
 
 - `loadgen server-latency` reduces Dispatch's request lines by route and judges each at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx in 1,000; with `summary.json` it holds each listed route's 200s to its schedule, and with `window-requests.txt` it reads the step's own requests alone and counts a 429 as an error.
@@ -291,6 +301,9 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
+
+- `job/ask-comparison-job.yaml` runs `job/ask-comparison-run.sh`: one of the three runs of `loadgen ask-comparison`, on databases that `cmd/dispatch-seed` makes once and the script keeps.
+  The script's `--help` gives its runs, its variables and its exits.
 
 The submitter fills the manifests' placeholders at render, the image and the bucket among them, which never go in this public repository.
 
@@ -507,7 +520,7 @@ From `packages/envoy`:
 | `cmd/webhook-corpus` | `go run ./loadtest/cmd/webhook-corpus --help`, `mix --help`, `scan --help`; [its README](cmd/webhook-corpus/README.md) gives its inputs. |
 | `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
 | `cluster/cluster.sh`, `cluster/render-nats.sh` | `loadtest/<path> --help` |
-| `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/v2-tenfold-start-state.sh` | `loadtest/<path> --help` |
+| `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/ask-comparison-run.sh`, `job/v2-tenfold-start-state.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |
 
 The CI webhook rig has [its own README](cievents/README.md).

@@ -402,6 +402,7 @@ type Client struct {
 	lastClosedWritten <-chan struct{}
 	closeWatch        *closeWatch
 
+	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
@@ -944,15 +945,20 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
+	heard := c.heard.watch(conn)
+	defer heard.stop()
 	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
-		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
+		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
+		reads.heard = heard
+		if subjects, err = readStreamSubjects(reads); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
 		}
 	}
-	if errors.Is(err, ErrPublishDenied) || publishDenial(conn.LastError(), streamInfoSubject) != nil {
+	after := conn.LastError()
+	if errors.Is(err, ErrPublishDenied) || !SameError(after, heard.before) && publishDenial(after, streamInfoSubject) != nil {
 		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
 			slog.String("name", c.name), slog.String("subject", streamInfoSubject))
 		c.subjectsRefused.Store(true)
@@ -1171,19 +1177,6 @@ func (c *Client) jetStreamWait() time.Duration {
 }
 
 const flushWait = 10 * time.Second
-
-func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
-	wait := flushWait
-	if c != nil {
-		wait = cmp.Or(c.requestWait, flushWait)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
-	if err := conn.FlushWithContext(ctx); err != nil {
-		return fmt.Errorf("bus: flush %s within %s: %w", what, wait, err)
-	}
-	return nil
-}
 
 func (c *Client) RequestWait() time.Duration {
 	if c == nil {
@@ -1659,28 +1652,29 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 		queues = []string{registration.queue}
 	}
 	var (
-		sub      *nats.Subscription
-		queue    string
-		accepted bool
-		err      error
+		sub     *nats.Subscription
+		attempt = registration
+		heard   *errorWatch
+		refusal error
+		err     error
 	)
-	for _, queue = range queues {
+	for _, attempt.queue = range queues {
 		if sub != nil {
 			_ = sub.Unsubscribe()
 		}
-		attempt := registration
-		attempt.queue = queue
-		if sub, accepted, err = c.sendCore(attempt, conn, js, reconnects); err != nil || accepted {
+		heard = c.heard.watch(conn)
+		defer heard.stop()
+		if sub, refusal, err = c.sendCore(attempt, heard, js, reconnects); err != nil || refusal == nil {
 			break
 		}
 	}
-	if err == nil && !accepted {
+	if err == nil && refusal != nil {
 		_ = sub.Unsubscribe()
 		sub, err = nil, errNoQueueAccepted
 	}
 	if err == nil {
 		c.subscriptionsMu.Lock()
-		subscription.queue = queue
+		subscription.queue = attempt.queue
 		c.subscriptionsMu.Unlock()
 	}
 	if err := c.endBind(subscription, sub, err, false); err != nil {
@@ -1693,16 +1687,17 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			subscription.refused = false
+			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
+			subscription.refused = late != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
 	c.mu.Unlock()
-	if queue != registration.queue {
+	if attempt.queue != registration.queue {
 		c.log().Warn("envoy nats core subscription sent again in another queue group, since the server refused it in its own",
 			slog.String("name", c.name),
 			slog.String("subject", registration.subject),
-			slog.String("queue", queue),
+			slog.String("queue", attempt.queue),
 			slog.String("refused_queue", registration.queue))
 	}
 	_ = refused.Unsubscribe()
@@ -1715,27 +1710,33 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js servedJetStream, reconnects uint64) (*nats.Subscription, bool, error) {
+func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatch, js servedJetStream, reconnects uint64) (sub *nats.Subscription, refusal, err error) {
+	conn := heard.conn
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
-		return nil, false, errSendSuperseded
+		return nil, nil, errSendSuperseded
 	}
-	before := conn.LastError()
-	sub, err := bind(registration, conn, js)
+	sub, err = bind(registration, conn, js)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	c.beforeCoreSendFlushForTest()
 	if err := conn.FlushTimeout(coreSendAnswerWait); err != nil {
 		c.releaseAttempt(conn, sub)
-		return nil, false, err
+		return nil, nil, err
 	}
 	c.afterCoreSendFlushForTest()
-	after := conn.LastError()
+	ctx, cancel := context.WithTimeout(context.Background(), coreSendAnswerWait)
+	defer cancel()
+	refusal = heard.subscriptionRefusal(ctx, conn, reconnects, registration.refusedBy)
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		c.releaseAttempt(conn, sub)
-		return nil, false, errSendSuperseded
+		return nil, nil, errSendSuperseded
 	}
-	return sub, SameError(after, before), nil
+	return sub, refusal, nil
+}
+
+func (s recoverableSubscription) refusedBy(refusal subscriptionRefusalText) bool {
+	return s.subject == refusal.subject && (refusal.revoked || s.queue == refusal.queue)
 }
 
 func (c *Client) releaseAttempt(conn *nats.Conn, sub *nats.Subscription) {
@@ -1783,11 +1784,12 @@ var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*"
 
 func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	defer c.noteCoreAnswer(nc, err)
+	at := c.heard.hear(nc, err)
 	if errors.Is(err, nats.ErrSlowConsumer) {
 		c.slowConsumers.Add(1)
 		return
 	}
-	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err) {
+	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err, at) {
 		return
 	}
 	refusal, ok := readSubscriptionRefusal(err)
@@ -1808,7 +1810,7 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	core := c.coreSubscriptions[refusal.subject]
-	if core != nil && core.handler != nil && (refusal.revoked || core.queue == refusal.queue) {
+	if core != nil && core.handler != nil && core.refusedBy(refusal) {
 		core.refused = true
 	}
 }
@@ -2498,14 +2500,16 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		err error
 	}
 	resent := false
-	send := func() (time.Time, *nats.PubAck, error) {
+	var sent *atomic.Pointer[errorWatch]
+	send := func() (*nats.PubAck, error) {
 		c.mu.Lock()
 		handleConn, js := c.Conn, c.js
 		c.mu.Unlock()
 		signal := c.refusalSignal()
 		c.beforeStoredSendForTest(resent)
 		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
-		sentAt := time.Now()
+		heard := new(atomic.Pointer[errorWatch])
+		sent = heard
 		answered := make(chan answer, 1)
 		go func() {
 			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
@@ -2521,6 +2525,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 						return nil, err
 					}
 				}
+				watch := c.heard.watch(handleConn)
+				defer watch.stop()
+				heard.Store(watch)
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
 			answered <- answer{ack: ack, err: err}
@@ -2528,11 +2535,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		for {
 			select {
 			case got := <-answered:
-				return sentAt, got.ack, got.err
+				return got.ack, got.err
 			case <-signal:
 				signal = c.refusalSignal()
-				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-					return sentAt, nil, denied
+				if denied := c.deniedSend(msg.Subject, heard.Load()); denied != nil {
+					return nil, denied
 				}
 			}
 		}
@@ -2561,19 +2568,13 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		)
 	}
 	live := false
-	sentAgain := func() (time.Time, *nats.PubAck, error) {
-		var first time.Time
-		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
+	sentAgain := func() (*nats.PubAck, error) {
+		return sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
 			live = ctx.Err() == nil
-			sentAt, ack, err := send()
-			if first.IsZero() {
-				first = sentAt
-			}
-			return ack, err
+			return send()
 		}, willNotTake)
-		return first, ack, err
 	}
-	sentAt, ack, err := sentAgain()
+	ack, err := sentAgain()
 	if errors.Is(err, ErrPublishDenied) {
 		return StoredAck{}, err
 	}
@@ -2595,7 +2596,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 	if resend {
 		if !nearEnd(ctx) {
 			resent, firstMayHold = true, mayHold
-			sentAt, ack, err = sentAgain()
+			ack, err = sentAgain()
 			if errors.Is(err, ErrPublishDenied) {
 				return StoredAck{}, unacknowledged(err, firstMayHold)
 			}
@@ -2603,7 +2604,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		}
 	}
 	if err != nil {
-		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
+		if denied := c.deniedSend(msg.Subject, sent.Load()); denied != nil {
 			return StoredAck{}, unacknowledged(denied, firstMayHold)
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
@@ -2825,14 +2826,17 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	conn := watch.conn
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
 	forward.Reply = conn.NewInbox()
-	replies, err := conn.SubscribeSync(forward.Reply)
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
+	if !subscribed {
+		return nil, c.endedBeforeSend(ctx, conn, subject)
+	}
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	requestCtx, stopWatching := watch.bound(ctx)
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
-	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil

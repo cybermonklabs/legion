@@ -406,6 +406,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		w.plantOnComment(t, w.Seen.Comment)
 		w.plantOnRoleMessage(t, w.Seen.Message)
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "On the document."}))
+		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", issue+"/comments", map[string]any{"body": "Under the issue.", "under": "dispatch://" + w.Seen.Issue}))
 		documentAsk := testserver.SeededID(t, w.Rig, "ask", document+"/asks", map[string]any{"question": "Which way for the document?"})
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "The left.", "ask_id": documentAsk}))
 		asks := []string{w.Seen.Ask}
@@ -580,6 +581,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)

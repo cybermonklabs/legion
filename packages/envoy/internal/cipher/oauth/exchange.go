@@ -221,8 +221,24 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {
 			return nil, fmt.Errorf("oauth: a subject token signed with %q is refused: its issuer signs with a published key", token.SignatureAlgorithm)
 		}
+		if token.Claims != nil && endless(token.Claims.ToMapClaims()) {
+			return nil, errors.New("oauth: a subject token whose exp is null, 0 or after the year 9999 is refused")
+		}
 		return keys.Key(ctx, token.KeyID, string(token.SignatureAlgorithm))
 	}
+}
+
+// lastExpiry is the last second of the year 9999 in UTC, the last that RFC 3339 text in UTC can name.
+const lastExpiry = 253402300799
+
+// endless reports whether claims name an exp that the exchange refuses before it looks for a key. That is
+// one that is null, that becomes 0 in whole seconds (as 0.5 does) or that is read as a time after
+// lastExpiry. An exp that is absent, that is no number or that has passed is left to the checks that
+// follow. So is a number such as 1e19 that overflows to a negative time, as it can on amd64.
+func endless(claims jwt.MapClaims) bool {
+	_, named := claims["exp"]
+	exp, err := claims.GetExpirationTime()
+	return named && err == nil && (exp.Int64() == 0 || exp.Int64() > lastExpiry)
 }
 
 var errIssuerNotTaken = errors.New("oauth: the subject token's iss names no issuer the exchange takes")

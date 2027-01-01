@@ -14,6 +14,7 @@ import {
 } from "./delivery";
 import { subscriptionRemovedTopics } from "./dispatch-subscribe";
 import { messageFor } from "./errors";
+import type { FollowedTopics } from "./host/followed-topics";
 import { rememberedTopics } from "./stream-topics";
 
 export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
@@ -32,6 +33,7 @@ export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
 export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
+  asked: z.array(z.string()).optional(),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
 });
@@ -95,6 +97,7 @@ export interface DeliveryLedgerHost {
   sessionID(): string | undefined;
   writeSessionID?(): string | undefined;
   followedSubjects(): readonly string[];
+  askedSubjects?(): readonly string[];
   showFailureNotice(
     sessionID: string,
     notice: FailureNotice
@@ -141,6 +144,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const now = options.now ?? Date.now;
   const ledger = createLedger(now);
   let topics: string[] = [];
+  let asked: string[] = [];
   let unfollowed = new Set<string>();
   let unreleasedShortKeys = new Set<string>();
   let unwritten: LedgerEntry[] = [];
@@ -184,6 +188,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const currentState = (): LedgerState => ({
     topics: [...topics].sort(),
+    ...(asked.length === 0 ? {} : { asked: [...asked].sort() }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed].sort() }),
     ...(unreleasedShortKeys.size === 0
       ? {}
@@ -232,6 +237,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
+    asked = (host.askedSubjects?.() ?? []).filter((topic) => topics.includes(topic));
     for (const topic of rememberedTopics(unfollowedNow))
       unfollowed.add(normalizeSubscriptionTopic(topic));
     for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
@@ -322,6 +328,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       epoch += 1;
       ledger.restore(snapshot.ledger);
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
+      asked = [...new Set(snapshot.state?.asked)];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
@@ -369,6 +376,7 @@ export function envoyNoticeText(fields: Readonly<Record<string, string>>): strin
 export interface ReplayedRemovalHost {
   readonly sessionID: string;
   readonly relay: RelayFollowClock | undefined;
+  readonly followed: Pick<FollowedTopics, "endedBy">;
   close(topic: string): boolean;
   unregister(topics: readonly string[]): Promise<void> | void;
   followedChanged(closed: readonly string[]): Promise<unknown>;
@@ -382,9 +390,10 @@ export async function closeReplayedRemoval(
   frame: { readonly data: string; readonly storedAtMs: number },
   host: ReplayedRemovalHost
 ): Promise<readonly string[]> {
-  const closed = (subscriptionRemovedTopics(frame.data, host.sessionID) ?? []).filter(
-    (topic) => host.relay?.followedBefore(topic, frame.storedAtMs) !== false && host.close(topic)
+  const named = (subscriptionRemovedTopics(frame.data, host.sessionID) ?? []).filter(
+    (topic) => host.relay?.followedBefore(topic, frame.storedAtMs) !== false
   );
+  const closed = host.followed.endedBy(named).filter((topic) => host.close(topic));
   if (closed.length === 0) return closed;
   const unregistering = host.unregister(closed);
   await host.followedChanged(closed);

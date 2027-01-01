@@ -32,7 +32,7 @@ func TestProjectListVisibilityAfterRevocation(t *testing.T) {
 				ProvenSessions bool   `json:"proven_sessions"`
 			}
 			for key, name := range map[string]string{"HID": hiddenName, "OPEN": "Visible project", "VISIBLE": "Also visible"} {
-				response := apitest.WantStatus(t, "create "+key, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+				response := apitest.WantStatus(t, "create "+key, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 					map[string]string{"key": key, "name": name}, owner), http.StatusCreated)
 				if created := apitest.DecodeBody[row](t, response); created.Key != key || created.Name != name || created.ProvenSessions {
 					t.Fatalf("create readback = %+v, want %s %q without proven sessions", created, key, name)
@@ -43,7 +43,7 @@ func TestProjectListVisibilityAfterRevocation(t *testing.T) {
 			if got := apitest.DecodeBody[row](t, edited); got.Key != "OPEN" || got.Name != "Visible project" || !got.ProvenSessions {
 				t.Fatalf("edit did not read back the authorized exact row: %+v", got)
 			}
-			t.Log("PROJECT_LIST_WRITE_READBACK v1 create and v2 edit passed")
+			t.Log("PROJECT_LIST_WRITE_READBACK v2 create and v2 edit passed")
 			issue := apitest.WantStatus(t, "file private project issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 				map[string]string{"project": "HID", "title": "Private access witness"}, owner), http.StatusCreated)
 			issuePath := "/api/v2/issues/" + apitest.DecodeBody[model.Issue](t, issue).Key + "?exclude=artifacts"

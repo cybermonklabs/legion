@@ -45,7 +45,7 @@ func TestAnIssueCreateOnARepeatableReadDatabaseCommits(t *testing.T) {
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "RR", "name": "Repeatable read",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

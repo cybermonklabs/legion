@@ -91,7 +91,9 @@ const (
 	// 20 minutes past their last write (topology.ListenerStateMaxAge); no listener of this
 	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
 	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
-	// its name and declares the same retention policy.
+	// its name and declares the same retention policy. Each pod of a machine also keeps there the
+	// failed renewals of role claims it recorded (ListenerRenewalFailurePrefix), which every pod of
+	// the machine reads.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
@@ -261,6 +263,19 @@ func RefusalPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
+// role's claim that a listener binding durable (ListenerDurable) recorded: the key
+// `renewal.<durable>.<digest>` holds the last failure written of one role's claim for one session
+// (store.Registry's shared record of renewal failures), the digest the 32 hex digits
+// store.RenewalFailureDigest makes of the role and the session id, so a role or session id of any
+// spelling is one key token. Every pod of the machine writes these records and reads them, so the
+// grant guard of POST /v1/roles/set answers alike on each. By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's records and of no other machine's.
+// durable is spelled in the key as listenerStateToken spells it.
+func ListenerRenewalFailurePrefix(durable string) string {
+	return "renewal." + listenerStateToken(durable) + "."
 }
 
 func listenerStateToken(durable string) string {

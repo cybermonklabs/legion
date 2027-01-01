@@ -70,7 +70,6 @@ func searchStepNames(steps []core.SearchStepForTest) []string {
 
 func requireStepsWithinTotal(t *testing.T, what string, record testserver.StoredSearchRecord) {
 	t.Helper()
-	beside := record.Filters.AsOf == ""
 	var sum int64
 	reads := 0
 	for _, step := range record.Steps {
@@ -83,7 +82,7 @@ func requireStepsWithinTotal(t *testing.T, what string, record testserver.Stored
 				continue
 			}
 		}
-		if beside && step.Name == core.SearchStepEmbedForTest {
+		if step.Name == core.SearchStepEmbedForTest {
 			if step.US > record.TotalUS {
 				t.Errorf("%s: the embedding took %d us, past the search's total_us %d", what, step.US, record.TotalUS)
 			}
@@ -1343,9 +1342,9 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
 	trace := core.NewSearchTraceForTest2()
 	core.SearchTraceStartStatementForTest(trace, core.SearchStepStatementForTest)
-	step := core.SearchTraceStartBM25ForTest(trace)
+	step := core.SearchTraceStartReadForTest(trace, core.SearchStepBM25ReadForTest)
 	err := errors.New("candidate read failed")
-	core.SearchStepClockFinishBM25ForTest(step, context.Background(), err, core.SearchBM25NarrowForTest.String())
+	core.SearchStepClockFinishReadForTest(step, context.Background(), err, core.SearchBM25NarrowForTest.String())
 	core.SearchTraceEndStatementForTest(trace, context.Background(), err)
 	if len(core.SearchTraceStepsForTest(trace)) != 1 || core.SearchTraceStepsForTest(trace)[0].Name != "bm25_read" || core.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeFailedForTest || core.SearchTraceStepsForTest(trace)[0].Path != "narrow" {
 		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", core.SearchTraceStepsForTest(trace))
@@ -1355,8 +1354,7 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 
 // The statement step keeps the work before and after the candidate read and loses only the read's
 // own time. The times are set on the clocks rather than slept. Negative control: a statement clock
-// restarted at the read's end, as finishBM25 first did, holds none of the work before the read,
-// and the bound below refuses it.
+// restarted at the read's end holds none of the work before the read, and the bound below refuses it.
 func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1364,9 +1362,9 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	trace := core.NewSearchTraceForTest2()
 	core.SearchTraceStartStatementForTest(trace, core.SearchStepStatementForTest)
 	(*core.SearchStepClockStartedForTest(core.SearchTraceStatementForTest(trace))) = core.SearchStepClockStartedForTest(core.SearchTraceStatementForTest(trace)).Add(-before)
-	step := core.SearchTraceStartBM25ForTest(trace)
+	step := core.SearchTraceStartReadForTest(trace, core.SearchStepBM25ReadForTest)
 	(*core.SearchStepClockStartedForTest(&step)) = core.SearchStepClockStartedForTest(&step).Add(-read)
-	core.SearchStepClockFinishBM25ForTest(step, ctx, nil, core.SearchBM25WideForTest.String())
+	core.SearchStepClockFinishReadForTest(step, ctx, nil, core.SearchBM25WideForTest.String())
 	if len(core.SearchTraceStepsForTest(trace)) != 1 || core.SearchTraceStepsForTest(trace)[0].Name != core.SearchStepBM25ReadForTest || core.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeOKForTest || core.SearchTraceStepsForTest(trace)[0].Path != "wide" {
 		t.Fatalf("steps after the candidate read: %+v; want one bm25_read on the wide path that answered", core.SearchTraceStepsForTest(trace))
 	}
@@ -1414,6 +1412,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, core.SearchStepWordsReadForTest, core.SearchStepEmbedWaitForTest,
+				core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, core.AsOfParameter: {cut.String()}},

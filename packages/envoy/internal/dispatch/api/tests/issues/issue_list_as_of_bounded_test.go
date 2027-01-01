@@ -130,7 +130,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	handler, database, settle := newIssueAtCutServer(t)
 	const project, other = "AOLT", "AOLU"
 	for _, key := range []string{project, other} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "A list at a cut " + key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": "A list at a cut " + key}, "alice")
 	}
 	patch := func(key string, body map[string]any) {
 		t.Helper()
@@ -269,7 +269,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "AOLW"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
 	parent := apitest.CreateAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
 	for index := range 3 {
 		key := apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
@@ -401,7 +401,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project = "AOLB"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A listing at a cut, bounded"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A listing at a cut, bounded"}, "alice")
 	parentA := apitest.CreateAtCutIssue(t, handler, project, "A parent", nil)
 	parentB := apitest.CreateAtCutIssue(t, handler, project, "Another parent", nil)
 	apitest.CreateAtCutIssue(t, handler, project, "A child of the first parent", map[string]any{"parent": parentA})
@@ -420,7 +420,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	template := readCutBulkTemplate(t, database)
 	before := func(hours int) string { return fmt.Sprintf(`%s - interval '%d hours'`, cut.Literal(), hours) }
 	for _, key := range []string{"AOLN", "AOLM"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Unrelated " + key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": "Unrelated " + key}, "alice")
 	}
 	seed := func(proj string, first, count int) {
 		last := first + count - 1

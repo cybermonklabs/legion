@@ -53,6 +53,9 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err := storeRetiredClients(ctx, op.tx, artifactID, retired); err != nil {
 		return nil, 0, err
 	}
+	if err := markSettlementPending(ctx, op.tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
+		return nil, 0, err
+	}
 	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
 	if err != nil {
 		return nil, 0, err
