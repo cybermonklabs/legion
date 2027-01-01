@@ -431,13 +431,20 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
-	served, handler, _ := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(rig.Served)), rig.Database.Pool.Config())
-	(*api.ServerAfterIssueLoadForTest(served)) = func(context.Context, string) {
-		created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.BrokerTestProject, "title": "Receiving work", "force": true})
-		if key := apitest.DecodeBody[model.Issue](t, created).Key; key != unborn {
-			t.Errorf("the project's next issue is %q (%d %s), want %s", key, created.Code, created.Body, unborn)
+	var created string
+	reads := &apitest.StatementHook{Request: "the fold", SQL: "as named(key, position)"}
+	reads.After = func() {
+		if created != "" {
+			return
+		}
+		response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.BrokerTestProject, "title": "Receiving work", "force": true})
+		if created = apitest.DecodeBody[model.Issue](t, response).Key; created != unborn {
+			t.Errorf("the project's next issue is %q (%d %s), want %s", created, response.Code, response.Body, unborn)
 		}
 	}
+	config := rig.Database.Pool.Config()
+	config.ConnConfig.Tracer = reads
+	_, handler, _ := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(rig.Served)), config)
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.ChildStatusArchitect
@@ -447,7 +454,11 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 		"status": "done", "folded_into": unborn, "fold_reason": "The other issue holds the work.",
 		"expected_sequence": apitest.IssueLastSeq(t, rig.Database, child),
 	})
-	apitest.RequireRefused(t, <-apitest.StartResultRequest(handler, fold), http.StatusBadRequest, "INVALID_ISSUE")
+	response := testwait.Receive(t, "the fold's answer", apitest.StartResultRequest(reads.On(handler), fold))
+	if created == "" {
+		t.Fatalf("the fold never read whether %s exists", unborn)
+	}
+	apitest.RequireRefusedNaming(t, "the fold into an issue created after its first read", response, http.StatusBadRequest, "INVALID_ISSUE", unborn)
 }
 
 func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *testing.T) {

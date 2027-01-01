@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Changes to an issue's fields, status, claim, blockers and parent, new issues, imports of GitHub issues, and a person's pins of an issue no longer take Dispatch's database connections while they wait for a busy issue or project. They take their turns in the order in which they came, and none is refused for how long it waits. A status change or a stop that waited reads the issue's parents and descendants again before it writes. So it tells an issue that joined them meanwhile, where before it answered `409 PARENT_CONTENDED`. While an older build runs beside this one, a new issue or a move on the board no longer ends in a `500` because each build waits for a lock that the other holds.
+time: 2026-12-29T10:15:00Z
+custom:
+  Issue: INFRA-7423
