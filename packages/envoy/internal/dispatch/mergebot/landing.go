@@ -628,7 +628,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if stack && !l.b.Stacks[l.s.Repo] {
 		return false, "", l.leaveNotReady(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), []int{})
 	}
-	conflictWait := l.conflictResultWait(unit, prs)
+	conflictWait := l.conflictResultWait(unit, prs, pulls)
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
 		if i > 0 {

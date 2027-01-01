@@ -37,6 +37,10 @@ type PullRequestState struct {
 	Closed      bool
 	MergedAt    time.Time
 	MergeCommit string
+
+	// A read with a nil Mergeable means GitHub has yet to answer whether the head can merge.
+	Mergeable     *bool
+	MergeableRead bool
 }
 
 // RemovalEvent is GitHub's authoritative queue-removal reason and time. Its

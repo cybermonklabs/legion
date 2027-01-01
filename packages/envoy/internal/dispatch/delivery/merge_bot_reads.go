@@ -76,6 +76,10 @@ type PullRequestEnd struct {
 	MergedAt     *time.Time
 	MergeCommit  string
 	ChangedFiles int
+
+	// GitHub can give a null answer. MergeableRead distinguishes null from an omitted field.
+	Mergeable     *bool
+	MergeableRead bool
 }
 
 // FetchPullRequestEnd reads pull request number of owner/repo (GET
@@ -92,6 +96,12 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	}
 	end := PullRequestEnd{Head: payload.Head.SHA, Base: payload.Base.Ref, BaseSHA: payload.Base.SHA, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
 		ChangedFiles: payload.ChangedFiles}
+	if len(payload.Mergeable) != 0 {
+		if err := json.Unmarshal(payload.Mergeable, &end.Mergeable); err != nil {
+			return PullRequestEnd{}, fmt.Errorf("read mergeable for %s/%s PR #%d: %w", owner, repo, number, err)
+		}
+		end.MergeableRead = true
+	}
 	if end.Merged && payload.MergeCommitSHA != nil {
 		end.MergeCommit = *payload.MergeCommitSHA
 	}
