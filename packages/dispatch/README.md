@@ -23,6 +23,15 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
 
+To see how the page looks while an answer is slow, or after it is refused, post a rule to the
+fake's `/__fake/answer` address, which the command also prints. For example,
+`{"method": "POST", "path": "/api/v1/issues/{key}/comments", "delay_ms": 3000}` makes each reply
+wait 3 s, and `"refuse": {"status": 409, "code": "CONFLICT", "error": "..."}` refuses it in the
+form Dispatch uses for that route. A rule for the same method and path replaces the older one.
+`GET` lists the rules and `DELETE` removes them all. The Host and Origin checks run first, so a
+rule cannot let through a write that Dispatch would refuse. A refusal is checked against the API
+contract like any other answer.
+
 `bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy
 (`web/dev-proxy.ts`) keeps the page on the Vite origin: dev sign-in returns there, and the live

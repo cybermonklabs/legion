@@ -5,7 +5,7 @@
 import type { Actor } from "../../../web/src/api/types";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
-import { threadEndpoints, threadReadMark } from "../endpoints/threads";
+import { askReply, threadEndpoints, threadReadMark } from "../endpoints/threads";
 import { agentSession, askThread, person, project, world } from "../world";
 import type { Scenario } from "./scenario";
 
@@ -43,6 +43,7 @@ export function shellScenario(): Scenario {
       ...shellEndpoints,
       ...threadEndpoints,
       threadReadMark,
+      askReply,
       ...agentEndpoints,
       agentStates,
     ],

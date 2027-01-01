@@ -62,7 +62,10 @@ export function segmentsOf(path: string): string[] {
   return path.split("/").map(segmentOf);
 }
 
-export function taken(endpoint: Endpoint, ask: Ask): boolean {
+export function taken(
+  endpoint: Pick<Endpoint, "method" | "path">,
+  ask: Pick<Ask, "method" | "path">
+): boolean {
   if (endpoint.method !== ask.method) return false;
   const wanted = endpoint.path.split("/");
   const given = segmentsOf(ask.path);

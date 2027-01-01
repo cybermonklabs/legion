@@ -16,6 +16,9 @@
  * scenario does not answer yet. An answer the API contract does not hold still reaches the page
  * and joins `offContract`: a draft route Dispatch does not serve yet, or an answer that breaks its
  * route's schema. `GET /__fake/report` returns both lists.
+ *
+ * `/__fake/answer` holds answer rules (`answer-rules.ts`): a request a rule takes waits its delay
+ * and, if the rule refuses it, gets that refusal in Dispatch's form, checked like any answer.
  */
 
 import { STATUS_CODES } from "node:http";
@@ -23,6 +26,7 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
+import { ANSWER_RULES_PATH, AnswerRules, ruleOf } from "./answer-rules";
 import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
 import { type Ask, type Endpoint, respond } from "./endpoint";
 import { FAKE_TOKEN_HEADER } from "./launch";
@@ -328,6 +332,7 @@ export function startFake(options: FakeOptions): Fake {
   const offContractAnswers: string[] = [];
   let checked = 0;
   const worlds = new Map<string, World>();
+  const rules = new AnswerRules();
 
   function worldOf(request: Request): World {
     const login = signedInLogin(request);
@@ -381,6 +386,32 @@ export function startFake(options: FakeOptions): Fake {
     return response;
   }
 
+  /** `/__fake/answer`: list the answer rules, add one, or remove them all. It takes no `Origin`
+   *  check, so a script or a terminal can set a rule. */
+  async function ruleControl(request: Request): Promise<Response> {
+    if (request.method === "GET") return Response.json({ rules: rules.list });
+    if (request.method === "DELETE") {
+      rules.clear();
+      log("fake: answer rules removed");
+      return Response.json({ rules: rules.list });
+    }
+    if (request.method !== "POST") {
+      return new Response(null, { headers: { allow: "GET, POST, DELETE" }, status: 405 });
+    }
+    let input: unknown;
+    try {
+      input = await request.json();
+    } catch {
+      return refusal("FAKE_RULE_INPUT", "expected a JSON body", 400);
+    }
+    const rule = ruleOf(input);
+    if (typeof rule === "string") return refusal("FAKE_RULE_INPUT", rule, 400);
+    rules.add(rule);
+    const refused = rule.refuse === null ? "" : `, then ${rule.refuse.status} ${rule.refuse.code}`;
+    log(`fake: answer rule ${rule.method} ${rule.path}: wait ${rule.delay_ms} ms${refused}`);
+    return Response.json({ rules: rules.list }, { status: 201 });
+  }
+
   const server: Server<undefined> = Bun.serve<undefined>({
     async fetch(request, serving) {
       const url = new URL(request.url);
@@ -392,6 +423,7 @@ export function startFake(options: FakeOptions): Fake {
         const error = `request Host ${given} is not ${host}`;
         return send(request, path, refusalFor(path, "HOST_MISMATCH", error, 421));
       }
+      if (path === ANSWER_RULES_PATH) return await ruleControl(request);
       if (url.pathname === "/ws/live") {
         if ((url.searchParams.get("web_build") ?? "") === "") {
           return refusal(
@@ -415,6 +447,12 @@ export function startFake(options: FakeOptions): Fake {
         const headers =
           options.token === undefined ? undefined : { [FAKE_TOKEN_HEADER]: options.token };
         return Response.json({ checked, offContract: offContractAnswers, unanswered }, { headers });
+      }
+      const rule = rules.for({ method: request.method, path });
+      if (rule !== undefined && rule.delay_ms > 0) await Bun.sleep(rule.delay_ms);
+      if (rule?.refuse) {
+        const { code, error, status } = rule.refuse;
+        return send(request, path, refusalFor(path, code, error, status));
       }
       if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
         return devSignIn(request, url, origin, serving.requestIP(request)?.address);

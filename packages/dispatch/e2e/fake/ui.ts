@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createServer, type ViteDevServer } from "vite";
-
+import { ANSWER_RULES_PATH } from "./answer-rules";
 import { awaitToken, FAKE_TOKEN_ENV, withoutExitHandlers } from "./launch";
 import { DEFAULT_SCENARIO, scenarios } from "./scenarios";
 
@@ -26,6 +26,8 @@ const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const READY_WITHIN_MS = 60_000;
 const ATTEMPT_WITHIN_MS = 2_000;
 const STOP_WITHIN_MS = 5_000;
+/** The answer rule the ready lines give as an example (`answer-rules.ts`). */
+const RULE_EXAMPLE = `{"method": "POST", "path": "/api/v1/issues/{key}/comments", "delay_ms": 3000}`;
 
 const { values } = parseArgs({
   options: {
@@ -178,6 +180,8 @@ process.stdout.write(
     `ui: ready in ${seconds(began)} (API types ${typesAt})`,
     `ui: open ${pageUrl}${start}`,
     `ui: what the fake could not answer, or answered off the API contract: ${fakeUrl}/__fake/report`,
+    `ui: make answers wait or refuse them: POST ${fakeUrl}${ANSWER_RULES_PATH} with ${RULE_EXAMPLE}`,
+    `    ("refuse": {"status": 409, "code": "CONFLICT", "error": "..."} refuses; DELETE removes every rule)`,
     "",
   ].join("\n")
 );

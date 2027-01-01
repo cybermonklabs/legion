@@ -56,13 +56,22 @@ function previewLine(body: string): string {
  *  /api/v1/me/threads/{id}/read` last set, which the Inbox and the reply rows read after it. */
 const readMarks = new WeakMap<World, Map<string, string>>();
 
+/** Each world's replies a person posted on an ask thread (`POST /api/v1/issues/{key}/comments`
+ *  with an `ask_id`), by thread id, which the ask, its Inbox row and the issue read after it. */
+const posted = new WeakMap<World, Map<string, ThreadReply[]>>();
+
+function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
+  return [...thread.replies, ...(posted.get(world)?.get(thread.id) ?? [])];
+}
+
 function laterOf(left: string | null, right: string | undefined): string | null {
   if (right === undefined) return left;
   if (left === null) return right;
   return Date.parse(right) > Date.parse(left) ? right : left;
 }
 
-function row(thread: AskThread, login: string, marked?: string) {
+function row(world: World, thread: AskThread, login: string) {
+  const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
     at: answeredAt(thread),
@@ -80,7 +89,7 @@ function row(thread: AskThread, login: string, marked?: string) {
       kind: "question",
     },
     answer,
-    ...thread.replies.map((reply) => ({ ...reply, kind: "reply" })),
+    ...repliesOf(world, thread).map((reply) => ({ ...reply, kind: "reply" })),
   ].sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
   const joinIndex = writes.findIndex(({ author }) => isOwnWrite(author, login));
   const joined = writes[joinIndex];
@@ -135,7 +144,7 @@ function replyRows(world: World, issue?: string) {
   const login = canonicalLogin(world.signedInAs.login);
   return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .map((thread) => row(thread, login, readMarks.get(world)?.get(thread.id)))
+    .map((thread) => row(world, thread, login))
     .filter((row) => row !== undefined)
     .sort((left, right) => Date.parse(right.reply.created_at) - Date.parse(left.reply.created_at));
 }
@@ -281,7 +290,7 @@ function detail(thread: AskThread, world: World): AskRead {
     edits: [],
     followers:
       thread.author.kind === "session" ? [{ session_id: thread.author.id, since: thread.at }] : [],
-    replies: thread.replies.map((given) => reply(thread, given)),
+    replies: repliesOf(world, thread).map((given) => reply(thread, given)),
     route: null,
     route_holder: null,
     route_status: null,
@@ -336,7 +345,7 @@ const issueDetail: Endpoint = getEndpoint(
       children: [],
       claim: null,
       closed_at: null,
-      comment_count: thread.replies.length,
+      comment_count: repliesOf(world, thread).length,
       components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
       conversation_nodes: false,
       created_at: thread.at,
@@ -414,4 +423,44 @@ export const threadReadMark: Endpoint = {
   },
   method: "PUT",
   path: "/api/v1/me/threads/{id}/read",
+};
+
+/** A person's reply on an ask thread of the issue, `{ "ask_id": <id>, "body": <text> }`, as the
+ *  Inbox's Reply sends it: kept for the world, so the ask, its Inbox row and the issue read it. */
+export const askReply: Endpoint = {
+  answer: (world, ask) => {
+    const { key } = named(askReply, ask);
+    let input: unknown;
+    try {
+      input = JSON.parse(ask.body?.toString("utf8") ?? "");
+    } catch {
+      throw new UnmodelledRequest("expected a JSON body");
+    }
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      throw new UnmodelledRequest("expected a JSON object");
+    }
+    const { ask_id: askId, body, ...rest } = input as Record<string, unknown>;
+    const extra = Object.keys(rest).sort();
+    if (extra.length > 0)
+      throw new UnmodelledRequest(`unmodelled comment field: ${extra.join(", ")}`);
+    const thread = world.threads.find((held) => held.id === askId && held.issue.key === key);
+    if (thread === undefined) {
+      throw new UnmodelledRequest(`no ask ${String(askId)} on ${key ?? ""} in this world`);
+    }
+    if (typeof body !== "string" || body.trim() === "") {
+      throw new UnmodelledRequest("expected a body with text");
+    }
+    const given: ThreadReply = {
+      at: new Date().toISOString(),
+      author: { id: world.signedInAs.login, kind: "user" },
+      body,
+      id: crypto.randomUUID(),
+    };
+    const replies = posted.get(world) ?? new Map<string, ThreadReply[]>();
+    posted.set(world, replies);
+    replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
+    return answers(reply(thread, given), 201);
+  },
+  method: "POST",
+  path: "/api/v1/issues/{key}/comments",
 };
