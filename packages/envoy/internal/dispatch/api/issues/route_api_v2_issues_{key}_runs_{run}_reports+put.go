@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
@@ -32,9 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
 		Recovery: core.RecoverableWrite[core.RunReportRecovery]{Write: (&Server{Server: s}).putRunReport, Replay: (&Server{Server: s}).replayRunReport, BeforeClaim: (&Server{Server: s}).replayRunReportDecision}.On(s),
-		Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Submission{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
-		BodyLimit: handoffBodyLimit, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoCommand: "program-only:run-report",
+		Resource: "report", Kind: routing.KindCollection, Key: "{run}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: report.Submission{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
+		BodyLimit: handoffBodyLimit, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, NoCommand: "program-only:run-report",
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
@@ -44,6 +45,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
 			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

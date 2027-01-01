@@ -1,9 +1,8 @@
 import type { ReactNode } from "react";
-
-import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { Inbox } from "./features/inbox/Inbox";
-import { KeptEditsLine } from "./features/kept-edits/KeptEdits";
-import { useDocumentTitle } from "./features/shell/useDocumentTitle";
+import { KeptEditsLine } from "../kept-edits/KeptEdits";
+import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { useInboxFillsViewport } from "./fills-viewport";
+import { Inbox } from "./Inbox";
 
 export function InboxPage(): ReactNode {
   useDocumentTitle("Inbox · Dispatch");
