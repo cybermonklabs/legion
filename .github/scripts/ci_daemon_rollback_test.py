@@ -1651,7 +1651,7 @@ class ReplayClosureTest(unittest.TestCase):
                 PG + "pg_test.go": GO_TREE[PG + "pg_test.go"].replace("package pg", "package wrong")},
             "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
             # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
-            # does not parse: only its Incomplete shows the error.
+            # does not parse, and sets its Error and Incomplete.
             "a closure package whose import block does not parse": {PG + "tx.go": 'package pg\n\nimport (\n\t"fmt"\n\nfunc begin() {}\n'},
         }
         for case, files in broken.items():

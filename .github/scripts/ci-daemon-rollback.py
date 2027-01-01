@@ -152,9 +152,9 @@ GO_ASSIGNMENT = {"=", ":=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|="
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
 GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,GoFiles,CgoFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
-# unknown, and the template replay runs. On GitHub's runner the plan job's took 50 to 66 s with go's
-# module cache empty, and 9 to 51 s after an earlier listing; ci's wait's took 19 to 30 s, and 10 to
-# 15 s (#19718).
+# unknown, and the template replay runs. On GitHub's runner the plan job's took 35 to 74 s with go's
+# module cache empty, and 7 to 51 s after an earlier listing; ci's wait's took 7 to 32 s, and 7 to
+# 16 s (#19718).
 CLOSURE_SECONDS = 300
 # git archive, which writes both the replay's tree and plan's, applies each directory's attributes, such
 # as export-ignore, to that directory and the directories below it.
@@ -518,8 +518,8 @@ def replay_closure(tree, checkout, deadline):
         matched = set()
         for package in listed:
             # A package go cannot find has no Dir. A package it finds but cannot load, such as one with a
-            # file whose import block does not parse, keeps its Dir and is caught only by Incomplete, which
-            # go sets whenever it sets Error or DepsErrors. go list reads a file only up to its imports.
+            # file whose import block does not parse, keeps its Dir, and go sets its Error or DepsErrors and
+            # Incomplete. go list reads a file only up to its imports.
             if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
                 raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
             if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
