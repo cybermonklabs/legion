@@ -600,23 +600,21 @@ func (r *tasksRig) attach() {
 		if ok && c.bootToken == spec.BootToken {
 			continue
 		}
-		held, found, err := r.st.ReadClaim(r.t.Context(), token)
-		if err != nil {
-			r.t.Fatalf("read the claim before attaching %s: %v", token, err)
-		}
-		if !found || held.State == supervise.StateQueued || held.Generation != spec.Generation || held.Locator == nil ||
-			!bytes.Equal(held.BootTokenHash, supervise.HashBootToken(spec.BootToken)) {
+		// The fake runtime records a call even when its process never becomes attachable.
+		agent := r.newTaskAgent(spec)
+		secret, registered := agent.registerSession(spec.BootToken, agent.session, true)
+		if !registered {
 			continue
 		}
 		switch {
-		case !ok:
-			r.agentOf(spec)
-		case r.ended[token]:
-			delete(r.ended, token)
-			c.closeConn()
-			r.agentOf(spec)
+		case !ok || r.ended[token]:
+			if ok {
+				delete(r.ended, token)
+				c.closeConn()
+			}
+			r.joinTaskAgent(spec, agent, &secret)
 		case restartsReviewer(calls, c, spec):
-			c.attach(spec)
+			c.attachLaunch(spec, agent.session, &secret)
 		default:
 			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
@@ -648,28 +646,42 @@ func resumedSession(spec runtime.SpawnSpec) string {
 }
 
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
-	t := r.t
-	t.Helper()
+	c := r.newTaskAgent(spec)
+	r.joinTaskAgent(spec, c, nil)
+	return c
+}
+
+func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
+	r.t.Helper()
+	session := resumedSession(spec)
+	if session == "" {
+		_, name, _ := spec.Claim.Cut()
+		session = r.newSession(string(name))
+	}
+	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
+		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
+		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
+	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
+	c.turnsAtArrival.Store(true)
+	return c
+}
+
+func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, registered *string) {
+	r.t.Helper()
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	_, name, _ := spec.Claim.Cut()
-	session := r.newSession(string(name))
-	if resumed := resumedSession(spec); resumed != "" {
-		session = resumed
+	r.keepSessionFile(spec.Issue, c.session)
+	c.sh = dialCountingShim(r.t, address, spec.BootToken)
+	if registered != nil {
+		c.secret = *registered
+	} else {
+		c.secret = c.register(spec.BootToken)
 	}
-	r.keepSessionFile(spec.Issue, session)
-	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
-		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
-		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
-	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
-	c.turnsAtArrival.Store(true)
-	c.secret = c.register(spec.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(spec.Generation)
 	r.claims[spec.Claim] = c
-	return c
 }
 
 func (r *tasksRig) keepSessionFile(issue, session string) {
