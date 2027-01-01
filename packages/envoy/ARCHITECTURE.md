@@ -1420,6 +1420,16 @@ The four share one module, which pins their dependency versions, and one image; 
   It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
+- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
+  No Dispatch process builds one yet.
+  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its list `meant` holds each call whose answers differ.
+  Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
+  No caller acts on one of these differences.
+  It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
+  Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
+  The endpoint that `Sessions` asks for the roles probes each session that has no registration.
+  An outage reads as an outage that passes (`ErrUnreachable`), so a delivery tries again, and a refusal of the request does not.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
@@ -3685,7 +3695,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both paths make one decision (`decideSend`): a session with no entry whose plugin answers the relay probe is neither handed off nor woken, and a failed probe of it refuses the send.
   The resolve has no word for a standing entry whose relay nobody answers: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone.
   The resolve does not look for a stored copy of the message, as the route does for a keyed send, so a repeat can be handed off beside the session's own copy, or stored beside a hand-off.
-  Its read form makes no connection probe, so it calls a session `stopped` that the lookup route calls `unresponsive` when a plugin answers.
+  A resolve whose hand-off the stream may hold answers the reason `maybe_stored`, also after a panic, so that Dispatch never takes a lost answer for a message that went nowhere.
   A removal takes the topic out of that record too, also for a stopped session whose interest row stands, by the rule of the route's own removal (`reconcileRemoval`).
   It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
