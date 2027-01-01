@@ -1231,8 +1231,7 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 		after time.Duration
 	}{
 		{"the check of open sockets' access", apiMoveAccess.SocketAccessRefreshIntervalForTest},
-		{"the limit of that check", 2 * apiMoveAccess.SocketAccessRefreshIntervalForTest},
-		{"the limit of the view's question", 2*apiMoveAccess.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
+		{"the limit of the view's question", apiMoveAccess.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
 	} {
 		due := lost.Add(step.after)
 		rig.fake.AwaitArmedAt(t, step.what, due)

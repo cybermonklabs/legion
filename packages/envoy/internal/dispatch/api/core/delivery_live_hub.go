@@ -425,7 +425,9 @@ func (h *DeliveryHub) moveSubLocked(g *hubGeneration, sub *deliverySub, reader s
 	}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
-	delete(g.seenUnfetchable, sub.conn)
+	if !LegionLiveView(view.spec.kind) {
+		delete(g.seenUnfetchable, sub.conn)
+	}
 	h.answerJoinedLocked(g, moved, now)
 	return moved
 }

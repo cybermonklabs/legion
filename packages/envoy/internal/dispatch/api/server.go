@@ -510,9 +510,11 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and has each socket read its reader again
-	// if something is or was at the check before. It ends with the server's lifetime. Each process
-	// that serves live sockets calls it once, on a server registered with a Store.
+	// live socket is open, whether anything is restricted. Where something was at the check before, it
+	// has each socket read its reader again before it asks, so a check that gets no answer holds
+	// nothing up, and where the answer changed, it does so after it. It ends with the server's
+	// lifetime. Each process that serves live sockets calls it once, on a server registered with a
+	// Store.
 	StartSocketAccessRefresh func()
 }
 
