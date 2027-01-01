@@ -61,7 +61,7 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 
 	standby := dialOutboxAs(t, server.URL(), seed, machine)
 	awaitReplyPath(t, standby, "the second process's reply path confirmed", confirmedAndOpen)
-	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), pair.broker, 200)
+	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200)
 	return pair
 }
 
