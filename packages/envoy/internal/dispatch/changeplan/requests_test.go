@@ -301,6 +301,23 @@ func TestAStatedYearHolds(t *testing.T) {
 	}
 }
 
+func TestAPlanReadsADayAsAQuestionReadsIt(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	for words, want := range map[string][]string{
+		"due December 3rd":        {"2027-12-03"},
+		"due the 3rd of December": {"2027-12-03"},
+		"due Dec. 3":              {"2027-12-03"},
+		"due 3 to 5 January":      {"2027-01-03", "2027-01-05"},
+		"mark 3 as done":          nil,
+		"decide 2 of them":        nil,
+	} {
+		if got := dates(words, now); !slices.Equal(got, want) {
+			t.Errorf("dates(%q) = %q, want %q", words, got, want)
+		}
+	}
+}
+
 func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 	t.Parallel()
 	issues := board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil))
