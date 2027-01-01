@@ -41,6 +41,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
   A restart that begins again because another process wrote the session's resume record first writes that line again where it again replaces a consumer that it read.
 
+- A restart deletes the consumer and creates it again at its ack floor only where the stream lost messages that the consumer was past, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits, the filter changed or the probe's message is outside it, or where a pull request still waits after a pull of this listener's own relay ended and the server may still hold its request, in this receive term or in the one before (`sessionRelays.mayMeetOwnRequest`), or where a pull request waits and either the probe's message is outside the filter or a relay that found no consumer looks again (`sessionRelays.restart`, `run.unfollowed`, `run.missingUntil`).
+  While the session's path is not known, a restart takes the consumer as it stands and changes nothing at it.
+  A relay that finds that the stream lost messages meanwhile restarts once the path is known.
+  The relay then keeps each of these reasons to drop a waiting request for its next restart.
+
 - The count is an estimate, because a listener knows only what it found.
   It is wrong in these cases:
 
@@ -2342,6 +2347,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `envoy_session_consumer_missing_total` (listener, counter, none, each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again ("Consumers and restarts", below)): sum
 
+- `envoy_session_moves_oldest_unfinished_timestamp_seconds` (listener, gauge, none, since when the oldest record of a session's move that is open, says unknown or does not decode has been so, 0 where none is): minimum of those above 0
+
+- `envoy_session_moves_last_way_back_timestamp_seconds` (listener, gauge, none, when a session last went back from the new path to the old one, 0 where none did): maximum
+
+- `envoy_session_moves_last_complete_scan_timestamp_seconds` (listener, gauge, none, when the listener last read the records of sessions' moves completely, 0 before the first time): minimum of those above 0
+
+- `envoy_session_moves_listener_start_timestamp_seconds` (listener, gauge, none, when the listener began to read those records): none: it stands in for the last complete read where that is 0
+
+- `envoy_session_moves_bucket_missing` (listener, gauge, none, 1 while the hub answers that it has no bucket for those records): maximum
+
 - A message settled without a completion keeps its one entry in the record as well, settled, until the floor passes it: what the relay counted for it, the role receipt it owes or sent, and its sends, so a later copy's first answer counts only what was not counted ("Outcomes", `refused`, above).
   It is settled so by its notice's `done`, a withheld `done`, or an `Ack()` the relay sends outside a frame's answer: for a role takeover's copy to the kept lane, in a pause probe or in the pass, for an absent CI copy (`acknowledged`), or for a copy the listener withholds itself (`refuse`).
   Each records the done sequence, so the floor drops the message once no client entry of it is open, and a client's later `done` to an open entry still counts its completion.
@@ -2554,7 +2569,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The later read of a lane that it could not read (`retryUnreadLanes`) holds no such place and waits for a walk as any drain does.
   The role's wake does not wait for the next pass, which comes five minutes later (`roleWakeInterval`).
   Where the stream's leader changed after the sweep's walk, that walk counts for no drain.
-  A copy that it listed still wakes its role if the stream holds it at the same place (`walkedCopyWakesItsRole`): the new leader can hold a message that the walk passed over, but none that makes this wake wrong.
+  A copy that it listed still wakes its role if the stream holds it at the same place and it still waits for the role's holder (`walkedCopyWakesItsRole`): the new leader can hold a message that the walk passed over, but none that makes this wake wrong.
 
 - A walk asks who leads the stream at a find, at most once a second.
   Where another server leads, or the same one again, what it found counts for no drain (below), so it ends there.
@@ -2934,6 +2949,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The next frame carries `Envoy-Gap: true` too where the relay's own restart clamped the consumer's start after the stream lost messages, since a registration that came before the loss was known said nothing of it.
   That gap has the key of the stream's front, and the session's record keeps it until it is told.
   Where the session confirmed that front or a later one before, the client would show nothing for that key, so the gap has the key of the new consumer instead (`session.StartKey`).
+
+- Where the session has come back from another path and the start in its record can belong to another stream (`sessionpath.Answer.NoPlace`), that start never counts: the consumer starts after the floor where the floor counts, and else only at a place in the session's resume record or in this listener's memory.
 
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
@@ -3333,6 +3350,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The answer's `delivery` says `consumer` (with the relay `subject` and `stream_id`), and a registration the listener can give no consumer is refused by name — `503 no_grant`, `consumer_limit` or `consumer_error`, `413 too_large` for a filter whose request is past the server's max payload, `409 not_requested` or `invalid_session_id` — with nothing written (`subscribeHandler` in `cmd/listener/api.go` decides before either write; the reasons are in `cmd/listener/session_delivery.go`).
   A registration takes one of two paths.
 
+- `path_elsewhere`, `path_unknown` (503): The session moves to another path or is on one, or which path serves it is not known now, as the registration refusal of that name says
+
+- Both ask first which path serves the session: where another one does, the registration is refused with `path_elsewhere` and the relay ends.
+
+- Its start and gap are fixed under the session's lock (`bus.SessionConsumers.PrepareAt`), the create is sent on its own 5 s bound, and the registration waits for it at most 500 ms, or what is left of its budget.
+
+- `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install.
+
+- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again.
+
+- `path_unknown` (`sessionDelivery.consumerFor`): which path serves the session is not known now, and the registration asks for something that does not stand yet, answered 503.
+  The message names what is missing: the record of the session's moves cannot be read or says unknown, no record names a move that the sign-in service has counted, or that service does not say the path.
+
 - A heartbeat whose topics, roles, consumer, directory, title and capabilities have not changed since the last full registration this listener keeps of the session, on the task that holds its machine's durable binding, with no repair owed since (`registrationCauses`, `cmd/listener/registration_memory.go`), takes the unchanged path (`registerUnchanged`, `cmd/listener/registration_path.go`): it writes only the session's entry, by one compare-and-swap at the revision of this listener's own last write of it (`session.SessionRegistry.PutAt`), and last its presence record, takes nothing from a read of the consumer or the stream, tells a resume point's gap from the stream's first sequence the listener holds ("Gap notices"), writes no interest row and no known-session record, renews the session's role claims as the full path does, logs its `listener subscribe` line at DEBUG, and is answered `200` once a read of the known-session bucket's leader finds the record still at the revision the admission read (`session.KnownSessions.LeaderHoldsAdmission`).
   A compare-and-swap another write beat, and a leader read that does not find the record at that revision, run the full path in the same request.
   Every other registration takes the full path, as each session's first does after the listener starts, and as a heartbeat that changes nothing does once the listener trusts the kept registration no more and the hub answers ("Session consumers" under "Runtime shape", above): it writes the entry and the interest row and sets the consumer, rewriting an unchanged row or record only once it is 5 or 10 minutes old (`store.InterestRefreshAge`, `session.KnownSessionRefreshAge`), and it is answered `200` only once the session's known-session record is written (`answerRegistration`, `cmd/listener/api.go`), the registration given a consumer it did not ask for included, with two exceptions below.
@@ -3399,6 +3429,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An agent topic (`notifications.agent.`) is refused `400` too, since a direct message goes through `/v1/messages/send`; so is a topic with a part between two dots that is empty or holds a `*`, a `>`, white space or a control character (`refusedTopicPart`, `native.ValidSubjectToken`), with an error that names the part, since no later service writes a copy that names such a topic; so is every Legion wake subject, `notifications.legion.wake` and `notifications.legion.<token>.wake` for any one token, a wildcard included, in each of its forms (`contracts.TopicForms`, `bus.IsLegionWakeSubject`), with an error naming the subject, since only the listener publishes a wake ("Wake subjects" below), and the edge's `403` answers it first; and so are every topic under `notifications.envoy.`, where Envoy's own programs write (`listenerLanePrefix`), the topics kept for programs (`notifications.team.program.`, `native.ProgramTopicPrefix`) and each project's agent input (`notifications.legion.<token>.input.` in every version, a wildcard for the token included, `native.ParseAgentInputSubject`), each whatever the deployed stream captures, so no caller stores a lane message under an id of its choosing.
   A publish of a captured topic the bus did not serve, and a role-holder read at a role send's first resolution that did not answer, are both the 503 below rather than a 500.
+
+- While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and on the wake subject of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
+  A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
+  A copy claimed for a forward still waits, since nobody knows that the holder got it.
 
 - An explicit `ids` list with `include=unresponsive` refuses an unrecorded candidate while the private-project list is unavailable, just as it refuses a hidden recorded candidate.
   It excludes standing entries before that check, so a title filter that omits an authorized standing entry still answers an empty list.
@@ -5286,6 +5320,7 @@ Agent messages ────────────> NATS ── JetStream ─�
 - The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
   Ending the receive term clears ownership (`sessionRelays.clearOwned`).
   Tests give the relays a term that never ends (`setOwned(endlessTerm())`).
+
 ## Session access
 
 - `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
