@@ -219,6 +219,13 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 		pair.deleted, pair.own = write(stem+"x"), write(stem+"y")
 		requireReleaseOneStatus(t, "release 1's delete "+when, releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+pair.deleted.id, nil, asReleaseOnePerson()), http.StatusOK)
 		requireReleaseOneStatus(t, "the base's delete "+when, releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+pair.own.id, nil, asReleaseOnePerson()), http.StatusOK)
+		for _, post := range []string{pair.deleted.id, pair.own.id} {
+			releaseOneEndBackOff(t, roll.database, post)
+		}
+		testwait.Until(t, "the end of the deleted messages' intents "+when, func() (string, bool) {
+			left := releaseOneStrings(t, roll.database, "read the pending intents "+when, `select post_id::text from delivery_intents where post_id::text = any($1::text[]) and state = 'pending'`, []string{pair.deleted.id, pair.own.id})
+			return fmt.Sprintf("pending: %v", left), len(left) == 0
+		})
 		return pair
 	}, func(base, _ *dispatchProcess, when string, pair releaseOneDeletedPair) {
 		read := func(path string, post releaseOneDeletedMessage) string {
