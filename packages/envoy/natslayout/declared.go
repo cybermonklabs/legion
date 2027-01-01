@@ -33,7 +33,6 @@ const (
 
 var (
 	streamedResponse = Response{Type: topology.ResponseStream}
-	singleResponse   = Response{Type: topology.ResponseSingleton}
 	readResponse     = Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
@@ -95,6 +94,7 @@ func stores() []store {
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
 	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
+	bucket(bus.RoleGroupsCopyBucket, StoreAccount, noCalls)
 	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
@@ -175,7 +175,7 @@ var whys = map[string]string{
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
-	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads through its provisioned readers, and which no other store's consumer creator reaches.",
+	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads at its leader, and which no other store's consumer creator reaches.",
 	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 }
@@ -252,8 +252,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
-	fanoutStream := kvStream + native.FanoutBucket
-	readiness := jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
 	contextStream := kvStream + native.ContextRecordsBucket
 	deliveries, bodies, routes := intakeStores()
 
@@ -275,7 +273,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				}
 			}
 		}
-		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
@@ -389,21 +386,19 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
 	}
 
-	for _, stream := range fanoutReaderStreams() {
-		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
-	}
 	for _, reader := range in.FanoutReaders {
 		consumer := reader.Stream + "." + reader.Durable
 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})
-		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
 	}
-	liveness := kvStream + topology.FanoutLivenessBucket
-	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
-	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
-	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
-	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
-	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+	for _, entry := range natsgrant.Fanout().Publish {
+		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") {
+			b.service(holder(stream), FanoutAccount, entry, Response{})
+		}
+	}
+	for _, wake := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
+	}
 
 	for _, entry := range natsgrant.RoleStorage().Publish {
 		if stream := calledStream(entry); stream != "" {
@@ -422,10 +417,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	var disjoint []DisjointPair
 	if step == StepContainment {
+		stepDowns := slices.DeleteFunc(natsgrant.StepDown().Publish, func(call string) bool {
+			return holder(calledStream(call)) != JetStreamAccount
+		})
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
 			if account == JetStreamAccount {
-				reads = append(reads, natsgrant.StepDown().Publish...)
+				reads = append(reads, stepDowns...)
 			}
 			for _, read := range reads {
 				b.service(account, ReaderAccount(account), read, readResponse)
@@ -497,9 +495,6 @@ func clientsStreamCalls(st store) []call {
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
-	if stream == kvStream+bus.WaitingItemsBucket {
-		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
-	}
 	return calls
 }
 
@@ -557,7 +552,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func flowControlPair(services []ContextService) []DisjointPair {
@@ -601,7 +596,8 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
-		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
+		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
 		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
@@ -738,7 +734,7 @@ func checkInputs(in Inputs) error {
 	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
 		if !slices.Contains(streams, reader.Stream) {
-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is not the presence bucket's stream", reader.Durable, reader.Stream)
+			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the notification stream nor fan-out's bucket", reader.Durable, reader.Stream)
 		}
 		if err := checkReader(reader); err != nil {
 			return err
@@ -777,7 +773,7 @@ func checkContextStream(s ContextStream) error {
 }
 
 func fanoutReaderStreams() []string {
-	return []string{kvStream + native.PresenceBucket}
+	return []string{bus.Stream, kvStream + native.FanoutBucket}
 }
 
 func checkReader(r Reader) error {
@@ -889,18 +885,19 @@ func validate(l Layout) error {
 	return nil
 }
 
-// TopologyInputs derives the declaration's inputs from topology's stores and context-source rows,
-// catch-up's storage grant, and the edge machines whose inbox prefixes the delivery exports name.
+// TopologyInputs derives the declaration's inputs from fan-out's readers (topology.FanoutReaders),
+// topology's context-source rows, catch-up's storage grant, and the edge machines whose inbox
+// prefixes the delivery exports name.
 // Each entry of the grant takes its response type from its call and its target from the stream the
 // call names or, for a publish, from the stream whose capture holds it; a notification subject
 // that no capture holds is added to the notification stream's. A JetStream call whose response
 // type is not known, a publish that a capture holds only in part and a publish that finds no store
 // of catch-up's are refused.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	return topologyInputs(topology.FanoutReaders(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
-func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+func topologyInputs(readers []topology.FixedReader, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
 	if err != nil {
 		return Inputs{}, err
@@ -923,18 +920,12 @@ func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, ed
 		}
 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
 	}
-	streams := fanoutReaderStreams()
-	for _, s := range stores {
-		if !slices.Contains(streams, s.Name()) {
-			continue
+	for _, r := range readers {
+		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}
+		if err := checkReader(reader); err != nil {
+			return Inputs{}, err
 		}
-		for _, consumer := range s.Consumers {
-			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
-			if err := checkReader(reader); err != nil {
-				return Inputs{}, err
-			}
-			in.FanoutReaders = append(in.FanoutReaders, reader)
-		}
+		in.FanoutReaders = append(in.FanoutReaders, reader)
 	}
 	return in, nil
 }

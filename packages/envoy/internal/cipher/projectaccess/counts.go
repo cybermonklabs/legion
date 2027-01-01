@@ -157,20 +157,6 @@ func orUncounted(names []accesscount.Name, read accesscount.Counts, err error) a
 	return counts
 }
 
-type endedWithTokenKey struct{}
-
-// EndedWithToken is ctx for a caller of Client.MemberKind that lets a person in only with a token of
-// theirs that the database calls good. The loss that limits a person ends each token of theirs, so a full
-// in memory lets nobody in there who was limited since, and it is taken without a read of the counts.
-func EndedWithToken(ctx context.Context) context.Context {
-	return context.WithValue(ctx, endedWithTokenKey{}, true)
-}
-
-func endedWithToken(ctx context.Context) bool {
-	marked, _ := ctx.Value(endedWithTokenKey{}).(bool)
-	return marked
-}
-
 // counts answers what an answer of Dispatch to a question that is asked now is stamped with: the counts
 // of names from before the question. In a trade they are those that it first read, and in any other
 // request those of its look.

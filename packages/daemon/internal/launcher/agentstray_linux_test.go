@@ -33,9 +33,6 @@ setsid /bin/sh -c "$write" "$XDG_STATE_HOME/session" </dev/null >/dev/null 2>&1 
 /bin/sh -c 'setsid /bin/sh -c "$1" "$XDG_STATE_HOME/orphan" </dev/null >/dev/null 2>&1 &' sh "$write"
 exec "$@"`
 
-// writersStopWithin is INFRA-3570's limit for the writers of stopped work (R45).
-const writersStopWithin = 10 * time.Second
-
 type strayRig struct {
 	*agentLive
 	rig      *rig

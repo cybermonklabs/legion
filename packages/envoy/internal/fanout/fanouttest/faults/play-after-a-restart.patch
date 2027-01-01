@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/leads.go b/packages/envoy/internal/fanout/fanouttest/leads.go
 --- a/packages/envoy/internal/fanout/fanouttest/leads.go
 +++ b/packages/envoy/internal/fanout/fanouttest/leads.go
-@@ -171,7 +171,7 @@
+@@ -191,7 +191,7 @@
  	if err != nil {
  		return leads, err
  	}
@@ -9,4 +9,4 @@ diff --git a/packages/envoy/internal/fanout/fanouttest/leads.go b/packages/envoy
 +	if false {
  		return leads, fmt.Errorf("a server restarted since the run began: %s", strings.Join(restarted, ", "))
  	}
- 	if not := leads.NotLed(server); server != "" && not != "" {
+ 	not := leads.withoutLeader()

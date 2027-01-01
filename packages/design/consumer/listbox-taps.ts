@@ -7,10 +7,12 @@ export async function tapListbox(page: Page, width: number, hybrid: boolean) {
   const input = page.getByRole("combobox", { name: "Search labels" });
   await expect(input).toBeVisible();
   await windowOfThePage(page, width);
-  expect(await page.evaluate(() => ({
-    touch: matchMedia("(any-pointer: coarse)").matches,
-    mouse: matchMedia("(pointer: fine)").matches,
-  }))).toEqual({ touch: true, mouse: hybrid });
+  expect(
+    await page.evaluate(() => ({
+      touch: matchMedia("(any-pointer: coarse)").matches,
+      mouse: matchMedia("(pointer: fine)").matches,
+    }))
+  ).toEqual({ touch: true, mouse: hybrid });
   // Playwright's hasTouch switches Chromium's primary pointer to coarse. Dispatch
   // real touch events directly to keep the mixed-pointer launch setting intact.
   const session = hybrid ? await page.context().newCDPSession(page) : undefined;
@@ -25,12 +27,13 @@ export async function tapListbox(page: Page, width: number, hybrid: boolean) {
   const web = page.getByRole("option", { name: "web" });
   const clear = page.getByRole("button", { name: "Clear labels" });
   for (const row of [api, docs, web, clear]) {
-    const hits = await row.evaluate(element => {
+    const hits = await row.evaluate((element) => {
       const box = element.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
-      return [-21, 0, 21].flatMap(dx => [-21, 0, 21].map(dy =>
-        element.contains(document.elementFromPoint(x + dx, y + dy))));
+      return [-21, 0, 21].flatMap((dx) =>
+        [-21, 0, 21].map((dy) => element.contains(document.elementFromPoint(x + dx, y + dy)))
+      );
     });
     expect(hits.filter(Boolean).length, `44px target of ${await row.innerText()}`).toBe(9);
   }
@@ -40,7 +43,9 @@ export async function tapListbox(page: Page, width: number, hybrid: boolean) {
   if (!search) throw new Error("No native search field");
   await tap(search.x + 14, search.y + 12);
   await expect(input).toBeFocused();
-  expect(await input.evaluate(element => (element as HTMLInputElement).selectionStart)).toBeLessThan(5);
+  expect(
+    await input.evaluate((element) => (element as HTMLInputElement).selectionStart)
+  ).toBeLessThan(5);
   await page.keyboard.type("X");
   expect(await input.inputValue()).toMatch(/^.{0,4}X/);
   const box = await input.boundingBox();

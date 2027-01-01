@@ -1,5 +1,11 @@
 """Route mixed pull requests and check their exact test lists against the native selection.
 
+A run whose plan has the build service's secret (LEGION_RUN_BUILD_SERVICE) has no parts: Build and
+test sends its actions to the build service, so ci runs every required test itself. Without the
+secret, as on a pull request from a fork or from Dependabot, or when the secret is gone and the
+repository variable LEGION_BUILD_SERVICE is off, the plan divides a large selection among
+package-part jobs as below.
+
 A control of the listener compiles and links its own copy of a large test binary, so together they
 take a part of their own. The list of required tests gives labels and no rule class, so a name tells
 a control there. The plan has no list and no file contents: it sees the patches that controls apply.
@@ -7,6 +13,12 @@ a control there. The plan has no list and no file contents: it sees the patches 
 The Dispatch command's memory tests each take the whole runner, so they run one after another. In
 the plans that MEMORY_PLANS lists, they and the command's results rules tests have a part of their
 own, and neither needs the earlier releases that others of its tests build.
+
+The selector also takes the small tests of packages/dispatch that read a changed file in Bazel's
+graph of the comparison base, so a change outside that package can select all of them. The plan
+has no Bazel and no graph: where the selector reads the graph and the change does not plan the
+layout and web parts itself, the plan adds GRAPH_PARTS, which hold only those tests and split them
+as layout and web do. The other tests keep the split that the plan gives without these parts.
 """
 
 import json
@@ -32,7 +44,9 @@ CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
 MEMORY = tuple(f'//{PROGRAMS}/dispatch:{name}' for name in ('dispatch_full_margin_memory_', 'dispatch_memory_', 'results_rules_'))
 MEMORY_PLANS = [{*names.split(), 'programs', 'other'} for names in
                 ('tools', 'vets', 'tools vets', 'layout web vets', 'layout web tools vets')]
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'memory', 'controls', 'other'}
+LAYOUT_TESTS = ('//packages/dispatch:e2e_layout_shard_', '//packages/dispatch:e2e_multiprocess_dashboard_')
+GRAPH_PARTS = ('graph-layout', 'graph-web')
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'memory', 'controls', 'other', *GRAPH_PARTS}
 
 
 def inside(package, root):
@@ -136,8 +150,7 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
         'layout', 'web', 'scripts', 'infra', 'tools', 'programs', 'api', 'events', 'vets', 'other',
     }:
         return 'vets'
-    if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
-                                               '//packages/dispatch:e2e_multiprocess_dashboard_')):
+    if 'layout' in parts and label.startswith(LAYOUT_TESTS):
         return 'layout'
     if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
         return 'vets'
@@ -174,7 +187,7 @@ def divide(labels, parts):
         sys.exit('Duplicate target in the required selection.')
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
-    rest = [name for name in parts if name not in ('memory', 'controls')]
+    rest = [name for name in parts if name not in ('memory', 'controls', *GRAPH_PARTS)]
     share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
                  {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
                  {label[2:].partition(':')[0] for label in labels})
@@ -189,7 +202,9 @@ def divide(labels, parts):
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
                 any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
-        if 'controls' in parts and label.startswith(CONTROLS):
+        if GRAPH_PARTS[0] in parts and inside(match[1], WEB):
+            part = GRAPH_PARTS[0] if label.startswith(LAYOUT_TESTS) else GRAPH_PARTS[1]
+        elif 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
         elif 'memory' in parts and label.startswith(MEMORY):
             part = 'memory'
@@ -205,16 +220,21 @@ def divide(labels, parts):
 
 
 def planned_parts(base, head):
+    if os.environ.get('LEGION_RUN_BUILD_SERVICE') == 'true':
+        return []
     selector = runpy.run_path(str(Path(__file__).with_name('ci-required.py')))
-    _, packages, modules, _, paths = selector['owners'](base, head)
+    _, packages, modules, _, paths, graph = selector['owners'](base, head)
     parts = plan(packages | modules)
     if PROGRAMS + '/dispatch' in packages and set(parts) in MEMORY_PLANS:
         parts = [*parts[:-1], 'memory', 'other']
     if PROGRAMS + '/listener' in packages and any(
             path.startswith(CONTROL_PATCHES) and path.endswith('.patch') for path in paths):
         if not parts and PROGRAMS + '/dispatch' in packages:
-            return ['dispatch', 'controls', 'other']
-        return [*parts[:-1], 'controls', 'other']
+            parts = ['dispatch', 'controls', 'other']
+        else:
+            parts = [*parts[:-1], 'controls', 'other']
+    if graph and WEB not in packages:
+        parts = [*parts[:-1], *GRAPH_PARTS, 'other']
     return parts
 
 
