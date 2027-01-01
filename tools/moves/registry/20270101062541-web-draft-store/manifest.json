@@ -1,0 +1,16 @@
+{
+  "id": "20270101062541-web-draft-store",
+  "kind": "file_rename",
+  "sources": [
+    "packages/dispatch/web/src/features/inbox/draft-store.ts",
+    "packages/dispatch/web/src/features/inbox/draft-store.test.ts"
+  ],
+  "destinations": [
+    "packages/dispatch/web/src/features/writes/draft-store.ts",
+    "packages/dispatch/web/src/features/writes/draft-store.test.ts"
+  ],
+  "reads": ["packages/dispatch/**"],
+  "writes": ["packages/dispatch/**"],
+  "patches": ["diffs/own-words.diff"],
+  "patches_base": "7fcc19a1d973b89a6080760725e1d3c18fc511ba"
+}
