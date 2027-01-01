@@ -23,6 +23,7 @@ interface TabsState {
   readonly select: (value: string) => void;
   readonly stop: string;
   readonly setStop: (value: string | undefined) => void;
+  readonly tabs: readonly ListedTab[];
   readonly join: (tab: ListedTab) => () => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
@@ -101,6 +102,7 @@ export function Tabs<Value extends string>({
         select,
         stop,
         setStop: setFocused,
+        tabs,
         join,
         tabId,
         setTabId,
@@ -135,21 +137,57 @@ export type TabListProps = ComponentPropsWithRef<"div"> & {
   readonly oneLine?: boolean;
 };
 
+/** One line that scrolls sideways. It clips what stands outside it, so on a coarse pointer each
+ *  tab is as tall as its 44 px target, and its underline lies on the line below the row. */
 const ONE_LINE =
-  "flex-nowrap overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] any-pointer-coarse:py-1";
+  "flex-nowrap overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] any-pointer-coarse:[&>[role=tab]]:h-11";
 
+/** Keeps the selected tab of a one-line list in sight: when it is selected, and when a tab
+ *  joins or the tabs grow (a count, a late font), until the reader scrolls the row by hand. */
 function useSelectedInSight(list: RefObject<HTMLDivElement | null>, oneLine: boolean): void {
-  const { selected } = useTabs();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the selected tab is the trigger; its button is read from the list
-  useLayoutEffect(() => {
+  const { selected, tabs } = useTabs();
+  const byHand = useRef(false);
+  const ours = useRef<number | undefined>(undefined);
+  const bringIntoSight = useCallback(() => {
     const box = list.current;
     const tab = box?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (!oneLine || box == null || tab == null) return;
+    if (box == null || tab == null) return;
     const room = box.getBoundingClientRect();
     const at = tab.getBoundingClientRect();
-    if (at.left < room.left) box.scrollLeft += at.left - room.left;
-    else if (at.right > room.right) box.scrollLeft += at.right - room.right;
-  }, [list, oneLine, selected]);
+    const by = at.left < room.left ? at.left - room.left : Math.max(0, at.right - room.right);
+    if (by === 0) return;
+    box.scrollLeft += by;
+    ours.current = box.scrollLeft;
+  }, [list]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the selected tab is the trigger; its button is read from the list
+  useLayoutEffect(() => {
+    if (!oneLine) return;
+    byHand.current = false;
+    bringIntoSight();
+  }, [bringIntoSight, oneLine, selected]);
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!oneLine || box == null) return;
+    const scrolled = () => {
+      if (ours.current === undefined || Math.abs(box.scrollLeft - ours.current) > 1) {
+        byHand.current = true;
+      }
+      ours.current = undefined;
+    };
+    const grown =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            if (!byHand.current) bringIntoSight();
+          });
+    grown?.observe(box);
+    for (const { element } of tabs) grown?.observe(element);
+    box.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      grown?.disconnect();
+      box.removeEventListener("scroll", scrolled);
+    };
+  }, [bringIntoSight, list, oneLine, tabs]);
 }
 
 export function TabList({

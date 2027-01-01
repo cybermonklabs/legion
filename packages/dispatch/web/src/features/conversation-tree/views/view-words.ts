@@ -25,5 +25,4 @@ export const VIEW_WORDS = {
     stopped: "stopped",
   },
   waits: TREE_WORDS.waits,
-  you: "You",
 } as const;

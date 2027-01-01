@@ -4,7 +4,6 @@ import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
-  Byline,
   COLUMNS_WIDE_FIRST,
   Empty,
   INLINE_LINK,
@@ -29,6 +28,7 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
   return (
     <Item
       data-view-source={row.id}
+      opens={row}
       row={row.kind === "answer" && asked !== undefined ? asked : row}
     >
       {asked === undefined ? null : (
@@ -40,7 +40,6 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
         </div>
       )}
       <SaidWords quiet row={row} size="source" />
-      <Byline row={row} />
     </Item>
   );
 }
