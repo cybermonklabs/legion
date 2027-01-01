@@ -425,17 +425,17 @@ func TestTheAgentsListRefusesABadQuery(t *testing.T) {
 	}
 	long := strings.Repeat("s", core.KnownSessionIDMax+1)
 	for query, want := range map[string]apicode.Code{
-		"ids=" + strings.Join(names, ","):                             apicode.InvalidQuery,
-		"ids=" + strings.Join(names[:100], ",") + "&role=" + listRole: apicode.InvalidQuery,
-		"ids=":                              apicode.InvalidQuery,
-		"ids=" + listRunning + ",":          apicode.InvalidQuery,
-		"ids=" + long:                       apicode.InvalidQuery,
-		"ids=" + listRunning + ",,x":        apicode.InvalidQuery,
-		"role=":                             apicode.InvalidQuery,
-		"role=" + long:                      apicode.InvalidQuery,
+		"ids=" + strings.Join(names, ","):                             apicode.CapExceeded,
+		"ids=" + strings.Join(names[:100], ",") + "&role=" + listRole: apicode.CapExceeded,
+		"ids=":                              apicode.InvalidInput,
+		"ids=" + listRunning + ",":          apicode.InvalidInput,
+		"ids=" + long:                       apicode.CapExceeded,
+		"ids=" + listRunning + ",,x":        apicode.InvalidInput,
+		"role=":                             apicode.InvalidInput,
+		"role=" + long:                      apicode.CapExceeded,
 		"include=turns":                     apicode.InvalidQuery,
-		"include=pod":                       apicode.InvalidQuery,
-		"include=pod&role=" + listRole:      apicode.InvalidQuery,
+		"include=pod":                       apicode.InvalidInput,
+		"include=pod&role=" + listRole:      apicode.InvalidInput,
 		"id=" + listRunning:                 apicode.QueryKeyUnknown,
 		"ids=" + listRunning + "&limit=201": apicode.InvalidLimit,
 	} {

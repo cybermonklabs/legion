@@ -521,7 +521,7 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -718,7 +718,7 @@ const UploadPreconditionRefusalText = "A stale token is 409 PRECONDITION_FAILED 
 
 const ArtifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
 	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
-	"which Dispatch checks under the write lock; a replacement naming none is 400 PRECONDITION_REQUIRED and " +
+	"which Dispatch checks under the write lock; a replacement naming none is 428 PRECONDITION_REQUIRED and " +
 	"writes nothing. A repair of a document outside the Proof schema has no token to name and is counted " +
 	"(envoy_dispatch_document_repairs_total on /metrics). " +
 	FileReplacementText + " " + UploadPreconditionRefusalText
