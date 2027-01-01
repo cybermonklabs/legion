@@ -3,6 +3,7 @@ package mergebotstore_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -195,6 +196,139 @@ func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 			}
 			if appendErr != nil {
 				t.Fatalf("the append gave %v once the staging row was free", appendErr)
+			}
+		})
+	}
+}
+
+// returnsOrWaits waits until done gives a value, or a backend of the test's database waits for a
+// lock in a statement that starts like statement, and gives done's value and whether it gave one.
+func returnsOrWaits[T any](t *testing.T, p *store.Pool, done <-chan T, statement string) (T, bool) {
+	t.Helper()
+	var got T
+	var returned bool
+	testwait.Eventually(t, "a return or a wait for a lock in "+statement, func() bool {
+		select {
+		case got = <-done:
+			returned = true
+			return true
+		default:
+		}
+		var waiting bool
+		if err := p.QueryRow(t.Context(), `select exists(select from pg_stat_activity where datname=current_database()
+			and wait_event_type='Lock' and query ilike $1)`, statement+"%").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	return got, returned
+}
+
+// A good read's stamp of a staging in flight waits for the staging's row while a stalled end holds
+// it, so the end's check of the stamp and the stamp's write have one order: the end refuses a stamp
+// that committed first, and a stamp that waited for an end that ended the staging stamps nothing.
+// Where the end moves on without an end, the stamp that waited for it stamps the push.
+//
+//nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
+func TestABuildReadStampWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ends bool
+	}{{"an end that ends the staging", true}, {"an end that refuses", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p, g := sentBuildStaging(t)
+			ctx := t.Context()
+			holder, err := p.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := holder.Exec(ctx, `select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update`, g.Repo, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.RecordBuildRead(ctx, g.Repo, g.ID, 1) }()
+			if err, returned := returnsOrWaits(t, p, done, "select from merge_bot_stagings"); returned {
+				t.Fatalf("while a stalled end held the staging row, the stamp returned (%v); want a wait", err)
+			}
+			if tc.ends {
+				if _, err := holder.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,ended_at=now() where repo=$1 and id=$2`,
+					g.Repo, g.ID, mergebot.StagingStalled, buildStallReason); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("the stamp gave %v once the staging row was free", err)
+			}
+			var read *time.Time
+			if err := p.QueryRow(ctx, `select build_read_at from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, g.Repo, g.ID).Scan(&read); err != nil {
+				t.Fatal(err)
+			}
+			if (read != nil) == tc.ends {
+				t.Fatalf("after the end the push's stamp is %v; want a stamp %t", read, !tc.ends)
+			}
+		})
+	}
+}
+
+// A start of a Job of a staging in flight holds the staging's row until its write commits, so a
+// stalled end that comes between the start's wait for the row and its write waits for the write,
+// and then refuses. A Job that is only intended holds no row: the end does not wait for its write,
+// and ends the staging.
+//
+//nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
+func TestAJobStartHoldsTheStagingRowUntilItsWriteCommits(t *testing.T) {
+	for _, tc := range []struct {
+		kind  string
+		holds bool
+	}{{mergebot.BuildJobAdmitted, true}, {mergebot.BuildJobIntent, false}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			s, p, g := sentBuildStaging(t)
+			ctx := t.Context()
+			judged := inFlight(t, s, g.Repo)
+			// A lock of the journal holds the start's write after the start took the staging's row.
+			journal, err := p.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = journal.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := journal.Exec(ctx, `lock table merge_bot_build_journal in share mode`); err != nil {
+				t.Fatal(err)
+			}
+			appended := make(chan error, 1)
+			go func() {
+				appended <- s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: tc.kind, Job: "plan"})
+			}()
+			if err, returned := returnsOrWaits(t, p, appended, "insert into merge_bot_build_journal"); returned {
+				t.Fatalf("while the journal was locked, the %s's write returned (%v); want a wait", tc.kind, err)
+			}
+			type end struct {
+				ended bool
+				err   error
+			}
+			ends := make(chan end, 1)
+			go func() {
+				ended, err := s.EndStalledStaging(ctx, g.Repo, g.ID, judged.Progress(), buildStallReason, mergebot.ModeLand, nil)
+				ends <- end{ended, err}
+			}()
+			got, returned := returnsOrWaits(t, p, ends, "select ended_at from merge_bot_stagings")
+			if returned == tc.holds {
+				t.Fatalf("while the %s's write waited, the stalled end returned %t (%+v); want a wait %t", tc.kind, returned, got, tc.holds)
+			}
+			if err := journal.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-appended; err != nil {
+				t.Fatalf("the %s's write gave %v once the journal was free", tc.kind, err)
+			}
+			if !returned {
+				got = <-ends
+			}
+			if got.err != nil || got.ended == tc.holds {
+				t.Fatalf("the stalled end gave %+v after the %s's write; want ended %t", got, tc.kind, !tc.holds)
 			}
 		})
 	}

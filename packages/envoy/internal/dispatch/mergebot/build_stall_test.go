@@ -22,6 +22,18 @@ type stallStore struct {
 	now       func() time.Time
 	stalled   []string
 	beforeEnd func()
+	claimedAt time.Time
+}
+
+// ClaimStagingStep is mergebotstore's claim on the rig's clock: the first bot to ask at least
+// interval after the last claim runs the repository's staging step.
+func (s *stallStore) ClaimStagingStep(_ context.Context, _ string, interval time.Duration) (bool, error) {
+	now := s.now()
+	if !s.claimedAt.IsZero() && now.Sub(s.claimedAt) < interval {
+		return false, nil
+	}
+	s.claimedAt = now
+	return true, nil
 }
 
 func (s *stallStore) RecordBuildRead(_ context.Context, _ string, _ uuid.UUID, n int) error {
@@ -131,6 +143,34 @@ func (r *buildRig) stallPasses(d time.Duration, bots []*Bot, failing ...*Bot) {
 			r.t.Fatalf("%s after the send the pass of bot %d gave %v, want a failure %t", r.now.Sub(r.push.SentAt), i%len(bots), err, want)
 		}
 	}
+}
+
+// stallTicks runs the step of each bot every minute for d, as the ticker of Bot.Run does, in the
+// order of bots and offset apart within each minute: a bot passes on the staging where it claims
+// the staging step. It gives the passes of each bot, and stops at the first end.
+func (r *buildRig) stallTicks(d, offset time.Duration, bots []*Bot) []int {
+	r.t.Helper()
+	store := bots[0].Stagings.(*stallStore)
+	passes := make([]int, len(bots))
+	start := r.now
+	for minute := time.Minute; minute <= d; minute += time.Minute {
+		for i, b := range bots {
+			r.now = start.Add(minute + time.Duration(i)*offset)
+			claimed, err := b.claimStagingStep(r.t.Context(), r.s.Repo)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			if !claimed {
+				continue
+			}
+			passes[i]++
+			_ = r.stallPass(b)
+			if len(store.stalled)+len(store.ended) > 0 {
+				return passes
+			}
+		}
+	}
+	return passes
 }
 
 func (r *buildRig) noJobAnswer() {
@@ -269,6 +309,45 @@ func TestMergeBotBuildStallEndsNoStartedBuild(t *testing.T) {
 			r.stallPasses(time.Hour, []*Bot{b}, b)
 			if tc.peer && store.beforeEnd != nil {
 				t.Fatal("the bot asked the store for no stalled end in an hour of failed reads")
+			}
+		})
+	}
+}
+
+// A replica whose passes fail does not keep its healthy peer from the build by claiming the
+// staging step first at each tick: after a failed pass it waits longer for its next claim, so the
+// peer claims the step and records its good reads. Where every replica fails, the build still
+// ends stalled, within one such wait of 30 minutes after the send.
+func TestMergeBotBuildStallLetsAHealthyReplicaClaimTheStagingStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		faulty func(*buildRig) *BuildTester
+	}{
+		{"a replica with no build tester", func(*buildRig) *BuildTester { return nil }},
+		{"a replica with no worker reader", func(r *buildRig) *BuildTester {
+			return r.otherProcess(func(t *BuildTester) { t.Workers = nil })
+		}},
+	} {
+		t.Run(tc.name+" that ticks first", func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			store := r.sentStall()
+			faulty, healthy := r.replica(store, tc.faulty(r)), r.replica(store, r.tester)
+			passes := r.stallTicks(40*time.Minute, 20*time.Second, []*Bot{faulty, healthy})
+			if len(store.stalled)+len(store.ended) > 0 || passes[1] == 0 {
+				t.Fatalf("%s after the send: stalls %q, ends %v, passes %v (failing, healthy); want the healthy replica to pass and no end",
+					r.now.Sub(r.push.SentAt), store.stalled, store.ended, passes)
+			}
+		})
+		t.Run(tc.name+" beside another such replica", func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			store := r.sentStall()
+			bots := []*Bot{r.replica(store, tc.faulty(r)), r.replica(store, tc.faulty(r))}
+			r.stallTicks(40*time.Minute, 20*time.Second, bots)
+			if since := r.now.Sub(r.push.SentAt); len(store.stalled) != 1 || since < StagingStallAfter || since > StagingStallAfter+5*time.Minute {
+				t.Fatalf("%s after the send: stalls %q, ends %v; want one stall 30 to 35 minutes after the send", since, store.stalled, store.ended)
 			}
 		})
 	}
