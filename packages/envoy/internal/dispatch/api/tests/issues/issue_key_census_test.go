@@ -977,12 +977,6 @@ func issueKeyBodyRows() []issueKeyRow {
 				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 			answered("POST /api/"+version+"/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
 				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
-			refused("POST /api/"+version+"/issues/{key}/result-carries", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			refused("POST /api/"+version+"/issues/{key}/result-carries/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			refused("POST /api/"+version+"/issues/{key}/result-carries", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
-				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
-			answered("POST /api/"+version+"/issues/{key}/result-carries/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
-				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "returned[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"returned": []any{"$"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
@@ -1016,6 +1010,15 @@ func issueKeyBodyRows() []issueKeyRow {
 				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
+	const carries = "POST /api/v2/issues/{key}/result-carries"
+	rows = append(rows,
+		refused(carries, "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
+		refused(carries+"/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
+		refused(carries, "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+		answered(carries+"/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
+			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+	)
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
 		rows = append(rows,
 			refused(route, "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),

@@ -387,7 +387,7 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	carry := func(check, login string, status int, says string) {
 		t.Helper()
-		answer := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost, "/api/v1/issues/"+results.parent+"/result-carries",
+		answer := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost, "/api/v2/issues/"+results.parent+"/result-carries",
 			map[string]any{"check": check, "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "The push changes a comment alone."}, login)
 		if answer.Code != status || !strings.Contains(answer.Body.String(), says) {
 			t.Fatalf("%s carries %s: %d %s, want %d saying %s", login, check, answer.Code, answer.Body, status, says)

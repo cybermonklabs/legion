@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has `POST /api/v1/issues/{key}/result-carries` and its dry run, which answer `410 API_V1_ENDED`.
+  The schema `CarryCheckResultInput` is in the `/api/v2` document alone, so its type comes from `@legion/contracts/dispatch-api-v2`.
+time: 2027-01-01T06:30:00Z
+custom:
+  Issue: INFRA-10471
