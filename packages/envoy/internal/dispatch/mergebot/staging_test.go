@@ -889,14 +889,16 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	for _, row := range []struct {
-		name, artifact, stream, wantLabel, duplicateStatus string
-		oneJob, single, counted                            bool
-		wantVerdict                                        mergebot.StagingVerdict
+		name, artifact, stream, wantLabel, secondLabel, killedLabel, duplicateStatus string
+		oneJob, single, counted                                                      bool
+		wantVerdict                                                                  mergebot.StagingVerdict
 	}{
 		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
 		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
 		{name: "legacy artifact with no failed target", artifact: `{"version":2,"packages":[""],"global_names":["MODULE.bazel"]}`, wantVerdict: mergebot.StagingSplits},
 		{name: "one job with labels only", oneJob: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
+		{name: "one job with two failed tests", oneJob: true, counted: true, wantLabel: label, secondLabel: "//tools/tagged-tests:interrupted_test", wantVerdict: mergebot.StagingSplits},
+		{name: "one job with a failed test and a killed one", oneJob: true, counted: true, wantLabel: label, killedLabel: "//tools/tagged-tests:interrupted_test", wantVerdict: mergebot.StagingSplits},
 		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
 		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
@@ -921,6 +923,11 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				} else if row.duplicateStatus != "" {
 					duplicate := strings.Replace(failed, `"overallStatus":"FAILED"`, `"overallStatus":"`+row.duplicateStatus+`"`, 1)
 					stream = strings.Replace(bep, failed, failed+"\n"+duplicate, 1)
+				} else if row.secondLabel != "" {
+					stream = strings.Replace(bep, failed, failed+"\n"+strings.ReplaceAll(failed, label, row.secondLabel), 1)
+				} else if row.killedLabel != "" {
+					killed := `{"id":{"testResult":{"label":"` + row.killedLabel + `"}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`
+					stream = strings.Replace(bep, failed, failed+"\n"+killed+"\n"+strings.ReplaceAll(failed, label, row.killedLabel), 1)
 				}
 				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(stream))
 				if err != nil || file == nil {
@@ -957,10 +964,10 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			wantRecord := "unknown"
 			var wantTests []string
 			if row.wantLabel != "" {
-				if row.counted && row.wantVerdict != mergebot.StagingUnknown {
+				if row.counted && row.wantVerdict != mergebot.StagingUnknown && row.killedLabel == "" {
 					wantRecord = "splits"
 				}
-				wantTests = []string{row.wantLabel}
+				wantTests = slices.DeleteFunc([]string{row.wantLabel, row.secondLabel, row.killedLabel}, func(l string) bool { return l == "" })
 			}
 			if verdict != wantRecord || len(named) != 0 || !slices.Equal(tests, wantTests) {
 				t.Fatalf("run cause = %q, named=%v tests=%v; want %q, no names and tests=%v", verdict, named, tests, wantRecord, wantTests)
