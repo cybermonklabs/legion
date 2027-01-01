@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { buildServer } from "./build";
-import { openReadModel } from "./model";
+import { openModel, openReadModel } from "./model";
 import { processRow, processRowWithSetup } from "./process-row";
 import {
+  askProbeChild,
   childProcesses,
   serviceEntry,
   serviceEnvironment,
@@ -16,6 +18,7 @@ import {
   startService,
 } from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
+import type { Sources } from "./sources/types";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
@@ -89,9 +92,12 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
   },
   async (service) => {
     try {
-      const response = await service.get("/api/probe/ask", "question=where");
-      expect(response.status).toBe(200);
-      const answer = await response.json();
+      // The answer comes over IPC after the child's start, which no request deadline counts.
+      expect((await service.get("/api/probe/start", "question=where")).status).toBe(200);
+      const answer = await until(
+        "the child's answer",
+        async () => (await (await service.get("/api/probe/answers")).json())[0]
+      );
       expect(answer).toEqual({
         type: "answer",
         pid: expect.any(Number),
@@ -225,29 +231,50 @@ processRow(
   }
 );
 
+// One session of one host: a publish of it prepares the Timeline's indexes, so a read model that
+// preloads holds the generation's packed activity points.
+const oneSession: Sources = {
+  async *issues() {},
+  async *memberships() {},
+  async *activity() {
+    yield { host: "good", sessionId: "a-0", at: 50, count: 1 };
+  },
+  async *intervals() {},
+  async *markers() {},
+  async coverage() {
+    return [];
+  },
+  async transcript() {
+    return [];
+  },
+};
+
+// Fails if a surface child's read model loads the saved generation's packed activity points,
+// which no read pool's check would load again after the next publish. The child starts as the
+// service's launcher starts it, on a read model this test publishes, with no service.
 processRow(
   "a surface child opens the read model without packed activity points, which no pool would refresh",
   async () => {
-    const service = await startService(temp());
-    const view = openReadModel(resolve(service.settings.ACTIVITY_DB_PATH), { preload: false });
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
     try {
-      // The writer's first publish prepares the Timeline's indexes, so a worker would load points.
-      await until("the first generation with Timeline indexes", () => {
-        const current = view.current();
-        return current !== null && view.hasTimelineIndexes(current.id);
-      });
-      const worker = openReadModel(resolve(service.settings.ACTIVITY_DB_PATH));
+      const settings = await serviceSettings(temp(), store.url);
+      const path = resolve(settings.ACTIVITY_DB_PATH);
+      mkdirSync(dirname(path), { recursive: true });
+      const model = openModel(path);
+      try {
+        await model.refresh(oneSession, { from: 0, to: 100 }, new AbortController().signal);
+      } finally {
+        model.close();
+      }
+      const worker = openReadModel(path);
       try {
         expect(worker.activityPointsFor(worker.current()?.id ?? "")).toBeDefined();
       } finally {
         worker.close();
       }
-      const response = await service.get("/api/probe/ask", "question=points");
-      expect(response.status).toBe(200);
-      expect((await response.json()).points).toBe(false);
+      expect((await askProbeChild(settings, "points")).points).toBe(false);
     } finally {
-      view.close();
-      await service.stop();
+      await store.stop(true);
     }
   }
 );
@@ -328,9 +355,13 @@ processRow(
         printed += new TextDecoder().decode(chunk.value);
       }
       const url = /Activity listening at (\S+)/.exec(printed)?.[1] ?? "";
-      const kept = await fetch(new URL("/api/probe/keep", url), { headers });
-      expect(kept.status).toBe(200);
-      const pid: number = await kept.json();
+      const get = (route: string) => fetch(new URL(route, url), { headers });
+      // The route answers at once; the child is running from the launch on, loaded or not.
+      expect((await get("/api/probe/start?question=hang")).status).toBe(200);
+      const pid: number = await until(
+        "the child to start",
+        async () => (await (await get("/api/probe/running")).json())[0]
+      );
       expect(children()).toContain(`--surface probe`);
       service.kill("SIGTERM");
       expect(await settled("the service to exit", service.exited)).toBe(0);

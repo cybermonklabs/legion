@@ -6,6 +6,7 @@ import type { ApiRoute } from "../shared/routes";
 import { abortedResult, defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
+import { spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
 /** Lists child commands using the kernel's per-thread lists or process parent IDs. */
@@ -48,7 +49,8 @@ export function childProcesses(pid: number): string {
 export const fixtureServiceRoutes = {
   eager: "/api/eager",
   probeAsk: "/api/probe/ask",
-  probeKeep: "/api/probe/keep",
+  probeStart: "/api/probe/start",
+  probeAnswers: "/api/probe/answers",
   probeRunning: "/api/probe/running",
   probeAborts: "/api/probe/aborts",
   probeMain: "/api/probe/main",
@@ -84,7 +86,9 @@ const answerSchema = z.strictObject({
 const questionSchema = z.strictObject({ question: z.string() });
 
 /** Its main routes start a child process that answers from its own read model. The question
- * `hang` gets no answer. */
+ * `hang` gets no answer. `/api/probe/ask` answers with the child's answer, so its deadline counts
+ * the child's start; `/api/probe/start` answers at once and `/api/probe/answers` lists the answers
+ * that came, so no deadline counts a slow start. */
 const probe: SurfaceModule = {
   routes: () => [],
   mainRoutes(deps) {
@@ -96,14 +100,13 @@ const probe: SurfaceModule = {
     const running = new Set<number>();
     // The status each aborted ask would answer: 499 when its caller hung up, 504 at its deadline.
     const aborts: number[] = [];
+    const answers: z.infer<typeof answerSchema>[] = [];
     function spawn(question: string) {
-      const ready = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<z.infer<typeof answerSchema>>();
       const child: SurfaceChild = readDependency("spawnSurface")("probe", (message) => {
         const answer = answerSchema.safeParse(message);
         if (answer.success) return answered.resolve(answer.data);
         child.send({ question } satisfies z.infer<typeof questionSchema>);
-        ready.resolve();
       });
       void child.started.then(
         (pid) => {
@@ -112,7 +115,7 @@ const probe: SurfaceModule = {
         },
         () => undefined
       );
-      return { child, ready: ready.promise, answered: answered.promise };
+      return { child, answered: answered.promise };
     }
     return [
       defineRoute({
@@ -138,14 +141,22 @@ const probe: SurfaceModule = {
         },
       }),
       defineRoute({
-        path: fixtureServiceRoutes.probeKeep,
-        schema: z.int(),
-        async handle() {
-          const { child, ready } = spawn("hang");
-          const pid = await child.started;
-          await ready;
-          return pid;
+        path: fixtureServiceRoutes.probeStart,
+        parameters: [{ name: "question", required: true, description: "Question for the child." }],
+        schema: z.null(),
+        handle({ url }) {
+          const { child, answered } = spawn(url.searchParams.get("question") ?? "");
+          void answered.then((answer) => {
+            answers.push(answer);
+            child.kill("SIGKILL");
+          });
+          return null;
         },
+      }),
+      defineRoute({
+        path: fixtureServiceRoutes.probeAnswers,
+        schema: z.array(answerSchema),
+        handle: () => [...answers],
       }),
       defineRoute({
         path: fixtureServiceRoutes.probeRunning,
@@ -208,6 +219,27 @@ const probe: SurfaceModule = {
 /** The Activity surfaces with probe surfaces, served by this file in every service process. */
 export async function serviceEntry(): Promise<ServiceEntry> {
   return { path: import.meta.path, surfaces: [...(await loadSurfaceModules()), eager, probe] };
+}
+
+/**
+ * Starts the probe surface's child with `settings` as its environment, as the service's
+ * `spawnSurface` does, and returns its answer to `question`. No service, read worker or writer
+ * starts.
+ */
+export async function askProbeChild(settings: Record<string, string>, question: string) {
+  const answered = Promise.withResolvers<z.infer<typeof answerSchema>>();
+  const child = spawnSurfaceChild(import.meta.path, settings, "probe", (message) => {
+    const answer = answerSchema.safeParse(message);
+    if (answer.success) return answered.resolve(answer.data);
+    child.send({ question } satisfies z.infer<typeof questionSchema>);
+  });
+  try {
+    await settled("the probe child to start", child.started);
+    return await settled("the probe child's answer", answered.promise);
+  } finally {
+    child.kill("SIGKILL");
+    await settled("the probe child to exit", child.exited);
+  }
 }
 
 /** Service settings with a built web app and a database in `directory`. */
