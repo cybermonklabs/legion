@@ -1,4 +1,4 @@
-import { Button, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
+import { Button, MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 
@@ -88,12 +88,18 @@ function ProjectIssues({
 }): ReactNode {
   const navigate = useNavigate();
   const [listed, setListed] = useState<{ count: number | undefined; view: IssuesView }>();
-  const onCount = useCallback((count: number | undefined) => setListed({ count, view }), [view]);
+  const onCount = useCallback(
+    (count: number | undefined) =>
+      setListed((before) =>
+        count === undefined && before?.view !== view ? undefined : { count, view }
+      ),
+    [view]
+  );
   const counts = {
     done: useIssueCount(project, ["done"], view !== "done"),
     open: useIssueCount(project, openIssueStatuses, view !== "open"),
   };
-  if (listed?.view === view && listed.count !== undefined) counts[view] = listed.count;
+  if (listed?.view === view) counts[view] = listed.count;
   return (
     <Tabs
       onValueChange={(next) => {
@@ -252,7 +258,7 @@ function ProjectPageContent(): ReactNode {
   ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (projects.isError) {
+  if (project === undefined && projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
@@ -296,7 +302,9 @@ function ProjectPageContent(): ReactNode {
 
   return (
     <Tabs onValueChange={selectTab} value={activeTab}>
-      <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
+      <header
+        className={`flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
+      >
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
