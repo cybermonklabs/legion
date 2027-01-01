@@ -231,11 +231,7 @@ func (s sessionMetadataSource) Token(ctx context.Context) (string, string, error
 func resolveSessionSource(ctx context.Context, source Source) (Source, []string, error) {
 	switch current := source.(type) {
 	case *ProjectedToken:
-		route := IdentityKubernetes
-		if current.tokenType() == oauthwire.SubjectTokenTypeJWT {
-			route = IdentityOIDC
-		}
-		return resolveSessionAssertion(ctx, current, route)
+		return resolveSessionAssertion(ctx, current, IdentityKubernetes)
 	case *WorkflowRunTokenFile:
 		return resolveSessionAssertion(ctx, current, "github-actions-file")
 	case *PaneIdentity:
