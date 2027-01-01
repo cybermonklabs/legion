@@ -18,9 +18,10 @@ import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { NO_LIST_ROW, rowTried, withOwnStart } from "./list-row";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
-import { bring, cut, hearReach, newMailbox, saveGap } from "./mailbox";
+import { bring, cut, newMailbox, saveGap } from "./mailbox";
+import { hearNewest, inEach, MOST_OTHERS, NO_OTHERS } from "./other-mailboxes";
 import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
-import { answer, malformed } from "./session-answers";
+import { answer, hearRead, malformed } from "./session-answers";
 import {
   callEnds,
   callList,
@@ -88,6 +89,7 @@ export function newSession(inputs: {
     version: 0,
     follows: newFollows(inputs.session, inputs.options),
     mailbox: bring(newMailbox(inputs.session), isPending ? [] : handledBefore),
+    others: NO_OTHERS,
     ...(isPending ? { awaitsHandled: true } : {}),
     row: { ...EMPTY_ROW, pause: "from-first-held" },
     refusals: { pending: new Map(), reasons: new Map(), closed: new Map() },
@@ -102,7 +104,7 @@ export function newSession(inputs: {
     furthest: new Map(),
     receipts: 0,
     lastHandledTold: false,
-    atHost: 0n,
+    atHost: new Map(),
     counters: { live: 0, page: 0, dropped: 0, reads: {} },
     changeSince: new Map(),
     nothingMissingAt: new Map(),
@@ -124,6 +126,7 @@ export function heartbeatFence(state: Session, sentAt: number): HeartbeatFence {
     list: { answeredCall, changedCall, savedNews },
     receipts: state.receipts,
     pages: state.mailbox.pages,
+    words: state.others.words,
     sentAt,
   };
 }
@@ -132,9 +135,14 @@ export function heartbeatMail(state: Session): {
   readonly mailbox_id?: string;
   readonly at_host?: ReadonlyMap<string, bigint>;
 } {
-  return state.mailbox.store === undefined || state.atHost === 0n
-    ? {}
-    : { mailbox_id: state.mailbox.store, at_host: new Map([[state.name, state.atHost]]) };
+  const { atHost, mailbox, name } = state;
+  if (mailbox.store === undefined || atHost.size === 0) return {};
+  const own = [...atHost].filter(([session]) => session === name);
+  const others = [...atHost].filter(([session]) => session !== name);
+  return {
+    mailbox_id: mailbox.store,
+    at_host: new Map([...own, ...others.slice(0, MOST_OTHERS)]),
+  };
 }
 
 export function openCalls(state: Session): ReadonlySet<number> {
@@ -210,7 +218,7 @@ function reset(turn: Turn, rights: boolean): void {
   const state = turn.state;
   update(turn, {
     version: state.version + 1,
-    mailbox: cut(state.mailbox),
+    ...inEach(state, cut),
     follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
     ...(rights ? { listRow: { ...NO_LIST_ROW, parts: state.listRow.parts } } : {}),
     row: forgetMail(state.row),
@@ -260,8 +268,10 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     listRow: withOwnStart(turn.state.listRow, before.debts, follows.debts),
   });
   restore(turn, mail.mailbox_id, event.fence.pages);
-  const newest = mail.newest.get(turn.state.name) ?? 0n;
-  update(turn, { mailbox: hearReach(turn.state.mailbox, mail.mailbox_id, newest) });
+  if (turn.state.mailbox.store === mail.mailbox_id) {
+    hearRead(turn, mail.newest.keys(), event.fence.words);
+    update(turn, hearNewest(turn.state, mail.newest));
+  }
   if (
     mail.gaps &&
     event.fence.receipts === turn.state.receipts &&
@@ -380,6 +390,7 @@ function take(turn: Turn, event: SessionEvent): void {
       const last = Math.min(turn.state.end?.last ?? Infinity, turn.now + event.withinMs);
       const sendAt = Math.max(turn.now, last - TIME_FOR_ENDS_MS);
       const end = turn.state.end;
+      const isReplaced = event.kind === "end" && event.isReplaced === true;
       update(turn, {
         end:
           end === undefined
@@ -391,6 +402,7 @@ function take(turn: Turn, event: SessionEvent): void {
                 answered: false,
                 presence: false,
                 awaitsRoles: true,
+                awaitsHost: !isReplaced,
               }
             : {
                 ...end,
@@ -399,6 +411,7 @@ function take(turn: Turn, event: SessionEvent): void {
                   event.kind === "end" && !end.forever ? end.listId === undefined : end.answered,
                 last,
                 sendAt: Math.min(end.sendAt, sendAt),
+                awaitsHost: end.awaitsHost && !isReplaced,
               },
       });
       return;
@@ -491,7 +504,7 @@ function watch(turn: Turn): void {
       receipts: standing(
         [
           ...(lanes.receipt.hold === "repair" ? [] : [lanes.receipt]),
-          ...numbered(turn.state.refusals, mailbox).values(),
+          ...numbered(turn.state.refusals, turn.state).values(),
         ],
         watched.receipts,
         ["receipt-answer", "receipt-pause"]

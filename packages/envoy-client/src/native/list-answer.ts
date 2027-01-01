@@ -18,6 +18,7 @@ import {
   withoutTopics,
 } from "./follows";
 import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./removals";
+import { namesAnswered } from "./replaced-names";
 import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
@@ -268,6 +269,7 @@ function takeStored(
   const adopted = tell(adopt(state, list, true), told, removals, list, call);
   const { changes, answered, made } = settle(state, call, answer, now, random);
   const news = listNews(state, { told, removals }, list);
+  const { names, news: replaced } = namesAnswered(state.names, call, answer.replaced, now, random);
   return queueList(
     projectsBack(
       {
@@ -286,6 +288,7 @@ function takeStored(
           ...withoutTopics(adopted.refusals, [...added, ...(answer.later?.topics ?? [])]),
           ...answer.refused.map((refusal) => [refusal.topic, refusal] as const),
         ]),
+        names,
         isNew: false,
       },
       state.under.own,
@@ -297,6 +300,7 @@ function takeStored(
       refused: newRefusals(state, call, answer, answered),
       ...differences(state, list, { told, removals, stored: { call, answer } }),
       ...news,
+      ...(replaced.length === 0 ? {} : { replaced }),
       ...(answer.path_change_saved === undefined
         ? {}
         : { pathChangeSaved: answer.path_change_saved }),
