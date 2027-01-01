@@ -159,7 +159,24 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 			var err error
 			testserver.FillPrivateProjectFixture(t, database, func(rig *testserver.PrivateProjectRig) {
 				lossGateFixture.targets = fillGateTargets(t, rig)
+				_, err = database.Pool.Exec(ctx, `create table access_digest_control (
+					label text primary key, data jsonb not null, fixture_row jsonb not null
+				)`)
+				if err != nil {
+					return
+				}
+				_, err = database.Pool.Exec(ctx, `insert into access_digest_control values ('before', '{}', '{}')`)
+				if err != nil {
+					return
+				}
 				lossGateFixture.digest, err = gateFixtureDigest(ctx, database)
+				if err != nil {
+					return
+				}
+				tag, updateErr := database.Pool.Exec(ctx, `update access_digest_control set label = 'after' where label = 'before'`)
+				if updateErr != nil || tag.RowsAffected() != 1 {
+					err = fmt.Errorf("digest control changed %d rows: %v", tag.RowsAffected(), updateErr)
+				}
 			})
 			return err
 		},
