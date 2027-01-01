@@ -464,10 +464,12 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 // them. That rollback restates graph_edges with seven columns, which `create or replace view`
 // cannot do over the eighth, dependency_kind, that 20261222162113 adds, so that later migration's
 // rollback runs first and gives the view its seven columns back.
+// It starts from the schema before the direct posts, whose triggers read comments.answers too.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	rollBackToTheBase(t, database)
+	const beforeDirectPosts = 20270101132051
+	database := storetest.OpenThroughMigration(t, beforeDirectPosts)
+	rollBackToTheBase(t, database, beforeDirectPosts)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
 		"20261105014808_comments_answers.down.sql",
@@ -495,7 +497,7 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 }
 
-func rollBackToTheBase(t *testing.T, database *store.Store) {
+func rollBackToTheBase(t *testing.T, database *store.Store, newest int64) {
 	t.Helper()
 	const directory = "../../internal/dispatch/store/migrations"
 	entries, err := os.ReadDir(directory)
@@ -506,7 +508,7 @@ func rollBackToTheBase(t *testing.T, database *store.Store) {
 	for _, entry := range entries {
 		version, _, named := strings.Cut(entry.Name(), "_")
 		number, err := strconv.ParseInt(version, 10, 64)
-		if !named || err != nil || number <= storetest.MovedPostsBaseMigration || !strings.HasSuffix(entry.Name(), ".down.sql") {
+		if !named || err != nil || number <= storetest.MovedPostsBaseMigration || number > newest || !strings.HasSuffix(entry.Name(), ".down.sql") {
 			continue
 		}
 		downs = append(downs, entry.Name())
