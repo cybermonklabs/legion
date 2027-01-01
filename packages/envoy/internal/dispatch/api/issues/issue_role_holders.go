@@ -69,19 +69,6 @@ func readIssueRoleHolders(ctx context.Context, q core.Queryer, issueKey string) 
 	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders), Revision: revision}, found, nil
 }
 
-func readLegacyRoleHolders(ctx context.Context, q core.Queryer, issueKey string) ([]model.IssueRoleHolderRecord, error) {
-	rows, err := q.Query(ctx, `
-		select role, session, recorded_at
-		from issue_role_holders
-		where issue_key = $1
-		order by array_position($2::text[], role) nulls last, role collate "C", session collate "C"
-	`, issueKey, legionclaim.Roles)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.IssueRoleHolderRecord])
-}
-
 func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {
 	core.WriteError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
 }
@@ -251,7 +238,7 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
+	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -286,27 +273,17 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	previous := foldRoleHolders(before.Holders)
 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
-	foldRoles := make([]string, len(storedV1))
-	foldSessions := make([]string, len(storedV1))
-	foldAts := make([]time.Time, len(storedV1))
-	for index, record := range storedV1 {
-		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
-	}
 	foldChanged := !sameRoleHolders(previous, storedV1)
 
 	if _, err := tx.Exec(r.Context(), `
-		with cleared_sessions as (
-			delete from issue_role_session_holders where issue_key = $1
-		), revised as (
+		with revised as (
 			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
-			select $1::text, 1, pg_current_xact_id() where $4::boolean
+			select $1::text, 1, pg_current_xact_id() where $2::boolean
 			on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
 				where r.xid <> excluded.xid
 		)
-		delete from issue_role_holders h
-		where h.issue_key = $1
-			and (h.role, h.session) not in (select f.role, f.session from unnest($2::text[], $3::text[]) as f(role, session))
-	`, issue, foldRoles, foldSessions, foldChanged); err != nil {
+		delete from issue_role_session_holders where issue_key = $1
+	`, issue, foldChanged); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -321,17 +298,10 @@ func putIssueRoleHoldersFrom[A any](
 			sessWorks[index], sessAts[index] = record.WorksStep, record.RecordedAt
 		}
 		if _, err := tx.Exec(r.Context(), `
-			with published as (
-				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
-				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean
-				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
-			)
-			insert into issue_role_holders as h (issue_key, role, session, recorded_at)
-			select $1::text, f.role, f.session, f.recorded_at
-			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
-			on conflict (issue_key, role) do update set recorded_at = excluded.recorded_at
-				where h.recorded_at is distinct from excluded.recorded_at
-		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.Actor.Proven); err != nil {
+			insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+			select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $7::boolean
+			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, writer.Actor.Proven); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

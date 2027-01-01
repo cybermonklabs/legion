@@ -579,9 +579,10 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 // an older one answers 409 ROLE_HOLDERS_CHANGED and stores nothing, with other pairs and with the
 // stored pairs both; two PUTs sent at once, each naming one revision, queued behind the issue's
 // owner lock the test holds, give one stored set and one 409 ROLE_HOLDERS_CHANGED; and a change of
-// a pair by a statement on issue_role_session_holders that names no revision raises the revision. At /api/v2, a PUT of the set by session
-// (/api/v2/issues/{key}/role-holder-session-set) that leaves the per-role pairs leaves the revision,
-// and one that changes them raises it, as a read of the per-role set gives it.
+// a pair by a statement on issue_role_session_holders that names no revision raises the revision.
+// At /api/v2, a PUT of the set by session (/api/v2/issues/{key}/role-holder-session-set) that leaves
+// the per-role pairs leaves the revision, and one that changes them raises it, as a read of the
+// per-role set gives it.
 func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	t.Parallel()
 	served := startServedFence(t, nil)

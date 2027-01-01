@@ -249,7 +249,7 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 			}
 			for _, holder := range issue.RoleHolders {
 				if _, err := w.tx.Exec(ctx, `
-					insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+					insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 				`, issue.Key, holder.Role, holder.Session, issue.CreatedAt); err != nil {
 					return fmt.Errorf("the %s of issue %s: %w", holder.Role, issue.Key, err)
 				}

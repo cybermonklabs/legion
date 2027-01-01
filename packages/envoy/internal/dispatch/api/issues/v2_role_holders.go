@@ -53,13 +53,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key stri
 	}) {
 		return false, zero, nil
 	}
-	copied, err := readLegacyRoleHolders(ctx, tx, key)
-	if err != nil {
-		return false, zero, err
-	}
-	fold := foldRoleHolders(storedSession.Holders)
-	if !sameRoleHolders(copied, fold) {
-		return false, zero, nil
-	}
-	return true, shape.answer(storedSession.Issue, revision, fold, storedSession.Holders), nil
+	return true, shape.answer(storedSession.Issue, revision, foldRoleHolders(storedSession.Holders), storedSession.Holders), nil
 }

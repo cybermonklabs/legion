@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +38,9 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table issue_role_holders`); err != nil {
+		t.Fatalf("drop the older role-holder table: %v", err)
+	}
 	written, err := WriteSeed(ctx, database, seed)
 	if err != nil || !written {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
@@ -83,6 +87,18 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		}
 		if claimedBy != wantClaim || !sameTime(claimed, wantClaimed) {
 			t.Errorf("issue %s is claimed by %q at %v, want %q at %v", want.Key, claimedBy, claimed, wantClaim, wantClaimed)
+		}
+		wantHolders, holders := map[string]string{}, map[string]string{}
+		for _, holder := range want.RoleHolders {
+			wantHolders[holder.Role] = holder.Session
+		}
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(jsonb_object_agg(role, session), '{}') from issue_role_session_holders where issue_key = $1 and recorded_at = $2
+		`, want.Key, want.CreatedAt).Scan(&holders); err != nil {
+			t.Fatalf("read the role holders of issue %s: %v", want.Key, err)
+		}
+		if !maps.Equal(holders, wantHolders) {
+			t.Errorf("issue %s holds the role holders %v, want %v", want.Key, holders, wantHolders)
 		}
 		if specVersions != 1 || !sameTime(specAt, &want.CreatedAt) {
 			t.Errorf("the spec of issue %s holds %d versions, the first at %v; want 1 at %s", want.Key, specVersions, specAt, want.CreatedAt)
