@@ -111,7 +111,7 @@ export function changeOfNames(
   askedBefore: readonly string[]
 ): FollowPayload | undefined {
   const saved = savedFollows(view);
-  const isKept = (topic: string) => asked.includes(topic) || !askedBefore.includes(topic);
+  const isKept = (topic: string) => !askedBefore.includes(topic);
   const names = [...new Set([...saved.asked.filter(isKept), ...asked])];
   const topics = new Set(saved.state?.topics ?? unlistedWishes(view).follow);
   return followChange(
@@ -312,18 +312,20 @@ export function stepOfNews(
   const made = news.changes ?? [];
   const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
   const ended = new Set([...news.refused, ...news.takenOff].map(({ topic }) => topic));
+  const isEnded = (topic: string) =>
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => ended.has(form));
   for (const { topic } of unanswered) ended.delete(topic);
   const base =
     list === undefined
       ? news.followsGone === true
         ? []
         : saved?.topics
-      : [...list.topics, ...notAtEnvoy(view)];
+      : [...list.topics, ...notAtEnvoy(view, view.native.list ?? list)];
   const next =
     base === undefined
       ? undefined
       : followed(
-          base.filter((topic) => !ended.has(topic)),
+          base.filter((topic) => !isEnded(topic)),
           unanswered
         );
   const waiting = new Map(unanswered.map(({ topic, kind }) => [topic, kind]));
@@ -395,8 +397,10 @@ export function stepOfWishes(
 const normalized = (topics: Iterable<string>): ReadonlySet<string> =>
   new Set([...topics].map(normalizeSubscriptionTopic));
 
-export function notAtEnvoy(view: RecordView): readonly string[] {
-  const { list } = view.native;
+export function notAtEnvoy(
+  view: RecordView,
+  list: Pick<NativeList, "topics"> | undefined = view.native.list
+): readonly string[] {
   if (list === undefined) return [];
   const { sessionId } = view.binding;
   const known = normalized([...list.topics, ...newestChanges(view).keys()]);

@@ -121,6 +121,9 @@ export interface DeliveryLedgerOptions {
 export const FOLLOW_NOT_SAVED =
   "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
 
+export const SAVED_TOPICS_NOT_READ =
+  "The session's saved topics could not be read: a topic that only another process of this session follows is not ended, and is not named here. Unsubscribe again to end it.";
+
 export interface DeliveryLedger {
   followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
   unfollow(topics: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
