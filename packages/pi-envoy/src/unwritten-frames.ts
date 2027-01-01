@@ -65,9 +65,11 @@ export interface HandedTurn extends StoppedFrame {
   readonly claim: TurnClaim;
   readonly via: "card" | "text" | "typed";
   readonly isCommand?: boolean;
+  readonly isFromRelay?: true;
 }
 
 interface UnwrittenTurn extends HandedTurn {
+  readonly ended: PromiseWithResolvers<HandledOutcome>;
   handedAt: number | undefined;
   typeAgain: (() => Promise<unknown>) | undefined;
   stop: StopState;
@@ -87,6 +89,8 @@ export interface UnwrittenFramesHost {
   sessionID(): string;
   hostIsOn(id: string): boolean;
   settled(): boolean;
+  /** Whether a card may start a turn now; while not, a hand-back keeps such cards for later. */
+  admitsTurns?(): boolean;
   recordsAnswer(): boolean;
   handCard(
     content: string | readonly ContentBlock[],
@@ -229,13 +233,42 @@ export class UnwrittenFrames {
   }
 
   awaitTurn(messageID: string, turn: HandedTurn): void {
+    const ended = Promise.withResolvers<HandledOutcome>();
+    ended.promise.catch(() => undefined);
+    const claim: TurnClaim = {
+      settle: (outcome) => {
+        ended.resolve(outcome);
+        return turn.claim.settle(outcome);
+      },
+      reopen: () => turn.claim.reopen(),
+      release: () => {
+        ended.reject(new Error("Oh My Pi gave the message back before its line was saved"));
+        turn.claim.release();
+      },
+    };
     this.#turns.set(messageID, {
       ...turn,
+      claim,
+      ended,
       handedAt: turn.via === "text" ? this.#moments : undefined,
       typeAgain: undefined,
       stop: undefined,
     });
     this.#syncHandBack();
+  }
+
+  relaysTurn(address: {
+    readonly session_id: string;
+    readonly message_id: string;
+    readonly attempt: number;
+  }): Promise<HandledOutcome> | undefined {
+    const turn = this.#turns.get(address.message_id);
+    const isRelays =
+      turn?.isFromRelay === true &&
+      turn.isCommand !== true &&
+      turn.sessionID === address.session_id &&
+      turn.delivery.attempt === address.attempt;
+    return isRelays ? turn.ended.promise : undefined;
   }
 
   taggedTurns(sessionID: string): ReadonlyMap<string, HandedTurn> {
@@ -434,6 +467,7 @@ export class UnwrittenFrames {
     const sessionID = this.#host.sessionID();
     const canHand = this.#host.recordsAnswer();
     const answers = new Map<string, HostAnswer>();
+    const admits = this.#host.admitsTurns?.() !== false;
     for (const card of [...this.#cards]) {
       if (card.sessionID !== sessionID) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
@@ -442,6 +476,8 @@ export class UnwrittenFrames {
       }
       const isAskedBack = card.stop === "asked-back";
       if (!isAskedBack && (card.stop !== undefined || !canHand)) continue;
+      if (!isAskedBack && !admits && card.deliverAs !== "inert" && card.deliverAs !== "notice")
+        continue;
       try {
         const place = this.#takeBackCard(card, answers);
         if (place === "in-session") this.#settleShown(card);
@@ -482,6 +518,11 @@ export class UnwrittenFrames {
     for (const card of this.#unreadStopped) {
       if (card.sessionID === sessionID) void this.#tellUnreadStopped(card);
     }
+  }
+
+  /** Cards waiting for the host to write them and turns waiting for their outcome. */
+  waiting(): number {
+    return this.#cards.length + this.#turns.size;
   }
 
   releaseOtherSessions(sessionID: string): void {
@@ -728,8 +769,13 @@ export class UnwrittenFrames {
   }
 
   async #settleTurn(turn: UnwrittenTurn): Promise<void> {
-    if (turn.via === "text") await turn.claim.settle(TEXT_TURN_RAN);
-    else await this.#settleWritten(turn);
+    try {
+      if (turn.via === "text") await turn.claim.settle(TEXT_TURN_RAN);
+      else await this.#settleWritten(turn);
+    } catch (error) {
+      turn.ended.reject(error);
+      throw error;
+    }
   }
 
   async #settleWritten({ identity, claim }: Unwritten): Promise<void> {

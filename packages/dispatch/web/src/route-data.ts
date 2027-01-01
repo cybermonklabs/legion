@@ -79,8 +79,8 @@ export const ROUTES = [
   {
     id: "agent-artifact",
     paths: ["/agents/:sessionId/artifacts/:slug"],
-    module: "features/artifacts/AgentArtifactPage.tsx",
-    component: "AgentArtifactPage",
+    module: "features/document/AgentFilePage.tsx",
+    component: "AgentFilePage",
     load: "lazy",
   },
   {

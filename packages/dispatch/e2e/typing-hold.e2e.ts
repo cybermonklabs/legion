@@ -62,7 +62,7 @@ import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
-import { openView, viewRow } from "./issue-views";
+import { openView, viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -147,18 +147,10 @@ async function openWithCaret(page: Page, spec = SPEC, line = "Last line."): Prom
 }
 
 async function clickBesideTheDocument(page: Page): Promise<void> {
-  const row = viewRow(page);
-  const [rowBox, viewsBox] = await Promise.all([
-    row.boundingBox(),
-    page.getByRole("group", { exact: true, name: "View" }).boundingBox(),
-  ]);
-  if (rowBox === null || viewsBox === null) throw new Error("the page draws no row of views");
-  await row.click({
-    position: {
-      x: viewsBox.x + viewsBox.width + 4 - rowBox.x,
-      y: viewsBox.y + viewsBox.height / 2 - rowBox.y,
-    },
-  });
+  const row = viewPanel(page, "Spec").locator("[data-spec-toolbar]");
+  const box = await row.boundingBox();
+  if (box === null) throw new Error("the Spec panel draws no row of version controls");
+  await row.click({ position: { x: box.width - 4, y: box.height / 2 } });
 }
 
 async function openIssueWithCaret(
