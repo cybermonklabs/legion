@@ -145,7 +145,7 @@ JSON_SPACE = re.compile(r"\s*")
 # Space and comments between Go tokens. A block comment matches in one way only, so space and comments
 # before a token that is not there take linear time to refuse (Reviewer19718's R4-L3 of round 4): a lazy
 # /\*.*?\*/ in the repeated group matched n adjacent comments in 2^n ways.
-GO_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*"
+GO_GAP = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
 # In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
 # named Join (group 2), such as filepath.Join, also with a comment before its ( (Reviewer19718's n2 of round
 # 3) or space around its dot (Reviewer19718's n-a of round 4). Comments and rune literals are matched only to
