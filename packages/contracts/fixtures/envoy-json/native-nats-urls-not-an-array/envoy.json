@@ -1,0 +1,6 @@
+{
+  "envoy": {
+    "natsUrls": ["nats://one.internal.example:4222"],
+    "nativeNatsUrls": "wss://one.internal.example"
+  }
+}

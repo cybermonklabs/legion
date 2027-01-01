@@ -135,7 +135,6 @@ type serviceSeams struct {
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
 	beforeFlushMeasure          func(room string)
-	afterBackfillRead           func(room string)
 	afterPublishRefused         func(room string)
 	afterStateLookup            func(room string)
 	beforeCloseBehindHeadLock   func(room string)
@@ -252,8 +251,6 @@ func (h *serviceSeams) runAfterSettleStamp(room string) { runHook(h.afterSettleS
 func (h *serviceSeams) runBeforeObserveUpdate(room string) { runHook(h.beforeObserveUpdate, room) }
 
 func (h *serviceSeams) runBeforeFlushMeasure(room string) { runHook(h.beforeFlushMeasure, room) }
-
-func (h *serviceSeams) runAfterBackfillRead(room string) { runHook(h.afterBackfillRead, room) }
 
 func (h *serviceSeams) runAfterPublishRefused(room string) { runHook(h.afterPublishRefused, room) }
 

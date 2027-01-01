@@ -472,9 +472,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
-		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
-			spec.Role, claim.RoleImplementer, spec.Role)
+	if spec.AgentProgram != "" && !claim.ByCommand(spec.Role) {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
@@ -1189,6 +1189,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}
+	if len(r.nativeNATSURLs) > 0 {
+		add("ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ","))
+	}
 	if r.envoyURL != "" {
 		add("ENVOY_URL", r.envoyURL)
 	}
@@ -1298,6 +1301,7 @@ func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 		{connectFlag, r.streamURL},
 		{"LEGION_DAEMON_URL", r.daemonURL},
 		{"ENVOY_NATS_URL", strings.Join(r.natsURLs, ",")},
+		{"ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ",")},
 		{"ENVOY_URL", r.envoyURL},
 		{"DISPATCH_URL", r.dispatchURL},
 		{"AGENT_SECRETS_URL", brokerURL},

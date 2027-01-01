@@ -14,24 +14,16 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/swaggest/jsonschema-go"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // MaxOperations is the most ops one write takes.
@@ -144,12 +136,20 @@ type batch struct {
 	current int
 }
 
+// CheckSize refuses a write that holds no op, or more than MaxOperations.
+func CheckSize(ops []NodeOperation) error {
+	if len(ops) == 0 || len(ops) > MaxOperations {
+		return refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
+	}
+	return nil
+}
+
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
 // as the store holds it after the last op. writer carries its request's credential, whose approve
 // scope makes a write a person's own. A refused op refuses the whole write: the caller rolls tx back.
 func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation) ([]Written, error) {
-	if len(ops) == 0 || len(ops) > MaxOperations {
-		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
+	if err := CheckSize(ops); err != nil {
+		return nil, err
 	}
 	b := &batch{
 		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
@@ -683,415 +683,14 @@ func (b *batch) writeState(ctx context.Context, key nodeKey, held graphstore.Con
 	return b.write([]graphstore.Node{node}, nil)
 }
 
-func nodeText(words string) (string, error) {
-	words = lineending.ToLF(words)
-	if strings.TrimSpace(words) == "" {
-		return "", refuse(apicode.NodeOperationInput, "a requirement or a check needs text that is not blank")
-	}
-	return words, nil
-}
+//carry:part operation_fields.go
 
-func parseNodeAddress(address string) (nodeKey, bool) {
-	rest, ok := strings.CutPrefix(address, "dispatch://")
-	if !ok {
-		return nodeKey{}, false
-	}
-	kind, id, ok := strings.Cut(rest, "/")
-	if !ok || !graphstore.IsConversationKind(kind) || uuid.Validate(id) != nil || strings.ToLower(id) != id {
-		return nodeKey{}, false
-	}
-	return nodeKey{kind: kind, id: id}, true
-}
+//carry:part operation_addresses.go
 
-const madeByOp = "op:"
+//carry:part operation_places.go
 
-func (b *batch) madeAddress(field, address, kind string) (string, error) {
-	number, ok := strings.CutPrefix(address, madeByOp)
-	if !ok {
-		return address, nil
-	}
-	n, err := strconv.Atoi(number)
-	switch {
-	case err != nil || n < 1 || strconv.Itoa(n) != number:
-		return "", refuse(apicode.NodeOperationInput,
-			"%s names %q: op:N names a node an earlier create of this write made, N its number counting from 1", field, address)
-	case n > b.current:
-		return "", refuse(apicode.NodeOperationInput,
-			"%s names %q, which is this op or a later one: op:N names only a node an earlier create of this write made", field, address)
-	case b.ops[n-1].Op != OpCreate:
-		return "", refuse(apicode.NodeOperationInput, "%s names %q, but op %d is a %s and makes no node", field, address, n, b.ops[n-1].Op)
-	}
-	made := b.made[n-1]
-	if kind != "" && made.kind != kind {
-		return "", refuse(apicode.NodeOperationInput, "%s names %q, the %s op %d made, and takes only a %s", field, address, made.kind, n, kind)
-	}
-	return Address(made.kind, made.id), nil
-}
+//carry:part operation_links.go
 
-func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
-	if address == "" {
-		return nodeKey{}, refuse(apicode.NodeOperationInput, "the %s needs under, the address of its source", key.kind)
-	}
-	if node, ok := b.treeNode(address); ok {
-		return node, nil
-	}
-	return nodeKey{}, needsSource(key, address)
-}
+//carry:part operation_fields.go
 
-func needsSource(key nodeKey, address string) error {
-	return &Refusal{Code: apicode.NodeNeedsSource, Detail: (&graphstore.ConversationLinkError{
-		Kind: key.kind, ID: key.id, Link: graphstore.TuplePartOf, ToKind: "address", ToID: address,
-	}).Error()}
-}
-
-func (b *batch) treeNode(address string) (nodeKey, bool) {
-	return treeNodeOf(b.issue, address)
-}
-
-func treeNodeOf(issue, address string) (nodeKey, bool) {
-	if node, ok := parseNodeAddress(address); ok {
-		return node, node.kind != graphstore.KindSupersession
-	}
-	ref, ok := text.ParseRef(address, text.Origins{})
-	if !ok || ref.Block != "" || ref.Document != "" {
-		return nodeKey{}, false
-	}
-	switch ref.Kind {
-	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		if ref.IssueKey != issue {
-			return nodeKey{}, false
-		}
-	case graphstore.KindConstraint:
-	default:
-		return nodeKey{}, false
-	}
-	return nodeKey{kind: ref.Kind, id: ref.ID}, true
-}
-
-// AfterNode is the node a write's after names in issue's conversation tree, other than the
-// parent the write names: a requirement, a check, a constraint, or an ask, a comment or a message
-// of issue, deleted or not, that every reader of the issue sees (its graph row is of the project's
-// visibility, with no parties). ok is false for any other address. Whether the node stands right
-// under the parent is graphstore.PlaceRank's to answer.
-func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind, id string, ok bool, err error) {
-	named, ok := treeNodeOf(issue, after)
-	if !ok {
-		return "", "", false, nil
-	}
-	if ok, err = seenByEveryReader(ctx, q, named); err != nil || !ok {
-		return "", "", false, err
-	}
-	return named.kind, named.id, true, nil
-}
-
-func seenByEveryReader(ctx context.Context, q store.Queryer, node nodeKey) (bool, error) {
-	var shown bool
-	if err := q.QueryRow(ctx, `
-		select exists (select from graph_nodes n
-			where n.kind = $1 and n.id = $2 and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)
-	`, node.kind, node.id, graphstore.VisibilityProject).Scan(&shown); err != nil {
-		return false, fmt.Errorf("read who sees the %s %s: %w", node.kind, node.id, err)
-	}
-	return shown, nil
-}
-
-func servedRequirements(kind string, addresses []string, create bool) ([]string, error) {
-	if kind != graphstore.KindCheck {
-		if len(addresses) > 0 {
-			return nil, refuse(apicode.NodeOperationInput, "only a check serves requirements")
-		}
-		return nil, nil
-	}
-	if len(addresses) == 0 && (create || addresses != nil) {
-		return nil, refuse(apicode.NodeOperationInput, "a check serves at least one requirement")
-	}
-	var ids []string
-	for _, address := range addresses {
-		requirement, ok := parseNodeAddress(address)
-		if !ok || requirement.kind != graphstore.KindRequirement {
-			return nil, refuse(apicode.NodeOperationInput, "serves names %q, which is no requirement's address", address)
-		}
-		if !slices.Contains(ids, requirement.id) {
-			ids = append(ids, requirement.id)
-		}
-	}
-	return ids, nil
-}
-
-func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []string) ([]graphstore.Tuple, error) {
-	wanted, err := servedRequirements(key.kind, addresses, false)
-	if err != nil {
-		return nil, err
-	}
-	served, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TupleServes})
-	if err != nil {
-		return nil, err
-	}
-	var changes []graphstore.Tuple
-	var kept []string
-	for _, was := range served {
-		if slices.Contains(wanted, was.ToID) {
-			kept = append(kept, was.ToID)
-			continue
-		}
-		changes = append(changes, b.tuple(key, graphstore.TupleServes, was.ToKind, was.ToID, false))
-	}
-	for _, requirement := range wanted {
-		if !slices.Contains(kept, requirement) {
-			changes = append(changes, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
-		}
-	}
-	return changes, nil
-}
-
-var informedByKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, graphstore.KindConstraint}
-
-var informedBySQL = `
-	select key.kind, key.id
-	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
-	where not exists (
-		select 1 from graph_nodes n
-		where n.kind = key.kind and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
-		  and ` + refs.VisibleRow("n", "$4") + `
-		  and case key.kind
-			when '` + graphstore.KindAsk + `' then exists (
-				select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
-			when '` + graphstore.KindComment + `' then exists (
-				select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
-			when '` + graphstore.KindMessage + `' then exists (
-				select 1 from messages m where m.id = key.id::uuid and m.issue_key = $3 and m.deleted_at is null)
-			else coalesce((
-				select p.asserted from graph_tuples p
-				where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
-				  and p.to_kind = '` + graphstore.KindIssue + `' and p.to_id = $3
-				order by p.seq desc limit 1), false)
-		  end)
-	order by key.position
-	limit 1`
-
-func (b *batch) informedByAddress(source nodeKey) string {
-	if source.kind == graphstore.KindConstraint {
-		return Address(source.kind, source.id)
-	}
-	return "dispatch://" + b.issue + "/" + source.kind + "/" + source.id
-}
-
-func (b *batch) unreadable(address string) error {
-	return refuse(apicode.InformedByUnreadable,
-		"informed_by names %s, which is no ask, comment, message or constraint of issue %s that this writer reads", address, b.issue)
-}
-
-func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string) ([]nodeKey, error) {
-	if key.kind != graphstore.KindRequirement {
-		if addresses != nil {
-			return nil, refuse(apicode.NodeOperationInput, "only a requirement takes informed_by")
-		}
-		return nil, nil
-	}
-	var sources []nodeKey
-	for _, address := range addresses {
-		ref, ok := text.ParseRef(address, text.Origins{})
-		id, err := uuid.Parse(ref.ID)
-		if !ok || err != nil || ref.Block != "" || ref.Document != "" || !slices.Contains(informedByKinds, ref.Kind) {
-			return nil, refuse(apicode.NodeOperationInput,
-				"informed_by names %q, which is no address of an ask, a comment, a message or a constraint", address)
-		}
-		if ref.Kind != graphstore.KindConstraint && ref.IssueKey != b.issue {
-			return nil, b.unreadable(address)
-		}
-		if source := (nodeKey{kind: ref.Kind, id: id.String()}); !slices.Contains(sources, source) {
-			sources = append(sources, source)
-		}
-	}
-	if len(sources) == 0 {
-		return nil, nil
-	}
-	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
-	for index, source := range sources {
-		kinds[index], ids[index] = source.kind, source.id
-	}
-	var unseen nodeKey
-	stop := access.Span(ctx)
-	err := b.tx.QueryRow(ctx, informedBySQL, kinds, ids, b.issue, refs.VisibilityArg(b.writer)).Scan(&unseen.kind, &unseen.id)
-	stop()
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return sources, nil
-	case err != nil:
-		return nil, fmt.Errorf("read the nodes informed_by names: %w", err)
-	}
-	return nil, b.unreadable(b.informedByAddress(unseen))
-}
-
-func (b *batch) informedByChanges(ctx context.Context, key nodeKey, addresses []string) ([]graphstore.Tuple, error) {
-	wanted, err := b.informedBy(ctx, key, addresses)
-	if err != nil {
-		return nil, err
-	}
-	held, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TupleInformedBy})
-	if err != nil {
-		return nil, err
-	}
-	var changes []graphstore.Tuple
-	var kept []nodeKey
-	for _, was := range held {
-		if source := (nodeKey{kind: was.ToKind, id: was.ToID}); slices.Contains(wanted, source) {
-			kept = append(kept, source)
-			continue
-		}
-		changes = append(changes, b.tuple(key, graphstore.TupleInformedBy, was.ToKind, was.ToID, false))
-	}
-	for _, source := range wanted {
-		if !slices.Contains(kept, source) {
-			changes = append(changes, b.tuple(key, graphstore.TupleInformedBy, source.kind, source.id, true))
-		}
-	}
-	return changes, nil
-}
-
-func checkFields(kind string, supplied, held map[string]string, create bool) (map[string]string, error) {
-	if kind != graphstore.KindCheck {
-		if len(supplied) > 0 {
-			return nil, refuse(apicode.NodeOperationInput, "only a check takes fields")
-		}
-		return nil, nil
-	}
-	attributes, _ := pmdoc.BlockTypeAttributes(graphstore.KindCheck)
-	fields := map[string]string{}
-	for _, name := range slices.Sorted(maps.Keys(supplied)) {
-		value := supplied[name]
-		attribute, known := attributes.Lookup(name)
-		if !known || name == "serves" || attribute.Server {
-			return nil, refuse(apicode.NodeOperationInput, "a check takes no field %q: its fields are %s", name, strings.Join(FieldNames(), ", "))
-		}
-		switch {
-		case value == "":
-		case attribute.Kind == "enum" && !slices.Contains(attribute.Choices, value):
-			return nil, refuse(apicode.InvalidAttributeValue, "the check field %s takes %s, not %q", name, strings.Join(attribute.Choices, ", "), value)
-		case attribute.Kind == "bool" && value != "true" && value != "false":
-			return nil, refuse(apicode.InvalidAttributeValue, "the check field %s takes true or false, not %q", name, value)
-		}
-		fields[name] = lineending.ToLF(value)
-	}
-	value := func(name string) string {
-		if set, given := fields[name]; given {
-			return set
-		}
-		return held[name]
-	}
-	if create && fields["when"] == "" {
-		fields["when"] = "before_merge"
-	}
-	if !create && value("when") == "" {
-		return nil, refuse(apicode.NodeOperationInput, "a check keeps its when: set it to before_merge, after_merge or default_branch")
-	}
-	if value("when") == "before_merge" && strings.TrimSpace(value("negative_control")) == "" {
-		return nil, refuse(apicode.NegativeControlRequired, "a before_merge check needs a negative_control: how its run is shown able to fail")
-	}
-	return fields, nil
-}
-
-// FieldNames is the fields a check takes, in the order the check block declares them: every
-// attribute of the check block but serves, which a check states by its serves tuples.
-func FieldNames() []string {
-	attributes, _ := pmdoc.BlockTypeAttributes(graphstore.KindCheck)
-	var names []string
-	for _, attribute := range attributes {
-		if attribute.Name != "serves" && !attribute.Server {
-			names = append(names, attribute.Name)
-		}
-	}
-	return names
-}
-
-// PrepareJSONSchema names, in the API's schema, the fields a check takes: the check block's own
-// declaration (FieldNames), which is what checkFields holds a write to. A client reads there which
-// names it may send, and no other name.
-func (NodeOperation) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	fields := (&jsonschema.Schema{}).WithType(jsonschema.Object.Type())
-	for _, name := range FieldNames() {
-		field := (&jsonschema.Schema{}).WithType(jsonschema.String.Type())
-		fields.WithPropertiesItem(name, field.ToSchemaOrBool())
-	}
-	none := false
-	fields.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: &none})
-	schema.Properties["fields"] = fields.ToSchemaOrBool()
-	return nil
-}
-
-func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[string]string, error) {
-	rows, err := q.Query(ctx, graphstore.CurrentValuesSQL, key.kind, key.id)
-	if err != nil {
-		return nil, fmt.Errorf("read the values of %s %s: %w", key.kind, key.id, err)
-	}
-	values := map[string]string{}
-	var name, value string
-	if _, err := pgx.ForEachRow(rows, []any{&name, &value}, func() error {
-		values[name] = value
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the values of %s %s: %w", key.kind, key.id, err)
-	}
-	return values, nil
-}
-
-func (b *batch) treePlace(ctx context.Context, key, parent nodeKey, under, after string) (graphstore.TreePlace, error) {
-	place := graphstore.TreePlace{ParentKind: parent.kind, ParentID: parent.id}
-	if after != "" {
-		if named, ok := b.treeNode(after); ok && named == parent || parent.kind == graphstore.KindIssue && after == under {
-			place.AfterKind, place.AfterID = parent.kind, parent.id
-		} else {
-			kind, id, ok, err := AfterNode(ctx, b.tx, b.issue, after)
-			if err != nil {
-				return graphstore.TreePlace{}, err
-			}
-			if !ok {
-				return graphstore.TreePlace{}, afterRefused(key, under, after)
-			}
-			place.AfterKind, place.AfterID = kind, id
-		}
-	}
-	return place, nil
-}
-
-// standsThere reports whether key, which stands under parent, already stands where a move with after
-// puts it. An empty after leaves it where it stands.
-func (b *batch) standsThere(ctx context.Context, key, parent nodeKey, under, after string) (bool, error) {
-	if after == "" {
-		return true, nil
-	}
-	place, err := b.treePlace(ctx, key, parent, under, after)
-	if err != nil {
-		return false, err
-	}
-	return graphstore.StandsAt(ctx, b.tx, place, key.kind, key.id)
-}
-
-func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
-	place, err := b.treePlace(ctx, key, parent, under, after)
-	if err != nil {
-		return "", err
-	}
-	position, found, err := graphstore.PlaceRank(ctx, b.tx, place, key.kind, key.id, b.at)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", afterRefused(key, under, after)
-	}
-	return position, nil
-}
-
-func afterRefused(key nodeKey, under, after string) error {
-	return refuse(apicode.UnderInput, "%s", AfterRefused(article(key.kind), under, after))
-}
-
-// AfterRefused is the refusal of an after that names no node standing right under the node under
-// names, for a write of what ("an ask", "a requirement"). A malformed address, a missing node, a
-// node of another issue or under another node, the node itself and a node the writer cannot read
-// get the same words, so the refusal cannot show which.
-func AfterRefused(what, under, after string) string {
-	return fmt.Sprintf("after %s names no node that stands right under %s and that you can read: name %s itself, "+
-		"which writes %s first under it, or by its dispatch:// address a node that stands right under it, "+
-		"which writes %s right after that node", after, under, under, what, what)
-}
+//carry:part operation_places.go

@@ -101,9 +101,9 @@ export function gatedStepOf({
     const since = () => {
       const lines = running().linesSince(mark);
       return {
-        refusals: lines.brokers.flat().filter((record) => record.message === REFUSAL_LINE),
+        refusals: lines.brokers.flat().filter((record) => record["message"] === REFUSAL_LINE),
         posts: lines.access.filter(
-          (record) => record.method === "POST" && record.path === resultsPath
+          (record) => record["method"] === "POST" && record["path"] === resultsPath
         ).length,
       };
     };
