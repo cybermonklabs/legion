@@ -13,6 +13,7 @@ import threading
 import unittest
 import uuid
 from collections import Counter, namedtuple
+from concurrent.futures import Future
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,7 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from dispatch_read import DispatchRefused
+from dispatch_read import DispatchRefused, DispatchUnanswered
 from measure_test import FakeClock
 from quality_dispatch import ItemReads
 from quality_gate import DRY_RECORD, GATE_RECORD
@@ -652,6 +653,15 @@ class GateSidesTest(SidesTest):
         self.assertLess(means["full"]["failed_as_misses"], 0)
         self.assertEqual(means["keywords_only"]["failed_as_misses"], 0.0)
 
+    def test_a_dry_run_that_records_on_the_change_issue_checks_and_lists_it_once(self):
+        paths = self.paired_runs()
+        self.client.reads.clear()
+        self.gate(paths, "--dry-run", "--record-issue", CHANGE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
+        self.assertEqual([self.client.reads.count(f"/api/v2/issues/{CHANGE}{part}") for part in ("", "/artifacts")],
+                         [1, 1])
+        self.assertIn((CHANGE, DRY_RECORD), self.records)
+        self.assertNotIn((CHANGE, GATE_RECORD), self.records)
+
     def test_rerank_records_pass_with_a_step_mark_and_list_the_queries_without_its_sign(self):
         outcomes = {self.text(self.ids[0]): "timed_out", self.text(self.ids[1]): None}
         self.site.rerank = lambda text: outcomes.get(text, "reranked")
@@ -1039,8 +1049,117 @@ class GoneTest(unittest.TestCase):
                 else:
                     self.assertGreater(client.most, 1)
 
+    def test_one_run_reads_each_item_path_once_with_refusals_and_threads(self):
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self):
+                self.reads, self.lock = [], threading.Lock()
+
+            def get(self, path):
+                with self.lock:
+                    self.reads.append(path)
+                threading.Event().wait(0.05)
+                refusals = {"/api/v2/issues/ACME-404": (404, "ISSUE_NOT_FOUND"),
+                            "/api/v2/issues/ACME-410": (410, "ARTIFACT_DELETED")}
+                if path in refusals:
+                    raise DispatchRefused(refusals[path][0], "refused", refusals[path][1])
+                return {"key": "ACME-50", "status": "todo", "title": "Owner"}
+
+        client = Client()
+        items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        for key, reason in (("issue:ACME-404", "not found"), ("issue:ACME-410", "deleted")):
+            with self.subTest(key=key):
+                self.assertEqual(items.gone(key), reason)
+                self.assertIsNone(items.metadata(key).created_at)
+                self.assertIsNone(items.text(key))
+        titles = []
+        threads = [threading.Thread(target=lambda: titles.append(items._issue_title("ACME-50"))) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(titles, ["ACME-50 [todo]: Owner"] * 4)
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-404", "/api/v2/issues/ACME-410",
+                                        "/api/v2/issues/ACME-50"])
+
+    def test_threads_waiting_for_one_read_share_its_failure_and_the_next_caller_reads_again(self):
+        waiting, everyone = [], threading.Event()
+
+        class Counted(Future):
+            def exception(self, timeout=None):
+                if not self.done():
+                    waiting.append(self)
+                    if len(waiting) == 3:
+                        everyone.set()
+                return super().exception(timeout)
+
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self):
+                self.reads = []
+
+            def get(self, path):
+                self.reads.append(path)
+                everyone.wait(5)
+                raise DispatchUnanswered(path, 503, "busy")
+
+        client = Client()
+        items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        failures, lock = [], threading.Lock()
+
+        def ask():
+            try:
+                items._issue_title("ACME-50")
+            except DispatchUnanswered as error:
+                with lock:
+                    failures.append(error.status)
+
+        with patch("quality_dispatch.Future", Counted):
+            threads = [threading.Thread(target=ask) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertTrue(everyone.is_set())
+        self.assertEqual(failures, [503] * 4)
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50"])
+        with self.assertRaises(DispatchUnanswered):
+            items._issue_title("ACME-50")
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50"] * 2)
+
+    def test_a_refusal_is_kept_only_when_it_says_the_item_is_unavailable(self):
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self, status, code):
+                self.status, self.code, self.reads = status, code, 0
+
+            def get(self, path):
+                self.reads += 1
+                raise DispatchRefused(self.status, "refused", self.code)
+
+        for status, code, reads in ((403, None, 1), (404, "ISSUE_NOT_FOUND", 1), (410, "ARTIFACT_DELETED", 1),
+                                    (404, "NO_ROUTE", 2), (410, "PAGE_TOKEN_EXPIRED", 2), (500, "INTERNAL", 2)):
+            with self.subTest(status=status, code=code):
+                client = Client(status, code)
+                items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
+                for _ in range(2):
+                    with self.assertRaises(DispatchRefused) as refused:
+                        items._row("/api/v2/issues/ACME-1")
+                    self.assertEqual((refused.exception.status, refused.exception.code), (status, code))
+                self.assertEqual(client.reads, reads)
+
 
 class ReadPaceTest(unittest.TestCase):
+    def commands(self):
+        paths = [str(Path(self.enterContext(tempfile.TemporaryDirectory())) / name) for name in "abcd"]
+        return (["outcome", "--later-full", paths[0], "--later-keywords", paths[1], "--model-under-test", "none"],
+                ["gate", "--dry-run", "--issue", CHANGE, "--record-issue", DRY_ISSUE, "--commit", "a" * 40,
+                 "--aim", "short", "--main-full", paths[0], "--main-keywords", paths[1], "--change-full", paths[2],
+                 "--change-keywords", paths[3], "--no-mark", "a test", "--model-under-test", "none"])
+
     def test_read_pace_reaches_the_client_of_gate_and_outcome(self):
         made = []
 
@@ -1048,17 +1167,22 @@ class ReadPaceTest(unittest.TestCase):
             made.append(options.get("pace"))
             raise RuntimeError("no Dispatch in this test")
 
-        paths = [str(Path(self.enterContext(tempfile.TemporaryDirectory())) / name) for name in "abcd"]
-        commands = (["outcome", "--later-full", paths[0], "--later-keywords", paths[1], "--model-under-test", "none"],
-                    ["gate", "--dry-run", "--issue", CHANGE, "--record-issue", DRY_ISSUE, "--commit", "a" * 40,
-                     "--aim", "short", "--main-full", paths[0], "--main-keywords", paths[1], "--change-full", paths[2],
-                     "--change-keywords", paths[3], "--no-mark", "a test", "--model-under-test", "none"])
         with patch("score_set.ReadOnlyDispatch", client), redirect_stderr(io.StringIO()):
-            for command in commands:
+            for command in self.commands():
                 with self.subTest(command=command[0]):
                     made.clear()
                     self.assertEqual(main([*command, "--read-pace", "3"]), 1)
                     self.assertEqual(made[:1], [3.0])
+
+    def test_read_pace_must_be_finite_nonnegative_seconds(self):
+        made = []
+        with patch("score_set.ReadOnlyDispatch", lambda **options: made.append(options)):
+            for command in self.commands():
+                for pace in ("-3", "nan", "inf"):
+                    with self.subTest(command=command[0], pace=pace), redirect_stderr(io.StringIO()) as stderr:
+                        self.assertEqual(main([*command, "--read-pace", pace]), 1)
+                        self.assertIn("--read-pace", stderr.getvalue())
+        self.assertEqual(made, [])
 
 
 if __name__ == "__main__":

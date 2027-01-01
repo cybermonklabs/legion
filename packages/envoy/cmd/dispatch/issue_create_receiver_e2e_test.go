@@ -38,6 +38,8 @@ import (
 
 const receiverMigration = "20261211035406"
 
+// The `backfill` patch also sets the pin of migration `20261211035406` in each baseline that covers it to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
