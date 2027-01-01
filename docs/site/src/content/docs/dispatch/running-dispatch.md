@@ -987,7 +987,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
-`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
@@ -1146,7 +1146,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1958,10 +1958,10 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 With `priority=` it leaves that issue out.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
-Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
 ```sql
-SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_open', 'dispatch_row_limited']) AS role;
 ```
 
 Make each role that it shows without a second value, as a login that may make roles:
@@ -1969,11 +1969,15 @@ Make each role that it shows without a second value, as a login that may make ro
 ```sql
 CREATE ROLE dispatch_reader NOLOGIN;
 CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_open NOLOGIN NOBYPASSRLS NOINHERIT;
 CREATE ROLE dispatch_row_limited NOLOGIN;
 ```
 
-Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
-No dump holds the roles or this grant, because both belong to the server.
+No migration makes a fifth role, `dispatch_dump_reader`, which an administrator gives to [a login that dumps the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own).
+Where the dumped database's server had it, make it on the target server too, because the dump holds a grant to it: `CREATE ROLE dispatch_dump_reader NOLOGIN`.
+
+Then let Dispatch's login act as `dispatch_app` and as `dispatch_open`, the two roles of its requests: `GRANT dispatch_app, dispatch_open TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or these grants, because both belong to the server.
 The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
 Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
 Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
@@ -2262,7 +2266,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
@@ -2650,7 +2654,8 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log names the web app at most by its build, in `web_build`.
+browser's, so the access log names the web app by the fields that its page gives:
+[`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update

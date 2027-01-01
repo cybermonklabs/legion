@@ -13,7 +13,7 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 8
+_DOWN_FILE_PARTS = 10
 
 # keep
 _BY_SERVICE = {
@@ -34,6 +34,9 @@ _BY_SERVICE = {
         ],
     ),
 }
+
+# keep
+_OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
 
 # keep
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
@@ -74,9 +77,18 @@ _GENERATED_SQL = [
     "TestEveryFixedKeyTableHasNoMutableProtectionSource",
     "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
+    "TestInstalledStampAndPredecessorAgreeWithQuery",
     "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+    "TestNoLaterFileTakesTheSettingsOfAKeyFunction",
     "TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection",
     "TestPrimaryKeyStampReadsPreservePredecessorLocks",
+    "TestStampAndQueryAgreeOnSourceExistence",
+    "TestStampAndQueryAgreeOnTargetsAndCopies",
+    "TestStampAndQueryAgreeOnTheDirectKey",
+    "TestStampAndQueryFillOldRowsOnUnrelatedWrites",
+    "TestStampAndQueryKeepRetainedSourceProtection",
+    "TestStampAndQueryKeepWriterPlacement",
+    "TestStampAndQueryPreferEveryProjectInScalarTargets",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -96,6 +108,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -139,10 +152,11 @@ go_test(
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
-        ]),
+        ] + _OWN_SERVER),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
+        "README.md",  # keep
         "sqlfunctions_generated.go",  # keep
         ":files_migrations_any",  # keep
         ":table_statements.txt",  # keep
@@ -164,6 +178,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
@@ -207,6 +224,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -249,6 +267,23 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_reader_grants_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_OWN_SERVER),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql_server"],
+)
 
 # keep
 go_test_part(
