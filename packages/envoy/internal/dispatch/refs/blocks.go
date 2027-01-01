@@ -2261,8 +2261,7 @@ type OwedBlock struct {
 // (blockIndexOwedSQL), read for who, and owed false, with nothing else, for a block of any other
 // document. document_blocks then holds an earlier version's rows of the document, or none, and no
 // row says which blocks the owed version holds, so loadBlockNodes would answer the block as that
-// earlier version left it. A block of a document marked deleted (artifact_deletions) is owed false
-// too, whatever its index owes, so the caller reads it as loadBlockNodes does: as missing.
+// earlier version left it.
 //
 // Where the store holds the block's node that writeStatedBlock admits, and who may see it, the
 // node is built as loadBlockNodes builds a block's, at the owed version: made as the index records
@@ -2316,8 +2315,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			from graph_nodes n
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
-		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number")+`
-			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)`,
+		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
 		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
