@@ -1577,9 +1577,13 @@ The four share one module, which pins their dependency versions, and one image; 
   While something is hidden from somebody, a request that left a mark through the request pool settles it after its commit, for at most 2 seconds.
   No server opens that pool yet, so a `worker` settles every mark.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
-  A write that changes stored runs or deliveries locks their heads, their items, their runs and then the stored deliveries, in that order, before the lock of the delivery change log.
+
+- A write that changes stored runs or deliveries locks their heads, their items, their runs and then the stored deliveries, in that order, before the lock of the delivery change log.
   Rows of one kind go in the order of their repositories' names by their bytes (`collate "C"`), in the settlement too, since two statements in two orders deadlock over the two spellings of one pull request.
-  The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
+  A transaction that writes several pull requests, as the credit pass and the save of a task plan do, takes the advisory locks of all of them first, and every other writer of stored deliveries holds one pull request alone.
+  The event of a deploy is appended before those rows are locked, so its writer takes the lock of the issue's owner first, as a write of a head does: without it, one could hold the issue and the other the head.
+
+- The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
   All keys share 1,024 of these locks, and all addresses another 1,024, because one pull request can name any number of them and the locks of every session of the server stand in one table of a fixed size.
   So a new issue whose key an open head write names waits for that write, and now and then one waits for a write that does not concern it.
   Each statement of a save waits for at most 2 seconds (`store.SaveLockWait`), then the save writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
