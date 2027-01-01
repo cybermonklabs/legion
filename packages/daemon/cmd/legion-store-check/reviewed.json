@@ -499,6 +499,11 @@
       "name": "task_launch_sandbox_worktree",
       "sha256": "f27b2b205cc5f6c02531d11afacd2c8c75484e6dc81c3675b338e455bb667948",
       "effect": "adds"
+    },
+    {
+      "name": "actor_owners",
+      "sha256": "2752d5f9e48603a55a08f97ccf7ed74902a7f411066b7f5e1227d66124cac0ce",
+      "effect": "adds"
     }
   ],
   "maps": {
