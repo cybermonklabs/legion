@@ -1,11 +1,15 @@
 package skewpostgres
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -1172,4 +1176,80 @@ func TestTheStartAndTheRemovalRefuseADockerOtherThanTheOneDockerHostNames(t *tes
 			})
 		}
 	}
+}
+
+const daemonProbe = "SKEW_POSTGRES_DAEMON_PROBE"
+
+func TestTheDockerCheckSeesTheDockerThatTestcontainersPicks(t *testing.T) {
+	if os.Getenv(daemonProbe) != "" {
+		host, err := (&realDocker{}).daemon(context.Background())
+		fmt.Printf("daemon=%s error=%v\n", host, err)
+		return
+	}
+	t.Parallel()
+	dir, err := os.MkdirTemp("/tmp", "skew-docker-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	checked, other := dockerAPI(t, filepath.Join(dir, "checked.sock")), dockerAPI(t, filepath.Join(dir, "other.sock"))
+	silent := "unix://" + filepath.Join(dir, "silent.sock")
+	for _, c := range []struct {
+		name, dockerHost, properties, want string
+	}{
+		{"DOCKER_HOST alone", checked, "", "daemon=" + checked + " error=<nil>"},
+		{"tc.host before DOCKER_HOST", checked, "tc.host=" + other + "\n", "daemon=" + other + " error=<nil>"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := probeDaemon(t, c.dockerHost, c.properties); got != c.want {
+				t.Errorf("Testcontainers' client says %q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("a DOCKER_HOST that does not answer", func(t *testing.T) {
+		got := probeDaemon(t, silent, "docker.host="+other+"\n")
+		if got == "daemon="+silent+" error=<nil>" || !strings.HasSuffix(got, " error=<nil>") {
+			t.Errorf("Testcontainers' client says %q, want another Docker than %s", got, silent)
+		}
+	})
+}
+
+func probeDaemon(t *testing.T, dockerHost, properties string) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".testcontainers.properties"), []byte(properties), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDockerCheckSeesTheDockerThatTestcontainersPicks$")
+	dropped := regexp.MustCompile(`\A(DOCKER_[^=]*|TESTCONTAINERS_[^=]*|HOME|XML_OUTPUT_FILE|TEST_PREMATURE_EXIT_FILE|TESTBRIDGE_TEST_ONLY)=`)
+	for _, variable := range os.Environ() {
+		if !dropped.MatchString(variable) {
+			cmd.Env = append(cmd.Env, variable)
+		}
+	}
+	cmd.Env = append(cmd.Env, "HOME="+home, "DOCKER_HOST="+dockerHost, daemonProbe+"=1")
+	output, err := cmd.CombinedOutput()
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.HasPrefix(line, "daemon=") {
+			return line
+		}
+	}
+	t.Fatalf("the probe printed no daemon= line (%v):\n%s", err, output)
+	return ""
+}
+
+func dockerAPI(t *testing.T, path string) string {
+	t.Helper()
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.47")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return "unix://" + path
 }

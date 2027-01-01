@@ -146,6 +146,8 @@ It checks:
 
 - the Docker check, for the start and for the removal: an empty `DOCKER_HOST`, Testcontainers on another Docker, and a lookup that fails or hangs, each refused with exit 2 before a container is created or removed;
 
+- the Docker that the real Testcontainers client connects to, with two stand-in Docker APIs on local sockets and one child process for each case, since Testcontainers picks its Docker once in a process: `DOCKER_HOST` alone gives that Docker, a `tc.host` in `~/.testcontainers.properties` gives its own Docker before `DOCKER_HOST`, and a `DOCKER_HOST` that does not answer gives another Docker;
+
 - removals: after a final read that fails, within 6 s when every final read hangs or the bridge address lookup hangs, with no time left of the budget, after a lost or malformed private password, when the final evidence cannot be written (directories in the way, no evidence directory, or a pipe that nobody reads), of a container the start did not verify, of a missing container, and removals that fail, hang, leave the container listed or cannot list it.
 
 After every case it checks that no password is on standard output, on standard error, in any evidence file, in any query or in any Docker argument.
