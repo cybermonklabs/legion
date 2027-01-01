@@ -433,7 +433,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
 			CI:         &model.CheckCI{Run: mergebot.CIOKCheck, State: model.CIStateNoResult, Case: checkkit.CiCaseAbsentForTest, Commit: apitest.HeadCommit, Repo: "acme/widgets"},
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
-		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "acme/widgets", "legion/GATE-1", "legion/GATE-1")
 		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, map[string]bool{"c1": true}, "acme/widgets")
 		results.AcceptanceRequired, results.AcceptancePassed = true, true
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); !readiness.Ready || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {

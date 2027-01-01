@@ -349,7 +349,7 @@ func TestALinkedMergedPullRequestReadThroughAForkHoldsNoClose(t *testing.T) {
 					t.Fatalf("control: the close of an issue linking a merged pull request main held was taken: %s", response.Body.String())
 				}
 				if row.onePatch {
-					apitest.CloseCheckRefusal(t, response, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+					apitest.RequireRefused(t, response, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
 				}
 				apitest.CloseCheckStatus(t, database, issue, "triage", false)
 				return
