@@ -136,6 +136,8 @@ func SearchEngineConditionsForTest(v *searchEngine) string { return v.conditions
 
 func SearchEngineRankedForTest(v *searchEngine) string { return v.ranked }
 
+func SearchEngineLeftOutForTest(v *searchEngine) int { return v.leftOut }
+
 var SearchFusedSQLForTest = searchFusedSQL
 
 const SearchFusionKForTest = searchFusionK
@@ -190,7 +192,7 @@ type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
 	Lists          SearchKeywordLists
-	ListDepths     *core.SearchKeywordListDepthsForTest
+	ListDepths     *SearchKeywordListDepthsForTest
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet

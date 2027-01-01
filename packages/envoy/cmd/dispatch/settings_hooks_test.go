@@ -311,6 +311,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD"
+		for raw, want := range map[string]time.Duration{"": 0, "1s": time.Second} {
+			if got := resolveWith(t, map[string]string{name: raw}).RoomOutageRenewalPeriod; got != want {
+				t.Errorf("%s=%q: RoomOutageRenewalPeriod = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
 		for raw, want := range map[string][]string{"": nil, " dispatch_doc_awareness ": {"dispatch_doc_awareness"}} {

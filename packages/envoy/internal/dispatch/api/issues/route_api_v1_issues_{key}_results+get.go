@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -20,8 +21,8 @@ var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", check
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"After them come the proposed and settled check nodes of the issue's conversation tree, in the order they were made, each in its accepted version (while a change to a settled node waits for a person, the version last settled): block_id and ref its address dispatch://check/<id>, artifact_id empty, version 0, sha256 the digest of its words, state and revision, serves the addresses of the requirement nodes it serves, and results those recorded against the node and against each check block the conversion moved to it (moved_to) that no document holds now, each once; an issue with no Verification document lists them too, and a read at a cut lists none. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
@@ -199,10 +200,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"for that build recorded at or after its deploy time count. A named " +
 		"program selects that program alone. An unnamed check selects the only deployed program if there is " +
 		"one. Several deployed programs without a selection give unknown with reason program_not_named. No " +
-		"current deploy gives unknown with reason no_deploy. A deploy that does not hold the required merge " +
-		"gives unknown with reason deploy_not_merged. No qualifying observation gives unknown with reason " +
-		"no_result_from_deploy. pass_stands.deploy lists the program, commit and deploy time. not_counted " +
-		"explains why the wrong build or a result before that deploy does not count. A named commit read does " +
+		"current deploy gives unknown with reason no_deploy. Unknown with reason deploy_not_merged means that " +
+		"Dispatch found no qualifying basis of the check for the deploy's commit. No qualifying " +
+		"observation gives unknown with reason no_result_from_deploy. pass_stands.deploy lists the program, " +
+		"commit and deploy time. not_counted explains why the wrong build or a result before that deploy " +
+		"does not count. A named commit read does " +
 		"not consult today's deploy.\n\n" +
 		"currency is a compatibility field for dispatch clients older than pi-envoy " + resultsCurrencyClientVersion + ". A result at a " +
 		"matching basis with unchanged check words, no retraction and no not_counted reason has currency " +
@@ -391,7 +393,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listCheckResults(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/checks"),
-	Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + core.AsOfTypelessVersionAtACut,
+	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + core.AsOfTypelessVersionAtACut,
 		WriteNote: checkkit.IssueResultsWriteNote},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: checkkit.IssueCheckResults{}, Params: issueResultsQuery{},

@@ -5,6 +5,7 @@ const CheckResultColumnsBeforeObserved = `select id::text, issue_key, check_issu
 
 const CheckResultColumnsAfterObserved = `, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,
+	coalesce(commit_repository_id, 0),
 	check_results.recorded_at, run_branch, check_subject, check_program,
 	carried_from, ci_absent, ci_superseded, ci_superseding_run_id,
 	check_results.request_id, check_results.attempt_id, check_results.ran,

@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
 
 // ThreadPosition is the position of a log of an issue's threads.
-var ThreadPosition = PositionFieldForAPI{Field: threadpage.PositionField, Type: PositionTimeAndID}
+var ThreadPosition = routing.PositionField{Field: threadpage.PositionField, Type: routing.PositionTimeAndID}
 
 // ThreadList bounds a page of a log of an issue's threads.
-var ThreadList = ListBoundsForAPI{Default: contracts.DefaultThreadPageLimit, Max: contracts.MaxThreadPageLimit}
+var ThreadList = routing.ListBounds{Default: contracts.DefaultThreadPageLimit, Max: contracts.MaxThreadPageLimit}
 
 // ThreadLogText describes a log of an issue's threads. entries says what a thread and an item of the
 // log are, filters what its query takes beside the page, the positions and the author, and limit how
