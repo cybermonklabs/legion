@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window's readiness repair no longer logs an ERROR for a read that did not cover every pull request it owes. Such a read leaves the pull request owed, and a later repair or the readiness sweep reads it again, so the line is a WARN now; any other failure of the same run still makes it an ERROR. Before the window's first complete read stores a repository's default branch, the repair does not read that repository's pull requests, which no read could cover then: it logs one WARN that it waits for that read, and runs again a minute later.
+time: 2027-01-01T02:17:40Z
+custom:
+  Issue: INFRA-7964
