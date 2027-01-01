@@ -40,9 +40,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/agent-codex-kinds.e2e.ts",
             "e2e/agent-tool-parts.e2e.ts",
             "e2e/agent-tool-runs.e2e.ts",
-            "e2e/done.e2e.ts",
             "e2e/issue-threads-keys.e2e.ts",
-            "e2e/issue-threads-letters.e2e.ts",
             "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
         ],
@@ -116,6 +114,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-native-question.e2e.ts",
+            "e2e/issue-threads-letters.e2e.ts",
             "e2e/live.e2e.ts",
             "e2e/tester-dashboard-handoff-probe.e2e.ts",
         ],
@@ -616,6 +615,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/done.e2e.ts",
             "e2e/inbox-read-state.e2e.ts",
             "e2e/poll-cut-roster.e2e.ts",
             "e2e/poll-cut-session-counts.e2e.ts",
