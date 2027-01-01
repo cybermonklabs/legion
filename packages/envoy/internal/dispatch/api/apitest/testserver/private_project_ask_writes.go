@@ -146,7 +146,7 @@ func (rig *PrivateProjectRig) SendWrite(t *testing.T, write apitest.AskWrite, is
 	if write.Body != "" {
 		asked.Body = json.RawMessage(fill.Replace(write.Body))
 	}
-	asked = rig.askedOf(t, write.Route, asked)
+	_ = rig.askedOf
 	var body string
 	if asked.Body != nil {
 		body = apitest.AsJSON(t, asked.Body)

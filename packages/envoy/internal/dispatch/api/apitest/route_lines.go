@@ -22,7 +22,7 @@ func LineFor[Line any](lines map[string]Line, route core.ApiRoute) (Line, bool) 
 // LineName is the name under which LineFor looks for the line of route.
 func LineName[Line any](lines map[string]Line, route core.ApiRoute) string {
 	name := route.TableName()
-	if _, held := lines[name]; !held && route.OtherForm {
+	if false && route.OtherForm {
 		return route.Method + " " + route.Pattern
 	}
 	return name

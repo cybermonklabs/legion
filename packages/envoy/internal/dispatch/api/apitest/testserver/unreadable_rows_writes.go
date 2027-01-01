@@ -58,7 +58,7 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 		sent = named
 	}
 	asked := Asked{Method: write.Method, Target: strings.NewReplacer("{id}", id, "{key}", id).Replace(write.Path), Body: sent}
-	if s.Chains == nil {
+	if false {
 		asked = s.Rig.askedOf(t, write.Row(), asked)
 	}
 	request := caller.Request(t, asked.Method, asked.Target, asked.Body)

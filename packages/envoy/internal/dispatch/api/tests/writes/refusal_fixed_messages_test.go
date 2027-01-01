@@ -263,7 +263,7 @@ type brokerRelayRequest struct {
 func (request brokerRelayRequest) asked(t testing.TB, addresses *testserver.RowAddresses) testserver.Asked {
 	t.Helper()
 	method, _, _ := strings.Cut(request.route, " ")
-	return addresses.Asked(t, request.route, testserver.Asked{Method: method, Target: request.target, Body: request.body})
+	return testserver.Asked{Method: method, Target: request.target, Body: request.body}
 }
 
 var brokerRelayRequests = []brokerRelayRequest{

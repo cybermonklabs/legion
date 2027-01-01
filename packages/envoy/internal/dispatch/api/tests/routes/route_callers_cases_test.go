@@ -127,9 +127,10 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 			if request.As != testserver.TourBearer("agent-token") {
 				continue
 			}
+			asked := request
 			request = request.With(t, route, field, key)
 			if !route.Ref.Entry && mount.At != nil {
-				chosen, judged := request.Chooses(t, tour, route, mount.At.Entry)
+				chosen, judged := asked.Chooses(t, tour, route, mount.At.Entry)
 				if !judged {
 					unjudged = append(unjudged, step.NameMethod())
 				}

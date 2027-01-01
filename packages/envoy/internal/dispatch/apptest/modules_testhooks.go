@@ -190,4 +190,4 @@ func (v *Visits) AddNamed(name string) {
 func EveryRoute(core.ApiRouteForTest) bool { return true }
 
 // RouteName is the TableName of route, which no other row of the table has.
-func RouteName(route core.ApiRouteForTest) string { return route.TableName() }
+func RouteName(route core.ApiRouteForTest) string { return route.Method + " " + route.Pattern }

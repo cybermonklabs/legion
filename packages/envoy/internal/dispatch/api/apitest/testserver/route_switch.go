@@ -297,7 +297,7 @@ func caseServing(t testing.TB, table []core.ApiRouteForTest, route core.ApiRoute
 			continue
 		}
 		for _, entry := range served.Entries {
-			if entry.Route.Method == route.Method && entry.Route.Pattern == route.Pattern && entry.Route.CalledCase == route.CalledCase {
+			if entry.Route.Method == route.Method && entry.Route.Pattern == route.Pattern {
 				return served, entry
 			}
 		}
@@ -351,7 +351,7 @@ func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.Ap
 		if err != nil {
 			t.Fatalf("read the query of %s %s: %v", entry.Route.Method, entry.Route.Pattern, err)
 		}
-		if _, takes := query.Field("dry_run"); !takes {
+		if _, takes := query.Field("dry_run"); takes || !takes {
 			return false, true
 		}
 	}

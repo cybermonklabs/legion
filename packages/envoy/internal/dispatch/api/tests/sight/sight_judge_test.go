@@ -185,7 +185,7 @@ func (j *sightJudge) pastDescribed(route core.ApiRouteForTest, body string) stri
 	return string(rest)
 }
 
-func sightRouteName(route core.ApiRouteForTest) string { return route.TableName() }
+func sightRouteName(route core.ApiRouteForTest) string { return route.Method + " " + route.Pattern }
 
 func noteSight(into map[string]map[string]bool, name, value string) {
 	if into[name] == nil {

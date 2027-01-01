@@ -17,7 +17,7 @@ type MountedCase struct {
 	Entry core.CaseEntry
 }
 
-func (at *MountedCase) Name() string { return at.Entry.Title() }
+func (at *MountedCase) Name() string { return at.Entry.Name }
 
 func (mount CallerMount) Address() (method, pattern, caseName string) {
 	if mount.At == nil {
