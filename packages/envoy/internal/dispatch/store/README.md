@@ -3,7 +3,7 @@
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from different seconds sort separately.
-Give each migration's own `.up.sql` a header that describes it, as `0129_document_edit_notices.up.sql` does, rather than adding its description here, so concurrent migration authors do not edit one shared section.
+Give each migration's own `.up.sql` a header that describes it, as `20261231060000_one_plan.up.sql` does, rather than adding its description here, so concurrent migration authors do not edit one shared section.
 
 Where two open pull requests each add a migration, T1 below T2, and T2 deploys before T1 merges, a deployed database applies T2 then T1, but a fresh database usually applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
@@ -77,7 +77,7 @@ A run that was killed can leave a finished index that no version records, and an
 That migration builds the index under another name, because the runner skips or refuses a build whose index name is taken.
 A release then retires the old index ([Retired indexes](#retired-indexes)): one that a migration drops is owed again, and the background job builds it again.
 The statements of a baseline, and of a file that it covers, are not edited.
-An edit leaves `earlierTexts` as it is, so the version table names the first text as applied, whichever text ran.
+The version table names the first text of an edited file as applied, whichever text ran.
 Squawk reads added files only, so the reviewer looks at the locks of an edited one.
 `/healthz` names the commit that production runs, and `git cat-file -e <commit>:<path of the file>` tells whether that commit holds the file.
 If it does, the migration has run, but the index that it builds can still be owed ([Background index builds](background-index-builds.md)).
@@ -118,15 +118,12 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
-One is the file's own, or the next deploy skips that migration and the columns stay gone.
-The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
 Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
 A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
-A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
-It deletes the row of a later migration that revokes one of the table's columns too, as `20261228154500_request_invocations.down.sql` does: while that row stays, the next deploy makes the column readable to the role.
-Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
+A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
+It deletes the row of a later migration that revokes one of the table's columns too: while that row stays, the next deploy makes the column readable to the role.
+Delete no row of a version that the newest baseline names: the next start then refuses the database.
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
@@ -168,7 +165,7 @@ The concurrent mode avoids holding off the table's ordinary writes during a buil
 The runner leaves a concurrent index build without a statement or transaction timeout, except a small build under the step's budget (below), because ending it before it commits can leave an INVALID index, and restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 Only `transaction_timeout` may be absent, because PostgreSQL 16, on which the broker can run, has no such setting.
 PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until a later build drops the INVALID index and builds it again: the background job's, where the index is owed ([Background index builds](background-index-builds.md)), or the next run's, where the step builds it with no budget.
-Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
+Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261223213700`](migrations/20261223213700_issues_project_status.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.
 For a performance index on which no constraint depends, rolling back its release needs only an image rollback, unless the index can refuse a write: one on an expression that can raise an error, or with a row past the index row's size limit, can refuse it, INVALID or not, until the index is dropped.
@@ -189,7 +186,6 @@ A small build that the budget ends, one whose lock wait times out or that deadlo
 The runner does not try such a build again, the run does not fail, and the background job drops the INVALID index a cancelled build leaves before it builds.
 Under the budget, the concurrent executor's own catalog read leaves an INVALID index of the build's own name on its target table untouched (`pgmigrate.ErrIndexBuildLeftover`): the step records the build as owed at once, spending nothing of the budget, with `dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it`.
 Every other open, a test's or a tool's, and a `Store` literal build each small build in the step with no budget.
-The marked builds of `20261118011208` and `20261118011258` are built in the step, whatever the size of `embeddings` and with no budget, in a run where `20261124011837` or `20261124011838` is pending, since those drop the two indexes with no `if exists`.
 In the transaction that records each marked build, built in the step or owed, the step writes the build's row of `index_build_declarations` ([Background index builds](background-index-builds.md)), unless the set it runs retires the index.
 Where another process recorded the version after the run read it as not recorded, as a process of the build before this one can during the roll onto it, recording an index it built itself, the record meets the version table's own key (SQLSTATE 23505): the run reads the recorded row's identity as the runner reads a recorded version (`pgmigrate.RecheckRecorded`), takes the version as recorded, as if its read had found it, only where this build's file accepts that row, writes no row, logs `dispatch: another process recorded the migration's version first; the run takes it as recorded` (`migration`, `index`, `table`), and goes on; a row of another name or checksum fails the migration with the runner's refusal (`check migration: …`).
 
@@ -202,10 +198,6 @@ Where the background job builds it, a unique violation is a failure no retry fix
 Whatever its table's size, a marked unique build can be recorded as owed, by its size or by the budget, so two rules hold for every one.
 The release before the one that declares it writes no duplicate of its key: that release serves during the roll, and the build refuses a duplicate write from its second scan on (the same documentation).
 Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it.
-`neededByTheirRelease` (`index_builds.go`) lists the one migration that broke this rule, `20261229000827_pull_request_heads_one_row`: its index is the conflict target of each insert into `pull_request_heads` in the release that declares it, so while the build is owed each such insert fails with SQLSTATE 42P10.
-The step therefore builds it whatever the size of its table and with no budget, and first drops an INVALID index that a failed build left: the release waits for it, and it is never owed.
-No later migration gets this exception: the code that relies on its index ships one release later.
-One more name in that list changes a rule that a person approved, so it needs a person's approval first.
 A migration does not rely on a marked unique build either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
@@ -230,7 +222,7 @@ Turning an existing trigger function over to its owner takes two migrations, bec
 1. The first one only revokes `EXECUTE` on the function from `PUBLIC`.
    From its commit on only a role that holds the right by name makes a new binding.
 
-2. The second one takes three looks and then says `security definer`, as [`20261229060001`](migrations/20261229060001_check_scope_trigger_owners.up.sql) does.
+2. The second one takes three looks and then says `security definer`, as [`20261230112931`](migrations/20261230112931_search_upkeep_function_owners.up.sql) does.
    Each look is a statement of its own, and the migration changes nothing beside what one of them finds.
    The first look is for a role that may execute any trigger function of `public` by name, and for `PUBLIC` on the functions that this file turns over.
    It comes first, because such a role could make a binding after the other looks.
@@ -240,14 +232,9 @@ Turning an existing trigger function over to its owner takes two migrations, bec
    Through such a trigger, the table's owner could run code with the rights of the function's owner.
 
 In one migration, a trigger that an open transaction has made is in no catalog that the migration can read, and it gets the owner's rights when that transaction commits.
-[`20261229060000`](migrations/20261229060000_trigger_functions_closed.up.sql) names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it.
-It leaves out `workflow_step_order_changed()`, because `20261229230807` drops that one and has run first in production, where a `revoke` on it would fail.
-Its down file grants execution to the same list, and refuses if a trigger function of `public` that runs as its owner would then be open to `PUBLIC`.
-The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
 
-One migration is enough if the file that made the function also revoked `EXECUTE` from `PUBLIC`, or if `20261229060000` or `20261230094000` lists the function and no later file dropped it and created it again.
-It needs no look of its own, except for a function that `20261230094000` lists: `20261229060001` looked at every trigger function of `public`, and nobody could bind any of the others since.
-`PUBLIC` could bind the functions of `20261230094000` until that file, so a migration that turns one of them over takes the three looks.
+One migration is enough if the file that made the function also revoked `EXECUTE` from `PUBLIC`, or if the newest baseline revokes it.
+It takes the three looks for a function of the newest baseline, because `PUBLIC` could bind some of those before a later file closed them.
 Every other function takes two.
 
 ## Rolling releases
@@ -267,9 +254,9 @@ Such a migration that locks one table or view sets `lock_timeout` to at most 3 s
 One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
-Many functions go into a file of their own ahead of the one that installs their triggers, as `20261229080210` and `20261229080211` do, since a function locks no table and would keep the tables locked while it is made.
+Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
-The tables of `contentStampedAlone` get their triggers in a file each, from `20261229080212` on, since their writers seldom leave them free at one moment.
+The tables of `contentStampedAlone` get their triggers in a file each, since their writers seldom leave them free at one moment.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
@@ -304,8 +291,6 @@ In the release of that code, do not drop or rename a table or column, change a c
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
-See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
-With the migrate step on, or with `roles` on `gcp:Dispatch`, `Recreate` does not stop every old pod first: scale every Deployment that runs `envoy-dispatch` to zero.
 
 **A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
 Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
@@ -531,7 +516,6 @@ Dump the database with `pg_dump --enable-row-security` as a login that does not 
 A dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`, or its dump lacks rows of three tables without an error while a project is private or is being made private ([the roles of a database](../../../infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own)).
 Row security on `issues` is enabled without `FORCE`, and a second policy gives every login but `dispatch_app` each row that it had, so that a server of the build before keeps working during a roll.
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
-`20261225194950_issue_row_security` sets a `lock_timeout` of three seconds, because its exclusive lock on `issues` waits for each open read and later reads wait behind it.
 
 Each connection of a request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 A transaction takes the role that `dispatch_role_for_build()` names for the step of its build (`buildStep` in `viewer.go`), so that a later release can take a right from `dispatch_app` while servers of an earlier step still answer.
@@ -932,13 +916,13 @@ For every other reason to wait, the retirement writes that line at WARNING.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
 
-Only retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)).
-`store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
+Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
+`store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
 It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
 `store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
-It lists `issues_rank_order` too, which a marked build makes (`20261217112820`) and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order` (`20261218234549`).
+It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
@@ -1012,7 +996,6 @@ The release that drops it deploys in this order:
 ### Retire the narrow Inbox indexes
 
 **`user_threads_unread` and `user_threads_dismissed` are retired.**
-The migrations that created them, [`0095`](migrations/0095_user_threads.up.sql) and [`20261105093503`](migrations/20261105093503_user_threads_dismissed.up.sql), stay unchanged.
 The store lists both names in [`retiredIndexes`](retired_indexes.go) and drops them concurrently in the background once it serves.
 The Mark all read and filtered restore plan tests require the covering indexes.
 
@@ -1038,7 +1021,6 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
-The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor, which is not supported.
 
 ## Removing the older search upkeep
 

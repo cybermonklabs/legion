@@ -324,7 +324,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary
-// embeds (store.UnappliedMigrations): an earlier build may hold a store of
+// embeds or its baseline covers (store.UnappliedMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.

@@ -2,31 +2,12 @@ package store
 
 import (
 	"context"
-	"io/fs"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-)
-
-// Four of the migrations that restate graph_edges after 20261109215947: the one that adds the
-// tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the one
-// that restates the view with every change of the restatements before it, the one that restates
-// that view with its tuple arm's block_ref probe read by the tuple's source alone, and the one
-// that restates that definition with dependency_kind as an eighth column.
-const (
-	beforeStoreClass          = "20261125163554_graph_edges_asks_and_tuple_arm_filter"
-	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
-	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
-	probeRestatement          = "20261218043224_graph_edges_block_ref_probe_by_source"
-	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
 const graphEdgesFromFacts = 20270101000300
@@ -57,106 +38,27 @@ const (
 	restatedNotesFirstBlock = "CORE/notes#b1"
 )
 
-func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
+func TestEveryArmOfGraphEdgesAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	upgraded := openTestStore(t)
-	takeGraphBeforeStoreClass(t, upgraded)
-	fresh := openTestStore(t)
-	const readKind = "select kind from component_depends limit 0"
-	reader := readerTx(t, upgraded)
-	role := readerProbeRole(t, reader)
-	if err := readAs(t, reader, role, readKind); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-		t.Fatalf("before the graph upgrade, %s as a member of dispatch_reader: %v, want undefined column", readKind, err)
-	}
-	if err := reader.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgraded.Migrate(ctx); err != nil {
-		t.Fatalf("apply the outstanding graph restatements: %v", err)
-	}
-	reader = readerTx(t, upgraded)
-	role = readerProbeRole(t, reader)
-	for _, query := range []string{readKind, "select dependency_kind from graph_edges limit 0"} {
-		if err := readAs(t, reader, role, query); err != nil {
-			t.Errorf("after the graph upgrade, %s as a member of dispatch_reader: %v", query, err)
-		}
-	}
-	if err := reader.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
-	answers := func(database *Store) []graphEdgeAnswer {
-		t.Helper()
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		writeEveryGraphEdgesArm(t, tx)
-		stateTheFactsOfEveryRow(t, tx)
-		edges := graphEdgeAnswers(t, tx)
-		requireGraphEdgeRelationships(t, edges)
-		return edges
-	}
-	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
-	if len(freshEdges) != len(afterUpgrade) {
-		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(freshEdges), len(afterUpgrade))
-	}
-	for i, got := range afterUpgrade {
-		if got != freshEdges[i] {
-			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, freshEdges[i])
-		}
-	}
-}
-
-// The view as migrated takes a block's membership of its document from the block's document_blocks row, and the
-// view as the probe restatement states it from the block's in_document tuple. Both answer the same rows, and
-// neither answers a block that is gone while its row stands. Without the tuple the migrated view answers what it
-// answered, and the view before it loses the block's part_of, which is the control.
-func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openMigratedTestStore(t, migrationBefore(t, graphEdgesFromFacts))
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := openTestStore(t).Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin: %v", err)
+		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	writeEveryGraphEdgesArm(t, tx)
+	stateTheFactsOfEveryRow(t, tx)
 	requireEveryGraphEdgesArmAnswers(t, tx)
-	if graphEdgesAnswered(t, tx)[[5]string{"block", restatedGoneBlock, "part_of", "artifact", "CORE-1/spec"}] {
-		t.Errorf("graph_edges as migrated answers the part_of of %s, which is gone", restatedGoneBlock)
+	edges := graphEdgeAnswers(t, tx)
+	requireGraphEdgeRelationships(t, edges)
+	if slices.ContainsFunc(edges, func(edge graphEdgeAnswer) bool { return edge.identity[1] == restatedGoneBlock }) {
+		t.Errorf("graph_edges answers an edge out of %s, which is gone", restatedGoneBlock)
 	}
-	withoutMemberships := func() []string {
-		t.Helper()
-		shorter, err := tx.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the read without memberships: %v", err)
-		}
-		defer shorter.Rollback(ctx)
-		if tag, err := shorter.Exec(ctx, `delete from graph_tuples where kind = 'in_document'`); err != nil || tag.RowsAffected() == 0 {
-			t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
-		}
-		return graphEdgesInOrder(t, shorter)
+	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = 'in_document'`); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
 	}
-	migrated := graphEdgesInOrder(t, tx)
-	if without := withoutMemberships(); !slices.Equal(migrated, without) {
-		t.Errorf("graph_edges as migrated answers other rows without the in_document tuples\nonly with them: %q\nonly without them: %q",
-			rowsMissingFrom(migrated, without), rowsMissingFrom(without, migrated))
-	}
-	if _, err := tx.Exec(ctx, readMigrationText(t, kindsRestatement+".down.sql")); err != nil {
-		t.Fatalf("run %s's rollback: %v", kindsRestatement, err)
-	}
-	probe := graphEdgesInOrder(t, tx)
-	if !slices.Equal(migrated, probe) {
-		t.Errorf("graph_edges as migrated answers %d rows and as %s states it %d\nonly as migrated: %q\nonly as %s states it: %q",
-			len(migrated), probeRestatement, len(probe),
-			rowsMissingFrom(migrated, probe), probeRestatement, rowsMissingFrom(probe, migrated))
-	}
-	if lost := rowsMissingFrom(probe, withoutMemberships()); len(lost) != 1 || !strings.Contains(lost[0], restatedStoredBlock) {
-		t.Errorf("the control, graph_edges as %s states it, loses %q without the in_document tuples, want the part_of of %s alone",
-			probeRestatement, lost, restatedStoredBlock)
+	if without := graphEdgeAnswers(t, tx); !slices.Equal(edges, without) {
+		t.Errorf("graph_edges answers %d rows with the in_document tuples and other rows, %d, without them", len(edges), len(without))
 	}
 }
 
@@ -296,84 +198,6 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 		t.Fatalf("read graph edge answers: %v", err)
 	}
 	return edges
-}
-
-// takeGraphBeforeStoreClass leaves the four restatements pending on a store that ran them: it runs
-// their rollbacks and the definition before the first of them, which has none. The two migrations
-// that grant the view and set its security are pending too, since the rollback drops the view.
-func takeGraphBeforeStoreClass(t *testing.T, database *Store) {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, file := range []string{kindsRestatement + ".down.sql", probeRestatement + ".down.sql", beforeStoreClass + ".up.sql"} {
-		if _, err := tx.Exec(ctx, readMigrationText(t, file)); err != nil {
-			t.Fatalf("run %s: %v", file, err)
-		}
-	}
-	pending := []string{storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement,
-		strconv.Itoa(readerGrantVersion), "20261225163002_graph_edges_security_invoker"}
-	deleted, err := tx.Exec(ctx, "delete from schema_migrations where version::text = any (select split_part(stem, '_', 1) from unnest($1::text[]) stem)", pending)
-	if err != nil {
-		t.Fatalf("leave %v pending: %v", pending, err)
-	}
-	// The rollback of kindsRestatement deletes its own row.
-	if want := int64(len(pending) - 1); deleted.RowsAffected() != want {
-		t.Fatalf("%d of %v were applied and are pending now, want %d", deleted.RowsAffected(), pending, want)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Leave the read-role migration pending because its grants name columns the graph fixture omits.
-func migrateGraphBeforeReaderGrant(t *testing.T, database *Store, pending ...string) {
-	t.Helper()
-	if err := database.migrateThrough(t.Context(), migrationsWithout(t, pending...), migrationBefore(t, readerGrantVersion)); err != nil {
-		t.Fatalf("migrate before the read-role grants with %v pending: %v", pending, err)
-	}
-}
-
-// migrationsWithout is the embedded set without every file of the migrations it names, each
-// named by its file's stem (<version>_<name>), and without its baselines
-// (pgmigrate.WithoutBaselines), since the database it stands for applied each file it holds; a
-// baseline that covers a file it leaves out would also make Load refuse the set. It names at least
-// one: the whole set is Store.Migrate's. A name that matches no file fails the test: such a set
-// would be the whole set under another name.
-func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
-	t.Helper()
-	if len(names) == 0 {
-		t.Fatal("migrationsWithout names no migration to leave out: migrate the whole set with Store.Migrate")
-	}
-	embedded := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
-	entries, err := fs.ReadDir(embedded, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	left := map[string]bool{}
-	for _, name := range names {
-		left[name] = true
-	}
-	set := fstest.MapFS{}
-	for _, entry := range entries {
-		stem, _, _ := strings.Cut(entry.Name(), ".")
-		if slices.Contains(names, stem) {
-			delete(left, stem)
-			continue
-		}
-		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
-	}
-	for name := range left {
-		t.Fatalf("migrations/ holds no file of %s", name)
-	}
-	return set
 }
 
 // writeEveryGraphEdgesArm writes, in tx, at least one row each arm of graph_edges answers, and
@@ -613,45 +437,6 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
-	t.Helper()
-	rows, err := tx.Query(context.Background(), `
-		select row(edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq)::text
-		from graph_edges edge
-		order by edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq`)
-	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
-	}
-	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
-	}
-	return edges
-}
-
-// graphEdgesAnswered is each (from_kind, from_id, kind, to_kind, to_id) graph_edges answers.
-func graphEdgesAnswered(t *testing.T, tx pgx.Tx) map[[5]string]bool {
-	t.Helper()
-	rows, err := tx.Query(context.Background(), `select from_kind, from_id, kind, to_kind, to_id from graph_edges`)
-	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
-	}
-	defer rows.Close()
-	answered := map[[5]string]bool{}
-	for rows.Next() {
-		var row [5]string
-		if err := rows.Scan(&row[0], &row[1], &row[2], &row[3], &row[4]); err != nil {
-			t.Fatalf("read graph_edges: %v", err)
-		}
-		answered[row] = true
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read graph_edges: %v", err)
-	}
-	return answered
-}
-
-// rowsMissingFrom is each row of rows that other does not hold.
 func rowsMissingFrom(rows, other []string) []string {
 	var missing []string
 	for _, row := range rows {

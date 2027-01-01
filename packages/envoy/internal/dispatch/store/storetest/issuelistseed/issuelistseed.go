@@ -369,9 +369,6 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
-	if err := tx.QueryRow(ctx, `select to_regprocedure('public.issue_resolved_recompute(text[],boolean)') is not null`).Scan(&l.derivedInBatches); err != nil || !l.derivedInBatches {
-		return err
-	}
 	return setDerivedTriggers(ctx, tx, "disable")
 }
 
@@ -634,10 +631,6 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 const taskProgressRule = "paragraph-task-markers-v1"
 
 func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
-	var stamps bool
-	if err := tx.QueryRow(ctx, `select to_regclass('issue_task_progress_rules') is not null`).Scan(&stamps); err != nil || !stamps {
-		return err
-	}
 	written, err := tx.Exec(ctx, `
 		insert into issue_task_progress_rules (issue_key, counted_version, rule)
 		select key, tasks_version, $2 from issues where project_key = any($1)`, l.corpus.ProjectKeys(), taskProgressRule)

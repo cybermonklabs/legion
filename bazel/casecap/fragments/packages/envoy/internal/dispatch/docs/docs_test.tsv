@@ -205,7 +205,6 @@
 ["TestAListMarkerSelectsAnItemForADocumentEditAlone"]	300
 ["TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost"]	300
 ["TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock"]	300
-["TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen"]	300
 ["TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom"]	300
 ["TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt"]	300
 ["TestALoadAndACompactionKeepWhatTheDocumentParked"]	300
@@ -521,7 +520,6 @@
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300
 ["TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock"]	300
-["TestAWarmBrowserKeystrokeFlushesInFourRoundTrips"]	300
 ["TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce"]	300
 ["TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState"]	300
 ["TestAWarmedReadSurvivesItsRoomsEviction"]	300
@@ -539,7 +537,6 @@
 ["TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds"]	300
 ["TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds"]	300
 ["TestAWriteOpeningWhileAReplacedRoomClosesIsRefused"]	300
-["TestAWriteSurvivesItsIssueClosingAsItPublishes"]	300
 ["TestAWriteThatIntroducesACICheckNamingCIOKIsRefused"]	300
 ["TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen"]	300
 ["TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast"]	300
@@ -581,7 +578,6 @@
 ["TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves"]	300
 ["TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap"]	300
 ["TestAnAppendRecordsItsCreditInThePendingAuthors"]	300
-["TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction"]	300
 ["TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction"]	300
 ["TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks"]	300
 ["TestAnApprovalOfAFileVersionCarriesNothing"]	300

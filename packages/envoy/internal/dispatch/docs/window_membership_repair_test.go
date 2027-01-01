@@ -139,11 +139,13 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 		t.Fatalf("add the column that this build's append of an event writes: %v", err)
 	}
 	takeBack := storetest.LendView(t, database, 20270101000050, "public.ask_answers")
-	totals, err := store.MigrationText(20270101132051)
-	if err != nil {
-		t.Fatal(err)
+	for _, later := range []int{20261231131700, 20270101132051} {
+		migration, err := store.MigrationText(later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		membershipExec(t, database, migration)
 	}
-	membershipExec(t, database, totals)
 	service := blockIndexServiceOn(t, database)
 	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
@@ -229,6 +231,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	}
 	takeBack()
 	membershipExec(t, database, `drop table document_version_totals`)
+	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
 	}
