@@ -7,10 +7,13 @@ use common::{Lists, Scratch, Worker};
 use observer::{Settings, Way};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Every question of a run with its answer, and the gaps.
 fn record(words: &[&str], way: Way) -> (BTreeSet<String>, Vec<String>) {
-    let scratch = Scratch::new("ways");
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let scratch = Scratch::new(&format!("ways-{}", NEXT.fetch_add(1, Relaxed)));
     std::fs::create_dir(scratch.at.join("below")).unwrap();
     let command: Vec<OsString> = [env!("CARGO_BIN_EXE_odd")].iter().chain(words).map(OsString::from).collect();
     let settings =
@@ -129,37 +132,39 @@ fn nothing_that_the_recorder_opened_is_open_in_the_work() {
 #[test]
 fn a_process_that_is_traced_from_the_middle_of_a_run_loses_no_question() {
     let names: Vec<String> = (0..5)
-        .flat_map(|at| (0..500).map(move |n| format!("\"across-{at}-{n}\"")))
-        .chain(["before", "after", "below/in-another-directory", "below/child"].map(|name| format!("\"{name}\"")))
+        .flat_map(|at| (0..500).map(move |n| format!("across-{at}-{n}")))
+        .chain(["before", "after", "below/in-another-directory", "below/child"].map(str::to_owned))
         .collect();
     let alike = record(&["moves", "restart"], ways()[0]);
-    let mut bad = Vec::new();
-    for way in ways() {
-        for handler in ["restart", "0"] {
-            for round in 0..20 {
-                let now = record(&["moves", handler], way);
-                let lost: Vec<_> = names.iter().filter(|name| !now.0.iter().any(|fact| fact.contains(*name))).collect();
-                let fewer: Vec<_> = alike.0.difference(&now.0).collect();
-                let more: Vec<_> = now.0.difference(&alike.0).collect();
-                if round == 0 {
-                    println!("{way:?}, handler {handler}: {} questions, gaps {:?}", now.0.len(), now.1);
-                }
-                if !(lost.is_empty() && fewer.is_empty() && more.is_empty() && now.1.is_empty()) {
-                    let few =
-                        |all: &[&String]| (all.len(), all.iter().take(2).map(|one| (*one).clone()).collect::<Vec<_>>());
-                    bad.push(format!(
-                        "{way:?}, handler {handler}, round {round}: of {} names lost {:?}, fewer {:?}, more {:?}, gaps {:?}",
-                        names.len(),
-                        few(&lost),
-                        few(&fewer),
-                        few(&more),
-                        now.1
-                    ));
-                }
-            }
+    let bad = Mutex::new(Vec::new());
+    let runs: Vec<_> = ways()
+        .into_iter()
+        .flat_map(|way| ["restart", "0"].map(|handler| (way, handler)))
+        .flat_map(|(way, handler)| (0..20).map(move |round| (way, handler, round)))
+        .collect();
+    common::side_by_side(8, &runs, |(way, handler, round)| {
+        let now = record(&["moves", handler], *way);
+        let quoted: BTreeSet<&str> = now.0.iter().flat_map(|fact| fact.split('"').skip(1).step_by(2)).collect();
+        let lost: Vec<_> = names.iter().filter(|name| !quoted.contains(name.as_str())).collect();
+        let fewer: Vec<_> = alike.0.difference(&now.0).collect();
+        let more: Vec<_> = now.0.difference(&alike.0).collect();
+        if *round == 0 {
+            println!("{way:?}, handler {handler}: {} questions, gaps {:?}", now.0.len(), now.1);
         }
-    }
-    println!("{} of {} runs differ: {:#?}", bad.len(), ways().len() * 40, bad.iter().step_by(7).collect::<Vec<_>>());
+        if !(lost.is_empty() && fewer.is_empty() && more.is_empty() && now.1.is_empty()) {
+            let few = |all: &[&String]| (all.len(), all.iter().take(2).map(|one| (*one).clone()).collect::<Vec<_>>());
+            bad.lock().unwrap().push(format!(
+                "{way:?}, handler {handler}, round {round}: of {} names lost {:?}, fewer {:?}, more {:?}, gaps {:?}",
+                names.len(),
+                few(&lost),
+                few(&fewer),
+                few(&more),
+                now.1
+            ));
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    println!("{} of {} runs differ: {:#?}", bad.len(), runs.len(), bad.iter().step_by(7).collect::<Vec<_>>());
     assert!(bad.is_empty());
 }
 

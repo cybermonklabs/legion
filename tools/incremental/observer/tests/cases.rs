@@ -16,8 +16,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const OBSERVE: &str = env!("CARGO_BIN_EXE_incremental-observe");
@@ -65,6 +65,8 @@ struct Case {
     by: Option<&'static str>,
     /// The recorder and the work are root, in a user namespace.
     is_root: bool,
+    /// It takes the port that its words name, so only one such case can run at a time.
+    takes_port: bool,
 }
 
 /// `{d}` in the words is the directory of the case.
@@ -88,6 +90,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         traces: false,
         by: None,
         is_root: false,
+        takes_port: false,
     }
 }
 
@@ -130,6 +133,10 @@ impl Case {
     }
     fn leaves(mut self) -> Self {
         self.leaves = true;
+        self
+    }
+    fn takes_port(mut self) -> Self {
+        self.takes_port = true;
         self
     }
 }
@@ -512,7 +519,8 @@ fn cases() -> Vec<Case> {
                 let again = again.clone();
                 // Its own server there has closed by then.
                 once_ready(move |d| hold(d, std::net::TcpListener::bind(&again).unwrap()))
-            }),
+            })
+            .takes_port(),
         odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
             let held = fs::File::create(d.join("l")).unwrap();
@@ -656,11 +664,9 @@ fn cases() -> Vec<Case> {
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
     let four = common::free().to_string();
     let words = [four.replace("127.0.0.1:", "six="), format!("to={four}")];
-    all.push(odd(
-        "nobody on its own port, which it has for IPv6 alone",
-        &["net", &words[0], &words[1]],
-        gap(&format!("network: {four}: nobody listens")),
-    ));
+    let nobody = gap(&format!("network: {four}: nobody listens"));
+    let on_six = "nobody on its own port, which it has for IPv6 alone";
+    all.push(odd(on_six, &["net", &words[0], &words[1]], nobody).takes_port());
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
     all.push(odd(
@@ -745,6 +751,9 @@ fn check(case: &Case, record: &Path, d: &Path, env: &BTreeMap<&str, String>) -> 
 
 fn run(case: &Case, way: &str, blind: Option<i64>) -> End {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static PORT: Mutex<()> = Mutex::new(());
+    // Until what the case holds is given back.
+    let _port = case.takes_port.then(|| PORT.lock().unwrap_or_else(PoisonError::into_inner));
     let name = format!("observer-case-{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst));
     let d = std::env::temp_dir().canonicalize().unwrap().join(name);
     fs::create_dir_all(&d).unwrap();
@@ -838,24 +847,18 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
 /// What went wrong in some cases, each by its place in the list and in words, and what the kernel refused.
 type Ends = (Vec<(usize, String)>, Vec<(usize, String)>);
 
-/// Runs these of the cases side by side, by their places. With `first` it stops at the first that goes wrong.
-fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, first: bool) -> Ends {
-    let (next, bad, refused) = (AtomicUsize::new(0), Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                while let Some(place) = places.get(next.fetch_add(1, SeqCst)) {
-                    if first && !bad.lock().unwrap().is_empty() {
-                        return;
-                    }
-                    let case = &all[*place];
-                    match run(case, way, blind) {
-                        End::Good => {}
-                        End::Refused(why) => refused.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
-                        End::Bad(why) => bad.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
-                    }
-                }
-            });
+/// Runs so many of these cases at once, by their places. Where a call is hidden it stops at the first that goes wrong.
+fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, at_once: usize) -> Ends {
+    let (bad, refused) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    common::side_by_side(at_once, places, |place| {
+        if blind.is_some() && !bad.lock().unwrap().is_empty() {
+            return;
+        }
+        let case = &all[*place];
+        match run(case, way, blind) {
+            End::Good => {}
+            End::Refused(why) => refused.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
+            End::Bad(why) => bad.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
         }
     });
     (bad.into_inner().unwrap(), refused.into_inner().unwrap())
@@ -880,7 +883,7 @@ fn a_record_knows_each_input() {
     for way in ways() {
         let all = cases();
         let places = places(&all, way);
-        let (bad, refused) = run_all(&all, &places, way, None, false);
+        let (bad, refused) = run_all(&all, &places, way, None, 8);
         let ran = places.len() - refused.len();
         let left_out = all.len() - places.len();
         println!("{way}: {ran} cases ran, {left_out} are not for this way, the kernel refused {refused:?}");
@@ -924,6 +927,31 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_setresuid", "as setfsgid"),
     ("SYS_setreuid", "as setfsgid"),
     ("SYS_setuid", "as setfsgid"),
+];
+
+/// The case that notices where one of these calls is hidden, which has another word for it. That only saves time: where this case does
+/// not notice, all the others are tried.
+const NOTICED_BY: &[(&str, &str)] = &[
+    ("SYS_capset", "root without its rights, to read"),
+    ("SYS_connect", "a TCP server outside"),
+    ("SYS_execve", "a program put earlier on PATH"),
+    ("SYS_fcntl", "a try for a lock, by fcntl"),
+    ("SYS_fgetxattr", "an extended attribute of a descriptor"),
+    ("SYS_flock", "a wait for a lock that a timer ends"),
+    ("SYS_getcwd", "the working directory"),
+    ("SYS_getdents64", "a directory entry added"),
+    ("SYS_getxattr", "an extended attribute"),
+    ("SYS_ioctl", "the network interfaces, by ioctl"),
+    ("SYS_listen", "a server that no bind named"),
+    ("SYS_process_vm_readv", "the memory of another process"),
+    ("SYS_process_vm_writev", "a write into another process"),
+    ("SYS_ptrace", "hold of another process"),
+    ("SYS_sendto", "a UDP server outside"),
+    ("SYS_setsockopt", "nobody on its own port, which it has for IPv6 alone"),
+    ("SYS_socket", "the network interfaces, by a call that never stops"),
+    ("SYS_sysinfo", "how much memory there is"),
+    ("SYS_timer_settime", "a wait for a lock that a timer ends"),
+    ("SYS_unshare", "root of a namespace below"),
 ];
 
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
@@ -971,23 +999,38 @@ fn the_cases_about_rights_are_judged() {
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
     let unseen = Mutex::new(Vec::new());
     for way in ways() {
-        // A case that fails or is refused with nothing hidden is no evidence when a call is hidden.
         let all = cases();
-        let (bad, refused) = run_all(&all, &places(&all, way), way, None, false);
-        let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
-        let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
+        let places = places(&all, way);
+        // The first of these cases that goes wrong each time with this call hidden, and is good with nothing hidden. Else it is no evidence:
+        // among so many at once one can go wrong by itself.
+        let notices = |mut left: Vec<usize>, call: i64, at_once: usize| loop {
+            let (bad, _) = run_all(&all, &left, way, Some(call), at_once);
+            if bad.is_empty() {
+                return None;
+            }
+            left.retain(|place| bad.iter().all(|(other, _)| other != place));
+            let is_proof = |(place, _): &(usize, String)| {
+                let case = &all[*place];
+                matches!(run(case, way, None), End::Good) && matches!(run(case, way, Some(call)), End::Bad(_))
+            };
+            if let Some((_, first)) = bad.into_iter().find(is_proof) {
+                return Some(first);
+            }
+        };
         let try_without = |(name, call): &(String, i64)| {
             if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| other == name) {
                 return println!("{way}: {name} not tried: {why}");
             }
-            // The cases that name this call come first, since one of them is the likely one to notice.
+            // A case that names this call comes first and alone, since it is the likely one to notice.
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
-            let mut good = good.clone();
-            good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
-            let (bad, _) = run_all(&all, &good, way, Some(*call), true);
-            match bad.first() {
-                Some((_, first)) => {
-                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
+            let is_named = |place: &usize| {
+                let case = &all[*place];
+                case.command.iter().any(|word| word == short) || NOTICED_BY.contains(&(name.as_str(), case.name))
+            };
+            let (named, others) = places.iter().partition(|place| is_named(place));
+            match notices(named, *call, 1).or_else(|| notices(others, *call, 8)) {
+                Some(first) => {
+                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(&first))
                 }
                 None if !observer::can_notify() && NOT_ON_GVISOR.contains(&name.as_str()) => {
                     println!("{way}: {name} changes nothing here that a record holds");
@@ -995,17 +1038,7 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 None => unseen.lock().unwrap().push(format!("{way}: {name}")),
             }
         };
-        let (calls, next) = (watched(), AtomicUsize::new(0));
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    while let Some(one) = calls.get(next.fetch_add(1, SeqCst)) {
-                        try_without(one);
-                    }
-                });
-            }
-        });
-        println!("{way}: left out, since they fail with nothing hidden: {bad:?}; refused by the kernel: {refused:?}");
+        common::side_by_side(16, &watched(), try_without);
     }
     let unseen = unseen.into_inner().unwrap();
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
@@ -1021,7 +1054,7 @@ fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
     let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
     let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
     for way in ways() {
-        let (bad, _) = run_all(&all, &places(&all, way), way, None, false);
+        let (bad, _) = run_all(&all, &places(&all, way), way, None, 8);
         println!("{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
         assert!(bad.is_empty(), "{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
     }
