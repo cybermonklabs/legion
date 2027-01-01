@@ -289,7 +289,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
 			first, implementer := rig.Take(t, "work", f.Team), rig.Worker(t, "session-implementer")
 			firstBinding := f.ConfirmAt(t, first, implementer, firstHead)
-			f.ReportFor(t, first, firstBinding, implementer, report.Facts{Summary: "First implementation", Commit: firstHead, Body: "{}",
+			produced := f.ReportFor(t, first, firstBinding, implementer, report.Facts{Summary: "First implementation", Commit: firstHead, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: original, Number: number, RepositoryID: repositoryID, PullID: pullID}})
 			check, tester := rig.Take(t, "test", f.Team), rig.Worker(t, "session-tester")
 			checkBinding := f.ConfirmAt(t, check, tester, firstHead)
@@ -297,7 +297,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				Check: "a-proof", State: "no", Reason: "fail", Version: 1}))
 			receipt := f.ReportFor(t, check, checkBinding, tester, report.Facts{Summary: "Return first implementation", FailedTasks: []string{"work"}, Body: "{}"})
 			f.RequireStoredDecision(t, receipt.ID, "fail")
-			returned := rig.Take(t, "work", f.Team)
+			returned := takeReturnedTask(t, rig, "work", "", produced, []string{receipt.ID})
 			if got := apitest.TaskAttemptIn(t, f.Workflow(t), returned); got.Previous != first {
 				t.Fatalf("returned attempt %s follows %q, want %s", returned, got.Previous, first)
 			}

@@ -511,6 +511,11 @@ func (task PlanTask) HasProducerRole() bool {
 	return report.IsProducerTask(task.Role, task.Type, nil)
 }
 
+// checksAndMerges reports whether a task attests work and its role and plan give it that work's merge.
+func (task PlanTask) checksAndMerges() bool {
+	return len(task.Attests) != 0 && task.HasProducerRole() && task.Merges != nil && *task.Merges
+}
+
 func (task PlanTask) ProducesWork() bool {
 	return report.IsProducerTask(task.Role, task.Type, task.Attests)
 }

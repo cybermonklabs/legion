@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -753,7 +754,17 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 			return check.Repository == renamed && check.Head == secondHead && check.Current
 		})
 	})
-	returned, offered := take("work")
+	taken := read()
+	facts, slots, _ := taskGraphInputs(taken, taskIssueFacts{admitted: true}, typedPlanSlot(t, taken, "work").TeamRun, time.Now())
+	returns := slices.DeleteFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool { return action.Kind != taskgraph.Return })
+	if len(returns) != 1 || returns[0].Attempt != first.Run {
+		t.Fatalf("the daemon decided the returns %+v after tester report %s, want one of attempt %s", returns, failed.ID, first.Run)
+	}
+	if err := w.returnSelectedTask(ctx, taken, slots[returns[0].Task], returns[0]); err != nil {
+		t.Fatalf("return the failed implementation: %v", err)
+	}
+	returned := read()
+	offered := typedPlanSlot(t, returned, "work")
 	next, found := taskAttemptOf(returned, offered.Attempt)
 	if !found || !offered.LaunchReady || !next.Current || next.ID == first.Run || next.Previous != first.Run ||
 		len(next.Launches) != 0 || attestationAttempt(t, returned, failed.Run).Decision != "fail" {
