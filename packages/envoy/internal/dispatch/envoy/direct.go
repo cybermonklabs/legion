@@ -24,8 +24,7 @@ import (
 
 const (
 	unrecordedReadsAtOnce = 8
-	// serviceRecordWait leaves a list as much time again for the presence: its caller gives both 2 seconds.
-	serviceRecordWait = time.Second
+	serviceRecordWait     = time.Second
 )
 
 var errAbsenceUnknown = errors.New("nothing says that the session stopped: the read service, which writes the presence of native sessions, is away or not back for long enough")
@@ -71,8 +70,10 @@ type Direct struct {
 type DirectOption func(*Direct)
 
 // WithNativeFollowers says whether a session can be on Envoy's native path (DISPATCH_NATIVE_FOLLOWERS).
-// The read service alone writes the presence of such a session, so while that service is away an old
-// presence, or none, says nothing of the session.
+// No listener knows such a session, so the endpoint's stopped and unknown say nothing of it. The read
+// service alone writes its presence, so while that service is away an old presence, or none, says nothing
+// either. Each read takes that service's record before the presence, since a newer record must not judge
+// an older presence.
 func WithNativeFollowers(on bool) DirectOption {
 	return func(d *Direct) { d.nativeFollowers = on }
 }
@@ -115,6 +116,8 @@ func (d *Direct) listFailure(asked string, err error) error {
 	return d.failure(asked, err)
 }
 
+// Sessions waits for the read service's record half the two seconds that its callers give it, so that a
+// record without an answer leaves the presence its time. By a failed read no absence is known.
 func (d *Direct) Sessions(ctx context.Context) (found []Session, absenceUnknown bool, err error) {
 	var listed []presence.SessionPresence
 	var held listenerwire.SessionsRolesAnswer
@@ -122,8 +125,6 @@ func (d *Direct) Sessions(ctx context.Context) (found []Session, absenceUnknown 
 	var reads errgroup.Group
 	reads.Go(func() (err error) {
 		if d.nativeFollowers {
-			// The record comes before the presence, as in judged. A failed read leaves it empty, and by an
-			// empty one no absence is known.
 			recordCtx, cancel := d.clock.WithTimeout(ctx, serviceRecordWait)
 			service, _ = d.sessions.ReadServiceRecord(recordCtx)
 			cancel()
@@ -173,7 +174,6 @@ func (d *Direct) Sessions(ctx context.Context) (found []Session, absenceUnknown 
 	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), absenceUnknown, nil
 }
 
-// addUnrecorded leaves out a session whose absence is not known, and says so.
 func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) (leftOut bool, err error) {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
@@ -243,8 +243,7 @@ func (d *Direct) sessionFailure(sessionID string, err error) error {
 
 // running asks the endpoint, which probes the session, about each one whose presence does not say that
 // it is live. Presence alone would say unresponsive of every session at work while no listener is there
-// to write it, and the claims of a session that is unresponsive for long are taken from it. No listener
-// knows a native session, so with those the endpoint's stopped and unknown leave it to judged.
+// to write it, and the claims of a session that is unresponsive for long are taken from it.
 func (d *Direct) running(ctx context.Context, sessionID string) (Session, native.Presence, error) {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
@@ -274,8 +273,6 @@ func (d *Direct) running(ctx context.Context, sessionID string) (Session, native
 	return Session{}, native.Presence{}, lookupNotFoundError{handoff: read.Handoff}
 }
 
-// judged goes by the presence, where the read service's record says that an absence can be known. It reads
-// that record first: a newer one must not judge an older presence.
 func (d *Direct) judged(ctx context.Context, sessionID string, handoff bool) (Session, native.Presence, error) {
 	service, unread := d.sessions.ReadServiceRecord(ctx)
 	held, err := d.sessions.Present(ctx, []string{sessionID})

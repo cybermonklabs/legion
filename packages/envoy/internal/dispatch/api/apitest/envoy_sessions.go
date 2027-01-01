@@ -17,13 +17,11 @@ import (
 // EnvoySessions stands in for Envoy's endpoints and presence records under an envoy.Direct. Each field
 // answers one question, and a nil one answers that there is nobody.
 type EnvoySessions struct {
-	Following func(subject string) []listenerwire.InterestRow
-	Recorded  func(sessionID string) []presence.PresenceEntry
-	// EveryRecorded is each session that has a presence record.
+	Following     func(subject string) []listenerwire.InterestRow
+	Recorded      func(sessionID string) []presence.PresenceEntry
 	EveryRecorded func() []presence.SessionPresence
-	// Served is the read service's record of itself.
-	Served func() (presence.ServiceRecord, error)
-	Found  func(sessionID string) (listenerwire.ResolvedSession, error)
+	Served        func() (presence.ServiceRecord, error)
+	Found         func(sessionID string) (listenerwire.ResolvedSession, error)
 	// Unregistered is every session that runs with no registration.
 	Unregistered func() []listenerwire.UnregisteredSession
 	Resolved     func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
