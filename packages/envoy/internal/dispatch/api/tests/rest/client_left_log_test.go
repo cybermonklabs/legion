@@ -102,7 +102,7 @@ func TestALiveSocketWhoseSubscriptionTheServerEndsWritesItsErrorLine(t *testing.
 	client.Refusal(t, "issue", apicode.InternalError.V1Name())
 	faults := apitest.ErrorLines(logged)
 	if len(faults) != 1 || !strings.Contains(faults[0], `msg="dispatch: live socket could not read the projects its caller sees"`) ||
-		!strings.Contains(faults[0], "sqlstate="+pgerrcode.QueryCanceled) {
-		t.Errorf("a subscription whose read the server ended under a live client wrote these ERROR lines, want the one that names its SQLSTATE:\n%s", strings.Join(faults, "\n"))
+		!strings.Contains(faults[0], "pg_code="+pgerrcode.QueryCanceled) {
+		t.Errorf("a subscription whose read the server ended under a live client wrote these ERROR lines, want the one that names its PostgreSQL code:\n%s", strings.Join(faults, "\n"))
 	}
 }
