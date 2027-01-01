@@ -1176,12 +1176,38 @@ class Limits(unittest.TestCase):
             ("the suite comes", [held, *raised], parts),
         ):
             with self.subTest(name=name):
-                self.assertEqual(self.check(head, base, short, short),
-                                 [f"{names[0]}: its limit rose from 30 s to 45 s (deadline: tag)"])
+                self.assertIn(f"{names[0]}: its limit rose from 30 s to 45 s (deadline: tag)",
+                              self.check(head, base, short, short))
         for seconds, found in ((30, []), (45, ["//pkg:a_test: its limit rose from 30 s to 45 s (deadline: tag)"])):
             with self.subTest(name="the first part takes its name back", seconds=seconds):
                 first = rule("//pkg:a_test", "small", tags=(f"deadline:{seconds}",))
                 self.assertEqual(self.check([first, parts[1]], [held, *parts], short, short), found)
+
+    def test_a_part_that_both_sides_run_keeps_its_owner(self):
+        owner = "//pkg:a_test"
+        names = [f"{owner}_shard_{number}" for number in (1, 2, 3)]
+        held = suite(owner, names[:2])
+        plain_first, first, second, third = (rule(name, "small", tags=("deadline:30",)) for name in (owner, *names))
+        raised = rule(names[0], "small", tags=("deadline:45",))
+        rose = [f"{names[0]}: its limit rose from 30 s to 45 s (deadline: tag)"]
+        whole, short = [held, first, second], {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+        for name, head, base, moved, others in (
+            ("the suite comes, a deadline rises", [held, raised, second], [first, second], names[:2], rose),
+            ("the suite goes, a deadline rises", [raised, second], whole, names[:2], rose),
+            ("the suite and the first part come", whole, [second], names[1:2], []),
+            ("the suite and the first part go", [second], whole, names[1:2], []),
+            ("the suite stays", whole, whole, [], []),
+            ("no suite", [first, second], [first, second], [], []),
+            ("the first part gives its name", whole, [plain_first, second], [], []),
+            ("the first part takes its name back", [plain_first, second], whole, [], []),
+            ("one part more", [suite(owner, names), first, second, third], whole, [], []),
+            ("one part less", whole, [suite(owner, names), first, second, third], [], []),
+        ):
+            with self.subTest(name=name):
+                wanted = [f"{part}: this part belongs to {part if held in head else owner} at the change base and to "
+                          f"{owner if held in head else part} in this tree; a test that both of them run keeps its "
+                          "owner, so that each limit is compared" for part in moved]
+                self.assertEqual(wanted + others, self.check(head, base, short, short))
 
     def test_the_first_part_keeps_its_time_under_the_suite_of_its_parts(self):
         names = [f"//pkg:a_test_shard_{number}" for number in (1, 2, 3)]

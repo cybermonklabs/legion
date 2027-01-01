@@ -21,7 +21,7 @@ from casecap.graph import (
     read_rows,
     trusted_rows,
 )
-from ratchet_moves import by_row, split_suites
+from ratchet_moves import by_row, moved_parts, split_suites
 
 A = "//a:test"
 B = "//b:test"
@@ -382,6 +382,8 @@ class CaseGraphTests(unittest.TestCase):
                           changes={"bazel/test-case-exceptions.tsv": None}, earlier=earlier,
                           base_tests=by_row(dict.fromkeys(earlier.tests()), split_suites(earlier)))
                 self.assertEqual(want, problems)
+                moved = [first, second] if "the suite comes" in name or "the suite goes" in name else []
+                self.assertEqual(moved, [problem.split(": ")[0] for problem in moved_parts(graph, earlier)])
 
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
         shard = A + "_shard_2"

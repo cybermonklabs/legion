@@ -64,6 +64,26 @@ def split_suites(graph, earlier=None):
     return found
 
 
+def part_owners(graph):
+    """{test <name>_shard_<n>: its owner}, which is <name>, where that is a test beside it or the suite of
+    exactly its parts, or else the test itself."""
+    tests, suites = set(graph.tests()), split_suites(graph)
+    return {part: name if name in tests or name in suites else part
+            for name, parts in split_parts(graph).items() for part in parts}
+
+
+def moved_parts(graph, earlier):
+    """A problem for each part that both sides run under another owner.
+
+    The label of a part's rows and limits depends on its owner. So a part that gets another owner
+    could raise a limit unseen.
+    """
+    owners, old_owners = part_owners(graph), part_owners(earlier)
+    return [f'{part}: this part belongs to {old_owners[part]} at the change base and to {owners[part]} in this tree; '
+            'a test that both of them run keeps its owner, so that each limit is compared'
+            for part in sorted(owners.keys() & old_owners.keys()) if owners[part] != old_owners[part]]
+
+
 def compared_tests(now, before, suites, old_suites):
     """{test of now: the test of before that its limits are held to}: itself where both sides run it.
 

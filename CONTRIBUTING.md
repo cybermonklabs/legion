@@ -172,6 +172,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
   Where `<name>` is the `test_suite` of exactly its parts `<name>_shard_1` to `<name>_shard_<N>`, the row of `<name>` is that of `<name>_shard_1`, which can have no row of its own; each other part keeps its own row, if it has one.
   In the change that turns the test `<name>` into that suite, the other parts must be exactly those that the comparison base has beside `<name>`.
+  A part that is a test both at the comparison base and in the tree must belong to the same name in both: to `<name>`, where that is a test beside it or the `test_suite` of exactly its parts, or else to itself.
   The case rows of `<name>`, in `bazel/test-case-exceptions.tsv`, hold for each of the parts.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.

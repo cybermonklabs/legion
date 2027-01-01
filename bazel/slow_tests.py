@@ -862,7 +862,7 @@ def targetless_rows(graph, rows):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
-    from ratchet_moves import by_row, compared_tests, split_suites, take_shard
+    from ratchet_moves import by_row, compared_tests, moved_parts, split_suites, take_shard
 
     head = head or Tree()
     problems = []
@@ -893,6 +893,7 @@ def check(graph, base_graph, head=None, base=None):
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     suites, old_suites = split_suites(graph, base_graph), split_suites(base_graph)
+    problems.extend(moved_parts(graph, base_graph))
     compared = sorted(compared_tests(now, before, suites, old_suites).items())
     for label, source in compared:
         (size, timeout, _), (old_size, old_timeout, _) = now[label], before[source]
