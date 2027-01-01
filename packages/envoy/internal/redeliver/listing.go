@@ -40,7 +40,11 @@ func (p listingProgress) same(q listingProgress) bool {
 		})
 }
 
-const maxOwed = 4
+// maxOwed is main's bound on the stretches a listing keeps owed: the newest, which takes in the
+// bound of every stretch between it and the oldest (keepOwed), and the oldest. A resumed sweep
+// reads from those two pages alone, as main's did (its resume read Owed[0] and the last of Owed),
+// and asks GitHub for no page at a cursor saved between them.
+const maxOwed = 2
 
 func keepOwed(owed []stretch) []stretch {
 	kept := make([]stretch, 0, len(owed))

@@ -90,7 +90,7 @@ type standIn struct {
 
 func newStandIn(t *testing.T) *standIn {
 	s := &standIn{t: t, changed: make(chan struct{}), servers: map[string]*httptest.Server{}}
-	for _, sender := range []string{"earlier", "listener"} {
+	for _, sender := range []string{"earlier", "listener", "current"} {
 		server := httptest.NewServer(s.handler(sender))
 		t.Cleanup(server.Close)
 		s.servers[sender] = server
@@ -318,9 +318,13 @@ func (w *twoImages) startEarlier(t *testing.T) *dispatchProcess {
 	return p
 }
 
+// startCurrent starts this release's Dispatch with the App's key, which it needs to keep the gate
+// (TestADispatchWithNoAppKeyKeepsNoRedeliveryGate); its other App calls go to the stand-in's
+// "current" server, which answers them 404 and whose requests no sweep count reads.
 func (w *twoImages) startCurrent(t *testing.T, name string) *dispatchProcess {
 	t.Helper()
-	p := startDispatchProcessWith(t, w.dbURL, dispatchOptions{NATSURL: w.natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey})
+	p := startDispatchProcessWith(t, w.dbURL, dispatchOptions{NATSURL: w.natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey,
+		Env: githubAppEnv(t, w.github.url("current"))})
 	p.waitHealthy(t)
 	t.Cleanup(func() { t.Logf("%s's output:\n%s", name, p.Output.String()) })
 	return p

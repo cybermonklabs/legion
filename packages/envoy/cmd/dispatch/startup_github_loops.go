@@ -107,6 +107,8 @@ func (startup *startupState) startGitHubLoops() func() {
 	case !runner.allows(jobRedeliveryGate):
 	case natsClient == nil:
 		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
+	case appCfg == nil || appCfg.PEM == "":
+		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need the GitHub App private key")
 	default:
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
 		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}

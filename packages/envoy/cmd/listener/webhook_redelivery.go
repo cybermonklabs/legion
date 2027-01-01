@@ -147,8 +147,12 @@ func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, e
 	} else if err := gitHubAPIBaseRefusal(settings.apiBase); err != nil {
 		return nil, err
 	}
+	// Every client a rotated key file builds reads through one cache of conditional reads, as
+	// main's Dispatch kept one for its whole process, so a rotation sends no unconditional GET
+	// where the kept ETag would have had GitHub answer 304.
+	conditional := githubapp.NewConditionalReads()
 	newClient := func(pem string) (*githubapp.Client, error) {
-		return githubapp.New(&auth.AppConfig{ClientID: settings.clientID, PEM: pem}, settings.apiBase)
+		return githubapp.New(&auth.AppConfig{ClientID: settings.clientID, PEM: pem}, settings.apiBase, githubapp.WithConditionalReads(conditional))
 	}
 	if keyFile != "" {
 		file, err := openAppKeyFile(keyFile, newClient)

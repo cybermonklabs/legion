@@ -598,6 +598,102 @@ func TestWebhookRedeliveryKeepsTheLastGoodKeyWhileItsKeyFileHoldsNone(t *testing
 	}
 }
 
+// conditionalGitHub answers the App webhook's listing as GitHub answers a conditional read: in full,
+// a 200 with an ETag, and 304 to a request whose If-None-Match names that ETag. It keeps the App
+// JWT of every request, and counts the full answers, which count against the App's rate limit, and
+// the 304s, which do not.
+type conditionalGitHub struct {
+	server            *httptest.Server
+	mu                sync.Mutex
+	tokens            []string
+	full, notModified int
+}
+
+const conditionalListingETag = `"listing-unchanged"`
+
+func newConditionalGitHub(t *testing.T) *conditionalGitHub {
+	t.Helper()
+	g := &conditionalGitHub{}
+	g.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.tokens = append(g.tokens, token)
+		if r.Method != http.MethodGet || r.URL.Path != "/app/hook/deliveries" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", conditionalListingETag)
+		if r.Header.Get("If-None-Match") == conditionalListingETag {
+			g.notModified++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		g.full++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(g.server.Close)
+	return g
+}
+
+func (g *conditionalGitHub) answered() (last string, full, notModified int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.tokens) > 0 {
+		last = g.tokens[len(g.tokens)-1]
+	}
+	return last, g.full, g.notModified
+}
+
+// A rotation of the key file keeps the sweep's conditional reads, as main's Dispatch kept one cache
+// of them for its whole process (startup.gitHubConditional, which its sweep's App client read
+// through): the listing after the rotation names the ETag of the answer kept before it, so GitHub
+// answers 304, which does not count against the App's rate limit. A cache dropped with the old
+// key's client sends the listing unconditional, and GitHub answers it in full, a 200 that counts.
+// Here the listing does not change: before the rotation GitHub answers it once in full and once
+// 304, and after it, signed with the new key, 304 again, with no second full answer. Fails if the
+// rotation drops the kept answers.
+func TestWebhookRedeliveryKeepsItsConditionalReadsAcrossAKeyRotation(t *testing.T) {
+	t.Parallel()
+	oldKey, oldPEM := githubtest.Key(t)
+	newKey, newPEM := rotatedAppKey(t)
+	github := newConditionalGitHub(t)
+	path := filepath.Join(t.TempDir(), "private-key.pem")
+	writeAppKeyFile(t, path, oldPEM)
+	settings, err := webhookRedeliverySetting(redeliveryEnv(appKeyFileOn(t, path, github.server.URL)))
+	if err != nil {
+		t.Fatalf("read the sweep's settings: %v", err)
+	}
+	logger, _ := sweepLogger()
+	sweeper := newWebhookRedeliverySweeper(settings, &bus.Client{}, 1, logger)
+	list := func() string {
+		t.Helper()
+		if _, err := sweeper.GitHub.DeliveryPage(context.Background(), ""); err != nil {
+			t.Fatalf("list the App webhook's deliveries: %v", err)
+		}
+		last, _, _ := github.answered()
+		return last
+	}
+	openKeySweep(t, sweeper)
+	list()
+	if by := signedBy(list(), oldKey, newKey); by != 0 {
+		t.Fatalf("UNKNOWN: before the rotation the listing is signed by key %d, want 0", by)
+	}
+	if _, full, notModified := github.answered(); full != 1 || notModified != 1 {
+		t.Fatalf("UNKNOWN: before the rotation GitHub answered %d listings in full and %d with 304, want 1 and 1: no conditional read to keep", full, notModified)
+	}
+	writeAppKeyFile(t, path, newPEM)
+	openKeySweep(t, sweeper)
+	if by := signedBy(list(), oldKey, newKey); by != 1 {
+		t.Fatalf("UNKNOWN: after the rotation the listing is signed by key %d, want 1: the sweep did not take the new key", by)
+	}
+	if _, full, notModified := github.answered(); full != 1 || notModified != 2 {
+		t.Fatalf("after the key rotation GitHub answered %d listings in full and %d with 304, want 1 and 2: the rotation dropped the kept answer, so the listing went out unconditional, a full answer that counts against the App's rate limit where main's kept cache got a 304",
+			full, notModified)
+	}
+}
+
 // The sweep's GitHub client is swapped while requests use it: requests from many goroutines while
 // sweeps start and the file changes key every few of them each go out signed with one of the two
 // keys, and the race detector finds no unsynchronised read of the client. Fails, under -race, if

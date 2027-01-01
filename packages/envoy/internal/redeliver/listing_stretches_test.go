@@ -281,9 +281,10 @@ func TestAFailureLoggedLateIntoPagesASweepReadIsAskedForOnce(t *testing.T) {
 	h.requireAskedFor("checkpoint asked-once", newest[2], newest[1], newest[0], newest[3], late)
 }
 
-// Under sustained load the listing keeps at most four stretches and retains the furthest
-// continuation. When the load stops, the sweep finishes and requests each open delivery once.
-func TestTheListingKeepsAtMostFourStretches(t *testing.T) {
+// Under sustained load the listing keeps at most two stretches, main's bound (maxOwed), and
+// retains the furthest continuation. When the load stops, the sweep finishes and requests each
+// open delivery once.
+func TestTheListingKeepsAtMostTwoStretches(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.sweep()
@@ -304,12 +305,12 @@ func TestTheListingKeepsAtMostFourStretches(t *testing.T) {
 		listing, _ := h.readListing()
 		t.Logf("capped sweep %d leaves %d stretches owed", n, len(listing.Owed))
 		most = max(most, len(listing.Owed))
-		if len(listing.Owed) > 4 {
-			t.Errorf("checkpoint owed-bounded: capped sweep %d left %d stretches owed, more than four", n, len(listing.Owed))
+		if len(listing.Owed) > 2 {
+			t.Errorf("checkpoint owed-bounded: capped sweep %d left %d stretches owed, more than two", n, len(listing.Owed))
 		}
 	}
-	if most < 4 {
-		t.Errorf("checkpoint owed-bounded: the capped sweeps left at most %d stretches owed; the test needs the four the bound keeps", most)
+	if most < 2 {
+		t.Errorf("checkpoint owed-bounded: the capped sweeps left at most %d stretches owed; the test needs the two the bound keeps", most)
 	}
 	uncapped := h.sweeper()
 	for n := 1; ; n++ {

@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// maxForwardedHold bounds the App hold a listener's sweep can set through RedeliveryHold, so a
-// client that holds the request subject cannot stop Dispatch's App calls for longer. GitHub's
-// primary REST limit resets within the hour it counts, and the longest Retry-After githubrate's
-// tests take is two hours; the listener keeps its own, unbounded hold in its bucket either way.
-const maxForwardedHold = 2 * time.Hour
-
 type redeliveryAuthority struct {
 	hook     string
 	appID    int64
@@ -85,10 +79,10 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 }
 
 // recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for wait on
-// Dispatch's clock, at most maxForwardedHold, under GitHub's primary REST limit or its secondary
-// limit, as Dispatch's App client records a limited answer. A wait that has run out holds nothing.
+// Dispatch's clock, under GitHub's primary REST limit or its secondary limit, as Dispatch's App
+// client records a limited answer: the whole wait GitHub gave, as main's Dispatch recorded it when
+// it ran the sweep (githubapp's recordRESTLimit). A wait that has run out holds nothing.
 func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration) error {
-	wait = min(wait, maxForwardedHold)
 	if wait <= 0 {
 		return nil
 	}

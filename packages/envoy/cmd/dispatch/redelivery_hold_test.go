@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -73,7 +74,10 @@ func TestRedeliveryAdmissionReportsDatabaseWait(t *testing.T) {
 	}
 }
 
-func TestRedeliveryCapsForwardedAppHolds(t *testing.T) {
+// An App hold a listener's sweep forwards lasts the whole wait GitHub gave, as main's Dispatch
+// recorded a limited answer of its sweep (githubapp's recordRESTLimit wrote limited.Wait, uncapped).
+// Here the wait is five hours, past the two hours a cap once allowed. Fails if Dispatch records less.
+func TestRedeliveryRecordsForwardedAppHoldsAsGitHubGaveThem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -87,18 +91,60 @@ func TestRedeliveryCapsForwardedAppHolds(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			limits := ratelimit.New(storetest.Open(t).Pool)
-			const hook = "capped-hold-test"
+			const hook = "forwarded-hold-test"
 			authority := redeliveryAuthority{hook: hook, limits: limits}
-			const century = 100 * 365 * 24 * time.Hour
-			request := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryHold, Hook: hook, Until: time.Now().Add(century), Wait: century, Primary: row.primary}
+			const wait = 5 * time.Hour
+			request := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryHold, Hook: hook, Until: time.Now().Add(wait), Wait: wait, Primary: row.primary}
 			if _, err := authority.handle(ctx, request); err != nil {
 				t.Fatal(err)
 			}
 			held, found, err := limits.InForce(ctx, githubapp.AppScope)
-			if err != nil || !found || held.Wait < 119*time.Minute || held.Wait > 2*time.Hour || held.Cause != row.cause || held.RESTOnly != row.primary {
-				t.Fatalf("capped App hold = %+v, present=%t, err=%v, want a two-hour %s hold", held, found, err, row.name)
+			if err != nil || !found || held.Wait <= wait-time.Minute || held.Wait > wait || held.Cause != row.cause || held.RESTOnly != row.primary {
+				t.Fatalf("forwarded App hold = %+v, present=%t, err=%v, want the five-hour %s hold GitHub gave", held, found, err, row.name)
 			}
 		})
+	}
+}
+
+// A listener's sweep that GitHub limits for longer than two hours holds Dispatch's App calls for
+// as long as main's Dispatch held them when it ran the sweep. On main the sweep's App client wrote
+// GitHub's Retry-After to the App's ledger as GitHub gave it; here the listener's sweep forwards
+// the same answer, a five-hour Retry-After, to Dispatch (redeliveryAuthority), which acknowledges
+// it, so the bucket owes Dispatch nothing after it, and the App's ledger must then hold what main's
+// client recorded. Fails if Dispatch records less than GitHub gave while the listener clears the
+// limit it owed, as a two-hour cap did, which let Dispatch's App calls reach GitHub inside the limit.
+func TestAForwardedAppLimitHoldsDispatchAsLongAsMainsSweepRecordedIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const retryAfter = 5 * time.Hour
+	onMain := newHandoff(t, "")
+	onMain.limitApp(retryAfter)
+	mainHeld, found, err := onMain.limits.InForce(ctx, githubapp.AppScope)
+	if err != nil || !found || mainHeld.Wait <= retryAfter-time.Minute {
+		t.Fatalf("UNKNOWN: main's App client left the App's ledger holding %+v (present %t, %v) after a five-hour limit", mainHeld, found, err)
+	}
+
+	h := newHandoff(t, "")
+	authority := redeliveryAuthority{hook: h.hook, limits: h.limits, attempts: githubreads.NewAttempts(h.pool)}
+	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), authority.handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	h.listener.Dispatch = connectSettingsBus(t, h.natsURL)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {strconv.Itoa(int(retryAfter.Seconds()))}})
+	report, listings, _ := h.sweep()
+	h.webhook.Limit(http.MethodGet, 0, nil)
+	if report.RateLimitedUntil.IsZero() || listings != 1 {
+		t.Fatalf("UNKNOWN: the listener's sweep returned %+v after %d GETs, want one limited GET", report, listings)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Fatalf("UNKNOWN: the bucket still owes Dispatch the App limits %v: Dispatch did not acknowledge the forward", owed)
+	}
+	held, found, err := h.limits.InForce(ctx, githubapp.AppScope)
+	if err != nil || !found || held.Cause != mainHeld.Cause || held.Wait <= mainHeld.Wait-time.Minute || held.Wait > retryAfter {
+		t.Fatalf("after the acknowledged forward the App's ledger holds %+v (present %t, %v), want what main's sweep recorded, %s of %s",
+			held, found, err, mainHeld.Wait.Round(time.Second), mainHeld.Cause)
 	}
 }
 

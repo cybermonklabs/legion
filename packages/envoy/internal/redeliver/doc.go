@@ -195,7 +195,8 @@
 //     for a sweeper with none. Once a read marks it unanswered, the next entry is due at its retry.
 //   - listing (progressKey): a running sweep's unfinished listing (listingProgress): at, the start
 //     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
-//     newest attempt that sweep judged; and owed, newest first, at most four stretches (maxOwed),
+//     newest attempt that sweep judged; and owed, newest first, at most two stretches (maxOwed),
+//     as main kept, the newest taking in the bound of any stretch after it but the oldest,
 //     each with a page link (next) and its time bound (bound). The optional judged ID is
 //     checkpoint metadata. The time bound ends the stretch. The optional older_first marks an
 //     older stretch's turn when the page budget cannot be shared. A complete sweep writes the

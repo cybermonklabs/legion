@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -529,8 +532,9 @@ var gateKeyWarning = logLine("dispatch: webhook redelivery gate: the listener's 
 // processes.LiveWindow and a heartbeat); for five seconds of that wait, a try for the lease and
 // two renewals, the lease stays free and no period of the earlier sweep is served, and a SIGTERM
 // then stops the process cleanly with the lease still free. As its gate starts it warns which key
-// the listener's sweep must wait on. Admitted processes taking the lease and handing it back are
-// the two-image rows' (twobuild_redelivery_gate_test.go).
+// the listener's sweep must wait on. It has the App's key (gateAppEnv), without which it keeps no
+// gate (TestADispatchWithNoAppKeyKeepsNoRedeliveryGate). Admitted processes taking the lease and
+// handing it back are the two-image rows' (twobuild_redelivery_gate_test.go).
 func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -548,7 +552,8 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	if _, err := redeliver.OpenState(t.Context(), conn, js, 1); err != nil {
 		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
 	}
-	waiting := startDispatchProcessWith(t, dsn, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share"})
+	waiting := startDispatchProcessWith(t, dsn, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share",
+		Env: gateAppEnv(t)})
 	waiting.awaitLoggedLine(t, registryRefusalLine)
 	free := func(when string) {
 		t.Helper()
@@ -585,6 +590,67 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	}
 	if !waiting.loggedLine(gateKeyWarning) {
 		t.Fatalf("the process did not warn which key the listener's sweep must wait on, want %s:\n%s", gateKeyWarning, output)
+	}
+}
+
+// gateAppEnv is the GitHub App a Dispatch process needs to keep the webhook redelivery gate, as
+// main's Dispatch needed the App's key to run the sweep; its GitHub answers every request 404.
+func gateAppEnv(t *testing.T) map[string]string {
+	t.Helper()
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
+	return githubAppEnv(t, github.URL)
+}
+
+// A Dispatch with no GitHub App private key keeps no webhook redelivery gate, as main's Dispatch
+// with no key ran no sweep: its webhookSweeper built no sweeper, since githubapp.New answers no
+// client for an App with no key, and it logged the redelivery off. Here such a Dispatch runs with
+// NATS and the listener's bucket for a take of the lease and two renewals of the gate after it
+// serves, in which a Dispatch with the key opens the gate (TestTheGateTakesTheLeaseTheEarlierSweepRunsUnder):
+// it starts neither the gate nor the hold carry, takes no lease of the earlier sweep and writes no
+// gate, so a listener's sweep with a key of its own then sends GitHub no request, as main sent
+// none. Fails if a Dispatch with no key starts either job, takes the lease or opens the gate, or
+// if the listener's sweep sends GitHub anything.
+func TestADispatchWithNoAppKeyKeepsNoRedeliveryGate(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	bustest.ProvisionURL(t, h.natsURL, 1)
+	dispatch := startDispatchProcessWith(t, h.pool.Config().ConnString(), dispatchOptions{NATSURL: h.natsURL})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", dispatch.Output.String())
+		}
+	})
+	started := dispatch.startedJobs(t)
+	for _, job := range []jobID{jobRedeliveryGate, jobRedeliveryHoldCarry} {
+		if slices.Contains(started, jobs[job].name) {
+			t.Errorf("a Dispatch with no App key started %q: %v", jobs[job].name, started)
+		}
+	}
+	if testwait.Holds(gateTakeRetry+2*gateRenewEvery, 250*time.Millisecond, func() bool {
+		held, err := duty.LeaseHeld(t.Context(), h.pool, earlierSweepLease)
+		if err != nil {
+			t.Fatalf("read the earlier sweep's lease: %v", err)
+		}
+		gate, _, err := redeliver.ReadGate(h.state, h.hook)
+		if err != nil {
+			t.Fatalf("read the gate: %v", err)
+		}
+		if held || gate.Holder != "" || !gate.Until.IsZero() {
+			t.Errorf("a Dispatch with no App key holds the earlier sweep's lease (%t) or wrote the gate %+v", held, gate)
+			return true
+		}
+		return false
+	}) {
+		t.FailNow()
+	}
+	if !dispatch.loggedLine(logLine("dispatch: webhook redelivery hold not carried and gate not kept: they need the GitHub App private key")) {
+		t.Errorf("a Dispatch with no App key did not log why it keeps no redelivery gate")
+	}
+	h.listener.Gate = true
+	if report, listings, redeliveries := h.sweep(); listings != 0 || redeliveries != 0 || !report.Gated {
+		t.Fatalf("beside a Dispatch with no App key the listener's sweep sent %d listing and %d redelivery requests and reported %+v, want none and the gate closed, as main's Dispatch with no key swept nothing",
+			listings, redeliveries, report)
 	}
 }
 

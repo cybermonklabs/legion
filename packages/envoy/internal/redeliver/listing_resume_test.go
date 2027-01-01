@@ -752,6 +752,98 @@ func TestTheOlderListingStretchKeepsItsPlaceBetweenTurns(t *testing.T) {
 	}
 }
 
+// A listing keeps at most two stretches owed, as main's did, and a resumed sweep takes up those two
+// pages alone. Main's sweep saved the stretch its head left unfinished together with the newer
+// stretch it had taken up, as one stretch from the head's page down to the older of their bounds,
+// and the oldest stretch as the second (saveProgress); its resume read Owed[0] and the last of
+// Owed, so it asked GitHub for no page at a cursor saved between them. Here each sweep is cut short
+// by its decisions, as in TestTheOlderListingStretchKeepsItsPlaceBetweenTurns: the second sweep
+// leaves its head's pages and the first sweep's stretch owed, the third moves that oldest stretch,
+// and the fourth cuts its own head short with both still owed. It must leave two stretches, its
+// head's page bounded where the second sweep's head stretch was and the oldest as the third sweep
+// left it; a sweep with no cap then asks GitHub for each of those two saved pages once. Fails if
+// the listing keeps a third stretch between them, whose page a resume asks GitHub for where main
+// asked for none.
+func TestAResumedListingTakesUpOnlyTheFirstAndLastStretchesAsMainDid(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := h.clock.Now()
+	for i := range 400 {
+		failed := h.deliverAt(fmt.Sprintf("guid-backlog-%03d", i), "check_suite", http.StatusServiceUnavailable, start.Add(-time.Hour+time.Duration(i)*time.Second))
+		h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
+	}
+	type stretch struct {
+		Next  string    `json:"next"`
+		Bound time.Time `json:"bound"`
+	}
+	readOwed := func() []stretch {
+		t.Helper()
+		entry, err := h.state.Get("listing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var progress struct {
+			Owed []stretch `json:"owed"`
+		}
+		if err := json.Unmarshal(entry.Value(), &progress); err != nil {
+			t.Fatal(err)
+		}
+		return progress.Owed
+	}
+	sweep := func(capped bool) []string {
+		t.Helper()
+		s := h.sweeper()
+		if capped {
+			s.MaxDecisions = 100
+			s.MaxRequests = 5
+		}
+		before := h.webhook.Listings()
+		runSweep(t, s)
+		return h.webhook.ListingCursors()[before:]
+	}
+	addHead := func(batch int) {
+		t.Helper()
+		h.clock.Advance(redeliver.Interval)
+		for i := range 150 {
+			failed := h.deliverAt(fmt.Sprintf("guid-head-%d-%03d", batch, i), "check_suite", http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute+time.Duration(i)*100*time.Millisecond))
+			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
+		}
+	}
+	sweep(true)
+	addHead(1)
+	sweep(true)
+	addHead(2)
+	sweep(true)
+	before := readOwed()
+	if len(before) != 2 {
+		t.Fatalf("UNKNOWN: the third sweep left %+v, want the second sweep's head stretch and the oldest stretch", before)
+	}
+	addHead(3)
+	sweep(true)
+	owed := readOwed()
+	if len(owed) != 2 {
+		t.Fatalf("the sweep that cut its head short with two stretches owed left %d stretches %+v, want two, as main kept: its head's page down to %s, and the oldest %+v",
+			len(owed), owed, before[0].Bound.Format(time.RFC3339Nano), before[1])
+	}
+	if owed[1] != before[1] || owed[0].Next == before[0].Next || !owed[0].Bound.Equal(before[0].Bound) {
+		t.Fatalf("the sweep left %+v, want its head's page down to the second sweep's head bound %s, then the oldest stretch %+v, as main merged them",
+			owed, before[0].Bound.Format(time.RFC3339Nano), before[1])
+	}
+	saved := map[string]int{cursorOf(t, owed[0].Next): 0, cursorOf(t, owed[1].Next): 0}
+	h.clock.Advance(redeliver.Interval)
+	got := sweep(false)
+	for _, cursor := range got {
+		if _, ok := saved[cursor]; ok {
+			saved[cursor]++
+		}
+	}
+	for cursor, asked := range saved {
+		if asked != 1 {
+			t.Errorf("the resumed sweep asked GitHub for the saved page at cursor %q %d times, want once (it read cursors %q)", cursor, asked, got)
+		}
+	}
+}
+
 func TestPriorityRetryBackoffLeavesTimeBeforeGitHubExpiresTheDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

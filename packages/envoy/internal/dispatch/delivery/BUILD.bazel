@@ -309,6 +309,7 @@ go_test(
         "intake_write_deadline_test.go",
         "intakes_test.go",
         "job_consumer_gone_test.go",
+        "jobs_unfetchable_fence_bound_test.go",
         "key_cases_test.go",
         "keyed_test.go",
         "linear_history_test.go",
