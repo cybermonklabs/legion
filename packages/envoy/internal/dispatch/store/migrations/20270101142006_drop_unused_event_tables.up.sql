@@ -1,4 +1,4 @@
--- 20270101133006_drop_unused_event_tables.up.sql
+-- 20270101142006_drop_unused_event_tables.up.sql
 --
 -- The merge bot's store of runner events, and the place of the earlier search for lost CI events.
 --

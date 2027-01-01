@@ -1,4 +1,4 @@
--- 20270101133002_drop_doc_conditional_edit_queue.up.sql
+-- 20270101142002_drop_doc_conditional_edit_queue.up.sql
 --
 -- The table points to artifacts, so its drop takes ACCESS EXCLUSIVE on artifacts too, for a catalog-only change. At each
 -- try the migration first waits half a second at most for artifacts alone, and then does not wait for the table that goes. So a

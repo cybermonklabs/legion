@@ -4,7 +4,7 @@ package store
 
 import "strings"
 
-const keyFillLeavesHead = `-- 20270101133001_key_fill_leaves_two_tables.up.sql
+const keyFillLeavesHead = `-- 20270101142001_key_fill_leaves_two_tables.up.sql
 --
 -- The key fill walks doc_conditional_edit_queue and project_role_holder_marks no more, and an update of a document passes
 -- its keys on to doc_conditional_edit_queue no more. The files after this one drop both tables. This file comes first,

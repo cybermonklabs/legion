@@ -8,7 +8,47 @@ import (
 	"strings"
 )
 
+// stampForm tells the stamps of one table apart. A row belongs to the one whose condition on the new row it meets. fixed
+// are the assignments of the keys that no source gives such a row.
+type stampForm struct{ name, when, fixed string }
+
+func (form stampForm) suffix() string {
+	if form.name == "" {
+		return ""
+	}
+	return "_" + form.name
+}
+
+func (form stampForm) rows(condition string) string {
+	switch {
+	case condition == "":
+		condition = form.when
+	case form.when != "":
+		condition = "(" + form.when + ") and " + condition
+	}
+	if condition == "" {
+		return "for each row"
+	}
+	return "for each row when (" + condition + ")"
+}
+
+func (form stampForm) triggerSQL(name string, columns []string) string {
+	return fmt.Sprintf("create or replace trigger zz_row_security_stamp%[1]s before insert or update of %[2]s on public.%[3]s %[4]s execute function public.%[3]s%[1]s_row_security_stamp();\n",
+		form.suffix(), quotedColumns(columns), name, form.rows(""))
+}
+
 func (l RowSecurityList) stampSQL(name string) (string, error) {
+	switch table := l[name]; {
+	case table.KeysOfParent:
+		return l.parentKeysStampSQL(name)
+	case table.WriterWhen != "":
+		return l.stampsByWriterSQL(name)
+	default:
+		return l.oneStampSQL(name, stampForm{})
+	}
+}
+
+func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error) {
 	table := l[name]
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
@@ -31,14 +71,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		fresh = "if array_position(t.copied_project_keys, null) is null then\n" + fresh + "else\nselect * into k from (" + openKeys + ") expected;\nend if;\n"
 	}
 	var body strings.Builder
-	planCache := ""
-	switch {
-	case table.onePlan:
-		planCache = onePlanSettings
-	case table.GenericPlanStamp:
-		planCache = " " + planOnceSetting
-	}
-	replaced, err := l.replacedColumns(name)
+	replaced, err := l.replacedColumns(name, form)
 	if err != nil {
 		return "", err
 	}
@@ -55,6 +88,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	body.WriteString(stored)
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
+	twin, err := l.factsOfTwinSQL(name)
+	if err != nil {
+		return "", err
+	}
+	body.WriteString(twin)
 	left := l.leftToFill(name)
 	if left != "" && !table.TargetOnly {
 		body.WriteString("if tg_name = 'zz_row_security_stamp_unfilled' and not (" + l.unfilledKeys(name, "old") + ") and " + left + " then\n  return new;\nend if;\n")
@@ -133,6 +171,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	switch name {
 	case "message_deliveries", "comment_deliveries":
+		body.WriteString(table.errorAuthorOfTwinSQL())
 		body.WriteString(errorAuthorStep)
 	case "definitions":
 		body.WriteString(answerAuthorStep)
@@ -188,7 +227,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	case "going_request_sources":
 		body.WriteString(unnamedHolderStep)
 	}
-	body.WriteString("return new;\n")
+	body.WriteString(form.fixed + "return new;\n")
 	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
@@ -202,7 +241,10 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
 	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name+form.suffix(), table.planSettings(), name, opened)
+	if twin != "" || table.ErrorAuthorFrom != "" {
+		renderedBody.WriteString("  twin record;\n")
+	}
 	switch {
 	case name == "message_deliveries" || name == "comment_deliveries":
 		renderedBody.WriteString("  awaited boolean := false; error_project text;\n")
@@ -230,8 +272,15 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
 	}
+	if form.when != "" {
+		judged, err := columnsRead(form.when, "new")
+		if err != nil {
+			return "", fmt.Errorf("the condition on a row that %s stamps: %w", name+form.suffix(), err)
+		}
+		columns = slices.Compact(slices.Sorted(slices.Values(slices.Concat(columns, judged))))
+	}
 	body.WriteString("end" + closed + "\n$$;\n")
-	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
+	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name+form.suffix())
 	if table.TargetOnly {
 		for _, source := range []string{table.KeyColumn(), table.OwnerColumn(), table.PartiesColumn()} {
 			if slices.Contains(columns, source) {
@@ -239,8 +288,8 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			}
 		}
 	}
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp before insert or update of %s on public.%s for each row execute function public.%s_row_security_stamp();\n", quotedColumns(columns), name, name)
-	body.WriteString(l.unfilledTriggerSQL(name))
+	body.WriteString(form.triggerSQL(name, columns))
+	body.WriteString(l.unfilledTriggerIn(name, form))
 	if name == "agent_sessions" {
 		fmt.Fprintf(&body, `create or replace function public.agent_sessions_first_use() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -309,8 +358,8 @@ func (l RowSecurityList) stampSources(name string) []stampSource {
 			add(stampSource{RowSecurityParent: parent, live: !parent.Copy, copied: parent.Copy, reversed: parent.Copy && recopiesEveryStamp(name)})
 		}
 	}
-	if name == "messages" {
-		add(stampSource{RowSecurityParent: rowOf("messages", "p.id = t.in_reply_to"), reversed: true})
+	if answered := l[name].Answered; answered.Table != "" {
+		add(stampSource{RowSecurityParent: answered, reversed: true})
 	}
 	return sources
 }
@@ -382,8 +431,8 @@ func changedColumns(columns []string) string {
 	return "(" + strings.Join(changes, " or ") + ")"
 }
 
-func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
-	table, replaced := l[name], slices.Clone(replacedContent[name])
+func (l RowSecurityList) replacedColumns(name string, form stampForm) ([]string, error) {
+	table, replaced := l[name], slices.Clone(replacedContent[name+form.suffix()])
 	if !table.Writer || table.TargetOnly {
 		return replaced, nil
 	}
@@ -406,6 +455,7 @@ func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
 var replacedContent = map[string][]string{
 	"messages":                    {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
 	"comments":                    {"issue_key", "artifact_id"},
+	"comments_" + directStamp:     {"author", "body", "direct_session_id", "answers", "reply_to", "replies_to_quote", "replies_to_block"},
 	"asks":                        {"issue_key", "artifact_id"},
 	"events":                      {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
 	"artifact_versions":           {"authors", "artifact_id", "number"},
