@@ -12,7 +12,6 @@ afterEach(cleanup);
 
 const VIEWER = "reader@example.com";
 
-/** The Inbox's Assignee list over `start`: undefined is the reader's own list, [] is everyone. */
 function Assignee({ start }: { readonly start: readonly string[] | undefined }): ReactNode {
   const [client] = useState(() => new QueryClient());
   const [assignees, setAssignees] = useState(start);

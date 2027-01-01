@@ -186,8 +186,6 @@ export function inboxFilterFields({
     kind: "many",
     label: "Assignee",
     name: "Filter by assignee",
-    // Everyone, always the first row, gives the state of Clear assignee when it is chosen over
-    // people or over the reader's own list; unchecking it goes back to the reader's own list.
     onChange: (next) => {
       if (!everyone && next.includes(EVERYONE_FILTER_VALUE)) chooseAssignees([]);
       else {

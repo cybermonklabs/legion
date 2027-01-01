@@ -30,8 +30,6 @@ async function shut(page: Page, open: Locator): Promise<void> {
   await expect(open).toHaveCount(0);
 }
 
-/** From the reader's own list, the Everyone row under Assignee lists bob's item and writes
- *  assignee=everyone; pressing the checked row again goes back to the reader's own list. */
 async function everyoneByItsRow(page: Page, bob: ViewRow, touch: boolean): Promise<void> {
   const at = `${page.viewportSize()?.width ?? 0} px`;
   const press = (target: Locator) => (touch ? target.tap() : target.click());
@@ -64,8 +62,7 @@ async function everyoneByItsRow(page: Page, bob: ViewRow, touch: boolean): Promi
   await expect(others, `${at}: bob's item after Everyone again`).toHaveCount(0);
 }
 
-// SLOW(>=2s): eleven seeded rows, the Inbox read at three widths and on a touch phone, and
-// reloaded once.
+// SLOW(>=2s): eleven seeded rows, the Inbox read at three widths and on a phone, reloaded once.
 test("the Inbox's Filter and View list their fields as rows at 1440 and 390 px, Filter counts a chosen filter, the address keeps it until Clear filters, and Everyone's own row under Assignee lists everyone's items at 1440, 1024 and 390 px by touch", async ({
   browser,
   page,
