@@ -3380,7 +3380,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		current := machine.Claim()
 		state := current.State
 		var brought error
-		releasedHold := false
+		releasedHold, restartCounted := false, false
 		switch state {
 		case supervise.StateQueued:
 			if current.Session != "" {
@@ -3411,6 +3411,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
+			restartCounted = supervise.RestartCounts(current, again)
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
@@ -3434,6 +3435,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return nil
+		}
+		if ended := machine.Claim(); brought != nil && restartCounted && ended.State == supervise.StateFailed &&
+			ended.Generation != current.Generation && supervise.BudgetRanOut(ended.Failure) {
+			// The start was the workflow's start of a root architect after a failure no failure budget counts
+			// (supervise.RestartCounts), and its launch failed the claim with a failure budget spent: such starts spent
+			// the launch budget. Running the row again would retry the claim on a new budget and start the count over,
+			// so a failure that stays would start the architect again forever; the failure goes to the workflow as
+			// every other failure of the claim does. Every other start whose launch failed returns the error, and the
+			// outbox runs it again.
+			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
 			return nil
 		}
 		if brought != nil {
