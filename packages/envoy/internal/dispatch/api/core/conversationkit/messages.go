@@ -264,6 +264,14 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 	}
+	reason := model.IntentReasonDirect
+	if input.SearchIntake {
+		reason = model.IntentReasonSearchIntake
+	}
+	var bound map[string]bool
+	if message.Target != nil {
+		bound = ControllerBound(ctx, s.Deps.ControllerHolders, actor, model.IntentPostMessage, reason, messageID, 1, *message.Target)
+	}
 	plan := &StoredMessagePlan{Message: message, advice: advice, delivery: delivery}
 	plan.Queue = func(b *store.WriteBatch) error {
 		if block != nil && (!marksAgentRead || parent.ID != root) {
@@ -318,15 +326,12 @@ func (s *Server) PrepareStoredMessage(
 				plan.attempt, err = ScanMessageDelivery(row)
 				return err
 			})
-			reason := model.IntentReasonDirect
-			if input.SearchIntake {
-				reason = model.IntentReasonSearchIntake
-			}
 			QueueLatestEventDeliveryIntent(b, DeliveryIntentInsert{
 				PostKind: model.IntentPostMessage, PostID: messageID, Target: *message.Target, Attempt: 1,
 				EventOwner: MessageEventOwnerKey(message, *message.Target), Addressee: IntentAddressee(*message.Target),
 				Reason: reason, Delivery: delivery, ConnectedOnly: connectedOnly,
-				DedupeID: model.MessageIdempotencyKey(messageID, delivery),
+				DedupeID:        model.MessageIdempotencyKey(messageID, delivery),
+				ControllerBound: bound[*message.Target],
 			}, &plan.intents)
 		}
 		if input.RecordWith != nil {

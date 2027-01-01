@@ -107,7 +107,7 @@ func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 var intentDeliveryClassSQL = model.IntentDeliveryClassSQL("d")
 
 var intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
-	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
+	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only, controller_bound,
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
 	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id) as event_created_at,
 	` + intentDeliveryClassSQL + ` as controller_delivery`
@@ -119,7 +119,7 @@ func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 	into := []any{
 		&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
 		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
-		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
+		&intent.ConnectedOnly, &intent.ControllerBound, &intent.DedupeID, &intent.State, &intent.AttemptCount,
 		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
 		&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt, &intent.ControllerDelivery,
 	}

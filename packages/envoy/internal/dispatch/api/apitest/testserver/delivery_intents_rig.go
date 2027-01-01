@@ -96,7 +96,7 @@ func ReadDeliveryIntents(ctx context.Context, db core.QueryerForTest, where stri
 		var intent model.DeliveryIntent
 		err := row.Scan(&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
 			&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery, &intent.ConnectedOnly,
-			&intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt,
+			&intent.ControllerBound, &intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt,
 			&intent.FirstTriedAt, &intent.LastError, &intent.CreatedAt, &intent.SettledAt)
 		return intent, err
 	})

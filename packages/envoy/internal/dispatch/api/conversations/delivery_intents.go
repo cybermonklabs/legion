@@ -21,9 +21,16 @@ type retriedIntent struct {
 func (s *Server) commitRetryIntent(
 	ctx context.Context, tx pgx.Tx, intent conversationkit.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (retriedIntent, error) {
+	unread, err := conversationkit.CopyControllerBound(ctx, tx, &intent)
+	if err != nil {
+		return retriedIntent{}, err
+	}
 	id, inserted, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
 	if err != nil {
 		return retriedIntent{}, err
+	}
+	if unread && inserted {
+		conversationkit.LogUnreadControllerBound(id, intent)
 	}
 	committed := retriedIntent{intentID: id, write: core.DeliveryWrite{PostKind: intent.PostKind, PostID: intent.PostID}}
 	if inserted {

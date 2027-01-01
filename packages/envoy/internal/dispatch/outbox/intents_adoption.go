@@ -224,7 +224,9 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // is inserted carrying that same claim, so the attempt and its intent never differ (Decision 1)
 // and every sender of an older build reads the attempt as held. It writes nothing when the
 // attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
-// this process's, which mine = false reports; took says whether this call wrote the intent.
+// this process's, which mine = false reports; took says whether this call wrote the intent. The
+// adopted intent copies the ControllerBound of its post's earlier intent to the same target, and is
+// bound where none exists, since no write recorded whether its session held a controller role.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
 	laterRelease := model.LaterReleaseCommentAttemptSQL("d")
@@ -232,7 +234,8 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
 		laterRelease = model.LaterReleaseMessageAttemptSQL("d")
 	}
-	var adopted bool
+	var adoptedID *string
+	var bound bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `
 		with hold as (
 			select exists (
@@ -256,26 +259,28 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		),
 		adopted as (
 			insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
-			select $3, $4, $5, $6, $7, nullif($8::text, ''), $9, $10, $11, $12, $13, $14, claim.claimed_at
+			select $3, $4, $5, $6, $7, nullif($8::text, ''), $9, $10, $11, $12, $13, $14, claim.claimed_at,
+			       coalesce(`+model.EarlierControllerBoundSQL("$3", "$4::uuid", "$5", "$6")+`, true)
 			from claim
 			on conflict (post_kind, post_id, target, attempt) do nothing
-			returning 1
+			returning id::text, controller_bound
 		)
-		select (select mine from hold), exists (select 1 from adopted)
+		select (select mine from hold), (select id from adopted), coalesce((select controller_bound from adopted), false)
 	`,
 		publisherHold, o.instance,
 		intent.PostKind, intent.PostID, intent.Target, intent.Attempt,
 		intent.EventID, intent.EventOwner, intent.EventSeq,
 		intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID,
-	).Scan(&mine, &adopted)
+	).Scan(&mine, &adoptedID, &bound)
 	if err != nil {
 		return false, false, fmt.Errorf("adopt the delivery attempt %s %s/%d an older build left: %w",
 			intent.PostKind, intent.PostID, intent.Attempt, err)
 	}
+	adopted := adoptedID != nil
 	if adopted {
 		slog.Info("dispatch outbox: adopted a delivery attempt an older build left",
-			"instance", o.instance, "post_kind", intent.PostKind, "post", intent.PostID,
-			"target", intent.Target, "attempt", intent.Attempt)
+			"instance", o.instance, "intent", *adoptedID, "post_kind", intent.PostKind, "post", intent.PostID,
+			"target", intent.Target, "attempt", intent.Attempt, "controller_bound", bound)
 	}
 	return mine, adopted, nil
 }

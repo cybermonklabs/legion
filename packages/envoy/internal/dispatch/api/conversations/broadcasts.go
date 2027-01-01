@@ -337,6 +337,12 @@ func (s *Server) WriteBroadcast(
 	events := make([]model.Event, 0, len(recipients))
 	sent.Recipients = make([]broadcastRecipient, 0, len(recipients))
 	var intentIDs []string
+	targets := make([]string, len(recipients))
+	for position, recipient := range recipients {
+		targets[position] = "session:" + recipient.sessionID
+	}
+	bound := conversationkit.ControllerBound(ctx, s.Deps.ControllerHolders, actor, model.IntentPostBroadcast, model.IntentReasonBroadcast,
+		sent.ID, 1, targets...)
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		messageID := uuid.NewString()
@@ -386,16 +392,17 @@ func (s *Server) WriteBroadcast(
 				return err
 			})
 			conversationkit.QueueLatestEventDeliveryIntent(b, conversationkit.DeliveryIntentInsert{
-				PostKind:      model.IntentPostBroadcast,
-				PostID:        message.ID,
-				Target:        target,
-				Attempt:       1,
-				EventOwner:    conversationkit.MessageEventOwnerKey(message, target),
-				Addressee:     recipient.sessionID,
-				Reason:        model.IntentReasonBroadcast,
-				Delivery:      delivery,
-				ConnectedOnly: false,
-				DedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
+				PostKind:        model.IntentPostBroadcast,
+				PostID:          message.ID,
+				Target:          target,
+				Attempt:         1,
+				EventOwner:      conversationkit.MessageEventOwnerKey(message, target),
+				Addressee:       recipient.sessionID,
+				Reason:          model.IntentReasonBroadcast,
+				Delivery:        delivery,
+				ConnectedOnly:   false,
+				DedupeID:        model.MessageIdempotencyKey(message.ID, delivery),
+				ControllerBound: bound[target],
 			}, &intentIDs)
 			return nil
 		}); err != nil {

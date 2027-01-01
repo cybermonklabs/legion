@@ -405,7 +405,7 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, unread := s.RequestViewer(ctx)
 	limited := unread != nil || !viewer.Open
-	answer.Known = resolveErr == nil && viewerErr == nil && !limited
+	answer.Known = answer.Known && resolveErr == nil && viewerErr == nil && !limited
 	if reader && resolveErr != nil {
 		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
 	}

@@ -874,7 +874,9 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
-		if err := QueueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
+		bound := ControllerBound(r.Context(), s.Deps.ControllerHolders, actor, model.IntentPostComment, model.IntentReasonMention,
+			comment.ID, 1, MentionTargets(resolvedMentions)...)
+		if err := QueueMentionIntents(ledger, comment, resolvedMentions, bound, &intentIDs); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

@@ -39,6 +39,11 @@ import (
 // LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
 // was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
 //
+// ControllerBound is what the write recorded for a session target: true when the session held a
+// controller role at the write, or when the writer could not read the role claims then. A later
+// try does not read the claims again, so a role that moves after the write leaves it as it is. A
+// role target ignores it: its own name says whether it is a project's controller role.
+//
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
 // IntentMaxRetryAge after its commit. The relay decides expiry from the first-try time that its claim
@@ -57,6 +62,7 @@ type DeliveryIntent struct {
 	Reason                 string
 	Delivery               string
 	ConnectedOnly          bool
+	ControllerBound        bool
 	DedupeID               string
 	State                  string
 	AttemptCount           int
@@ -86,8 +92,9 @@ func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attempt
 // RetryAgeApplies reports whether commit age may end this delivery. An intent
 // waiting for a role holder and a native deliberate intent first tried after
 // its first day keep the original key window. A deliberate intent to a role
-// other than a project's controller role keeps main's rule: age ends it only
-// where its first try came inside its first day.
+// other than a project's controller role, or to a session that the write did
+// not bind (ControllerBound), keeps main's rule: age ends it only where its
+// first try came inside its first day.
 func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time.Time) bool {
 	if intent.WaitingForRole(class) {
 		return false
@@ -110,7 +117,15 @@ var controllerRoleTargetPattern = "^role:" + strings.Replace(contracts.Controlle
 var controllerRoleTarget = regexp.MustCompile(controllerRoleTargetPattern)
 
 func (intent DeliveryIntent) forController() bool {
-	return !strings.HasPrefix(intent.Target, "role:") || controllerRoleTarget.MatchString(intent.Target)
+	if strings.HasPrefix(intent.Target, "role:") {
+		return controllerRoleTarget.MatchString(intent.Target)
+	}
+	return intent.ControllerBound
+}
+
+func intentForControllerSQL(row string) string {
+	return fmt.Sprintf(`(case when %[1]s.target like 'role:%%' then %[1]s.target ~ '%[2]s' else %[1]s.controller_bound end)`,
+		row, controllerRoleTargetPattern)
 }
 
 // RoleVacancyRetryPrefix records a confirmed vacancy on a pending role intent.
@@ -169,9 +184,9 @@ func IntentPastBoundSQL(row string) string {
 		least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds'
 		or (%[1]s.created_at <= now() - interval '%[2]d seconds'
 		    and (%[3]s <> '%[4]s'
-		         or (%[1]s.target like 'role:%%' and %[1]s.target !~ '%[9]s'
+		         or (not %[9]s
 		             and coalesce(%[1]s.first_tried_at < %[1]s.created_at + interval '%[2]d seconds', false))
-		         or ((%[1]s.target not like 'role:%%' or %[1]s.target ~ '%[9]s')
+		         or (%[9]s
 		             and (%[1]s.connected_only or %[1]s.target not like 'role:%%'
 		              or not coalesce(starts_with(%[1]s.last_error, '%[7]s') or strpos(%[1]s.last_error, '%[8]s') > 0, false))
 		             and (coalesce(%[5]s < %[1]s.created_at, false)
@@ -180,7 +195,7 @@ func IntentPastBoundSQL(row string) string {
 		                      and (%[1]s.first_tried_at is null
 		                           or %[1]s.first_tried_at < %[1]s.created_at + interval '%[2]d seconds'))))))
 	)`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate,
-		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept, controllerRoleTargetPattern)
+		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept, intentForControllerSQL(row))
 }
 
 // NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.
@@ -406,7 +421,16 @@ const (
 // the row's id, its pending state, no try counted, no next attempt, no first try, no error and
 // the transaction's now() as its creation (dispatch://INFRA-7343, plan v9 W2).
 const DeliveryIntentInsertColumns = `post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
-			addressee, reason, delivery, connected_only, dedupe_id, claimed_at`
+			addressee, reason, delivery, connected_only, dedupe_id, claimed_at, controller_bound`
+
+// EarlierControllerBoundSQL reads what the earliest earlier intent of the same post and target
+// recorded as ControllerBound, with postKind, postID, target and attempt the SQL of the later
+// intent's columns. It is null where no earlier intent exists.
+func EarlierControllerBoundSQL(postKind, postID, target, attempt string) string {
+	return fmt.Sprintf(`(select earlier.controller_bound from delivery_intents earlier
+		where earlier.post_kind = %s and earlier.post_id = %s and earlier.target = %s and earlier.attempt < %s
+		order by earlier.attempt limit 1)`, postKind, postID, target, attempt)
+}
 
 // DeliverySettledChannel is the Postgres LISTEN/NOTIFY channel the relay notifies at the end of
 // its settle transaction with the settled intent's id, so requests waiting for a message create or
