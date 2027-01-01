@@ -13,8 +13,7 @@ import (
 )
 
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	lock := store.AdvisoryLock{Key: `hashtext('dispatch-proven-sessions'), hashtext($1)`, Arg: project}
-	if err := store.LockAdvisory(ctx, tx, lock); err != nil {
+	if err := store.LockAdvisory(ctx, tx, core.ProvenSessionsLock(project)); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil

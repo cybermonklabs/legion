@@ -25,6 +25,15 @@ type blockIndexSeams struct {
 	afterBlockBatch      func(artifactID string, last bool) error
 }
 
+// AfterBlockBatchForTest runs after behind the commit of each batch of a block index, where the step has freed the
+// document's owner, so that after can write to the document.
+func (s *Service) AfterBlockBatchForTest(after func(artifactID string)) {
+	s.afterBlockBatch = func(artifactID string, _ bool) error {
+		after(artifactID)
+		return nil
+	}
+}
+
 func (seams *blockIndexSeams) afterWrite(artifactID string, writes int, last bool) error {
 	if seams.afterBlockIndexWrite != nil {
 		return seams.afterBlockIndexWrite(artifactID, writes, last)

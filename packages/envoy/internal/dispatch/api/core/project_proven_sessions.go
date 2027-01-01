@@ -9,8 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// ProvenSessionsLock is the lock of project's setting for proven sessions.
+func ProvenSessionsLock(project string) store.AdvisoryLock {
+	return store.AdvisoryLock{Key: `hashtext('dispatch-proven-sessions'), hashtext($1)`, Arg: project}
+}
+
 func lockProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	if err := store.LockAdvisoryShared(ctx, tx, ProvenSessionsLock(project)); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s for share: %w", project, err)
 	}
 	return nil
