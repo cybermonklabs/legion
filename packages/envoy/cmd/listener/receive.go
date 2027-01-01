@@ -32,6 +32,7 @@ const (
 	handBackNaksMax           = 3
 	handBackDrainWait         = 2 * time.Second
 	handBackRelayWritesWait   = 250 * time.Millisecond
+	handBackProbesWait        = handBackRelayWritesWait / 2
 	handBackReleaseWait       = 2 * time.Second
 	handBackClearWait         = 250 * time.Millisecond
 	handBackReadWait          = 250 * time.Millisecond

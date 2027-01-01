@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -261,6 +262,83 @@ func (w *sightWalk) walkStatuses() {
 	}
 }
 
+func (w *sightWalk) walkCheckIn() {
+	w.t.Helper()
+	issue, id := w.f.Hidden.Issue, w.f.PlantedIDs["check-in"][0]
+	path := "/api/v2/issues/" + issue + "/check-in"
+	record := sightWrite{step: "the assigned session records its due reminder", method: http.MethodPost, pattern: sightReminder,
+		path: path + "/reminders", body: map[string]any{"check_in_id": id}, sent: []string{issue, id}}
+	withoutAccess := record
+	withoutAccess.body = map[string]any{"check_in_id": id, "actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
+	withoutAccess.sent = append(slices.Clone(record.sent), testserver.SightHiddenAgentSession)
+	hidden := w.try(w.shared, "", withoutAccess)
+	absent := withoutAccess
+	absent.path = w.f.NobodysEach(record.path)
+	if absent.path == record.path {
+		w.t.Fatal("the reminder's missing control still names HIDDEN's issue")
+	}
+	missing := w.send(w.shared, absent)
+	for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
+		apitest.WantAccess(w.t, "record a reminder with the shared token", response, http.StatusNotFound, apicode.IssueNotFound)
+	}
+	w.judge.tells(w.routes["POST "+sightReminder], w.shared.who, apitest.SightCall{Target: record.path, Sent: withoutAccess.sent}, hidden, missing)
+
+	other := sightCaller{agent: w.agentOf("session-of-control-for-another-check-in", apitest.SightControl, apitest.SightHidden)}
+	wrongSession := w.send(other, record)
+	apitest.WantAccess(w.t, "record the reminder as another session with project access", wrongSession, http.StatusForbidden, apicode.CheckInOtherSession)
+	if leaked := apitest.LeakedFields(wrongSession.Body.String(), w.f.HiddenMarkers(), apitest.SightCall{Sent: record.sent}); len(leaked) != 0 {
+		w.t.Errorf("another session's reminder refusal exposes %v: %s", leaked, wrongSession.Body)
+	}
+
+	recorded := w.try(w.hiddenAgent, "", record)
+	apitest.RequireTaken(w.t, record.step, recorded, http.StatusCreated)
+	receipt := apitest.DecodeBody[struct {
+		Reminder struct {
+			ID      string `json:"id"`
+			Message string `json:"message"`
+		} `json:"reminder"`
+	}](w.t, recorded).Reminder
+	if receipt.ID == "" || !strings.Contains(receipt.Message, sightCheckInWord) {
+		w.t.Fatalf("HIDDEN's reminder receipt has no event id or planted prompt: %s", recorded.Body)
+	}
+
+	for _, change := range []struct {
+		method, state, step string
+		body                map[string]any
+	}{
+		{http.MethodPut, "paused", "the owner pauses the check-in", map[string]any{"state": "paused"}},
+		{http.MethodDelete, "removed", "the owner removes the check-in", nil},
+	} {
+		write := sightWrite{step: change.step, method: change.method, pattern: sightCheckIn,
+			path: path, body: change.body, pair: true, sent: []string{issue}}
+		for _, writer := range []sightCaller{w.outsider, w.restricted} {
+			refused := w.try(writer, "", write)
+			apitest.WantAccess(w.t, write.method+" HIDDEN's check-in as "+writer.who, refused, http.StatusNotFound, apicode.IssueNotFound)
+		}
+		changed := w.try(w.member, "", write)
+		apitest.RequireTaken(w.t, write.step, changed, http.StatusOK)
+		if state := w.f.Lookup(`select state from check_ins where id = $1`, id); state != change.state {
+			w.t.Fatalf("%s: stored state is %q, want %q", write.step, state, change.state)
+		}
+	}
+
+	history := w.send(w.member, sightWrite{method: http.MethodGet, path: record.path})
+	w.sound("GET " + sightReminder)
+	apitest.RequireTaken(w.t, "read the recorded reminder after removing its check-in", history, http.StatusOK)
+	listed := apitest.DecodeBody[struct {
+		Reminders []struct {
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		} `json:"reminders"`
+	}](w.t, history)
+	for _, reminder := range listed.Reminders {
+		if reminder.ID == receipt.ID && strings.Contains(reminder.Text, sightCheckInWord) {
+			return
+		}
+	}
+	w.t.Errorf("HIDDEN's reminder history does not hold reminder %s with its prompt: %s", receipt.ID, history.Body)
+}
+
 func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	w.t.Helper()
 	w.f.NextNobody()
@@ -268,6 +346,7 @@ func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	switch part {
 	case 0:
 		w.walkStatuses()
+		w.walkCheckIn()
 	case 1:
 		w.repeats(hub)
 		w.direct()

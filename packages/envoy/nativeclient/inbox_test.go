@@ -145,6 +145,7 @@ type mailWorld struct {
 	owesStart     bool
 	isSignedIn    bool
 	openedWith    uint64
+	fullGaps      map[native.SessionGapID]bool
 	isCause       bool
 	isSent        func(verb string, c airCall)
 	isGiven       func(key string, seq uint64)
@@ -618,7 +619,7 @@ func (w *mailWorld) connects() {
 	w.older = nil
 	w.air, w.mail, w.receipt, w.refusal, w.beat = nil, nil, nil, nil, nil
 	w.readBy, w.more, w.proven, w.past, w.isReading = time.Time{}, false, false, 0, false
-	w.owesStart, w.isSignedIn = false, false
+	w.owesStart, w.isSignedIn, w.fullGaps = false, false, nil
 	w.box.connect(w.now)
 	w.keepsOnlyWhatIsOpen("on a new connection")
 	if !w.shut {
@@ -630,6 +631,7 @@ func (w *mailWorld) connects() {
 func (w *mailWorld) opensMail() {
 	w.isSignedIn, w.openedWith = w.isSignedIn || w.sign != w.openedWith, w.sign
 	w.box.opens(w.sign, listNumber{w.log, 1})
+	w.box.isSignedIn = w.isSignedIn
 }
 
 func (w *mailWorld) keepsOnlyWhatIsOpen(when string) {
@@ -963,7 +965,8 @@ func (w *mailWorld) givesAtOnce() {
 }
 
 func (w *mailWorld) checksReceipt(r *native.SessionReceiptRequest) {
-	if makesRoom := len(r.Places) == 0 && r.Handled == nil && len(r.Gaps) > 0; w.box.reading == noReading && !makesRoom {
+	isOfAFullRecord := len(r.Places) == 0 && r.Handled == nil && len(r.Gaps) > 0 && !slices.ContainsFunc(r.Gaps, func(g native.SessionGapID) bool { return !w.fullGaps[g] })
+	if w.box.reading == noReading && !isOfAFullRecord {
 		w.fails("a receipt goes before the first normal page of this connection")
 	}
 	if w.answerGap != nil && slices.Contains(r.Gaps, idsOf(*w.answerGap)[0]) && !w.saved[gapKey(w.answerGap.GapID)] {
@@ -1830,6 +1833,13 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		}
 	}
 	if p.GapsFull && !dropped {
+		w.fullGaps = maps.Clone(w.fullGaps)
+		if w.fullGaps == nil {
+			w.fullGaps = map[native.SessionGapID]bool{}
+		}
+		for _, id := range idsOf(p.Gaps...) {
+			w.fullGaps[id] = true
+		}
 		w.owesStart = w.owesStart || asked.after == nil
 		for _, g := range p.Gaps {
 			delete(w.needPage, gapKey(g.GapID))
@@ -2374,7 +2384,7 @@ func (w *mailWorld) key() string {
 			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.isShown, c.isDoubted, c.isOthers, c.heardWith < b.read.number, c.heardWith < b.began)
 		}
 	}
-	fmt.Fprint(&s, w.isSignedIn, w.sign == w.openedWith)
+	fmt.Fprint(&s, w.isSignedIn, w.sign == w.openedWith, len(w.fullGaps))
 	for _, i := range b.kept {
 		fmt.Fprint(&s, ";kept", i.key, i.given != 0, i.copy.Seq)
 	}

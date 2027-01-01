@@ -39,13 +39,13 @@ func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.C
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 
-	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment)
+	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the subscriber: %v", err)
 	}
@@ -73,7 +73,7 @@ func flushSubscriber(t *testing.T, conn *natsgo.Conn) {
 func publishedDestinations(t *testing.T, database *store.Store, eventID int64) (destinations []string, attempts int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_destinations, attempt_count from events where id = $1`, eventID,
+		`select published_destinations, attempt_count from event_delivery where id = $1`, eventID,
 	).Scan(&destinations, &attempts); err != nil {
 		t.Fatalf("read published destinations: %v", err)
 	}
