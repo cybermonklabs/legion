@@ -376,7 +376,7 @@ html[data-issue-page-drawn] {
   }
 
   .ds-press-below
-    :is(.ds-control, [data-head-assign] button, [data-ask-head-priority] button[aria-haspopup]):not(
+    :is(.ds-control, [data-head-assign] button, button[aria-haspopup="listbox"]):not(
       [role="menu"] *
     )::before {
     top: calc(50% + 4px);

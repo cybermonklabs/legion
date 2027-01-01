@@ -406,7 +406,9 @@ function Snooze({
   snooze: NonNullable<HeadActions["snooze"]>;
 }): ReactNode {
   return (
-    <span className={`relative inline-flex shrink-0 items-center ${HEAD_PICK}`}>
+    <span
+      className={`relative inline-flex shrink-0 items-center ask-tight:[&_button[aria-haspopup]]:px-1 ${HEAD_PICK}`}
+    >
       <SnoozeRoom until={snooze.until} />
       <RefusalHost.Provider value={refusalHost}>
         <SnoozeControl
