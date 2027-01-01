@@ -21,7 +21,7 @@ func (f v2IssueFilterSet) prefix() string {
 }
 
 func (o v2Order) name() string {
-	return [...]string{"", "_status_desc", "_rank", "_rank_desc"}[o]
+	return [...]string{"", "_status_desc", "_rank", "_rank_desc", "_created", "_created_desc"}[o]
 }
 
 func (k v2IssueListTextKey) Name() string {
@@ -76,5 +76,9 @@ func (k v2IssueListTextKey) Name() string {
 	default:
 		name += "_paged"
 	}
-	return name + k.order.name()
+	name += k.order.name()
+	if k.behind {
+		name += "_behind"
+	}
+	return name
 }
