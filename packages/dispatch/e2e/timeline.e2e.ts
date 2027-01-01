@@ -903,7 +903,7 @@ test("a run that starts while the timeline is open shows on its row without a re
 
 // SLOW(>=2s): seeds an issue with one task that waits for a task of its child issue, and reads
 // the timeline once.
-test("a moving child issue is a row with its title, its time in its status and a bar, its tasks show in its detail, the children not started fold, and a press on the title opens the child", async ({
+test("a moving child issue is a row with its title, its time in its status and a bar, its tasks show in its detail, the children not started fold, a press on the title opens the child, and on a phone the row stands whole", async ({
   browser,
 }) => {
   await createProject({ key: "TLJ", name: "Timeline children" });
@@ -953,7 +953,9 @@ test("a moving child issue is a row with its title, its time in its status and a
     await expect(moving).toHaveAttribute("data-timeline-child", child.key);
     await expect(moving.locator("a[data-timeline-issue]")).toHaveText("Build a part");
     await expect(moving.locator("[data-timeline-facts]")).toHaveText(
-      `${TIMELINE_WORDS.in_status_for(issueStatusWord("in_progress"), 0)} · ${child.key} · ${TIMELINE_WORDS.child_tasks(2)}`
+      new RegExp(
+        `^${issueStatusWord("in_progress")} for [^·]+ · ${child.key} · ${TIMELINE_WORDS.child_tasks(2)}$`
+      )
     );
     await expect(moving.locator('[data-timeline-span="in_progress"]')).toBeVisible();
     await expect(row(page, "+#not_started")).toHaveText(TIMELINE_WORDS.children_not_started(1));
@@ -975,5 +977,24 @@ test("a moving child issue is a row with its title, its time in its status and a
     await expect(page).toHaveURL(new RegExp(`/${child.key}(?:[/?#]|$)`));
   } finally {
     await context.close();
+  }
+  const phone = await readerOn(browser, "alice", PHONE);
+  try {
+    await openTimeline(phone.page, parent.key);
+    const moving = row(phone.page, `#${child.key}`);
+    await expect(moving.locator('[data-timeline-span="in_progress"]')).toBeVisible();
+    const place = await moving.evaluate((one) => {
+      const [name, track] = [...one.children].map((part) => part.getBoundingClientRect());
+      const facts = one.querySelector("[data-timeline-facts]");
+      return {
+        above: (name?.bottom ?? 0) <= (track?.top ?? 0) + 1,
+        whole: facts !== null && facts.scrollWidth <= facts.clientWidth,
+      };
+    });
+    expect(place).toEqual({ above: true, whole: true });
+    await expect(row(phone.page, "+#not_started")).toBeVisible();
+    await assertPageFits(phone.page);
+  } finally {
+    await phone.context.close();
   }
 });

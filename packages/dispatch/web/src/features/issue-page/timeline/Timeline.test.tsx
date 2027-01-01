@@ -2482,7 +2482,7 @@ test("a moving child issue is a row with its title as a link, its time in its st
             tasks: 2,
             title: "Parser proofs",
           }),
-          childIssue("INFRA-3573", "in_progress"),
+          childIssue("INFRA-3573", "in_progress", { tasks: 1 }),
           childIssue("INFRA-3572", "needs_review", {
             spans: [statusSpan("needs_review", -300, null)],
           }),
@@ -2558,12 +2558,15 @@ test("a moving child issue is a row with its title as a link, its time in its st
     expect(view.container.querySelector("[data-timeline-key]")?.textContent).not.toContain(
       TIMELINE_WORDS.closed_key
     );
+    expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toContain(
+      TIMELINE_WORDS.finish_unestimated(1)
+    );
   } finally {
     view.unmount();
   }
 });
 
-test("the children not started fold into one row, the finished into one row with their close days and a mark per day as high as its count, and each opens to its rows, the finished newest first", async () => {
+test("the children not started fold into one row, the finished into one row with their close days and a mark per day as high as its count up to 10, and each opens to its rows, the finished newest first", async () => {
   const user = userEvent.setup();
   const read = timelineRead([], {
     child_issues: [
@@ -2590,9 +2593,11 @@ test("the children not started fold into one row, the finished into one row with
       ["22 Nov: 1 finished", "50%", true],
       ["24 Nov: 2 finished", "100%", true],
     ]);
-    expect(view.container.querySelector("[data-timeline-key]")?.textContent).toContain(
-      TIMELINE_WORDS.closed_key
-    );
+    const key = view.container.querySelector("[data-timeline-key]")?.textContent ?? "";
+    expect([key.includes(TIMELINE_WORDS.closed_key), key.includes("In progress")]).toEqual([
+      true,
+      false,
+    ]);
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
       "Child issues: 2 not started, 3 finished."
     );
@@ -2622,6 +2627,25 @@ test("the children not started fold into one row, the finished into one row with
     ).toEqual(["Todo · B-1", "Backlog · B-2"]);
   } finally {
     entered.unmount();
+  }
+  const many = renderTimeline(
+    timelineRead([], {
+      child_issues: [
+        childIssue("C-1", "done", { closed_at: hoursFromNow(-50) }),
+        ...Array.from({ length: 20 }, (_unused, index) =>
+          childIssue(`D-${index}`, "done", { closed_at: hoursFromNow(-5) })
+        ),
+      ],
+    })
+  );
+  try {
+    expect(
+      [...rowOf(many, "+#finished").querySelectorAll<HTMLElement>("[data-timeline-closed]")].map(
+        (mark) => mark.style.height
+      )
+    ).toEqual(["10%", "100%"]);
+  } finally {
+    many.unmount();
   }
 });
 
