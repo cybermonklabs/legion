@@ -476,15 +476,18 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 			t.Fatalf("create the flow's document: %v", err)
 		}
 	}
+	metadataDone := time.Now()
 	if _, err := NewPgVersioned(side.database).AppendUpdate(ctx, ids.artifact, document.seed); err != nil {
 		t.Fatalf("store the seed: %v", err)
 	}
+	appendDone := time.Now()
 	if _, err := pool.Exec(ctx, `
 		update artifact_versions set doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
 		where artifact_id = $1 and number = 1
 	`, ids.artifact); err != nil {
 		t.Fatalf("align the first version with the seed: %v", err)
 	}
+	versionDone := time.Now()
 	for _, anchor := range document.anchors {
 		stored := model.Anchor{ArtifactID: ids.artifact, MarkID: anchor.id, Version: 1, Quote: anchor.quote}
 		if anchor.blockID != "" {
@@ -504,6 +507,8 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 		}
 	}
 	fixtureDone := time.Now()
+	t.Logf("docs margin store metadata=%v append=%v version=%v comments=%v",
+		metadataDone.Sub(started), appendDone.Sub(metadataDone), versionDone.Sub(appendDone), fixtureDone.Sub(versionDone))
 	if flow.corrupt != nil {
 		t.Logf("docs margin fixture store=%v cold=true", fixtureDone.Sub(started))
 		return

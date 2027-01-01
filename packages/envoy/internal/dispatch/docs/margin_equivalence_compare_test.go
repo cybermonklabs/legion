@@ -44,11 +44,13 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 		}
 		copyHistory(t, sides[0].database, sides[1].database, ids.artifact)
 	}
+	corruptionDone := time.Now()
 	history := storedHistory(t, sides[0].database, ids.artifact)
 	if other := storedHistory(t, sides[1].database, ids.artifact); !slices.EqualFunc(history, other, historyRow.equal) {
 		t.Fatalf("the two sides start the flow from different stored histories (%d and %d rows)", len(history), len(other))
 	}
 	historyDone := time.Now()
+	t.Logf("docs margin histories corruption=%v reads=%v", corruptionDone.Sub(setupDone), historyDone.Sub(corruptionDone))
 	var observed [2]flowObservation
 	inParallel(t, "run", sides, func(t *testing.T, index int, side *equivalenceSide) {
 		observed[index] = side.run(t, document, flow, ids, history)
@@ -262,16 +264,20 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, history)
 	rowsDone := time.Now()
 	observed.Anchors = side.anchors(t, ids)
+	anchorsDone := time.Now()
 	if markdown, token, err := side.service.TextWithToken(ctx, ids.artifact); err != nil {
 		observed.Text = "error: " + err.Error()
 	} else {
 		observed.Text = token + "\n" + markdown
 	}
+	textDone := time.Now()
 	if blocks, err := side.service.Blocks(ctx, ids.artifact); err != nil {
 		observed.Blocks = "error: " + err.Error()
 	} else {
 		observed.Blocks = encodeObserved(blocks)
 	}
+	t.Logf("docs margin reads anchors=%v text-token=%v blocks=%v",
+		anchorsDone.Sub(rowsDone), textDone.Sub(anchorsDone), time.Since(textDone))
 
 	side.classes.mu.Lock()
 	recorded := slices.Clone(side.classes.classes[classesFrom:])
@@ -298,8 +304,10 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
 	t.Helper()
 	if len(versions) == 0 {
+		t.Log("docs margin row-work rows=0")
 		return nil
 	}
+	started := time.Now()
 	rows, err := side.database.Pool.Query(context.Background(), `
 		select version, update, content_changed from doc_updates where artifact_id = $1 and version = any($2) order by version
 	`, artifactID, versions)
@@ -316,12 +324,15 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 	if len(appended) != len(versions) {
 		t.Fatalf("the transaction appended %d rows, the store holds %d of them", len(versions), len(appended))
 	}
+	storedAt := time.Now()
 	doc := newDocumentCopy()
 	for _, row := range history {
 		if err := crdt.ApplyUpdateV1(doc, row.update, nil); err != nil {
 			t.Fatalf("decode the stored history: %v", err)
 		}
 	}
+	historyAt := time.Now()
+	var treeTime, markdownTime, tokenTime time.Duration
 	effects := make([]rowEffect, 0, len(appended))
 	for _, row := range appended {
 		ids, err := crdt.ContentIDsFromUpdateV1(row.update)
@@ -342,20 +353,30 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 		}
 		effect.Marks = string(marks)
 		if err := func() error {
+			treeStarted := time.Now()
 			tree, err := treeOf(doc)
+			treeDone := time.Now()
+			treeTime += treeDone.Sub(treeStarted)
 			if err != nil {
 				return err
 			}
+			markdownStarted := time.Now()
 			if effect.Markdown, err = documentMarkdown(tree); err != nil {
+				markdownTime += time.Since(markdownStarted)
 				return err
 			}
+			markdownDone := time.Now()
+			markdownTime += markdownDone.Sub(markdownStarted)
 			effect.DocumentToken, effect.BlockTokens, err = encodedTokens(tree)
+			tokenTime += time.Since(markdownDone)
 			return err
 		}(); err != nil {
 			effect.TreeErr = err.Error()
 		}
 		effects = append(effects, effect)
 	}
+	t.Logf("docs margin row-work rows=%d stored=%v history=%v effects=%v tree=%v markdown=%v tokens=%v",
+		len(effects), storedAt.Sub(started), historyAt.Sub(storedAt), time.Since(historyAt), treeTime, markdownTime, tokenTime)
 	return effects
 }
 
