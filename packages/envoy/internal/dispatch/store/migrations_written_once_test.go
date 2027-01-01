@@ -162,6 +162,7 @@ var writtenAgain = map[string]string{
 var writtenAgainBy = map[string]string{
 	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101125500_insert_pass.up.sql":                    "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 }
 
 var (
