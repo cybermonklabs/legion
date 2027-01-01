@@ -339,6 +339,16 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Without a pane user, a pane reads every key the daemon reads.
 
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
+  A pane's `legion gh` with no check named anywhere clears the call with nothing read.
+  A gh call's log line omits `session`, `app_slug`, `owner`, `repository` and `guard` when empty, and its `guard` is `none`, `whole` or `refused`.
+  The leak guard runs no rule file of the deployment's: `private_name_rules_file` in `legion.yaml` and `LEGION_PRIVATE_NAME_RULES_FILE` in the daemon's environment change nothing, and the daemon reads no file they name; boot and `legion config check` warn once of each.
+
+- The daemon's `POST /legion/v1/reviews/submit` route runs the same shared check over its final review body, footer included, and over each inline comment body before it creates a GitHub review (`checkReviewText`, `packages/daemon/internal/api/review_submit.go`).
+  It checks each text as the body of a `gh pr review` of the repository the daemon serves now, a configured rename included, and checks again on an elapsed retry that creates a review; a replay or a recovery of a review already posted makes no GitHub write and runs no check.
+  A refusal answers `422 REVIEW_TEXT_REFUSED` and a check that cannot run answers `503 REVIEW_TEXT_CHECK_FAILED`; each names `body` or `comments[<index>].body` and makes no GitHub write.
+  The route takes the daemon's resolved `leak_check` setting: with it, a check the daemon does not find, or a check of another digest, refuses the review; with none, a daemon that resolves no check skips it, as a pane's `legion gh` does.
+  The checker's environment holds none of the daemon's credentials.
+  Other daemon GitHub writes run no check.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
