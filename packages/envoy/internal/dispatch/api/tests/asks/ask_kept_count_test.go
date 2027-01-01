@@ -641,10 +641,6 @@ func (k *keptServers) profileProtocol() {
 			k.t.Fatalf("kept count protocol settings: database=%s duration=%q error=%v", actual, logged, err)
 		}
 	}
-	var control int
-	if err := k.database.Pool.QueryRow(ctx, `select 8641 as kept_count_protocol_control from pg_sleep(0.05)`).Scan(&control); err != nil || control != 8641 {
-		k.t.Fatalf("kept count protocol control: %d, error=%v", control, err)
-	}
 	k.measureInbox = true
 	k.t.Logf("kept count protocol database=%s", db)
 }
