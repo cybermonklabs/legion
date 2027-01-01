@@ -624,7 +624,7 @@ const (
 // pull then hands on those that came in stream order, before any other. The server delivers them in
 // the order they reached its queue, where a message that an ending relay returned stands before one
 // that it could not return. A message that comes after the wait keeps the server's order.
-// AwaitRequeued answers how many came, with an error where the pull or ctx ended first.
+// AwaitRequeued answers how many distinct messages came after start.ReadDelivered, with an error where the pull or ctx ended first.
 func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerStart) (int, error) {
 	clk := clock.Real()
 	came, until := 0, clk.Now().Add(requeuedFirstWait)
@@ -646,7 +646,8 @@ func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerSt
 		timer.Stop()
 		p.mu.Lock()
 		requeued, rest, newer := p.requeuedLocked(start.PriorDelivered)
-		if ended != nil || !waiting || newer || len(requeued) >= start.Requeued {
+		distinct := distinctSince(requeued, start.ReadDelivered)
+		if ended != nil || !waiting || newer || distinct >= start.Requeued {
 			slices.SortFunc(requeued, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
 			p.queue = p.queue[:0]
 			for _, msg := range requeued {
@@ -654,11 +655,11 @@ func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerSt
 			}
 			p.queue = append(p.queue, rest...)
 			p.mu.Unlock()
-			return len(requeued), ended
+			return distinct, ended
 		}
 		p.mu.Unlock()
-		if len(requeued) > came {
-			came, until = len(requeued), clk.Now().Add(requeuedNextWait)
+		if distinct > came {
+			came, until = distinct, clk.Now().Add(requeuedNextWait)
 		}
 	}
 }
@@ -666,6 +667,16 @@ func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerSt
 type sequencedMsg struct {
 	seq uint64
 	msg *nats.Msg
+}
+
+func distinctSince(msgs []sequencedMsg, read uint64) int {
+	seqs := make(map[uint64]struct{}, len(msgs))
+	for _, msg := range msgs {
+		if meta, err := msg.msg.Metadata(); err == nil && meta.Sequence.Consumer > read {
+			seqs[msg.seq] = struct{}{}
+		}
+	}
+	return len(seqs)
 }
 
 func (p *SessionPull) requeuedLocked(through uint64) (requeued []sequencedMsg, rest []*nats.Msg, newer bool) {
