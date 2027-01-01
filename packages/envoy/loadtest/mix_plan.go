@@ -55,6 +55,7 @@ type mixPlanCounts struct {
 	TopUp              *mixTopUpRecord           `json:"top_up,omitempty"`
 	Search             *searchRecord             `json:"search_text"`
 	MadeUp             []mixPlanMadeUp           `json:"made_up,omitempty"`
+	Differences        *mixDifferences           `json:"differences,omitempty"`
 }
 
 type mixPlanMadeUp struct {
@@ -104,7 +105,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
-		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
+		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}, Differences: s.differences()}
 	out.TopUp = s.topUpRecord(s.plannedLoadSeconds(duration))
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
@@ -278,7 +279,7 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 		{"the size of the uploaded file", "the sizes of the copy's uploads of " + uploads, mounted(mixUploads)},
 		{"the spec, and whether the create is forced", "the specs of the copy's closed issues, and the share forced of the creates of " + uploads,
 			mounted(map[string]bool{mixSpecRoute: true})},
-		{"the repository and program deployed", "the copy's repositories and programs with a live production or graph check, by their deploys of " + deploys,
+		{"the repository and program deployed", "the repositories and programs that the copy's deploys name, by their deploys of " + deploys,
 			mounted(map[string]bool{"POST /api/v1/deploys": true})},
 		{"the item the write names and its state", "the copy's items that take the write", correlated(correlateTarget)},
 		{"that the issue is open", "the copy's open issues", mounted(mixOpenIssueWrites)},

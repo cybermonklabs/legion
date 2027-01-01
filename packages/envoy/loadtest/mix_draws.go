@@ -119,6 +119,7 @@ func (s *mixSetup) planHoles() {
 		e.segments = strings.Split(strings.TrimPrefix(e.Route, "/"), "/")
 		e.searchKeys = sortedKeys(e.source.SearchShapes)
 		e.correlation = e.plannedCorrelation()
+		e.forms = e.plannedForms()
 		for _, hole := range e.routeHoles {
 			h := s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole))
 			h.mapLogins(s)

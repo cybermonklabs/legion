@@ -550,3 +550,89 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestTheReplaySendsEachFormThatARequestLineNames(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ route, form, query string }{
+		{"/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", "download=true", "download=true"},
+		{"/api/v1/artifacts/{id}/text", "blocks=true", "blocks=true"},
+		{"/api/v1/artifacts/{id}/versions/{number}", "blocks=true;task-identities=true", "blocks=true&task-identities=true"},
+		{"/api/v1/issues/{key}", "plain", ""},
+		{"/api/v1/issues/{key}", "referenced_by_count=none", "referenced_by_count=none"},
+		{"/api/v1/issues/{key}", "artifacts=documents;referenced_by_count=none;versions=latest", "artifacts=documents&referenced_by_count=none&versions=latest"},
+		{"/api/v1/issues/{key}", "as_of=set;referenced_by_count=none", ""},
+		{"/api/v1/issues/{key}/artifacts", "include_deleted=true;versions=latest", "include_deleted=true&versions=latest"},
+		{"/api/v1/issues/{key}/artifacts/{slug}/text", "blocks=true", "blocks=true"},
+		{"/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "blocks=true", "blocks=true"},
+		{"/api/v1/issues/{key}/references", "counts=only;versions=latest", "counts=only&versions=latest"},
+		{"/api/v1/issues/{key}/references", "direction=in;limit=50;offset=0", "direction=in&limit=50&offset=0"},
+		{"/api/v1/projects/{key}/artifacts", "include_deleted=true;unlinked=set", "include_deleted=true&unlinked=true"},
+		{"/api/v1/projects/{key}/artifacts/{slug}/text", "blocks=true", "blocks=true"},
+		{"/api/v1/projects/{key}/artifacts/{slug}/versions/{number}", "download=true", "download=true"},
+		{"/api/v1/references", "view=node", "view=node"},
+		{"/api/v2/agents/{session_id}/artifacts", "limit=20", "limit=20"},
+		{"/api/v2/agents/{session_id}/artifacts", "limit=20;slug=set", ""},
+		{"/api/v2/artifacts/{id}", "include=blocks,text", "include=blocks%2Ctext"},
+		{"/api/v2/artifacts/{id}/versions/{number}", "download=true;include=blocks;task-identities=true", "download=true&include=blocks&task-identities=true"},
+		{"/api/v2/issues/{key}", "exclude=artifacts;include=children,progress", "exclude=artifacts&include=children%2Cprogress"},
+		{"/api/v2/issues/{key}/artifacts", "include=text;include_deleted=true;limit=50", "include=text&include_deleted=true&limit=50"},
+		{"/api/v2/issues/{key}/artifacts", "limit=50;slug=set", ""},
+		{"/api/v2/issues/{key}/references", "limit=50;offset=100;relation=links", "limit=50&offset=100&relation=links"},
+		{"/api/v2/issues/{key}/steps", "limit=50", "limit=50"},
+		{"/api/v2/me/inbox", "shape=counts", "shape=counts"},
+		{"/api/v2/projects/{key}/artifacts", "include=blocks;limit=50", "include=blocks&limit=50"},
+		{"/api/v2/projects/{key}/artifacts", "issue=set;limit=50", ""},
+		{"/api/v2/projects/{key}/artifacts", "limit=50;reference=set", ""},
+	} {
+		b, err := json.Marshal(serverRoutesMix([]dispatchapi.MountedRoute{{Method: http.MethodGet, Pattern: c.route}}, mixRefuseAbove))
+		if err != nil {
+			t.Fatal(err)
+		}
+		forms, err := json.Marshal(map[string]any{"span": "hour", "lines": 100, "forms": []map[string]any{{"form": c.form, "share": 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc mixDocument
+		if err := json.Unmarshal(bytes.Replace(b, []byte(`"route":`), []byte(`"read_forms":`+string(forms)+`,"route":`), 1), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Routes) != 1 || doc.Routes[0].Route != c.route {
+			t.Fatalf("the mix of %s holds the routes %+v", c.route, doc.Routes)
+		}
+		s := planServerMix(t, doc)
+		if len(s.entries) == 0 {
+			t.Errorf("the replay leaves out %s: %s", c.route, leftOutWhy(s, mixEntryName(http.MethodGet, c.route, "")))
+			continue
+		}
+		d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+		r := rand.New(rand.NewPCG(17, 19))
+		declared := declaredQuery(t, http.MethodGet, c.route)
+		sent := 0
+		for range 20 {
+			req, held := d.draw(r)
+			if !held {
+				continue
+			}
+			sent++
+			_, rawQuery, _ := strings.Cut(req.path, "?")
+			query, err := url.ParseQuery(rawQuery)
+			if err != nil {
+				t.Fatalf("%s sent a query that does not parse, %q: %v", c.route, rawQuery, err)
+			}
+			for field := range query {
+				if _, ok := declared[field]; !ok {
+					t.Errorf("%s in the form %s sent the query field %s, which it does not declare", c.route, c.form, field)
+				}
+			}
+			if c.route == "/api/v1/references" {
+				query.Del("to")
+			}
+			if got := query.Encode(); got != c.query {
+				t.Fatalf("%s in the form %s went out with the query %q, want %q", c.route, c.form, got, c.query)
+			}
+		}
+		if sent == 0 {
+			t.Errorf("the replay sent no %s", c.route)
+		}
+	}
+}
