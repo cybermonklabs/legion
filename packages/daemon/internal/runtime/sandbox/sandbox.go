@@ -178,6 +178,12 @@ type Runtime struct {
 	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
+	keptTurn                 chan struct{}
+	keptRefusals             atomic.Int64
+	keptUnsettled            map[string]time.Time
+	keptWaits                map[string]bool
+	keptTold                 map[types.UID]bool
+	keptSettledAfter         time.Time
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -271,6 +277,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.KeepVolumeLimit != nil && (*opts.Sandbox.MicroVM.KeepVolumeLimit < 0 || !opts.Sandbox.MicroVM.KeepVolume):
+		return refuse("kept volume limit %d: a limit is a non-negative count of kept volumes and needs KeepVolume", *opts.Sandbox.MicroVM.KeepVolumeLimit)
 	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
 		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
@@ -413,7 +421,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool: newWarmPool(),
+		pool:     newWarmPool(),
+		keptTurn: make(chan struct{}, 1),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -463,6 +472,7 @@ func checkRequirements(what string, requirements corev1.ResourceRequirements) er
 }
 
 func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
+	r.keptSettledAfter = r.clock.Now().Add(keptCreateSettles)
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -194,6 +195,18 @@ func (h Head) holds(name string, suiteID int64) bool {
 	return slices.ContainsFunc(h.Runs, func(run cievidence.CheckRun) bool {
 		return run.Name == name && (suiteID == 0 || run.CheckSuiteID == suiteID)
 	})
+}
+
+// ReadCheckRunIdentity returns the recorded name and head commit of a repository's check run.
+// It returns pgx.ErrNoRows when the record lacks either field.
+func ReadCheckRunIdentity(ctx context.Context, q store.Queryer, repo string, id int64) (name, headSHA string, err error) {
+	err = q.QueryRow(ctx, `select name, head_sha from ci_check_runs
+		where check_run_id = $1 and lower(repo) = lower($2) and not stub and name <> '' and head_sha <> ''`,
+		id, repo).Scan(&name, &headSHA)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", "", fmt.Errorf("cievents: read check run %d of %s: %w", id, repo, err)
+	}
+	return name, headSHA, err
 }
 
 // HeadRef names a head by its repository, as owner/name, and its commit.

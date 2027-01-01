@@ -21,9 +21,14 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 const CallTimeout = 5 * time.Second
+
+// LossesTimeout is TellLosses's own limit. The broker can wait for a lock before it ends anything, and a
+// request that is cut off starts from the beginning.
+const LossesTimeout = 20 * time.Second
 
 type Client struct {
 	URL      string
@@ -69,9 +74,14 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 }
 
 func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	_, answer, err := c.exchange(ctx, method, path, body, browser)
+	return answer, err
+}
+
+func (c *Client) exchange(ctx context.Context, method, path string, body json.RawMessage, browser bool) (status int, answer json.RawMessage, err error) {
 	token, err := c.Account.Read()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	var reader io.Reader
 	if body != nil {
@@ -79,7 +89,7 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -90,12 +100,12 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
@@ -105,9 +115,9 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 		if err := json.Unmarshal(responseBody, &decoded); err == nil {
 			brokerErr.Code = decoded.Code
 		}
-		return nil, brokerErr
+		return 0, nil, brokerErr
 	}
-	return json.RawMessage(responseBody), nil
+	return response.StatusCode, json.RawMessage(responseBody), nil
 }
 
 func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, error) {
@@ -206,6 +216,22 @@ func (s signInRevoke) body() (json.RawMessage, error) {
 		return nil, fmt.Errorf("agent-secrets: encode sign-in revoke: %w", err)
 	}
 	return body, nil
+}
+
+// TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is a 204
+// from the broker's own address alone: something else can answer any other success in its place, and a
+// redirect would take the losses and the account token there.
+func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
+	body, err := json.Marshal(losses)
+	if err != nil {
+		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
+	}
+	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout})}
+	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
+	if err == nil && status != http.StatusNoContent {
+		return &Error{Status: status}
+	}
+	return err
 }
 
 const metadataPath = "/.well-known/oauth-authorization-server"
