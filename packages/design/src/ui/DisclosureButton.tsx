@@ -25,7 +25,7 @@ export function DisclosureButton({
 }: DisclosureButtonProps) {
   const palette = usePaletteMark();
   const small = dense || size === "page";
-  const height = size === "page" ? "min-h-9 md:min-h-7" : "min-h-7";
+  const height = size === "page" ? "min-h-8" : "min-h-7";
   return (
     <button
       {...props}
