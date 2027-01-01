@@ -52,16 +52,17 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 		}, "bob@example.com")
 		return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "comment on the issue", response, http.StatusCreated)).ID
 	}
+	agentWrites := func(t *testing.T, handler http.Handler, what, person, method, path, body string, status int) model.Comment {
+		t.Helper()
+		token := apitest.MintPersonalToken(t, handler, person, person+"'s machine", []string{}).Token
+		return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, what, apitest.AgentRequest(t, handler, method, path,
+			map[string]any{"body": body, "actor": apitest.NamedSession("s9")}, token), status))
+	}
 	edit := func(t *testing.T, handler http.Handler, issue string) string {
 		t.Helper()
-		writes := func(what, person, method, path, body string, status int) model.Comment {
-			t.Helper()
-			token := apitest.MintPersonalToken(t, handler, person, person+"'s machine", []string{}).Token
-			return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, what, apitest.AgentRequest(t, handler, method, path,
-				map[string]any{"body": body, "actor": apitest.NamedSession("s9")}, token), status))
-		}
-		id := writes("an agent comments for alice", "alice", http.MethodPost, "/api/v1/issues/"+issue+"/comments", "Please look.", http.StatusCreated).ID
-		writes("the same agent edits for bob", "bob@example.com", http.MethodPatch, "/api/v1/comments/"+id, "Please look, [tester](dispatch://agent/s2).", http.StatusOK)
+		id := agentWrites(t, handler, "an agent comments for alice", "alice", http.MethodPost, "/api/v1/issues/"+issue+"/comments", "Please look.", http.StatusCreated).ID
+		agentWrites(t, handler, "the same agent edits for bob", "bob@example.com", http.MethodPatch, "/api/v1/comments/"+id,
+			"Please look, [tester](dispatch://agent/s2).", http.StatusOK)
 		return id
 	}
 	underQuestionOf := func(asking string) func(*testing.T, http.Handler, string) string {
@@ -83,6 +84,15 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 		return apitest.CreateThreadComment(t, handler, issue, map[string]any{
 			"body": "Please look.", "reply_to": quoted, "reply_to_block": "b1", "mentions": []map[string]any{{"target": "session:s2", "delivery": "steer"}},
 		}, "alice").ID
+	}
+	quotingWordsThatChange := func(t *testing.T, handler http.Handler, issue string) string {
+		t.Helper()
+		quoted := agentWrites(t, handler, "an agent comments for alice", "alice", http.MethodPost, "/api/v1/issues/"+issue+"/comments", "The north quay.", http.StatusCreated).ID
+		id := apitest.CreateThreadComment(t, handler, issue, map[string]any{
+			"body": "Please look.", "reply_to": quoted, "reply_to_block": "b1", "mentions": []map[string]any{{"target": "session:s2", "delivery": "steer"}},
+		}, "alice").ID
+		agentWrites(t, handler, "the same agent edits for bob", "bob@example.com", http.MethodPatch, "/api/v1/comments/"+quoted, "The north quay, at noon.", http.StatusOK)
+		return id
 	}
 	quotingAgent := func(t *testing.T, handler http.Handler, issue string) string {
 		t.Helper()
@@ -182,6 +192,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 		{"a full member's mention of the limited member's agent under its own question", underQuestionOf("s2"), nil, "comments", "s2", unnamed},
 		{"a full member's mention of an agent under a question that a limited member's token asked in its name", underQuestionOf("s2"), nil, "comments", "s2", forTheWords},
 		{"a full member's mention in a reply that quotes a limited member's comment", quotingComment, nil, "comments", "s2", forTheWords},
+		{"a full member's mention in a reply that quotes a comment which a limited member's token changed after it", quotingWordsThatChange, nil, "comments", "s2", forTheWords},
 		{"a mention by a full member's agent in a reply that quotes a limited member's comment", quotingAgent, nil, "comments", "s2", forTheWords},
 		{"a full member's reply that quotes a limited member's message", answeringMessage(map[string]any{"in_reply_to_block": "b1"}), nil, "messages", "s2", forTheWords},
 		{"a full member's reply to a limited member's message that quotes no block", answeringMessage(nil), nil, "messages", "s2", unnamed},

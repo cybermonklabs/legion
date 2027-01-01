@@ -149,7 +149,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
 		`+postWriterJoin("c.id")+`
-		`+access.ShownJoin(askrows.AskersOfSQL("c.ask_id::text", commentCreatedEventID), "array[c.author]", askrows.QuotedSQL("c.replies_to_block", commentCreatedEventID))+`
+		`+access.ShownJoin(askrows.AskersOfSQL("c.ask_id::text", commentCreatedEventID), "array[c.author]", askrows.QuotedSQL("c.replies_to_block", "null"))+`
 		cross join lateral (
 			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
 			from events e
