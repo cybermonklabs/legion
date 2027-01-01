@@ -138,6 +138,7 @@ type Manager struct {
 	pending              map[scope]*pendingLease
 	installations        map[AppRole]map[string]string
 	listings             map[string]ownerListing
+	answered             map[string]time.Time
 	identities           map[string]GitIdentity
 	pendingIdentities    map[string]*pendingIdentity
 	pendingInstallations map[AppRole]*pendingInstallations
@@ -237,6 +238,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
 		listings:             map[string]ownerListing{},
+		answered:             map[string]time.Time{},
 		identities:           map[string]GitIdentity{},
 		pendingIdentities:    map[string]*pendingIdentity{},
 		pendingInstallations: map[AppRole]*pendingInstallations{},
@@ -392,6 +394,7 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 			m.leases[cacheKey] = lease
 			delete(m.refusals, cacheKey)
 			maps.DeleteFunc(m.leases, func(_ scope, held Lease) bool { return !held.ExpiresAt.After(minted) })
+			m.answeredLocked(request.role, minted)
 		case NarrowingRefused(err):
 			m.refusals[cacheKey] = refusedNarrowingAt{err: err, at: minted}
 		}
@@ -592,6 +595,61 @@ func (m *Manager) installedOwnersHolding(ctx context.Context, role AppRole, hold
 	return m.InstalledOwners(ctx, role)
 }
 
+// heldOwners is the owners of the App's last listing the Manager holds, of any age, for a launch
+// chain's relaunch (LaunchReads). In key mode that is the installation map every listing writes,
+// GitHub's or Cipher's. In token mode it is the token command's last release, since a Cipher
+// listing there names accounts the command does not release. No listing, or an empty one, is no
+// answer: the caller reads the owners as it would without one.
+func (m *Manager) heldOwners(role AppRole) ([]string, bool) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	owners := m.installations[role]
+	if app.TokenCommand != "" {
+		owners = nil
+		if listing, listed := m.listings[app.AppID]; listed {
+			owners = make(map[string]string, len(listing.owners))
+			for owner := range listing.owners {
+				owners[owner] = ""
+			}
+		}
+	}
+	if len(owners) == 0 {
+		return nil, false
+	}
+	return slices.Sorted(maps.Keys(owners)), true
+}
+
+// answeredLocked notes a 2xx answer GitHub, or the token command, gave for the App of role: a
+// listing of its installations or a minted lease. It runs with m.mu held.
+func (m *Manager) answeredLocked(role AppRole, at time.Time) {
+	app, err := m.app(m.entryRole(role))
+	if err != nil {
+		return
+	}
+	if m.answered == nil {
+		m.answered = map[string]time.Time{}
+	}
+	if at.After(m.answered[app.AppID]) {
+		m.answered[app.AppID] = at
+	}
+}
+
+// answeredSince reports whether the App of role answered any caller of this Manager after since.
+func (m *Manager) answeredSince(role AppRole, since time.Time) bool {
+	app, err := m.app(m.entryRole(role))
+	if err != nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.answered[app.AppID].After(since)
+}
+
 var errInstallationGone = errors.New("the installation is gone")
 
 var ErrNarrowingRefused = errors.New("the installation does not hold the permissions asked for")
@@ -710,6 +768,7 @@ func (m *Manager) hold(role AppRole, found map[string]string, listedAt time.Time
 		}
 		m.listings[app.AppID] = listing
 	}
+	m.answeredLocked(role, m.now())
 	held := maps.Clone(m.installations)
 	for _, heldRole := range Roles {
 		heldApp, _ := m.app(heldRole)
