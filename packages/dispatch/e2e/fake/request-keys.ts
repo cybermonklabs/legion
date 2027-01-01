@@ -9,6 +9,7 @@ const UNSTORED_CONFLICTS: ReadonlySet<string> = new Set([
   "STALE_EPOCH",
   "PARENT_CONTENDED",
   IDEMPOTENCY_KEY_IN_FLIGHT,
+  "ANCHOR_MISSING",
 ]);
 
 export function keyedRequest(method: string, path: string): boolean {

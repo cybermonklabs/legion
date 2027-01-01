@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import { ruleOf } from "./answer-rules";
 import { shellScenario } from "./scenarios/shell";
-import { type Fake, startFake } from "./server";
+import { type Fake, type FakeOptions, startFake } from "./server";
 
 const started: Fake[] = [];
 
@@ -10,10 +10,11 @@ afterEach(async () => {
   await Promise.all(started.splice(0).map((fake) => fake.stop()));
 });
 
-function fake(scenario = shellScenario(), log: (line: string) => void = () => {}): Fake {
+function fake(scenario = shellScenario(), more: Pick<FakeOptions, "log" | "sleep"> = {}): Fake {
   const running = startFake({
     endpoints: scenario.endpoints,
-    log,
+    log: () => {},
+    ...more,
     world: scenario.world,
   });
   started.push(running);
@@ -35,13 +36,31 @@ function reply(running: Fake, body: unknown, path = REPLY_PATH, key?: string): P
   });
 }
 
-function entering(method: string): { log: (line: string) => void; entered: Promise<void> } {
-  const entered = Promise.withResolvers<void>();
+function holding(): {
+  entered: Promise<number>;
+  release: () => void;
+  sleep: (ms: number) => Promise<void>;
+} {
+  const entered = Promise.withResolvers<number>();
+  const released = Promise.withResolvers<void>();
   return {
     entered: entered.promise,
-    log: (line) => {
-      if (line.startsWith(`fake: delaying ${method} `)) entered.resolve();
+    release: () => released.resolve(),
+    sleep: (ms) => {
+      entered.resolve(ms);
+      return released.promise;
     },
+  };
+}
+
+function noting(): { slept: number[]; sleep: (ms: number) => Promise<void> } {
+  const slept: number[] = [];
+  return {
+    sleep: (ms) => {
+      slept.push(ms);
+      return Promise.resolve();
+    },
+    slept,
   };
 }
 
@@ -144,30 +163,29 @@ test("only JSON POSTs add rules, and invalid requests preserve existing rules", 
   });
 });
 
-test("a delayed request waits its delay, and a request no rule takes is answered meanwhile", async () => {
-  const { entered, log } = entering("POST");
-  const running = fake(shellScenario(), log);
+test("a delayed request is held for its rule's delay, and a request no rule takes is answered meanwhile", async () => {
+  const hold = holding();
+  const running = fake(shellScenario(), { sleep: hold.sleep });
   expect(
     (await rule(running, { delay_ms: 600, method: "POST", path: "/api/v1/issues/{key}/comments" }))
       .status
   ).toBe(201);
 
-  const began = performance.now();
   const delayed = reply(running, { ask_id: LEASE_ASK, body: "after a wait" });
   const stillHeld = pending(delayed);
-  await entered;
+  expect(await hold.entered).toBe(600);
   const read = await fetch(`${running.url}/api/v1/asks/${LEASE_ASK}`);
   const heldDuringRead = stillHeld();
+  hold.release();
 
   expect(read.status).toBe(200);
   expect(heldDuringRead).toBe(true);
   expect((await delayed).status).toBe(201);
-  expect(performance.now() - began).toBeGreaterThanOrEqual(590);
 });
 
 test("a reply held by a delay and then refused holds no other request", async () => {
-  const { entered, log } = entering("POST");
-  const running = fake(shellScenario(), log);
+  const hold = holding();
+  const running = fake(shellScenario(), { sleep: hold.sleep });
   const refuse = { code: "CONFLICT", error: "the ask was withdrawn", status: 409 };
   await rule(running, {
     delay_ms: 800,
@@ -176,27 +194,28 @@ test("a reply held by a delay and then refused holds no other request", async ()
     refuse,
   });
 
-  const began = performance.now();
   const held = reply(running, { ask_id: LEASE_ASK, body: "Held, then refused." });
   const stillHeld = pending(held);
-  await entered;
+  expect(await hold.entered).toBe(800);
   const read = await fetch(`${running.url}/api/v1/asks/${LEASE_ASK}`);
   const heldDuringRead = stillHeld();
+  hold.release();
   const refused = await held;
 
   expect(read.status).toBe(200);
   expect(heldDuringRead).toBe(true);
   expect(refused.status).toBe(409);
   expect(await refused.json()).toEqual({ code: refuse.code, error: refuse.error });
-  expect(performance.now() - began).toBeGreaterThanOrEqual(790);
 });
 
 // SLOW(>=2s): The delayed answer must outlast Bun's idle timeout.
 test("a long-held request keeps its refusal while later requests use changed rules", async () => {
   const path = `/api/v1/asks/${LEASE_ASK}`;
   const entered = Promise.withResolvers<void>();
-  const running = fake(shellScenario(), (line) => {
-    if (line.startsWith(`fake: delaying GET ${path} `)) entered.resolve();
+  const running = fake(shellScenario(), {
+    log: (line) => {
+      if (line.startsWith(`fake: delaying GET ${path} `)) entered.resolve();
+    },
   });
   const url = `${running.url}${path}`;
   const refuse = { code: "CONFLICT", error: "after a long wait", status: 409 };
@@ -344,10 +363,10 @@ test("escaped literals match the decoded path, and the newest matching rule wins
 });
 
 test("a rule does not pass a write the Origin check refuses", async () => {
-  const running = fake();
+  const { sleep, slept } = noting();
+  const running = fake(shellScenario(), { sleep });
   await rule(running, { delay_ms: 5_000, method: "POST", path: "/api/v1/issues/{key}/comments" });
 
-  const began = performance.now();
   const foreign = await fetch(`${running.url}${REPLY_PATH}`, {
     body: JSON.stringify({ ask_id: LEASE_ASK, body: "x" }),
     headers: { "content-type": "application/json", origin: "http://evil.test" },
@@ -355,7 +374,7 @@ test("a rule does not pass a write the Origin check refuses", async () => {
   });
 
   expect(foreign.status).toBe(403);
-  expect(performance.now() - began).toBeLessThan(1_000);
+  expect(slept).toEqual([]);
 });
 
 test("Host is checked before both answer rules and their control", async () => {
@@ -437,14 +456,15 @@ test("a repeat under the same key replays the first reply, and a changed body un
 });
 
 test("a repeat while the first reply waits is told to ask again, and the first lands once", async () => {
-  const { entered, log } = entering("POST");
-  const running = fake(shellScenario(), log);
+  const hold = holding();
+  const running = fake(shellScenario(), { sleep: hold.sleep });
   await rule(running, { delay_ms: 500, method: "POST", path: "/api/v1/issues/{key}/comments" });
   const body = { ask_id: LEASE_ASK, body: "The slow one." };
 
   const first = reply(running, body, REPLY_PATH, "slow-1");
-  await entered;
+  await hold.entered;
   const repeat = await reply(running, body, REPLY_PATH, "slow-1");
+  hold.release();
 
   expect(repeat.status).toBe(409);
   expect(repeat.headers.get("retry-after")).toBe("1");
@@ -491,34 +511,48 @@ test("a refused keyed reply names its key; a 4xx refusal is kept for the key and
   expect(rerun.headers.get("idempotency-replayed")).toBeNull();
 });
 
-test("a contended 409 is not kept for the key, so the same request runs again", async () => {
-  const running = fake();
-  const body = { ask_id: LEASE_ASK, body: "After contention." };
-  await rule(running, {
-    method: "POST",
-    path: "/api/v1/issues/{key}/comments",
-    refuse: { code: "PARENT_CONTENDED", error: "the parent changed", status: 409 },
+for (const [code, kept] of [
+  ["ANCHOR_MISSING", false],
+  ["PARENT_CONTENDED", false],
+  ["CONFLICT", true],
+] as const) {
+  const outcome = kept
+    ? "is kept for the key and replayed"
+    : "releases the key, so the same request runs again";
+  test(`a 409 ${code} ${outcome}`, async () => {
+    const running = fake();
+    const body = { ask_id: LEASE_ASK, body: `After ${code}.` };
+    await rule(running, {
+      method: "POST",
+      path: "/api/v1/issues/{key}/comments",
+      refuse: { code, error: "refused once", status: 409 },
+    });
+    const refused = await reply(running, body, REPLY_PATH, "conflict-1");
+    await fetch(`${running.url}/__fake/answer`, { method: "DELETE" });
+
+    const again = await reply(running, body, REPLY_PATH, "conflict-1");
+
+    expect(refused.status).toBe(409);
+    expect(again.status).toBe(kept ? 409 : 201);
+    expect(again.headers.get("idempotency-replayed")).toBe(kept ? "?1" : null);
+    const thread = await read<{ replies: { body: string }[] }>(
+      running,
+      `/api/v1/asks/${LEASE_ASK}`
+    );
+    expect(thread.replies.filter((given) => given.body === body.body)).toHaveLength(kept ? 0 : 1);
   });
-  const contended = await reply(running, body, REPLY_PATH, "contended-1");
-  await fetch(`${running.url}/__fake/answer`, { method: "DELETE" });
-
-  const rerun = await reply(running, body, REPLY_PATH, "contended-1");
-
-  expect(contended.status).toBe(409);
-  expect(rerun.status).toBe(201);
-  expect(rerun.headers.get("idempotency-replayed")).toBeNull();
-});
+}
 
 test("a malformed key is refused before any rule or handler runs", async () => {
-  const running = fake();
+  const { sleep, slept } = noting();
+  const running = fake(shellScenario(), { sleep });
   await rule(running, { delay_ms: 5_000, method: "POST", path: "/api/v1/issues/{key}/comments" });
 
-  const began = performance.now();
   const refused = await reply(running, { ask_id: LEASE_ASK, body: "x" }, REPLY_PATH, "two words");
 
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ code: "KEY_INVALID" });
-  expect(performance.now() - began).toBeLessThan(4_000);
+  expect(slept).toEqual([]);
   const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
   expect(thread.replies.map((given) => given.body)).not.toContain("x");
 });

@@ -36,6 +36,7 @@ export interface FakeOptions {
   readonly hostname?: string;
   readonly log?: (line: string) => void;
   readonly token?: string;
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 export interface Fake {
@@ -542,7 +543,7 @@ export function startFake(options: FakeOptions): Fake {
           if (rule.delay_ms > 0) {
             serving.timeout(request, Math.ceil(rule.delay_ms / 1_000) + 10);
             log(`fake: delaying ${requestName(request.method, url)} for ${rule.delay_ms} ms`);
-            await Bun.sleep(rule.delay_ms);
+            await (options.sleep ?? Bun.sleep)(rule.delay_ms);
           }
           if (rule.refuse !== null) {
             const { code, error, status } = rule.refuse;
