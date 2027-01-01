@@ -683,7 +683,15 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 	definiteReplies.Store(nc, refusals)
 	defer definiteReplies.Delete(nc)
 	value, err := definiteVerdict(ctx, nc, refused, refusals, call)
-	go nc.Close()
+	closed := make(chan struct{})
+	go func() {
+		nc.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+	}
 	return value, err
 }
 
