@@ -803,7 +803,9 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                         if problems:
                             print("Fix the refusal and push: a push plans the merge again. A job that failed for a "
                                   "cause outside the merge can be re-run, then this job; a skipped job runs only "
-                                  "after a push.")
+                                  "after a push. Push a new head also when the base moved after the Daemon rollback "
+                                  "run: a re-run of ci plans the head merged into the newest base, and that merge "
+                                  "can need a job that the run skipped.")
                             return 1
                         print(f"{run['html_url']} passed: {', '.join(needed)}")
                         return 0

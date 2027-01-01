@@ -362,6 +362,16 @@ class WaitTest(InRepository):
                                   "/repos/o/r/actions/runs/99"], calls[-2:])
                 self.assertIn(f"head_sha={'h' * 40}", calls[0])
 
+    def test_a_skipped_job_the_merge_needs_says_to_push_a_new_head(self):
+        # A re-run of ci after the base moved plans the head merged into the newest base (ci-merge.py), not
+        # the merge the Daemon rollback run planned, and that merge can need a job the run skipped.
+        merge = self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+        result, printed = self.wait_once(merge, title, dict(PASSED, **{TEMPLATE_JOB: "skipped"}))
+        self.assertEqual(1, result)
+        self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
+        self.assertIn("Push a new head also when the base moved after the Daemon rollback run", printed)
+
     def test_the_wait_reads_the_job_names_and_the_title_from_the_merges_workflow(self):
         # The run uses the merge's daemon-rollback.yaml: a merge that renames the jobs and the title, in the
         # workflow only, passes the base's wait on a run that passed. The new title holds a quote, which the
