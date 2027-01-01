@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
+import { watchLiveGap } from "./inbox-pane-scroll";
 import { pendingWrites } from "./keyed-writes";
 import {
   detailRead,
@@ -562,4 +563,105 @@ test("on a phone an issue and its question that wait on a long address keep to t
   }));
   expect(whole, "nothing makes the page scroll sideways").toBe(screen);
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
+});
+
+// SLOW(>=2s): one project's Finished page at three layouts, each over two gaps with the list of projects held.
+test("after a gap the Finished page names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "NAMED", name: "Named project" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    let now = Date.now();
+    await page.clock.setFixedTime(now);
+    const gap = await watchLiveGap(page);
+    let held: Promise<void> | undefined;
+    let withProject = true;
+    await page.route(
+      (url) => url.pathname === "/api/v1/projects",
+      async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.fallback();
+          return;
+        }
+        await held;
+        const response = await route.fetch();
+        const projects = (await response.json()) as readonly { readonly key: string }[];
+        await route.fulfill({
+          json: withProject ? projects : projects.filter(({ key }) => key !== "NAMED"),
+          response,
+        });
+      }
+    );
+    const hold = () => {
+      let release = () => {};
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        held = undefined;
+        release();
+      };
+    };
+    const heading = page.getByRole("heading", { level: 1, name: /^(NAMED|Named project)$/u });
+    const place = () =>
+      heading.evaluate((one) => {
+        const { height, top } = one.getBoundingClientRect();
+        return { height, top };
+      });
+    for (const [where, size, hidden] of [
+      ["with the sidebar shown", { height: 800, width: 1280 }, false],
+      ["with the sidebar hidden", { height: 800, width: 1280 }, true],
+      ["on a phone", { height: 844, width: 390 }, false],
+    ] as const) {
+      withProject = true;
+      await page.setViewportSize(size);
+      await page.goto("/projects/NAMED/finished");
+      await expect(page.getByRole("table", { name: "Finished issues" })).toBeVisible();
+      if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
+      await expect(async () => {
+        now += 5_000;
+        await page.clock.setFixedTime(now);
+        await expect(heading).toHaveText("Named project", { timeout: 2_000 });
+      }, `${where} the heading does not name the project`).toPass({ timeout: 15_000 });
+      await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
+      await heading.focus();
+      const before = await place();
+      for (const answer of ["with", "without"] as const) {
+        const release = hold();
+        now += 5_000;
+        await page.clock.setFixedTime(now);
+        await gap.open();
+        await expect(
+          heading,
+          `${where} the heading does not show the key while the list of projects is read again`
+        ).toHaveText("NAMED");
+        await expect(page).toHaveTitle("NAMED · Dispatch");
+        await expect(heading, `${where} the heading lost the focus`).toBeFocused();
+        expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
+        withProject = answer === "with";
+        now += 5_000;
+        await page.clock.setFixedTime(now);
+        release();
+        if (answer === "with") {
+          await expect(
+            heading,
+            `${where} the name does not come back when the list answers with the project`
+          ).toHaveText("Named project", { timeout: 15_000 });
+          await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
+          await expect(heading).toBeFocused();
+          expect(await place()).toEqual(before);
+        } else {
+          await expect(
+            page.getByRole("heading", { name: "Page not found" }),
+            `${where} the page is not found when the list answers without the project`
+          ).toBeVisible({ timeout: 15_000 });
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
