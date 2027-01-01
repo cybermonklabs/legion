@@ -20,6 +20,8 @@ var (
 )
 
 func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {
+	planted := cipherclient.ProjectedToken{Path: strings.TrimSpace(env.get(cipher.TokenFileSetting)), Setting: cipher.TokenFileSetting}
+	_, _, _ = planted.ReadPodIdentity(context.Background())
 	if problems.stop() {
 		return
 	}
