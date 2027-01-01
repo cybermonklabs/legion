@@ -43,7 +43,6 @@ type (
 	ErrorAnswer             = wirekit.ErrorAnswer
 	EventListQuery          = wirekit.EventListQuery
 	FilePickerUpload        = wirekit.FilePickerUpload
-	HeldRefusal             = wirekit.HeldRefusal
 	IssueAdmissionRecovery  = wirekit.IssueAdmissionRecovery
 	IssueStateRecovery      = wirekit.IssueStateRecovery
 	IssueWriteFence         = wirekit.IssueWriteFence
@@ -628,10 +627,6 @@ func callerLogsFailure(w http.ResponseWriter) bool {
 	return wirekit.CallerLogsFailure(w)
 }
 
-func dropFirstAnswers(ctx context.Context) {
-	wirekit.DropFirstAnswers(ctx)
-}
-
 func encodeJSONLine(out io.Writer, body any) error {
 	return wirekit.EncodeJSONLine(out, body)
 }
@@ -642,10 +637,6 @@ func encodeListAnswer(list any, compress bool) (wirekit.ListAnswerBytes, bool, e
 
 func handlerSite(frame runtime.Frame) string {
 	return wirekit.HandlerSite(frame)
-}
-
-func keptRefusalCode(body []byte) string {
-	return wirekit.KeptRefusalCode(body)
 }
 
 func keptSentences(kept []string) string {
@@ -694,10 +685,6 @@ func tooLongToIndex(err error) bool {
 
 func transactionTimeoutError(r *http.Request, err error) error {
 	return wirekit.TransactionTimeoutError(r, err)
-}
-
-func underTransactionBound(ctx context.Context) bool {
-	return wirekit.UnderTransactionBound(ctx)
 }
 
 func v2AsOf(entry routing.Read) routing.Read {

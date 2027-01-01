@@ -1,15 +1,12 @@
 package core
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of routing.ProjectPath) bool {
@@ -50,13 +47,6 @@ func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of routing.
 	}
 	found, sees, err := ReadCallerRow(r.Context(), s.Deps.Store.Pool, of, r, viewer)
 	return found && sees, err
-}
-
-func ReadCallerRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
-	if access.SeesEveryRow(viewer) {
-		viewer = *model.ServerViewer
-	}
-	return ReadSightRow(ctx, q, of, path, viewer)
 }
 
 func (s *Server) hiddenRowRefusal(r *http.Request, missing error) error {

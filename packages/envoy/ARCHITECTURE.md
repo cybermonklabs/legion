@@ -674,6 +674,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a subject lower in the order calls it, that package stands beside core: `core/documentkit`, `core/conversationkit`, `core/legionkit` and `core/checkkit`.
   Otherwise it stands below its subject: `search/searchkit`, `graph/graphkit` and `issues/issuekit`.
   `core/wirekit` holds how a request is read, how an answer or a refusal is written, and the keys that make a repeated write safe; it needs no `Server`.
+  `core/sightkit` holds who the caller is and what it may see; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
@@ -1561,8 +1562,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Two tokens act for the project they name, whoever their entry's person is.
   A Legion daemon's own token sees its project in every read and every write, and no other private project (`DaemonProject`, `internal/dispatch/access/credential.go`).
   A route that refuses a restricted member refuses the daemon whose entry names that member too.
-  The caller that Dispatch keeps of its request, as in a search's record, is the daemon's session and not that person (`noteBrokerCaller`, `internal/dispatch/api/core/broker_token.go`).
-  A CI run's results token writes its results there (`HoldListed`, `internal/dispatch/api/core/sight.go`).
+  The caller that Dispatch keeps of its request, as in a search's record, is the daemon's session and not that person (`noteBrokerCaller`, `internal/dispatch/api/core/sightkit/broker_token.go`).
+  A CI run's results token writes its results there (`HoldListed`, `internal/dispatch/api/core/sightkit/sight.go`).
   A token of no person sees the private projects it lists.
 
 - Remove a route only when nothing calls it, in the code and in what runs.
@@ -1611,7 +1612,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - An issue that a PATCH names and its first read does not find stays missing for that attempt of the request, whoever creates the issue in between.
   A new attempt, after a conflict in the database, reads again and can find it.
 
-- Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
+- Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/sightkit/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `store.LockOwners` or `events.Broker.LockOwners` before it changes or locks a row, so concurrent writers take locks in the same order and no other write waits for a row behind a busy owner.
   A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
@@ -1761,7 +1762,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Shutdown joins the saves of parked document edits, those that came before one they build on, after the sockets' handlers: a handler does not wait for such a save, and can start one until it ends.
 
-- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `docs/site/src/content/docs/dispatch/running-dispatch.md` leaves out.
+- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/sightkit/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `docs/site/src/content/docs/dispatch/running-dispatch.md` leaves out.
   No other work runs on it.
   Dispatch's limit on that time is judged from the series the timer feeds, `envoy_dispatch_auth_duration_seconds`, so a gate that is not timed, a wait that is, or a request nothing observes makes the judgement false.
   A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.

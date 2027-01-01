@@ -1,14 +1,12 @@
 package core
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"hash"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -71,32 +69,6 @@ func (s *Server) ListAnswerGeneration() uint64 {
 		return 0
 	}
 	return s.ListAnswers.Generation.Load()
-}
-
-func ListAnswerSight(ctx context.Context) string {
-	viewer, held := ViewerFrom(ctx)
-	switch {
-	case !held:
-		return "unresolved"
-	case access.SeesEveryRow(viewer):
-		return ""
-	}
-	digest := sha256.New()
-	for _, project := range viewer.Sees {
-		digest.Write([]byte(project))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
-}
-
-// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
-// that an answer from before something was hidden from them is sent again.
-func SightedTag(ctx context.Context, etag string) string {
-	if !ViewerHidesRows(ctx) {
-		return etag
-	}
-	sum := sha256.Sum256([]byte(etag + ListAnswerSight(ctx)))
-	return QuotedTag(sum[:])
 }
 
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {
