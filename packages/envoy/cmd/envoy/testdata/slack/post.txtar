@@ -12,7 +12,8 @@ stderr '\Aenvoy slack message send was not called: 1 problems\n- --thread-ts nee
 ! exists $FAKE_ARGS
 
 exits 2 $CLI_BINARY slack message send --channel C00000000 --thread 1700000000.000100 --message 'Must be a reply.'
-stderr '\Aenvoy slack message send was not called: 1 problems\n- [^\n]*--thread([^-\w][^\n]*)?\n'
+stderr '\Aenvoy slack message send was not called: 1 problems\n- Unknown flag --thread\.\nAllowed flags: [^\n]*--thread-ts\b'
+! stderr '^Allowed flags: .*--thread(,|$)'
 ! stdout .
 ! exists $FAKE_ARGS
 
@@ -39,6 +40,7 @@ exec $CLI_BINARY slack message send --channel C00000000 --thread-ts 1700000000.0
 stdout '\A[^\n]+\n\z'
 stdout 'C00000000'
 stdout '1700000000\.000200'
+stdout '1700000000\.000100'
 ! stderr .
 exec $CLI_BINARY slack message send --channel C00000000 --message 'Filed as ACME-12.' --fields ts
 stdout '^1700000000\.000200$'
