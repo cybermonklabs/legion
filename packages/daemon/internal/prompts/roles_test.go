@@ -3,7 +3,6 @@ package prompts
 import (
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -143,10 +142,15 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 // The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
 // composed text, in either review mode and with either backend's part, uses a form of the word
 // approve, or the words request changes or changes requested in any spelling
-// (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). The one exception is a sentence about the
-// approvals that Dispatch records for a spec or a plan. The rule for a merge of the base keeps its
-// words until INFRA-4192's B rewrites it (R5: "Both branches of the forward-merge rule key on the
-// verdict that the reviewer sent at the earlier head"), and B deletes forwardMergeUntilB.
+// (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). Before it searches, the test replaces listed
+// sentences with the marker [exempt]: every copy of each sentence about the approvals that Dispatch
+// records for a spec or a plan, which R5 exempts, and one copy of each sentence of the rule for a
+// merge of the base, which keeps its words until INFRA-4192's B rewrites it (R5: "Both branches of
+// the forward-merge rule key on the verdict that the reviewer sent at the earlier head"). A second
+// copy of a sentence of that rule stays in the text, and the search finds its word. No listed
+// sentence has to be in the text, so an edit can reword or remove one. No searched pattern matches
+// across the marker, and the marker cannot form a listed sentence with the text around it. Change B
+// deletes forwardMergeUntilB when it rewrites those lines.
 func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	t.Parallel()
 	specOrPlanApprovals := []string{
@@ -191,11 +195,11 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 				}
 				text += "\n" + string(part)
 			}
-			for _, sentence := range slices.Concat(specOrPlanApprovals, forwardMergeUntilB) {
-				if count := strings.Count(text, sentence); count != 1 {
-					t.Errorf("the reviewer's text in %s mode holds %q %d times; want it once, the one copy the list exempts", review, sentence, count)
-				}
-				text = strings.Replace(text, sentence, "", 1)
+			for _, sentence := range specOrPlanApprovals {
+				text = strings.ReplaceAll(text, sentence, "[exempt]")
+			}
+			for _, sentence := range forwardMergeUntilB {
+				text = strings.Replace(text, sentence, "[exempt]", 1)
 			}
 			lines := strings.Split(text, "\n")
 			for _, at := range words.FindAllStringIndex(text, -1) {
