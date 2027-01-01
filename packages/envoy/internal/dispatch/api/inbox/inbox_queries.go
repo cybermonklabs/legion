@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func (s *Server) askRouteReachReader(ctx context.Context) func(*displaymodel.AskReach) {
+func (s *Server) askRouteReachReader(ctx context.Context, reads []InboxAskRead) func(*displaymodel.AskReach) {
 	_, atCut := asof.CutFrom(ctx)
 	var roster core.RouteRoster
 	loaded := false
@@ -17,7 +17,11 @@ func (s *Server) askRouteReachReader(ctx context.Context) func(*displaymodel.Ask
 			return
 		}
 		if !loaded {
-			roster = s.RouteRosterOrUnknown(ctx)
+			shown := make([]core.RouteAndClaim, len(reads))
+			for index := range reads {
+				shown[index].Route = reads[index].Thread.Route
+			}
+			roster = s.RouteRosterOrUnknown(ctx, shown...)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.Reach(reach.Route)

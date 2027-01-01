@@ -157,12 +157,14 @@ func (stream *IssueStream) next(ctx context.Context, read *issueListRead) (issue
 	to := min(stream.read+cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
 	last = stream.ended && len(stream.keys) == 0 && to == len(stream.keyed.keys)
 	stream.Reader.queue(batch, &stream.keyed, stream.read, to, &stream.issues)
-	if err := read.send(ctx, batch, last && stream.origins == nil); err != nil {
+	if err := read.send(ctx, batch, last && stream.origins == nil && !stream.roster.AwaitsSight()); err != nil {
 		return nil, false, err
 	}
 	stream.read = to
+	roster, err := stream.S.SeeAgentsOfIn(ctx, read.tx, stream.roster, routesAndClaimsOf(stream.issues))
+	roster = core.RouteRosterOrUnknown(ctx, roster, err)
 	for index := range stream.issues {
-		stream.roster.Judge(&stream.issues[index], stream.now)
+		roster.Judge(&stream.issues[index], stream.now)
 	}
 	return stream.issues, last, nil
 }
