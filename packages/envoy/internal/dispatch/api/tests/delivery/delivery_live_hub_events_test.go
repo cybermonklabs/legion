@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -195,16 +196,79 @@ func requireTitleWithin(t *testing.T, handler http.Handler, database *store.Stor
 	t.Helper()
 	delta := conn.Delta(t, "t")
 	testwait.OnTimeWithin(t, meter, what+" on the view", committed, hubActsWithin, 0)
+	return requireTitleDelta(t, handler, database, body, delta, key, title, what)
+}
+
+func requireTitleDelta(t *testing.T, handler http.Handler, database *store.Store, body json.RawMessage, delta core.DeliveryLiveDelta, key, title, what string) json.RawMessage {
+	t.Helper()
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != title {
 		t.Fatalf("after %s the delta's issue_titles = %v, want %s titled %q", what, got, key, title)
 	}
 	return testserver.RequireLandsOnRead(t, handler, database, core.DeliveryLiveTimelineForTest, body, delta, "")
 }
 
+func traceChangeLogHub(t *testing.T, name string) func(*core.DeliveryHubForTest) {
+	t.Helper()
+	type phase struct {
+		at   time.Time
+		note core.DeliveryHubNoteForTest
+	}
+	var mu sync.Mutex
+	var phases []phase
+	t.Cleanup(func() {
+		mu.Lock()
+		recorded := slices.Clone(phases)
+		mu.Unlock()
+		for _, entry := range recorded {
+			note := &entry.note
+			t.Logf("hub phase in %s at %s: %s view=%q cause=%q event=%d through=%d",
+				name, entry.at.UTC().Format(time.RFC3339Nano), core.DeliveryHubNoteWhatForTest(note),
+				core.DeliveryHubNoteViewForTest(note), core.DeliveryHubNoteCauseForTest(note),
+				core.DeliveryHubNoteEventIDForTest(note), core.DeliveryHubNoteThroughForTest(note))
+		}
+	})
+	return func(hub *core.DeliveryHubForTest) {
+		hook := core.DeliveryHubObserveForTest(hub)
+		observe := *hook
+		*hook = func(note core.DeliveryHubNoteForTest) {
+			at := time.Now()
+			switch core.DeliveryHubNoteWhatForTest(&note) {
+			case "event", "events read", "recompute begin", "recompute read", "recompute end":
+				mu.Lock()
+				phases = append(phases, phase{at: at, note: note})
+				mu.Unlock()
+			}
+			observe(note)
+		}
+	}
+}
+
+func timeChangeLogDelta(t *testing.T, conn *testserver.FakeLiveConn, what string, written time.Time) (core.DeliveryLiveDelta, time.Time) {
+	t.Helper()
+	var received time.Time
+	defer func() {
+		if received.IsZero() {
+			t.Logf("timeline frame for %s: writer returned at %s, no frame received by %s",
+				what, written.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+		}
+	}()
+	frame := testwait.Receive(t, "a delta of t", conn.Frames)
+	received = time.Now()
+	t.Logf("timeline frame for %s: writer returned at %s, hub sent at %s, test received at %s",
+		what, written.UTC().Format(time.RFC3339Nano), frame.At.UTC().Format(time.RFC3339Nano), received.UTC().Format(time.RFC3339Nano))
+	delta, ok := frame.Frame.(core.DeliveryLiveDelta)
+	if !ok || delta.Sub != "t" {
+		raw, _ := json.Marshal(frame.Frame)
+		t.Fatalf("frame = %s, want a delta of t", raw)
+	}
+	return delta, frame.At
+}
+
 // TestAHubActsWhileAWriteHoldsTheChangeLog: a pull request's write holds the change log's lock and
-// stands at its commit. An event of another issue reaches its view, and new Legion facts recompute
-// the Legion board, within a second all the same, in the hub that ran when the write took the lock
-// and in one that starts while it holds it. The write's own change reaches the view once it commits.
+// stands at its commit. The hub sends another issue's event to the view, and new Legion facts
+// recompute the board, within a second in both the running hub and one that starts during the hold.
+// The hub sends the held write's own change once it commits.
+// The hub can send a frame before the writer returns, or while the test goroutine is off CPU.
 func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 	t.Parallel()
 	const project = "BOARD"
@@ -222,9 +286,9 @@ func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 	board := testserver.LegionView(project)
 	meter := testwait.StartStallMeter(t)
 
-	watch := func() (*testserver.HubRig, *testserver.FakeLiveConn, json.RawMessage) {
+	watch := func(name string) (*testserver.HubRig, *testserver.FakeLiveConn, json.RawMessage) {
 		t.Helper()
-		rig := testserver.HubOn(t, handler, database, deps, testserver.NewNoonHubClock(), nil)
+		rig := testserver.HubOn(t, handler, database, deps, testserver.NewNoonHubClock(), traceChangeLogHub(t, name))
 		conn, onBoard := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
 		rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 		rig.Hub.Subscribe(onBoard, testserver.SubscribeFrame("b", board))
@@ -236,26 +300,33 @@ func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 	actsOnBoth := func(rig *testserver.HubRig, conn *testserver.FakeLiveConn, body json.RawMessage, title string, worked time.Time, hub string) json.RawMessage {
 		t.Helper()
 		patchHubIssue(t, handler, other, map[string]any{"title": title})
-		body = requireTitleWithin(t, handler, database, meter, conn, body, time.Now(), other, title, "an event while a write holds the change log, in "+hub)
+		committed := time.Now()
+		what := "an event while a write holds the change log, in " + hub
+		delta, sent := timeChangeLogDelta(t, conn, what, committed)
+		testwait.OnTimeBetween(t, meter, "send to the view for "+what, committed, sent, hubActsWithin, 0)
+		body = requireTitleDelta(t, handler, database, body, delta, other, title, what)
 		mark := rig.Mark()
 		writeIssueFacts(t, database, project, project+"-4", project+"-3", worked, worked.Add(time.Hour), nil)
-		committed := time.Now()
+		committed = time.Now()
 		rig.WaitFor(t, mark, "a recompute of the Legion board for the facts that wait, in "+hub, recomputeOfView(t, board, "HUB"))
 		testwait.OnTimeWithin(t, meter, "new facts on the Legion board in "+hub, committed, hubActsWithin, 0)
 		return body
 	}
 
-	first, conn, body := watch()
+	const runningHub = "the hub that ran before"
+	const restartedHub = "a hub that started meanwhile"
+	first, conn, body := watch(runningHub)
 	write := deliverytest.HoldPullRequestWrite(t, database, pr, credited)
-	actsOnBoth(first, conn, body, "Other, once", now.Add(-5*time.Hour), "the hub that ran before")
+	actsOnBoth(first, conn, body, "Other, once", now.Add(-5*time.Hour), runningHub)
 	first.Stop()
-	restarted, conn, body := watch()
-	body = actsOnBoth(restarted, conn, body, "Other, twice", now.Add(-4*time.Hour), "a hub that started meanwhile")
+	restarted, conn, body := watch(restartedHub)
+	body = actsOnBoth(restarted, conn, body, "Other, twice", now.Add(-4*time.Hour), restartedHub)
 
 	write.Commit(t)
 	committed := time.Now()
-	delta := conn.Delta(t, "t")
-	testwait.OnTimeWithin(t, meter, "the change of the write that held the log", committed, hubActsWithin, 0)
+	const releasedChange = "the change of the write that held the log"
+	delta, sent := timeChangeLogDelta(t, conn, releasedChange, committed)
+	testwait.OnTimeBetween(t, meter, "send to the view for "+releasedChange, committed, sent, hubActsWithin, 0)
 	if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Errorf("after the write that held the log commits the delta upserts %v, want its pull request", got)
 	}
