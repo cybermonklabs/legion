@@ -427,7 +427,15 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 	twoOperations := func(between string) string {
 		return writeFile(t, "two-operations", fmt.Sprintf("url = %q\n%s\nurl = %q\n", a.url, between, a.url))
 	}
-	const next, nested = "starts another operation", "reads another config file"
+	const (
+		next, nested = "starts another operation", "reads another config file"
+		trust        = "makes curl skip a certificate check or trust the roots of the system"
+		imports      = "imports an environment variable"
+		nul          = "holds a NUL byte"
+	)
+	proxied := func(args ...string) []string {
+		return curlArguments(append(args, "--proxy", a.url, "http://127.0.0.1:1/")...)
+	}
 	refused := []struct {
 		name, stdin, message string
 		args                 []string
@@ -444,6 +452,26 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 		{"a -K file that names another config file", "", "line 1: config " + nested, curlArguments("-K", writeFile(t, "nested", fmt.Sprintf("config = %q\n", once)))},
 		{"a -K file that names another with -K", "", "line 1: -K " + nested, curlArguments("-K", writeFile(t, "nested", fmt.Sprintf("-K %q\n", once)))},
 		{"--expand-config", "", "--expand-config: curl names this config file only after expanding variables", curlArguments("--expand-config", once)},
+		{"--expand-variable", "", "--expand-variable: curl reads this definition only after expanding variables", curlArguments("--variable", "p=%PWD", "--expand-variable", "{{p}}", a.url)},
+		{"a -K file that imports a variable", "", "line 1: variable " + imports, curlArguments("-K", writeFile(t, "imports", "variable = %PWD\n"), a.url)},
+		{"a -K file with a NUL before cacert", "", nul, curlArguments("-K", writeFile(t, "nul", "\x00cacert = \"/etc/ssl/cert.pem\"\n"), a.url)},
+		{"a -K file with a NUL inside cacert", "", nul, curlArguments("-K", writeFile(t, "nul", "ca\x00cert = \"/etc/ssl/cert.pem\"\n"), a.url)},
+		{"a -K file with a NUL inside capath's value", "", nul, curlArguments("-K", writeFile(t, "nul", "capath = \"/etc/ssl/c\x00erts\"\n"), a.url)},
+		{"a -K file with a NUL inside proxy-cacert", "", nul, proxied("-K", writeFile(t, "nul", "proxy-ca\x00cert = \"/etc/ssl/cert.pem\"\n"))},
+		{"a -K file with a NUL inside insecure", "", nul, curlArguments("-K", writeFile(t, "nul", "insec\x00ure\n"), a.url)},
+		{"--config - with a NUL before cacert", "\x00cacert = \"/etc/ssl/cert.pem\"\n", "the config on standard input " + nul, curlArguments("--config", "-", a.url)},
+		{"a -K file that does not exist", "", "the pinned curl cannot read it", curlArguments("-K", filepath.Join(t.TempDir(), "absent"), a.url)},
+		{"-k", "", "-k " + trust, curlArguments("-k", a.url)},
+		{"-k after -s in one group", "", "-sk " + trust, curlArguments("-sk", a.url)},
+		{"--insecure", "", "--insecure " + trust, curlArguments("--insecure", a.url)},
+		{"--proxy-insecure", "", "--proxy-insecure " + trust, proxied("--proxy-insecure")},
+		{"--doh-insecure", "", "--doh-insecure " + trust, curlArguments("--doh-insecure", "--doh-url", a.url, "https://legion.invalid/")},
+		{"--ca-native", "", "--ca-native " + trust, curlArguments("--ca-native", a.url)},
+		{"--proxy-ca-native", "", "--proxy-ca-native " + trust, proxied("--proxy-ca-native")},
+		{"a -K file that says insecure", "", "line 1: insecure " + trust, curlArguments("-K", writeFile(t, "insecure", "insecure\n"), a.url)},
+		{"a -K file that says -k", "", "line 1: -k " + trust, curlArguments("-K", writeFile(t, "insecure", "-k\n"), a.url)},
+		{"a -K file that says proxy-insecure", "", "line 1: proxy-insecure " + trust, proxied("-K", writeFile(t, "insecure", "proxy-insecure\n"))},
+		{"--config - that says ca-native", "ca-native\n", "the config on standard input, line 1: ca-native " + trust, curlArguments("--config", "-", a.url)},
 	}
 	hidden := curlArguments("-K", writeFile(t, "hidden", fmt.Sprintf("url = %q\n-n\x00%s:\ncacert = %q\nurl = %q\n", a.url, strings.Repeat("x", 124), w.roots, a.url)))
 	const hiddenName = "a -K file where curl, reading 127 bytes at a time up to a NUL, reads the -n: that a shell does not"
@@ -595,15 +623,23 @@ func (w wrapper) printing(t *testing.T) wrapper {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaders, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(real)), "pkg", "musl", "lib", "ld-musl-*.so.1"))
+	pkg := filepath.Join(filepath.Dir(filepath.Dir(real)), "pkg")
+	loaders, err := filepath.Glob(filepath.Join(pkg, "musl", "lib", "ld-musl-*.so.1"))
 	if err != nil || len(loaders) != 1 {
 		t.Fatalf("the curl tool holds the musl loaders %q (%v), want one", loaders, err)
+	}
+	packages, err := os.ReadDir(pkg)
+	if err != nil {
+		t.Fatal(err)
 	}
 	root := filepath.Join(t.TempDir(), "it's")
 	path := filepath.Join(root, "curl", "curl")
 	for name, data := range map[string]string{
 		path: string(script),
 		filepath.Join(root, "pkg", "musl", "lib", filepath.Base(loaders[0])): `#!/bin/sh
+if [ "$4 $5" = "-q -s" ]; then
+    exec '` + strings.ReplaceAll(loaders[0], "'", `'\''`) + `' "$@"
+fi
 shift 3
 printf '%s\0' "$@"
 for a do
@@ -619,6 +655,13 @@ while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done
 		}
 		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, p := range packages {
+		if p.Name() != "musl" {
+			if err := os.Symlink(filepath.Join(pkg, p.Name()), filepath.Join(root, "pkg", p.Name())); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	return wrapper{path: path}
@@ -659,12 +702,10 @@ func TestCurlPassesThePinnedRootsWhereEachOperationStarts(t *testing.T) {
 		{[]string{"U", "--expand-data", "--next", "U"}, []string{"U", "--expand-data", "--next", "U"}},
 		{[]string{"U", "--no-progress-meter", "--next", "U"}, []string{"U", "--no-progress-meter", "--next", pin, "U"}},
 		{[]string{"U", "--krb4", "--next", "U"}, []string{"U", "--krb4", "--next", "U"}},
-		{[]string{"U", "--config", "--next", "U"}, []string{"U", "--config", "--next", "U"}},
 		{[]string{"U", "-d", "-:", "U"}, []string{"U", "-d", "-:", "U"}},
 		{[]string{"U", "-sd", "-:", "U"}, []string{"U", "-sd", "-:", "U"}},
 		{[]string{"U", "-d:", "U"}, []string{"U", "-d:", "U"}},
 		{[]string{"U", "-H", "-s:", "U"}, []string{"U", "-H", "-s:", "U"}},
-		{[]string{"U", "-K", "-:", "U"}, []string{"U", "-K", "-:", "U"}},
 		{[]string{"U", "--", "--next"}, []string{"U", "--", "--next"}},
 		{[]string{"U", "--data", "--", "--next", "U"}, []string{"U", "--data", "--", "--next", pin, "U"}},
 		{[]string{"U", "-d"}, []string{"U", "-d"}},
@@ -687,12 +728,14 @@ func TestCurlWrapperPassesCurlTheConfigLinesItRead(t *testing.T) {
 	file := writeFile(t, "config", header)
 	other := writeFile(t, "it's another", "# a comment\r\n\tverbose\nCURL_CONFIG\nsilent")
 	withNUL := writeFile(t, "nul", "header = \"X: a\x00b\"\n")
+	unusual := "# %{url} \\ {{v}} %00 \xff\xfe\r\n\theader = \"X: 100%\""
+	unusualFile := writeFile(t, "bytes", unusual)
 	dir := t.TempDir()
 	absent := filepath.Join(dir, "absent")
 	for _, c := range []struct {
-		name, stdin, lines string
-		args, passed       []string
-		held               bool
+		name, stdin, lines, refused string
+		args, passed                []string
+		held                        bool
 	}{
 		{name: "-K", args: []string{"-K", file, "U"}, passed: []string{"-K", "/dev/fd/3", "U"}, lines: header},
 		{
@@ -701,10 +744,13 @@ func TestCurlWrapperPassesCurlTheConfigLinesItRead(t *testing.T) {
 		},
 		{name: "-sK in the same argument", args: []string{"-sK" + file, "U"}, passed: []string{"-sK", "/dev/fd/3", "U"}, lines: header},
 		{name: "--config -", stdin: header + "silent", args: []string{"--config", "-", "U"}, passed: []string{"--config", "-", "U"}, lines: header + "silent\n"},
-		{name: "a NUL byte, which no shell reads", args: []string{"-K", withNUL}, passed: []string{"-K", "/dev/fd/3"}, lines: "header = \"X: ab\"\n"},
+		{name: "bytes that a shell or curl's write-out could change", args: []string{"-K", unusualFile}, passed: []string{"-K", "/dev/fd/3"}, lines: unusual + "\n"},
 		{name: "a descriptor its caller holds", args: []string{"-K", file}, passed: []string{"-K", "/dev/fd/4"}, lines: header, held: true},
-		{name: "a file it cannot read", args: []string{"-K", absent}, passed: []string{"-K", absent}},
-		{name: "a directory", args: []string{"-K", dir}, passed: []string{"-K", dir}},
+		{name: "a NUL byte", args: []string{"-K", withNUL}, refused: withNUL + " holds a NUL byte"},
+		{name: "a file it cannot read", args: []string{"-K", absent}, refused: absent + ": the pinned curl cannot read it"},
+		{name: "a directory", args: []string{"-K", dir}, refused: dir + ": the pinned curl cannot read it"},
+		{name: "--config, whose value is --next", args: []string{"U", "--config", "--next", "U"}, refused: "--next: the pinned curl cannot read it"},
+		{name: "-K, whose value is -:", args: []string{"U", "-K", "-:", "U"}, refused: "-:: the pinned curl cannot read it"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cmd := exec.Command(w.path, c.args...)
@@ -722,6 +768,12 @@ func TestCurlWrapperPassesCurlTheConfigLinesItRead(t *testing.T) {
 			got, err := execute(t, cmd, "SSL_CERT_FILE=F", "SSL_CERT_DIR=D")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if c.refused != "" {
+				if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "curl wrapper: "+c.refused) {
+					t.Fatalf("the wrapper passed curl %q and exited %d, want no curl and 2 with %q:\n%s", got.stdout, got.code, c.refused, got.stderr)
+				}
+				return
 			}
 			if want := strings.Join(pinnedArguments(c.passed...), "\x00") + "\x00" + c.lines; got.code != 0 || got.stdout != want {
 				t.Fatalf("the wrapper passed curl %q and exited %d, want %q and 0:\n%s", got.stdout, got.code, want, got.stderr)
@@ -743,7 +795,7 @@ func TestCurlReadsEachVariableAsItsCallerSetIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	documented := []string{"CURL_CA_BUNDLE", "IFS", "LD_PRELOAD", "OPENSSL_CONF", "OPENSSL_ENGINES", "OPENSSL_MODULES", "SSL_CERT_DIR", "SSL_CERT_FILE"}
+	documented := []string{"CURL_CA_BUNDLE", "LD_PRELOAD", "OPENSSL_CONF", "OPENSSL_ENGINES", "OPENSSL_MODULES", "SSL_CERT_DIR", "SSL_CERT_FILE"}
 	var names []string
 	for _, m := range assigned.FindAllSubmatch(script, -1) {
 		if name := string(m[1]); !slices.Contains(documented, name) && !slices.Contains(names, name) {
@@ -765,6 +817,115 @@ func TestCurlReadsEachVariableAsItsCallerSetIt(t *testing.T) {
 	got := w.run(t, env, append(args, "--expand-write-out", format.String(), "file://"+os.DevNull)...)
 	if got.code != 0 || got.stdout != want.String() {
 		t.Fatalf("curl exited %d and wrote out the variables %q as\n%s\nwant 0 and\n%s\n%s", got.code, names, got.stdout, want.String(), got.stderr)
+	}
+}
+
+func TestCurlRefusesAVariableThatItsShellChanged(t *testing.T) {
+	t.Parallel()
+	w := declaredCurl(t)
+	var requests atomic.Int64
+	a := newAuthority(t, func(rw http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		serve(rw, r)
+	})
+	issuer, err := os.ReadFile(a.certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, caller := t.TempDir(), t.TempDir()
+	named := filepath.Join(dir, "etc/ssl/cert.pem")
+	if err := os.MkdirAll(filepath.Dir(named), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(named, issuer, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, variable string
+		env            []string
+		code           int
+	}{
+		{"an ordinary variable", "%value", []string{"value=" + dir}, 0},
+		{"PWD that names the working directory", "%PWD", []string{"PWD=" + dir}, 0},
+		{"no PWD, with a default", "%PWD=" + caller, nil, 2},
+		{"PWD that names another directory", "%PWD", []string{"PWD=" + caller}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name, _, _ := strings.Cut(strings.TrimPrefix(c.variable, "%"), "=")
+			cmd := exec.Command(w.path, curlArguments("--variable", c.variable, "--expand-cacert", "{{"+name+"}}/etc/ssl/cert.pem", a.url)...)
+			cmd.Dir = dir
+			requests.Store(0)
+			got, err := execute(t, cmd, c.env...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.code == 0 {
+				if want := each(named, w.rootDir, 1); got.code != 0 || got.stdout != body || !slices.Equal(trusted(got.stderr), want) {
+					t.Fatalf("curl exited %d with %q trusting %q, want 0 with %q trusting %q:\n%s", got.code, got.stdout, trusted(got.stderr), body, want, got.stderr)
+				}
+				return
+			}
+			message := "curl wrapper: --variable %" + name + ": the shell that runs the wrapper changed " + name + " from what its caller gave it"
+			if got.code != 2 || !strings.Contains(got.stderr, message) || requests.Load() != 0 {
+				t.Fatalf("curl exited %d and the server answered %d requests, want the wrapper's 2 with %q and none:\n%s", got.code, requests.Load(), message, got.stderr)
+			}
+		})
+	}
+}
+
+func TestCurlWrapperRefusesAConfigFileThatAppearsLater(t *testing.T) {
+	t.Parallel()
+	w := declaredCurl(t)
+	var requests atomic.Int64
+	a := newAuthority(t, func(rw http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		serve(rw, r)
+	})
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	if err := syscall.Mkfifo(second, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(w.path, curlArguments("-K", first, "--config", second, a.url)...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	opened := make(chan *os.File, 1)
+	go func() {
+		f, err := os.OpenFile(second, os.O_WRONLY, 0)
+		if err != nil {
+			f = nil
+		}
+		opened <- f
+	}()
+	select {
+	case f := <-opened:
+		if err := os.WriteFile(first, []byte("insecure\n"), 0o644); err != nil {
+			t.Error(err)
+		}
+		if f != nil {
+			_ = f.Close()
+		}
+		<-exited
+	case <-exited:
+		reader, err := os.OpenFile(second, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := <-opened; f != nil {
+			_ = f.Close()
+		}
+		_ = reader.Close()
+	}
+	want := "curl wrapper: " + first + ": the pinned curl cannot read it"
+	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(stderr.String(), want) || requests.Load() != 0 {
+		t.Fatalf("curl exited %d and the server answered %d requests for a -K file written after the wrapper read the arguments, want the wrapper's 2 with %q and none:\n%s",
+			code, requests.Load(), want, stderr.String())
 	}
 }
 

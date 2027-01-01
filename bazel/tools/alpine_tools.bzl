@@ -26,13 +26,18 @@ and every argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTER
 leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl. A
 caller's own --cacert, --capath or --proxy-cacert comes later in its operation and replaces the one
 the wrapper passed, and its --proxy-capath replaces the proxy's directory. Before curl starts, the
-wrapper reads each config file that -K or --config names, and standard input for -, and passes
-curl the lines it read: a file's on a descriptor of their own (/dev/fd/3 and up), standard input's
-on standard input, with no NUL byte, which a shell does not read. It exits 2 instead of starting
-curl where a config line starts another operation (next, --next, -: or a group of short options
-that holds :) or names another config file, and for --expand-config, whose file curl names only
-after expanding variables. The shell that starts curl assigns no variable but those it exports for
-curl, so curl's --variable %name reads every other variable as the caller set it.
+wrapper reads each config file that -K or --config names, and standard input for -, once, with
+the pinned curl, and passes curl the bytes it read: a file's on a descriptor of their own
+(/dev/fd/3 and up), standard input's on standard input. It exits 2 instead of starting curl for a
+config that curl cannot read or that holds a NUL byte, where a config line starts another
+operation (next, --next, -: or a group of short options that holds :), names another config file
+or imports a variable, and for --expand-config and --expand-variable, which curl reads only after
+expanding variables. It also exits 2 for an option that skips a certificate check or trusts the
+system's roots (-k, --insecure, --proxy-insecure, --doh-insecure, --ca-native, --proxy-ca-native),
+on the command line or in a config: no caller of the curl tool uses one. The shell that starts
+curl assigns no variable but those it exports for curl. Before curl starts, it checks that each
+variable that --variable %name imports holds the value the caller gave the shell, and exits 2
+where the shell's start changed it, as a shell sets PWD to its working directory.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -242,13 +247,16 @@ exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{prog
 
 _CURL_WRAPPER = r"""#!/bin/sh
 # {program} of Alpine {release}, run by the repository's musl loader with its own libraries.
-# This shell assigns no variable but those it exports for curl, so curl's --variable %name reads
-# every other variable as the caller set it: a subshell reads the arguments and the config files
-# they name, and prints the commands that start curl, which this shell evaluates.
+# This shell assigns no variable but those it exports for curl. A subshell reads the arguments and,
+# with the pinned curl, each config file they name once, and prints the commands that start curl,
+# which this shell evaluates. Those first check that each variable that --variable %name imports
+# still holds the value this shell's caller gave it, which the start of a shell can change (PWD).
 eval "$(
     nl='
 '
     pair='--cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" --proxy-cacert "$SSL_CERT_FILE"'
+    trust='makes curl skip a certificate check or trust the roots of the system, beyond the roots the wrapper pins'
+    import='imports an environment variable, which the wrapper checks only in --variable %name on the command line'
     refuse() {{
         printf 'curl wrapper: %s\n' "$1" >&2
         printf '%s\n' 'exit 2'
@@ -279,6 +287,7 @@ eval "$(
                     n=${{n#?}}
                     case $c in
                         (:) kind=next; return ;;
+                        (k) kind=trust; return ;;
                         ([{curl_value_letters}]) kind=value; rest=$n; [ "$c" != K ] || kind=config; return ;;
                     esac
                 done
@@ -289,16 +298,51 @@ eval "$(
                     (next|expand-next) kind=next ;;
                     (config) kind=config ;;
                     (expand-config) kind=expand ;;
+                    (variable) kind=variable ;;
+                    (expand-variable) kind=import ;;
                     (no-*) ;;
+                    (insecure|proxy-insecure|doh-insecure|ca-native|proxy-ca-native) kind=trust ;;
+                    (expand-insecure|expand-proxy-insecure|expand-doh-insecure|expand-ca-native|expand-proxy-ca-native) kind=trust ;;
                     (*) case ${{n#expand-}} in ({curl_values}) kind=value ;; esac ;;
                 esac
                 ;;
         esac
     }}
+    inspect() {{
+        encoded=$(LD_PRELOAD= OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3" OPENSSL_CONF="$p/libcrypto3/etc/ssl/openssl.cnf" \
+            "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" -q -s -o /dev/null --variable "c@$1" --expand-write-out '{{{{c:url}}}}' file:///dev/null 2>/dev/null)
+    }}
+    decode() {{
+        e=$1
+        f=
+        while [ -n "$e" ]; do
+            case $e in
+                (%*)
+                    h=${{e#%}}
+                    e=${{h#??}}
+                    h=${{h%"$e"}}
+                    v=$((0x$h))
+                    f=$f\\$((v / 64))$((v / 8 % 8))$((v % 8))
+                    ;;
+                (*)
+                    l=${{e%%\%*}}
+                    f=$f$l
+                    e=${{e#"$l"}}
+                    ;;
+            esac
+        done
+        decoded=$(printf "x$f"x)
+        decoded=${{decoded#x}}
+        decoded=${{decoded%x}}
+    }}
     readconfig() {{
         text=
         lineno=0
-        while IFS= read -r line || [ -n "$line" ]; do
+        t=$decoded
+        while [ -n "$t" ]; do
+            line=${{t%%"$nl"*}}
+            t=${{t#"$line"}}
+            t=${{t#"$nl"}}
             lineno=$((lineno + 1))
             text=$text$line$nl
             w=$line
@@ -316,6 +360,9 @@ eval "$(
             case $kind in
                 (next) refuse "$1, line $lineno: $w starts another operation, which gets no pinned trust roots from the wrapper; start each operation on the command line (--next)" ;;
                 (config|expand) refuse "$1, line $lineno: $w reads another config file; name each config file on the command line" ;;
+                (trust) refuse "$1, line $lineno: $w $trust" ;;
+                (import) refuse "$1, line $lineno: $w $import" ;;
+                (variable) case $line in (*%*) refuse "$1, line $lineno: $w $import" ;; esac ;;
             esac
         done
     }}
@@ -324,19 +371,55 @@ eval "$(
         if [ "$1" = - ]; then
             [ -z "$stdin" ] || return 0
             stdin=1
-            readconfig 'the config on standard input'
-            heredoc 0
-        elif [ -r "$1" ] && [ ! -d "$1" ]; then
-            [ -d /dev/fd ] || refuse "$1: this machine has no /dev/fd, through which the wrapper passes curl the config file it read"
-            while :; do
-                fd=$((fd + 1))
-                [ "$fd" -le 9 ] || refuse "$1: no file descriptor from 3 to 9 is free to pass curl the config file the wrapper read"
-                {{ true >&"$fd"; }} 2>/dev/null || break
-            done
-            readconfig "$1" <"$1"
-            heredoc "$fd"
-            path=/dev/fd/$fd
+            where='the config on standard input'
+        else
+            where=$1
         fi
+        inspect "$1" || refuse "$where: the pinned curl cannot read it, and the wrapper passes curl only a config it read"
+        case $encoded in
+            (*%00*) refuse "$where holds a NUL byte, where curl ends its line and the wrapper would not" ;;
+        esac
+        decode "$encoded"
+        readconfig "$where"
+        if [ "$1" = - ]; then
+            heredoc 0
+            return
+        fi
+        [ -d /dev/fd ] || refuse "$1: this machine has no /dev/fd, through which the wrapper passes curl the config file it read"
+        while :; do
+            fd=$((fd + 1))
+            [ "$fd" -le 9 ] || refuse "$1: no file descriptor from 3 to 9 is free to pass curl the config file the wrapper read"
+            {{ true >&"$fd"; }} 2>/dev/null || break
+        done
+        heredoc "$fd"
+        path=/dev/fd/$fd
+    }}
+    variable() {{
+        case $1 in
+            (%*) ;;
+            (*) return 0 ;;
+        esac
+        name=${{1#%}}
+        name=${{name%%[!A-Za-z0-9_]*}}
+        case $name in
+            ([A-Za-z_]*) ;;
+            (*) refuse "--variable $1: the wrapper checks only a variable whose name starts with a letter or _" ;;
+        esac
+        if [ -z "$environ" ]; then
+            inspect "/proc/$$/environ" || refuse "--variable $1: the pinned curl cannot read /proc/$$/environ, the environment that the wrapper's caller gave it"
+            environ=%00$encoded
+        fi
+        quote "curl wrapper: --variable %$name: the shell that runs the wrapper changed $name from what its caller gave it, so curl would not read the caller's value"
+        m=$quoted
+        case $environ in
+            (*"%00$name%3D"*)
+                v=${{environ#*"%00$name%3D"}}
+                decode "${{v%%\%00*}}"
+                quote "$decoded"
+                checks="$checks{{ [ \"\${{$name+x}}\" = x ] && [ \"\$$name\" = $quoted ]; }} || {{ printf '%s\n' $m >&2; exit 2; }}$nl"
+                ;;
+            (*) checks="$checks[ -z \"\${{$name+x}}\" ] || {{ printf '%s\n' $m >&2; exit 2; }}$nl" ;;
+        esac
     }}
     heredoc() {{
         d=CURL_CONFIG
@@ -363,17 +446,22 @@ eval "$(
     stdin=
     redirections=
     documents=
+    environ=
+    checks=
     for a do
         i=$((i + 1))
         word="\"\${{$i}}\""
         if [ -n "$take" ]; then
-            if [ "$take" = config ]; then
-                config "$a"
-                if [ -n "$path" ]; then
-                    quote "$path"
-                    word=$quoted
-                fi
-            fi
+            case $take in
+                (config)
+                    config "$a"
+                    if [ -n "$path" ]; then
+                        quote "$path"
+                        word=$quoted
+                    fi
+                    ;;
+                (variable) variable "$a" ;;
+            esac
             take=
         elif [ -z "$end" ]; then
             case $a in
@@ -383,7 +471,9 @@ eval "$(
                     case $kind in
                         (next) word="$word $pair" ;;
                         (expand) refuse "$a: curl names this config file only after expanding variables, later than the wrapper reads config files; use --config" ;;
-                        (config|value)
+                        (import) refuse "$a: curl reads this definition only after expanding variables, so the wrapper cannot check the variable it imports; use --variable" ;;
+                        (trust) refuse "$a $trust" ;;
+                        (config|value|variable)
                             if [ -z "$rest" ]; then
                                 take=$kind
                             elif [ "$kind" = config ]; then
@@ -402,6 +492,7 @@ eval "$(
         fi
         words="$words $word"
     done
+    printf '%s' "$checks"
     quote "$p/libcrypto3/usr/lib/ossl-modules"
     modules=$quoted
     quote "$p/libcrypto3/usr/lib/engines-3"
