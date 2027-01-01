@@ -6,8 +6,9 @@ whole loaded list after the pointer save (the step "walk Done's loaded list" of 
 the pointer save Done lists every loaded row once, in its order"), at the walk's first check,
 the list's announced total (`loadedDoneIds`, e2e/inbox-window.ts): the place check before it
 reads only the drawn window, which this keeps.
+
 diff --git a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
-index b4f67685f17b..310fcfbab62b 100644
+index 03f35b9961c82..b196cd337339e 100644
 --- a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
 +++ b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
 @@ -58,7 +58,12 @@ export function InboxRowShell({
@@ -25,12 +26,12 @@ index b4f67685f17b..310fcfbab62b 100644
        data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
        data-inbox-group={groupKey}
 diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-index 911c229326a6..a4e503e68270 100644
+index e4151def07432..99a1239d16f46 100644
 --- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
 +++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -2082,6 +2082,9 @@ function InboxBody({
+@@ -1224,6 +1224,9 @@ function InboxBody({
        true,
-       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
+       (into) => fromRow?.contains(into) === true || paneRef?.current?.contains(into) === true
      );
 +    if ((window.event as MouseEvent | undefined)?.detail) {
 +      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;

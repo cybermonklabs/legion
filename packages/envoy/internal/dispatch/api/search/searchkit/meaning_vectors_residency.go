@@ -215,7 +215,7 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 	if epoch != r.place.epoch {
 		r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}, rows: map[meaningRowsKey]meaningRowsPlace{}}
 	}
-	indexes, err := store.ReadMeaningVectorIndexes(bounded, database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(bounded, database.Pool)
 	if err != nil {
 		if bounded.Err() == nil {
 			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
