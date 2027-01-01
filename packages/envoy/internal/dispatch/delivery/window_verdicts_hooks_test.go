@@ -1617,27 +1617,6 @@ func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, at
 	seedReadyPull(t, ctx, pool, 30, "LINK-2")
 }
 
-func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
-	t.Helper()
-	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
-	if err != nil {
-		t.Fatalf("load the window's snapshot: %v", err)
-	}
-	for _, pr := range s.PullRequests {
-		switch {
-		case pr.Number != number:
-			continue
-		case !pr.Rank.Known:
-			return "not read"
-		case !pr.Rank.HasIssue:
-			return "no issue"
-		}
-		return pr.Rank.IssueKey
-	}
-	t.Fatalf("#%d is not in the window's snapshot", number)
-	return ""
-}
-
 func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update issues set rank = $2 where key = $1`, key, rank); err != nil {

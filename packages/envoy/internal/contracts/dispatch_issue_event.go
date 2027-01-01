@@ -310,12 +310,6 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	nullKey("parent")
 	nullKey("priority_from")
 	if kind == "issue.pull_request_attribution_changed" {
-		// The reason names the input that decided the move: the key of a branch, a title or a
-		// trailer, or a branch's name, which can name the issue on either side.
-		if _, ok := payload["reason"]; ok && (hiddenKey(payload["from"]) || hiddenKey(payload["to"])) {
-			delete(payload, "reason")
-			changed = true
-		}
 		nullKey("from")
 		nullKey("to")
 		var reason string

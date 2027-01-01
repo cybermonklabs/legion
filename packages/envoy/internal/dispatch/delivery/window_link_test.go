@@ -694,6 +694,27 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 	return now
 }
 
+func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
+	t.Helper()
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
+	if err != nil {
+		t.Fatalf("load the window's snapshot: %v", err)
+	}
+	for _, pr := range s.PullRequests {
+		switch {
+		case pr.Number != number:
+			continue
+		case !pr.Rank.Known:
+			return "not read"
+		case !pr.Rank.HasIssue:
+			return "no issue"
+		}
+		return pr.Rank.IssueKey
+	}
+	t.Fatalf("#%d is not in the window's snapshot", number)
+	return ""
+}
+
 func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})

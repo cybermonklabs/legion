@@ -13,14 +13,12 @@ body: |-
   request. A branch, title or link key that names another issue now also replaces a stored issue
   that Dispatch kept while a GitHub repository id was unknown. Dispatch no longer keeps an issue that
   a public merge window check would hide, unless the pull request's own repository holds that issue
-  by the stored repository id. When a merge window read turns a repository's check public or private
-  and a private project records the GitHub id of one of its open pull requests' repositories, the
-  read owes every open pull request of the repository a read; on every read it owes one to each open
-  pull request whose stored issue the public check would hide and that issue's own repository does
-  not hold. Until that read judges the pull request again, the check shows its issue as not read.
-  The event of a move to or from an issue that a reader cannot see no longer shows that reader the
-  move's reason, which can name that issue. Attribution rule 22 judges again every open and merged
-  pull request stored under an older rule, at most 50 in each reconcile pass.
+  by the stored repository id. When a merge window read turns a repository's check public or private,
+  the read owes every open pull request of the repository a read; on every read it owes one to each
+  open pull request whose stored issue the public check would hide and that issue's own repository
+  does not hold. Until that read judges the pull request again, the check shows its issue as not
+  read. Attribution rule 22 judges again every open and merged pull request stored under an older
+  rule, at most 50 in each reconcile pass.
 time: 2026-12-31T05:34:50Z
 custom:
   Issue: INFRA-6481
