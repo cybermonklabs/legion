@@ -37,7 +37,7 @@ export function TreeAnswer({
   readonly questionWords?: HTMLElement | null;
   readonly change?: boolean;
   readonly onClose: () => void;
-  readonly onOpenedAgain?: () => void;
+  readonly onOpenedAgain?: (focus: boolean) => void;
 }): ReactNode {
   const client = useQueryClient();
   const asks = useQuery(issueAsksQuery(issueKey));
@@ -82,9 +82,9 @@ export function TreeAnswer({
     onClose();
   };
   if (change) {
-    const changeEnded = () => {
+    const changeEnded = (focus: boolean) => {
       const thread = client.getQueryData(askThreadQuery(askId).queryKey);
-      if (thread?.ask.state === "open" && onOpenedAgain !== undefined) onOpenedAgain();
+      if (thread?.ask.state === "open" && onOpenedAgain !== undefined) onOpenedAgain(focus);
       else onClose();
     };
     return (

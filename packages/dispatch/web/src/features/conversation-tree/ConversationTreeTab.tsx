@@ -1017,13 +1017,14 @@ function ReadersTree({
         setSelected(id);
         focusRowSoon(id);
       },
-      answerAgain: (id: string) => {
+      answerAgain: (id: string, focus: boolean) => {
         const question = nodeRowOf(id);
         setAnswering((now) => (now === id ? null : now));
+        readAgain();
+        if (!focus) return;
         setSelected(question);
         focusRowSoon(question);
         setOpenedAgain(question);
-        readAgain();
       },
     }),
     [

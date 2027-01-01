@@ -141,7 +141,7 @@ interface UseAskAnswerFormOptions {
   onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
   takeInitialChangeFocus?: () => boolean;
-  onChangeEnd?: () => void;
+  onChangeEnd?: (focus: boolean) => void;
   readThread?: boolean;
   versionsRead?: VersionsRead | undefined;
 }
@@ -344,6 +344,7 @@ export function useAskAnswerForm({
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
   const changeFocus = useRef<(() => boolean) | undefined>(undefined);
+  const changeEndFocus = useRef(true);
   const takeChangeFocus = useCallback(() => {
     const take = changeFocus.current;
     changeFocus.current = undefined;
@@ -750,6 +751,7 @@ export function useAskAnswerForm({
         changeFocus.current = undefined;
         keepChangeWords(taken);
         endChange(null);
+        changeEndFocus.current = focus;
         setChanging(false);
       }
       takenBackFocus.current = focus;
@@ -772,6 +774,8 @@ export function useAskAnswerForm({
     keepChangeWords(gone);
     endChange(null);
     mutation.reset();
+    const form = answerFieldRef.current?.textarea()?.form;
+    changeEndFocus.current = form?.contains(document.activeElement) === true;
     setChanging(false);
   });
   const startChanging = (takeFocus?: () => boolean) => {
@@ -812,7 +816,7 @@ export function useAskAnswerForm({
     if (viewer === undefined || recordedAsk === null) return;
     initialChangeConsumed.current = true;
     if (canChangeAnswer) startChanging(takeInitialChangeFocus);
-    else onChangeEnd?.();
+    else onChangeEnd?.(true);
   });
   const changeWasOpen = useRef(false);
   useEffect(() => {
@@ -820,7 +824,9 @@ export function useAskAnswerForm({
       changeWasOpen.current = true;
     } else if (changeWasOpen.current) {
       changeWasOpen.current = false;
-      onChangeEnd?.();
+      const focus = changeEndFocus.current;
+      changeEndFocus.current = true;
+      onChangeEnd?.(focus);
     }
   });
   useEffect(() => {

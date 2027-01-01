@@ -121,7 +121,7 @@ interface AskCardParts {
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
-  onChangeEnd?: () => void;
+  onChangeEnd?: (focus: boolean) => void;
   markRead?: boolean;
   unread?: ReadonlySet<string>;
   currentReplyId?: string;

@@ -46,7 +46,7 @@ export interface RowHands {
   draft(id: string, text: string): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
-  answerAgain(id: string): void;
+  answerAgain(id: string, focus: boolean): void;
 }
 
 export interface ServedRow {
@@ -618,7 +618,7 @@ function TreeRowView({
             change
             issueKey={issueKey}
             onClose={() => hands.stopAnswer(row.id)}
-            onOpenedAgain={() => hands.answerAgain(row.id)}
+            onOpenedAgain={(focus) => hands.answerAgain(row.id, focus)}
           />
         ) : row.kind === "answer" ? (
           <div className="flow-root min-w-0" data-tree-answer-line="">

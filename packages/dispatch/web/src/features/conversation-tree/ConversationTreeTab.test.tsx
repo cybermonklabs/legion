@@ -2597,6 +2597,69 @@ test("Take back answer in the tree's change form opens the question again: the a
   }
 });
 
+test("a late take-back in the tree's change form leaves the focus where the reader moved it while it was out", async () => {
+  const back = atWidth(1440);
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  const words = given.page.nodes.find((node) => node.id === IDS.q1)?.answer?.text ?? "";
+  const answered = Promise.withResolvers<void>();
+  const takeBack = spyOn(api, "takeBackAnswer").mockImplementation((async () => {
+    await answered.promise;
+    given.asks = (given.asks ?? []).map((ask) =>
+      ask.id === IDS.q1 ? { ...ask, answer: null, state: "open" as const } : ask
+    );
+    given.page = {
+      ...given.page,
+      nodes: given.page.nodes.map((node) => {
+        if (node.id !== IDS.q1) return node;
+        const { answer: _taken, ...open } = node;
+        return open;
+      }),
+    };
+    return given.asks.find((ask) => ask.id === IDS.q1);
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      await pick(user, row(ANSWER_ROW));
+      await user.keyboard("e");
+      const form = await waitFor(() => {
+        const found = row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]");
+        if (found === null) throw new Error("the answer row opened no change form");
+        return within(found);
+      });
+      await user.click(form.getByRole("button", { name: "Take back answer" }));
+      await waitFor(() => expect(takeBack).toHaveBeenCalledTimes(1));
+      await pick(user, row(POST));
+      answered.resolve();
+
+      await waitFor(() =>
+        expect(
+          document.querySelector(`[data-tree-row="${ANSWER_ROW}"]`),
+          "the answer taken back still stands in the tree"
+        ).toBeNull()
+      );
+      const field = await waitFor(() => {
+        const found = row(Q1).querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+        if (found === null) throw new Error("the question opened again with no answer field");
+        return found;
+      });
+      expect(field.value, "the words taken back are in the field").toBe(words);
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      await act(async () => {
+        await frames.promise;
+      });
+      expect(document.activeElement, "the focus stays on the row the reader moved to").toBe(
+        row(POST)
+      );
+    });
+  } finally {
+    answered.resolve();
+    takeBack.mockRestore();
+    back();
+  }
+});
+
 test("an answer the reader did not give offers no change: no Edit in its menu, and e and a second press open nothing", async () => {
   const back = atWidth(1440);
   const page = samplePage();
