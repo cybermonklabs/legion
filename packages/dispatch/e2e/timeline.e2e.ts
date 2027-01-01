@@ -829,7 +829,7 @@ test("the timeline drawn again after the shell's fallback lands the address's ta
 });
 
 // SLOW(>=2s): seeds three tasks and a comment, lands on two, writes a draft and goes Back twice.
-test("Back from the Inbox lands the second address's task with its two-line reply draft, and Back again lands the first @phone", async ({
+test("Back from the Inbox keeps the second address's two-line reply draft with the focus in it, and Back again lands the first address's task @phone", async ({
   browser,
 }, testInfo) => {
   const phone = testInfo.project.name === "iphone";
@@ -890,10 +890,13 @@ test("Back from the Inbox lands the second address's task with its two-line repl
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-t3$`));
     await expect(composerField(page), "the first Back drops the draft's lines").toHaveValue(draft);
-    await lands("t3", "the first Back");
+    await expect(composerField(page), "the first Back takes the focus off the draft").toBeFocused();
     inboxCode.resolve();
     await inboxLoaded;
-    await expect(row(page, "t3"), "the Inbox's code takes the focus off t3").toBeFocused();
+    await expect(
+      composerField(page),
+      "the Inbox's code takes the focus off the draft"
+    ).toBeFocused();
     await page.goBack();
     await lands("t1", "the second Back");
   } finally {
