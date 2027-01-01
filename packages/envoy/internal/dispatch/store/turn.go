@@ -176,6 +176,9 @@ func (r *turnRequest) noteWait(waited time.Duration) {
 }
 
 func (r *turnRequest) left(limit time.Duration) time.Duration {
+	if r == nil {
+		return limit
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return limit - r.waited
@@ -215,6 +218,11 @@ func (p *Pool) TurnLimits() TurnLimits {
 // busy row. In Postgres it waits for documents, then issues, then projects, for the owners that the
 // opening asks for in one call where the first kind of them stands, and for each other lock where the
 // opening asks for it: before or after the owners of one kind.
+//
+// A write that has waited for TurnLimits.Release, over each of its request's transactions, holds up no
+// write of something free: from then on it keeps its place at its busy lock alone, in memory and in
+// Postgres, and takes its other locks anew once that one is free. Where its busy lock is no owner's and
+// it needs the lock alone, it tries from time to time and lets each write pass that shares the lock.
 //
 // A request (WithTurnRequest) that waits past a limit gets a TurnRefusedError. The turn ends with the
 // transaction, or with the last HoldTurn after it. A step that repeats its write keeps its place
@@ -338,6 +346,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
 	}
+	defer w.releaseInTime()()
 	var expired <-chan time.Time
 	if left, limited := w.left(); limited {
 		if left <= 0 {
@@ -353,10 +362,10 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 		}
 		return false, err
 	}
-	if elsewhere == (turnLock{}) {
+	if elsewhere == (turnLock{}) && !w.queue.yields(w.turn) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if !elsewhere.rows && w.queue.mayStand(w.turn) {
 		return true, nil
 	}
 	pause := time.NewTimer(elsewherePause())
@@ -376,6 +385,41 @@ func (w *turnWriter) left() (time.Duration, bool) {
 		return 0, false
 	}
 	return w.request.left(w.limits.Wait) - time.Since(w.started), true
+}
+
+func (w *turnWriter) releaseLeft() (time.Duration, bool) {
+	if w.step != nil || w.limits.Release == 0 {
+		return 0, false
+	}
+	return w.request.left(w.limits.Release) - time.Since(w.started), true
+}
+
+func (w *turnWriter) releaseInTime() (stop func()) {
+	left, ends := w.releaseLeft()
+	if !ends {
+		return func() {}
+	}
+	release := func() {
+		w.queue.age(w.turn)
+		w.repeat.leavePlace()
+	}
+	if left <= 0 {
+		release()
+		return func() {}
+	}
+	timer := time.AfterFunc(left, release)
+	return func() { timer.Stop() }
+}
+
+func (w *turnWriter) lineLeft(locks int) (time.Duration, bool) {
+	if w.step != nil {
+		return w.partialLeft(locks)
+	}
+	left, limited := w.left()
+	if release, ends := w.releaseLeft(); ends && (!limited || release < left) && w.queue.hasToRelease(w.turn) {
+		return release, true
+	}
+	return left, limited
 }
 
 func (w *turnWriter) noteHeld() {
@@ -410,12 +454,8 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			w.step.tries = time.Now()
 		}
 	}()
-	known := w.queue.knownInOrder(w.turn)
-	if len(known) > 0 && !inLine && !w.queue.claimKnown(w.turn, false) {
+	if !w.queue.mayTry(w.turn, inLine) {
 		return nil, turnLock{}, errTurnBusy
-	}
-	if w.load != nil && len(known) == 1 && !inLine {
-		known = nil
 	}
 	answered := w.onLine.AwaitLock()
 	defer func() {
@@ -423,12 +463,21 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			answered(granted)
 		}
 	}()
+	stopRelease := w.releaseInTime()
 	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options})
+	stopRelease()
 	if err != nil {
 		return nil, turnLock{}, err
 	}
 	tx = &turnTx{Tx: opened, writer: w, opening: true}
 	watchOpening(opened, true)
+	if !w.queue.claimKnown(w.turn, inLine) {
+		return nil, turnLock{}, errTurnBusy
+	}
+	known := w.queue.knownInOrder(w.turn)
+	if w.load != nil && len(known) == 1 && !inLine {
+		known = nil
+	}
 	within := ctx
 	if w.start != nil {
 		bounded, release, err := w.start(ctx, tx.Tx)
@@ -483,10 +532,7 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 }
 
 func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
-	left, limited := w.left()
-	if w.step != nil {
-		left, limited = w.partialLeft(len(wants))
-	}
+	left, limited := w.lineLeft(len(wants))
 	if limited && left <= 0 {
 		return turnLock{}, errTurnBusy
 	}
