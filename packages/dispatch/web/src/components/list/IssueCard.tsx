@@ -6,7 +6,6 @@ import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
-import { UnreadDot } from "../../features/project/UnreadDot";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
@@ -15,6 +14,7 @@ import { AttentionBadge } from "../Badge";
 import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
+import { UnreadDot } from "./UnreadDot";
 
 export function IssueCard({
   firstScreen,

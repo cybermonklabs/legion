@@ -292,9 +292,7 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/listener:go_files",
     "//packages/envoy/listenerclient:go_files",
     "//packages/envoy/listenerwire:go_files",
-    "//packages/envoy/envoytools:go_files",
-    "//packages/envoy/slackpost:go_files",
-    "//packages/envoy:go.mod",
+    "//packages/envoy:go_import_tree",
 ]
 
 # keep

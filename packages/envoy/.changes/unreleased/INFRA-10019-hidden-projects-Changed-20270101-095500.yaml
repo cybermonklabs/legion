@@ -1,0 +1,5 @@
+kind: Changed
+body: The access rules that ask whether a name belongs to a project that the reader doesn't see ask the database in one place, and get one answer with the row policies and without them. What a reader sees doesn't change.
+time: 2027-01-01T09:55:00Z
+custom:
+  Issue: INFRA-10019

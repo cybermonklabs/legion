@@ -27,7 +27,8 @@ import (
 
 // TestContractReads runs parts (3) and (4) of c-contract-reads from testdata/script/help_reads.txtar.
 // Each call of envoy runs in a network namespace with no route, under strace -f -e
-// trace=%file,%network. The trace splits at the stat of /dev/null/clikit-parsed that a testhooks
+// trace=%file,%network,read,close. A read counts only as a read of the file whose open returned its
+// descriptor, before the close of that descriptor. The trace splits at the stat of /dev/null/clikit-parsed that a testhooks
 // build of clikit makes when parsing ends. The baseline is the empty main of testdata/emptymain,
 // built with the same flags and traced the same way. strace or a namespace that is missing is
 // UNKNOWN, and the test fails.
@@ -73,7 +74,10 @@ const (
 )
 
 var (
-	traceLine = regexp.MustCompile(`^(?:\d+\s+)?([a-z_0-9]+)\((.*)$`)
+	traceLine = regexp.MustCompile(`^(?:(\d+)\s+)?([a-z_0-9]+)\((.*)$`)
+	resumed   = regexp.MustCompile(`^(?:(\d+)\s+)?<\.\.\. ([a-z_0-9]+) resumed>`)
+	returned  = regexp.MustCompile(` = (-?\d+)(?: .*)?$`)
+	leadingFD = regexp.MustCompile(`^(\d+)[,)]`)
 	quoted    = regexp.MustCompile(`"([^"]*)"`)
 	loopback  = regexp.MustCompile(`^https?://(127\.0\.0\.1:\d+)`)
 	panicLine = regexp.MustCompile(`(?m)^panic: .*$`)
@@ -313,7 +317,7 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 		}
 	}
 	out := filepath.Join(t.TempDir(), "trace")
-	runner = append(runner, "--", s.strace, "-f", "-qq", "-e", "trace=%file,%network", "-o", out, "--", bin)
+	runner = append(runner, "--", s.strace, "-f", "-qq", "-e", "trace=%file,%network,read,close", "-o", out, "--", bin)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.netnsrun, append(runner, args...)...)
@@ -350,30 +354,72 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 }
 
 func parseTrace(run *traceRun, data, bin string) {
+	files, opening := map[string]string{}, map[string]string{}
 	for line := range strings.Lines(data) {
-		match := traceLine.FindStringSubmatch(strings.TrimSpace(line))
-		if match == nil {
-			continue
-		}
-		subject := strings.SplitN(match[2], ",", 2)[0]
-		if path := quoted.FindStringSubmatch(match[2]); path != nil {
-			subject = path[1]
-		}
-		if match[1] == "execve" {
-			if subject == bin {
-				run.execs++
+		line = strings.TrimSpace(line)
+		if match := resumed.FindStringSubmatch(line); match != nil {
+			if path, ok := opening[match[1]]; ok && isOpen(match[2]) {
+				delete(opening, match[1])
+				noteOpen(files, path, line)
 			}
 			continue
 		}
-		call := traced{match[1], subject}
+		match := traceLine.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		pid, name, args := match[1], match[2], match[3]
+		var call traced
+		switch name {
+		case "close", "read":
+			fd := leadingFD.FindStringSubmatch(args)
+			if fd == nil {
+				continue
+			}
+			path, ok := files[fd[1]]
+			if name == "close" {
+				delete(files, fd[1])
+			}
+			if name == "close" || !ok {
+				continue
+			}
+			call = traced{"read", path}
+		default:
+			subject := strings.SplitN(args, ",", 2)[0]
+			if path := quoted.FindStringSubmatch(args); path != nil {
+				subject = path[1]
+			}
+			if name == "execve" {
+				if subject == bin {
+					run.execs++
+				}
+				continue
+			}
+			if isOpen(name) {
+				if strings.HasSuffix(line, "<unfinished ...>") {
+					opening[pid] = subject
+				} else {
+					noteOpen(files, subject, line)
+				}
+			}
+			call = traced{name, subject}
+		}
 		switch {
-		case !run.marked && subject == parseMarker:
+		case !run.marked && call.subject == parseMarker:
 			run.marked = true
 		case run.marked:
 			run.after = append(run.after, call)
 		default:
 			run.before = append(run.before, call)
 		}
+	}
+}
+
+func isOpen(name string) bool { return name == "open" || name == "openat" || name == "openat2" }
+
+func noteOpen(files map[string]string, path, line string) {
+	if fd := returned.FindStringSubmatch(line); fd != nil && fd[1] != "-1" {
+		files[fd[1]] = path
 	}
 }
 
@@ -491,7 +537,10 @@ func (s *readsState) judgeCase(c callCase) (string, string, []string) {
 		mayTry = rights
 	}
 	summary := fmt.Sprintf("%s: exit %d, marker %t, %d calls before it, %d after, reached %d", name, run.exit, run.marked, len(run.before), len(run.after), len(run.reached))
-	return summary, run.stdout, verdict(name, c.kind, c.dryRun, run, baseline, mayTry)
+	if mayTry != "" {
+		summary += fmt.Sprintf(", rights file read %t", slices.Contains(run.after, traced{"read", mayTry}))
+	}
+	return summary, run.stdout, verdict(name, c.kind, c.dryRun, run, baseline, mayTry, c.held != nil)
 }
 
 func (s *readsState) program(name, mode string) string {
@@ -501,7 +550,7 @@ func (s *readsState) program(name, mode string) string {
 	return cmdtest.BuildCommand(s.t, modeCommand(cmdtest.Command{Name: name, Target: "./testdata/" + name}, mode))
 }
 
-func verdict(name, kind string, dryRun bool, run traceRun, baseline map[string]bool, mayTry string) []string {
+func verdict(name, kind string, dryRun bool, run traceRun, baseline map[string]bool, mayTry string, held bool) []string {
 	var problems []string
 	add := func(format string, a ...any) { problems = append(problems, name+": "+fmt.Sprintf(format, a...)) }
 	if line := panicLine.FindString(run.stderr); line != "" {
@@ -517,12 +566,12 @@ func verdict(name, kind string, dryRun bool, run traceRun, baseline map[string]b
 	}
 	if kind == "help" {
 		var extra []string
-		tried := false
+		tried, read := false, false
 		for _, call := range run.after {
 			switch {
 			case baseline[call.String()]:
 			case mayTry != "" && call.subject == mayTry:
-				tried = true
+				tried, read = true, read || call.call == "read"
 			default:
 				extra = append(extra, call.String())
 			}
@@ -532,6 +581,9 @@ func verdict(name, kind string, dryRun bool, run traceRun, baseline map[string]b
 		}
 		if mayTry != "" && !tried {
 			add("after the marker, no open or try of %s", mayTry)
+		}
+		if mayTry != "" && held && !read {
+			add("after the marker, no read of %s on the descriptor its open returned", mayTry)
 		}
 	}
 	switch kind {
@@ -680,22 +732,87 @@ func TestAHelpCallThatOpensOrTriesAPathAfterTheMarkerFails(t *testing.T) {
 	if !run.marked || run.execs != 1 || len(run.before) != 1 || len(run.after) != 2 {
 		t.Fatalf("parsed %d execs, marker %t, before %v, after %v; want 1, true, one call and two", run.execs, run.marked, run.before, run.after)
 	}
-	problems := strings.Join(verdict("static envoy help", "help", false, run, baseline, ""), "\n")
+	problems := strings.Join(verdict("static envoy help", "help", false, run, baseline, "", false), "\n")
 	for _, path := range []string{rights, other} {
 		if !strings.Contains(problems, "after the marker, beyond the baseline") || !strings.Contains(problems, path) {
 			t.Errorf("an envoy help call that opens or tries %s after the marker passes: problems %q", path, problems)
 		}
 	}
-	problems = strings.Join(verdict("static rightsprog help", "help", false, run, baseline, rights), "\n")
+	problems = strings.Join(verdict("static rightsprog help", "help", false, run, baseline, rights, false), "\n")
 	if strings.Contains(problems, rights) || !strings.Contains(problems, other) {
 		t.Errorf("a help that may try %s: problems %q, want only %s named", rights, problems, other)
 	}
 	var none traceRun
 	parseTrace(&none, strings.Join([]string{`101 execve("/bin/rightsprog", ["rightsprog", "help"], 0x0 /* 3 vars */) = 0`, `102 newfstatat(AT_FDCWD, "` + parseMarker + `", 0xc000012345, 0) = -1 ENOTDIR (Not a directory)`}, "\n"), "/bin/rightsprog")
-	if problems := verdict("static rightsprog help", "help", false, none, baseline, rights); len(problems) != 1 || !strings.Contains(problems[0], "no open or try of "+rights) {
+	if problems := verdict("static rightsprog help", "help", false, none, baseline, rights, false); len(problems) != 1 || !strings.Contains(problems[0], "no open or try of "+rights) {
 		t.Errorf("a help with held rights that never opens its file: problems %q, want one naming %s", problems, rights)
 	}
-	if problems := verdict("static envoy topic list", "ordinary", false, run, baseline, ""); len(problems) != 0 {
+	if problems := verdict("static envoy topic list", "ordinary", false, run, baseline, "", false); len(problems) != 0 {
 		t.Errorf("an ordinary call that reads after the marker: problems %q, want none", problems)
+	}
+}
+
+// TestAReadCountsOnlyOnTheDescriptorOfTheOpenBeforeItsClose is the trace rule of c-help-rights: a
+// help with held rights passes when it opens its file and reads the descriptor that open returned,
+// and fails when it reads nothing on that descriptor before its close.
+func TestAReadCountsOnlyOnTheDescriptorOfTheOpenBeforeItsClose(t *testing.T) {
+	const rights, other = "/s/XDG_STATE_HOME/rightsprog/rights.json", "/s/XDG_STATE_HOME/rightsprog/other.json"
+	start := []string{
+		`101 execve("/bin/rightsprog", ["rightsprog", "help"], 0x0 /* 3 vars */) = 0`,
+		`101 read(0, "hello", 512) = 5`,
+		`102 newfstatat(AT_FDCWD, "` + parseMarker + `", 0xc000012345, 0) = -1 ENOTDIR (Not a directory)`,
+	}
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		after []traced
+		want  string
+	}{
+		{"an open and a read of its descriptor", []string{
+			`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC) = 3`,
+			`102 read(3, "{\"rights\":[\"person\"]}", 512) = 21`,
+			`102 close(3) = 0`,
+		}, []traced{{"openat", rights}, {"read", rights}}, ""},
+		{"an open and a read, each split by another thread", []string{
+			`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC <unfinished ...>`,
+			`103 read(0, "", 512) = 0`,
+			`102 <... openat resumed>) = 5`,
+			`102 read(5, <unfinished ...>`,
+			`102 <... read resumed>"{}", 512) = 2`,
+		}, []traced{{"openat", rights}, {"read", rights}}, ""},
+		{"an open and a close with no read", []string{
+			`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC) = 3`,
+			`102 close(3) = 0`,
+			`102 read(3, "", 512) = -1 EBADF (Bad file descriptor)`,
+		}, []traced{{"openat", rights}}, "no read of " + rights},
+		{"a read of a descriptor that another open took after the close", []string{
+			`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC) = 3`,
+			`102 close(3) = 0`,
+			`102 openat(AT_FDCWD, "` + other + `", O_RDONLY|O_CLOEXEC) = 3`,
+			`102 read(3, "{}", 512) = 2`,
+		}, []traced{{"openat", rights}, {"openat", other}, {"read", other}}, "no read of " + rights},
+		{"a read of another descriptor", []string{
+			`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC) = 3`,
+			`102 read(4, "{}", 512) = 2`,
+		}, []traced{{"openat", rights}}, "no read of " + rights},
+		{"a failed open", []string{
+			`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)`,
+			`102 read(-1, "", 512) = -1 EBADF (Bad file descriptor)`,
+		}, []traced{{"openat", rights}}, "no read of " + rights},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var run traceRun
+			parseTrace(&run, strings.Join(append(slices.Clone(start), tc.lines...), "\n"), "/bin/rightsprog")
+			if !run.marked || len(run.before) != 0 || !slices.Equal(run.after, tc.after) {
+				t.Fatalf("marker %t, before %v, after %v; want true, no call and %v", run.marked, run.before, run.after, tc.after)
+			}
+			problems := verdict("static rightsprog help", "help", false, run, map[string]bool{}, rights, true)
+			switch {
+			case tc.want == "" && len(problems) != 0:
+				t.Errorf("problems %q, want none", problems)
+			case tc.want != "" && !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, tc.want) }):
+				t.Errorf("problems %q, want one with %q", problems, tc.want)
+			}
+		})
 	}
 }

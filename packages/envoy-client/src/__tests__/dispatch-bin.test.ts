@@ -107,7 +107,7 @@ function entryEnvironment(host: Readonly<Record<string, string>>): Record<string
   const state = makeDirectory();
   return {
     ...bunCacheOff,
-    PATH: process.env.PATH ?? "",
+    PATH: process.env["PATH"] ?? "",
     HOME: state,
     DISPATCH_STATE_DIR: state,
     ...host,

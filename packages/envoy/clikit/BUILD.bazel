@@ -35,6 +35,7 @@ go_test(
         "completion_test.go",
         "output_test.go",
         "program_test.go",
+        "removedcheck_test.go",
         "rights_test.go",
         "settings_testhooks_test.go",
         "version_test.go",

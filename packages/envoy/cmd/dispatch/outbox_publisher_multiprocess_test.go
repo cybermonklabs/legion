@@ -542,7 +542,7 @@ func eventPublishedAt(ctx context.Context, database *store.Store, eventID string
 	}
 	var published *time.Time
 	if err := database.Pool.QueryRow(ctx,
-		`select published_at from events where id = $1`, row).Scan(&published); err != nil {
+		`select published_at from event_delivery where id = $1`, row).Scan(&published); err != nil {
 		return time.Time{}, false, fmt.Errorf("read event %s's published_at: %w", eventID, err)
 	}
 	if published == nil {

@@ -53,7 +53,9 @@ func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(context.Context, string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
@@ -97,7 +99,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly(""))}
+	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly("")), envoybustest.WithLogger(envoybustest.Logger(t))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
@@ -924,7 +926,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	urls := []string{url}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1152,7 +1154,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

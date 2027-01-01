@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -118,7 +119,7 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
 }
 
 func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +127,7 @@ func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, projectV2{
+	routing.WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
 		DefaultAssignee: &created.DefaultAssignee,
@@ -261,5 +262,5 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, patched[0])
+	routing.WriteJSON(w, http.StatusOK, patched[0])
 }

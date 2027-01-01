@@ -258,7 +258,7 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	if err != nil {
 		return nil, err
 	}
-	if _, err := probe.Exec(ctx, upkeep.PlanByKey); err != nil {
+	if _, err := probe.Exec(ctx, store.PlanByKey); err != nil {
 		return nil, err
 	}
 	rows, err := probe.Query(ctx, upkeepRecountMarks, upkeep.OwnSources)
@@ -315,7 +315,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if err != nil || !same {
 		return err
 	}
-	if _, err := tx.Exec(ctx, upkeep.PlanByKey); err != nil {
+	if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 		return err
 	}
 	return upkeep.RepairIssueClasses(ctx, tx, keys)

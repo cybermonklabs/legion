@@ -109,6 +109,17 @@ func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 	}
 }
 
+// TestEnvoyCatalogueHoldsNoRemovedCapabilityCheck is c-contract-output part (2)'s sentence on the
+// removed capability check for envoy: clikit's catalogue check of envoy's own program reads its
+// catalogue and the request templates of its declarations, finds no verdict allowed, denied or
+// at-call and no reference to POST /me/capability-checks, and fails with UNKNOWN when it reads no
+// entry or no template.
+func TestEnvoyCatalogueHoldsNoRemovedCapabilityCheck(t *testing.T) {
+	if err := newProgram(migration).Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func jcsDigest(t *testing.T, catalogue string) (printed, computed string) {
 	t.Helper()
 	var members map[string]json.RawMessage

@@ -245,7 +245,7 @@ const (
 // SessionIncludingStopped's answer alone, stopped. It is built from the listener's own answers,
 // listenerwire.SessionInfo for a registry read or the list (sessionOf) and listenerwire.RoleHolder
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
-// its route roster stores the rows (api/issue_route_status.go) and GET /api/v1/agents answers them.
+// its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them.
 type Session struct {
 	SessionID    string                  `json:"session_id"`
 	Title        string                  `json:"title"`
@@ -258,7 +258,7 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
-	FromRecord   bool                    `json:"-"`
+	FromRecord   bool                    `json:"from_record,omitempty"`
 }
 
 func (s *Session) normalize(sessionID string) {

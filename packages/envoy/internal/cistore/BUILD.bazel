@@ -128,6 +128,7 @@ go_test(
         "status_held_test.go",
         "statuses_hooks_test.go",
         "statuses_test.go",
+        "stored_fields_test.go",
         "suite_facts_test.go",
         "suite_request_test.go",
         "suites_whole_test.go",

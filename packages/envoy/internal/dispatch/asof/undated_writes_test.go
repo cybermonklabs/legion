@@ -155,6 +155,7 @@ func TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut(t *testin
 	comment("c6", true, later{"comment.anchor_refreshed", "2026-11-10T09:30:00Z", "brown", true})
 	comment("c7", false, later{"comment.anchor_refreshed", after, "quick brown", false})
 	comment("c8", false)
+	comment("c9", true, later{"comment.resolved", "2026-11-10T09:30:00Z", "brown", false})
 
 	rows, err := w.database.Pool.Query(ctx, asof.CommentAnchorsOrphanedNotGivenStatement,
 		slices.Sorted(maps.Keys(comments)), mustCut(t, "2026-11-10T10:00:00Z").Time())
@@ -163,7 +164,7 @@ func TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut(t *testin
 		got = append(got, comments[row["id"].(string)])
 	}
 	slices.Sort(got)
-	if want := []string{"c1", "c2", "c5"}; !slices.Equal(got, want) {
+	if want := []string{"c1", "c2", "c5", "c9"}; !slices.Equal(got, want) {
 		t.Errorf("the comments whose anchor's flag no record gives at the cut are %v, want %v "+
 			"(c3 a refresh orphaned, c4 a resolve read the flag false, c6 orphaned at the cut, c7 a quote move, c8 never orphaned)", got, want)
 	}

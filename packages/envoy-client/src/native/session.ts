@@ -42,6 +42,7 @@ import {
 } from "./session-delivery";
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { callEnds, hasEnded, isEndOpen, takeEnd } from "./session-ends";
+import { followLosses, recordSaved, signInForWords } from "./session-lost";
 import { forgetMail, restore } from "./session-moves";
 import { numbered, paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
@@ -105,6 +106,7 @@ export function newSession(inputs: {
     handledAnswered: null,
     putAside: new Map(),
     furthest: new Map(),
+    full: {},
     receipts: 0,
     lastHandledTold: false,
     atHost: new Map(),
@@ -183,12 +185,14 @@ export function step(
 ): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
+  followLosses(turn, state);
   settle(turn, state, event);
   stamp(turn, event);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
     dropToldGaps(turn);
     save(turn);
     callEnds(turn);
+    signInForWords(turn);
     if (turn.state.up && !turn.state.end?.sent) {
       bounded(turn, "list", callList);
       bounded(turn, "mail", callRead);
@@ -232,6 +236,8 @@ function reset(turn: Turn, rights: boolean): void {
     },
     elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
+    full: {},
+    hasSignedIn: undefined,
   });
 }
 
@@ -328,6 +334,9 @@ function take(turn: Turn, event: SessionEvent): void {
     case "signed-in-again":
       update(turn, { follows: signedInAgain(turn.state.follows) });
       return;
+    case "sign-in-refused":
+      turn.acts.push({ kind: "tell", notice: event });
+      return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
       return;
@@ -391,12 +400,13 @@ function take(turn: Turn, event: SessionEvent): void {
     case "saved":
       if (turn.state.saving?.id === event.id) {
         const { follows, mailbox } = turn.state;
-        const gap = follows.news.find(({ id }) => id === event.id)?.news.gap;
+        const { gap, projectRecord } = follows.news.find(({ id }) => id === event.id)?.news ?? {};
         update(turn, {
           follows: saveNews(follows, event.id),
           saving: undefined,
           ...(gap === undefined ? {} : { mailbox: saveGap(mailbox, gap) }),
         });
+        recordSaved(turn, projectRecord);
       }
       return;
     case "save-failed":

@@ -3,12 +3,17 @@
 # must fail: TestAFailedTryLeavesTheListAsOldAsItWas
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -45,7 +45,7 @@
- 		return false, nil
+@@ -49,9 +49,12 @@
+ // still stands. It ends by its age after that, or once its way leads nowhere. One that has to stand and that the log took
+ // more than 48 hours ago is HandoverOld, also where this renewal succeeds, since the one before it has not come.
+ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Seen, replaced bool) (Outcome, error) {
+-	_, held, unread := store.ReadListCopy(ctx, session)
++	at, held, unread := store.ReadListCopy(ctx, session)
+ 	if unread == nil && held.Newest == nil {
+ 		return Outcome{}, nil
++	}
++	if unread == nil {
++		held.Newest.LoggedAt = at.Value.StoredAt.UnixMilli()
  	}
- 	facts := mailrules.RenewalFacts{
--		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: held.Newest.LoggedAt, Present: seen.Present,
-+		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: at.Value.StoredAt.UnixMilli(), Present: seen.Present,
- 		WholeWanted: forms.Mark(held.WholeWanted, held.LogID),
- 	}
- 	if !seen.Last.IsZero() {
+ 	var kept Did
+ 	var unkept error

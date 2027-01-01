@@ -40,8 +40,14 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		}
 		var id int64
 		if err := store.Pool.QueryRow(ctx, `
-			insert into events (type, actor, payload, notify, created_at, published_at, seq)
-			values ('comment.created', $1::jsonb, '{}', false, $2, $3, 0) returning id
+			with written as (
+				insert into events (type, actor, payload, notify, created_at, seq)
+				values ('comment.created', $1::jsonb, '{}', false, $2, 0)
+				returning id
+			), delivered as (
+				insert into event_delivery_state (id, published_at) select id, $3::timestamptz from written
+			)
+			select id from written
 		`, actor, createdAt, publishedAt).Scan(&id); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -107,7 +113,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	statements := 0
 	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool {
 		if statements++; statements == 2 {
-			if _, err := store.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, events[publishing]); err != nil {
+			if _, err := store.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, events[publishing]); err != nil {
 				t.Errorf("publish an event between the pass's two statements: %v", err)
 			}
 		}

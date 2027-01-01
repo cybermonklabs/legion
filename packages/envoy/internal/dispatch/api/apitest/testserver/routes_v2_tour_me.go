@@ -107,7 +107,7 @@ func meTourSteps() []TourStep {
 			Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				registered := apitest.PushTestRequest(t, tour.Handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
-				apitest.RequirePushAnswer(t, registered, http.StatusOK, "")
+				apitest.WantStatus(t, "push response", registered, http.StatusOK)
 				return TourRequest{Path: map[string]string{"id": apitest.PushTestEndpointID}, As: alice}
 			},
 			Missing: []TourMissing{{Param: "id", Value: strings.Repeat("A", 43), Code: apicode.PushSubscriptionNotFound}},
