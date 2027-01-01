@@ -6,33 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/rolelease"
 )
-
-// The components that defer an attempt for a role that no live session holds, as the attempt's
-// deferred_by records them (comment_deliveries and message_deliveries): the listener, or Envoy's
-// role service, which keeps the posts for a role where DISPATCH_ROLE_DELIVERY=service. An attempt
-// that was not deferred, or that was deferred before Dispatch recorded the component, records none.
-const (
-	DeferredByListener    = "listener"
-	DeferredByRoleService = "role_service"
-)
-
-// RoleServiceKeepFor is how long Envoy's role service keeps a message for a role's next holder:
-// its mailbox's age limit (rolelease.CopyAge).
-const RoleServiceKeepFor = rolelease.CopyAge
-
-// KeptDeliveryFailureBy is KeptDeliveryFailure in the words of the component that deferred the
-// message, deferredBy (DeferredByListener or DeferredByRoleService). The role service keeps a
-// message for RoleServiceKeepFor, and its notice of the copy's end names no keep time, so its
-// error names that time whatever keptFor says. Any other deferredBy, empty among them, reads as
-// the listener's.
-func KeptDeliveryFailureBy(deferredBy, role string, keptFor time.Duration, forwardUnconfirmed bool, cause, mode string) string {
-	if deferredBy == DeferredByRoleService {
-		return keptDeliveryFailure("The role service", role, RoleServiceKeepFor, forwardUnconfirmed, cause, mode)
-	}
-	return KeptDeliveryFailure(role, keptFor, forwardUnconfirmed, cause, mode)
-}
 
 // KeptDeliveryFailure is the error of an attempt whose copy the listener deferred for role ended
 // with no session taking it. keptFor is how long the listener kept the copy: the keep time its
@@ -44,32 +18,28 @@ func KeptDeliveryFailureBy(deferredBy, role string, keptFor time.Duration, forwa
 // store.KeptDeliveryUnknown, reads as the end of the copy's keep time, as rolesend.TellKeptEnd
 // reads it.
 func KeptDeliveryFailure(role string, keptFor time.Duration, forwardUnconfirmed bool, cause, mode string) string {
-	return keptDeliveryFailure("The listener", role, keptFor, forwardUnconfirmed, cause, mode)
-}
-
-func keptDeliveryFailure(component, role string, keptFor time.Duration, forwardUnconfirmed bool, cause, mode string) string {
 	address := "role:" + role
 	if forwardUnconfirmed {
-		return component + " deferred the message, and its forward to the holder of " + address +
+		return "The listener deferred the message, and its forward to the holder of " + address +
 			" was not confirmed. " + contracts.KeptForwardUnconfirmedCause
 	}
 	switch cause {
 	case listenerwire.KeptExpiryCauseDeliveryMode:
-		return component + " deferred the message, and the session that is now the holder of " + address +
+		return "The listener deferred the message, and the session that is now the holder of " + address +
 			" does not advertise the delivery mode " + mode + "."
 	case listenerwire.KeptExpiryCauseKeyConflict:
-		return component + " deferred the message, and did not forward it to the holder of " + address +
+		return "The listener deferred the message, and did not forward it to the holder of " + address +
 			": the Envoy hub already stores a message for another role under its id."
 	case listenerwire.KeptExpiryCauseTooLarge:
-		return component + " deferred the message, and did not forward it to the holder of " + address +
+		return "The listener deferred the message, and did not forward it to the holder of " + address +
 			": with the header that names where it was first published, the message is too large for the message bus."
 	}
 	words, known := keptForWords(keptFor)
 	if !known {
-		return component + " deferred the message. No live session was the holder of " + address +
+		return "The listener deferred the message. No live session was the holder of " + address +
 			" before the message expired."
 	}
-	return component + " deferred the message for " + words + ", and no live session was the holder of " + address +
+	return "The listener deferred the message for " + words + ", and no live session was the holder of " + address +
 		" in that time."
 }
 

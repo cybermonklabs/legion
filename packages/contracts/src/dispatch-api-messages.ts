@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  DEFERRED_BY,
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
@@ -30,7 +29,6 @@ export const messageDeliveryFields = /* @__PURE__ */ lazySchema("messageDelivery
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
   withdrawn_at: z.string().nullable().optional(),
-  deferred_by: z.enum(DEFERRED_BY).optional(),
   first_tried_at: z.string().optional(),
   stopped_at: z.string().optional(),
 }));
@@ -115,7 +113,6 @@ export const messageDeliveryEventPayloadFields = /* @__PURE__ */ lazySchema(
     state: z.enum(SETTLED_DELIVERY_STATES),
     duplicate: z.boolean().optional(),
     error: z.string().optional(),
-    deferred_by: z.enum(DEFERRED_BY).optional(),
   })
 );
 
@@ -139,7 +136,6 @@ export const MessageDeliveryEventPayloadSchema = /* @__PURE__ */ lazySchema(
       state: messageDeliveryEventPayloadFields.state.optional(),
       duplicate: messageDeliveryEventPayloadFields.duplicate,
       error: messageDeliveryEventPayloadFields.error,
-      deferred_by: messageDeliveryEventPayloadFields.deferred_by,
     })
 );
 

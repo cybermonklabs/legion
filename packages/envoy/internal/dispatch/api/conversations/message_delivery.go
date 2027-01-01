@@ -728,7 +728,6 @@ func messageDeliveryReceipt(
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: conversationkit.MessageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
-			DeferredBy: core.Deref(attempt.DeferredBy),
 		})
 }
 

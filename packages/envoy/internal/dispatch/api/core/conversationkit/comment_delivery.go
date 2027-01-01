@@ -11,7 +11,7 @@ func ScanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 	fields := []any{
 		&attempt.CommentID, &attempt.Target, &attempt.Attempt, &attempt.Delivery, &attempt.SessionID,
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
-		&attempt.ReplyID, &attempt.CreatedAt, &attempt.DeferredBy,
+		&attempt.ReplyID, &attempt.CreatedAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err

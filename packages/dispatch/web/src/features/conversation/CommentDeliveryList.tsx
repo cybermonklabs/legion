@@ -148,8 +148,7 @@ export function CommentDeliveryList({
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,
-                    deferredForRole(delivery.target, delivery.session_id),
-                    delivery.deferred_by
+                    deferredForRole(delivery.target, delivery.session_id)
                   )}
                 />
               ) : delivery.duplicate === true ? (

@@ -302,12 +302,12 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 // KeptEnd is the end of a copy that Envoy kept for the role and then dropped, as an attempt of the post that the
 // copy carried tells it. Sent says that Envoy had sent the post to the role's holder before it kept it, so that
 // session may have read it, though no read was recorded. Role, KeptFor, Cause and Mode are those of the copy's
-// recorded end, and By is the component that deferred the post (the attempt's deferred_by), which
-// model.KeptDeliveryFailureBy words for an attempt that no session was sent. ForwardUnconfirmed is that of
-// TellExpiry. They change nothing where Sent is true: their words would hide that a session was sent the post.
+// recorded end, which model.KeptDeliveryFailure words for an attempt that no session was sent, and
+// ForwardUnconfirmed is that of TellExpiry. They change nothing where Sent is true: their words would hide that a
+// session was sent the post.
 type KeptEnd struct {
 	Sent, ForwardUnconfirmed bool
-	Role, Cause, Mode, By    string
+	Role, Cause, Mode        string
 	KeptFor                  time.Duration
 }
 
@@ -316,7 +316,7 @@ func (e KeptEnd) Failure() string {
 	if e.Sent {
 		return UnreadCause
 	}
-	return model.KeptDeliveryFailureBy(e.By, e.Role, e.KeptFor, e.ForwardUnconfirmed, e.Cause, e.Mode)
+	return model.KeptDeliveryFailure(e.Role, e.KeptFor, e.ForwardUnconfirmed, e.Cause, e.Mode)
 }
 
 // Tell is what the comment tells, for the Failure that was kept of the tries before, or none.

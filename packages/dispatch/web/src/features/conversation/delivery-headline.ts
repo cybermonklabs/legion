@@ -1,6 +1,5 @@
 import {
   DELETED_POST_DELIVERY_ERROR,
-  type DeferredBy,
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
 
@@ -28,7 +27,6 @@ export interface TargetedMessageAttempt {
   readonly duplicate?: boolean;
   readonly error?: string | null;
   readonly firstTriedAt?: string | undefined;
-  readonly deferredBy?: DeferredBy | null | undefined;
   readonly deferredForRole?: boolean;
   readonly neverTried?: boolean;
   readonly state: DeliveryAttemptState;
@@ -63,7 +61,7 @@ export function attemptParts(attempt: AttemptWords, targetName: AgentPart): Agen
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.acceptedAs === "user_turn") return acceptedParts(targetName, attempt.delivery);
   if (attempt.state === "queued")
-    return queuedAttemptParts(targetName, attempt.deferredForRole === true, attempt.deferredBy);
+    return queuedAttemptParts(targetName, attempt.deferredForRole === true);
   if (attempt.state === "sent" && attempt.duplicate === true) return [duplicateText];
   const verb = attempt.state === "pending" ? "Sending" : "Sent";
   const waits = attempt.state === "sent" && attempt.awaitsAccept === true;

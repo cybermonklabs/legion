@@ -1184,9 +1184,6 @@ Dispatch writes the comment itself, so the comment notifies no route and is not 
 A role of another project than the comment's is "a role of another project" there, and an event that tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
 the server's log has the rest.
 
-A comment or a message to a role that no live session holds waits for the role's next holder.
-The listener keeps it for one hour, and Envoy's role service, where it serves the role, for 72 hours.
-Its attempt says which of the two keeps it (`deferred_by`: `listener` or `role_service`), and its line on the page says the same.
 A comment or a message to a role gets such a comment too when it ends undelivered.
 It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
 Dispatch stops retrying a post to a role at most 72 hours after its first try.

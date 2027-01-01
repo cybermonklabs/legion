@@ -4,7 +4,6 @@ import {
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
-  type DeferredBy,
   type DeliveryAttemptState,
   failedSendText,
   HIDDEN_DELIVERY_CAUSE,
@@ -295,28 +294,8 @@ export function acceptedAttemptFailure(row: {
 
 export const DEFERRED_FOR_ROLE_WINDOW_MS = 3_600_000;
 
-const ROLE_SERVICE_KEEP_HOURS = 72;
-
-export const ROLE_SERVICE_KEEP_MS = ROLE_SERVICE_KEEP_HOURS * 3_600_000;
-
-const noHolder = "No live session is its holder.";
-
-export const deferredForRoleWait = `${noHolder} The listener defers the message for its next holder, for one hour.`;
-
-export function deferredForRoleWaitBy(deferredBy: DeferredBy | null | undefined): string {
-  switch (deferredBy) {
-    case "listener":
-      return deferredForRoleWait;
-    case "role_service":
-      return `${noHolder} The role service defers the message for its next holder, for ${ROLE_SERVICE_KEEP_HOURS} hours.`;
-    default:
-      return `${noHolder} The listener defers the message for its next holder.`;
-  }
-}
-
-export function deferredForRoleWindowMs(deferredBy: DeferredBy | null | undefined): number {
-  return deferredBy === "role_service" ? ROLE_SERVICE_KEEP_MS : DEFERRED_FOR_ROLE_WINDOW_MS;
-}
+export const deferredForRoleWait =
+  "No live session is its holder. The listener defers the message for its next holder, for one hour.";
 
 export function deferredForRole(
   target: string | null | undefined,
@@ -325,19 +304,12 @@ export function deferredForRole(
   return (sessionId ?? "") === "" && target?.startsWith("role:") === true;
 }
 
-export function deferredForRoleParts(
-  role: AgentPart,
-  deferredBy: DeferredBy | null | undefined
-): AgentPart[] {
-  return ["Queued for ", role, `. ${deferredForRoleWaitBy(deferredBy)}`];
+export function deferredForRoleParts(role: AgentPart): AgentPart[] {
+  return ["Queued for ", role, `. ${deferredForRoleWait}`];
 }
 
-export function queuedAttemptParts(
-  recipient: AgentPart,
-  deferred: boolean,
-  deferredBy: DeferredBy | null | undefined
-): AgentPart[] {
-  return deferred ? deferredForRoleParts(recipient, deferredBy) : queuedParts(recipient);
+export function queuedAttemptParts(recipient: AgentPart, deferred: boolean): AgentPart[] {
+  return deferred ? deferredForRoleParts(recipient) : queuedParts(recipient);
 }
 
 function isPossiblyDeliveredCause(cause: string): boolean {

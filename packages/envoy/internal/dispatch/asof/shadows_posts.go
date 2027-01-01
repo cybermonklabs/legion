@@ -368,13 +368,13 @@ func messagesShadow(cut string) string {
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,
-// resolve_error, deferred_by) are the row's, which nothing writes again once the attempt is settled, as is
+// resolve_error) are the row's, which nothing writes again once the attempt is settled, as is
 // requested_by, which the Retry that opened it wrote, save one case: an unanswered attempt whose
 // receipt failed with no session, on a row a later forward named, has no envelope_id, as its
 // expiry left it. An attempt no event at the cut dates holds a state the records cannot give
 // (reason E): its state is the empty string and every column a send or a Retry writes is its
-// default (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id,
-// requested_by and deferred_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it
+// default (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
+// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it
 // is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
@@ -401,8 +401,7 @@ func commentDeliveriesShadow(cut string) string {
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
 		d.error_author,
-		null::text as kept_expiry_envelope_id,
-		case when r.id is not null or y.id is not null then d.deferred_by end as deferred_by
+		null::text as kept_expiry_envelope_id
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
@@ -438,8 +437,6 @@ func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 // answered it at the cut, whose created_at is its creating event's (messagesShadow).
 //   - requested_by and envelope_id: the row's for a dated attempt, save the envelope_id an expiry
 //     cleared, as in commentDeliveriesShadow; null for one no event dates (reason E).
-//   - deferred_by: the row's for a dated attempt, as in commentDeliveriesShadow; null for one no
-//     event dates.
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/conversations/message_delivery.go).
@@ -480,8 +477,7 @@ func messageDeliveriesShadow(cut string) string {
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
 		d.error_author,
-		null::text as kept_expiry_envelope_id,
-		case when r.id is not null or y.replied then d.deferred_by end as deferred_by
+		null::text as kept_expiry_envelope_id
 	from public.message_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

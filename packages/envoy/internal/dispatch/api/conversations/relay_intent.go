@@ -277,7 +277,6 @@ func (s *Server) tryIntent(
 		updateAttempt: true,
 		answered:      &answer.answered,
 		undelivered:   undeliveredOnAnswer(intent, answer.outcome),
-		deferredBy:    answer.outcome.deferredBy(),
 	})
 }
 
@@ -406,7 +405,6 @@ type RelaySettle struct {
 	keptSession          string
 	keptExpiryEnvelopeID *string
 	undelivered          *rolesend.Account
-	deferredBy           *string
 }
 
 type listenerAnswered struct {
@@ -450,7 +448,7 @@ func (s *Server) settleRelayIntentAttempt(
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
-		ended, err := keptDeliveryEnded(ctx, tx, attempt.post(), intent, in.attemptState, in.failure, in.envelopeID, in.deferredBy)
+		ended, err := keptDeliveryEnded(ctx, tx, attempt.post(), intent, in.attemptState, in.failure, in.envelopeID)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
@@ -598,7 +596,7 @@ type keptDeliveryEnd struct {
 }
 
 func keptDeliveryEnded(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, state string, failure, envelopeID, deferredBy *string,
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, state string, failure, envelopeID *string,
 ) (keptDeliveryEnd, error) {
 	reported := keptDeliveryEnd{state: state, failure: failure, envelopeID: envelopeID}
 	role := routeRole(intent.Target)
@@ -634,10 +632,7 @@ func keptDeliveryEnded(
 	// failure (rolesend.LastingCause).
 	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
 	earlier := rolesend.EarlierCause(intent)
-	told := rolesend.KeptEnd{
-		Sent: sent, Role: role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode,
-		By: core.Deref(deferredBy),
-	}
+	told := rolesend.KeptEnd{Sent: sent, Role: role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode}
 	failed := cmp.Or(rolesend.LastingCause(earlier), told.Failure())
 	return keptDeliveryEnd{
 		state: model.DeliveryStateFailed, failure: &failed, expiryEnvelopeID: envelopeID,

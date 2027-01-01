@@ -435,7 +435,7 @@ func commentDeliveryReceipt(
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
 			Attempt: attempt.Attempt, Delivery: attempt.Delivery, SessionID: attempt.SessionID,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
-			ReplyID: attempt.ReplyID, DeferredBy: core.Deref(attempt.DeferredBy),
+			ReplyID: attempt.ReplyID,
 		},
 	)
 }
