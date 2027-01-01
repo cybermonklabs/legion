@@ -219,7 +219,7 @@ func (r *handoffRecordsLive) bootHandoffWork() {
 	r.dispatch.acceptProofsAt(r.dispatch.base)
 	r.cfg.ControllerWakeInterval = time.Second
 	r.taskClient = typedPlanDispatchClient(t, r.cfg)
-	r.seedTestPull()
+	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.a7, r.testPull)
 	r.dispatch.approveTesterCheck(r.a7, handoffRecordsCheck)
 	r.boot()
 }
@@ -332,12 +332,6 @@ func (r *handoffRecordsLive) seed() {
 	r.seedLegacyWorker(r.renew, phase.Implementing, claim.RoleImplementer)
 }
 
-func (r *handoffRecordsLive) seedTestPull() {
-	r.t.Helper()
-	r.dispatch.seedCheckPull(r.t.Context(), r.cfg.Project, r.a7, r.testPull)
-}
-
-// The scratch server has no GitHub delivery consumer.
 func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue string, pull handoffRecordsPull) {
 	t := d.t
 	t.Helper()
