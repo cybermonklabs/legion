@@ -247,7 +247,7 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 		},
 		"a pause of the project, and its resume": func(r *waitingStepRig) {
 			st := r.sup.deps.Store.(*store.Store)
-			service, err := pause.New(pause.Options{Store: st, Records: r.records, Project: "LEGION", Log: quietLogger()})
+			service, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: quietLogger()})
 			if err != nil {
 				r.t.Fatal(err)
 			}
