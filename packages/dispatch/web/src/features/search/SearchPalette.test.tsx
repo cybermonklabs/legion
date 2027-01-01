@@ -33,7 +33,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { goingCapabilityQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   DisplayTree,
@@ -3004,6 +3004,58 @@ function linkLooks(): Promise<{ answer: string | null; snippet: string | null }>
 
 test("links in a hit's snippet and in its ask's answer read as text", async () => {
   expect(await linkLooks()).toEqual({ answer: "text", snippet: "text" });
+});
+
+test("the box asks while the model setting or the login is not known yet, and says Search… only once the server says it has no model", async () => {
+  const noModel: GoingCapability = {
+    answer: { configured: false, model: "" },
+    can_answer: false,
+    can_change: false,
+    model_configured: false,
+  };
+  const model: GoingCapability = {
+    answer: { configured: true, model: "stand-in" },
+    can_answer: true,
+    can_change: true,
+    model_configured: true,
+  };
+  const words = () => screen.getByRole("combobox", { name: "Search" }).getAttribute("placeholder");
+  let say: (capability: GoingCapability) => void = () => undefined;
+  const capability = spyOn(api, "getGoingCapability").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        say = resolve;
+      })
+  );
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await tick(0);
+    expect(words(), "the model setting is not known yet").toBe("Search or ask…");
+    say(noModel);
+    await tick(0);
+    expect(words(), "the server has no model").toBe("Search…");
+    act(() => {
+      view.queryClient.setQueryData(goingCapabilityQuery().queryKey, model);
+    });
+    await tick(0);
+    expect(words(), "the server has a model").toBe("Search or ask…");
+  } finally {
+    capability.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+  const whoAmI = spyOn(api, "whoAmI").mockImplementation(() => new Promise(() => undefined));
+  const known = spyOn(api, "getGoingCapability").mockResolvedValue(model);
+  const unsigned = renderPalette();
+  try {
+    await tick(0);
+    expect(words(), "the login is not known yet").toBe("Search or ask…");
+  } finally {
+    whoAmI.mockRestore();
+    known.mockRestore();
+    unsigned.unmount();
+    unsigned.queryClient.clear();
+  }
 });
 
 test("the box says what it takes, and Shift+Enter writes a new line where Enter would open a row", async () => {

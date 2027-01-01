@@ -794,6 +794,9 @@ function PaletteDialog({
   const named = keyOrTitle || actionNamed;
   const canChange = capability?.can_change === true;
   const asks = canAnswer && canChange && configured === true && login !== undefined;
+  const promptAsks =
+    (capabilityRead.isPending || (canAnswer && canChange && configured === true)) &&
+    (whoAmI.isPending || login !== undefined);
   const answered = useFirstLine({
     asks: canChange && login !== undefined && !named && searchText.trim() !== "",
     context: scope.context,
@@ -1291,7 +1294,7 @@ function PaletteDialog({
         onKeyDown={handleKeyDown}
         onStop={changeBar.stop}
         placeholder={
-          changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
+          changeBar.box?.placeholder ?? boxPlaceholder(promptAsks, capability?.can_change === true)
         }
         scope={
           changeBar.place === undefined
