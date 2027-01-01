@@ -83,7 +83,7 @@ var IssueListReadReleaseForTest = (*issueListRead).release
 
 var IssueListReadSendForTest = (*issueListRead).send
 
-const IssueListRowColumnsForTest = core.IssueListRowColumns
+const IssueListRowColumnsForTest = issueListRowColumns
 
 type IssueMapArrowForTest = issueMapArrow
 

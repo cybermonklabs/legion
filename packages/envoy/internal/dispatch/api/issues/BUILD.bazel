@@ -50,6 +50,7 @@ go_library(
         "issue_close.go",
         "issue_close_delivery.go",
         "issue_collaborators.go",
+        "issue_components.go",
         "issue_continuations_sweep.go",
         "issue_create.go",
         "issue_design_gates.go",

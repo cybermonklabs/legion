@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -279,6 +281,20 @@ func refusalCodeOf(body []byte) string {
 	return refusal.Code
 }
 
+// listFormsRefusedAtACut are the forms of an /api/v2 issue list that the present answers and a past time
+// refuses, each with the name that the refusal begins with.
+func listFormsRefusedAtACut(ancestor string) map[string]string {
+	return map[string]string{
+		"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
+		"pinned=true": "pinned", "unread=true": "unread", "changed_after=0": "changed_after", "continuation=true": "continuation",
+		"include=steps": "include=steps", "include=billing_owner_email": "include=billing_owner_email",
+		"q=issue": "q", "open_asks=true": "open_asks", "roots=true": "roots", "ancestor=" + ancestor: "ancestor",
+	}
+}
+
+// listFormsRefusedAtACutAlone are the forms that the present does not answer either as they are sent here.
+var listFormsRefusedAtACutAlone = map[string]string{"page_token=anything": "page_token", "claim=takeable": "claim=takeable"}
+
 func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
@@ -289,12 +305,7 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 
 	forms := map[string]string{}
 	for _, list := range []string{"/api/v2/issues?project=" + project + "&", "/api/v2/projects/" + project + "/issues?"} {
-		for sent, named := range map[string]string{
-			"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
-			"pinned=true": "pinned", "unread=true": "unread", "changed_after=0": "changed_after", "continuation=true": "continuation",
-			"include=steps": "include=steps", "include=billing_owner_email": "include=billing_owner_email",
-			"q=issue": "q", "open_asks=true": "open_asks", "roots=true": "roots", "ancestor=" + issue: "ancestor",
-		} {
+		for sent, named := range listFormsRefusedAtACut(issue) {
 			forms[list+sent] = named
 		}
 	}
@@ -310,10 +321,126 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 			t.Errorf("GET %s as of the cut: status=%d body=%s, want 400 %s that begins with %s", target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
 		}
 	}
-	for sent, named := range map[string]string{"page_token=anything": "page_token", "claim=takeable": "claim=takeable"} {
+	for sent, named := range listFormsRefusedAtACutAlone {
 		past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues?"+sent, cut), nil, "alice")
 		if past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed || !strings.Contains(past.Body.String(), `"`+named+`: `) {
 			t.Errorf("GET /api/v2/issues?%s as of the cut: status=%d body=%s, want 400 %s that begins with %s", sent, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
+		}
+	}
+}
+
+// declaredQueryNames lists the query keys that a route's query type declares, those of its embedded types
+// among them.
+func declaredQueryNames(query reflect.Type) []string {
+	var names []string
+	for index := range query.NumField() {
+		field := query.Field(index)
+		tag, _, _ := strings.Cut(field.Tag.Get("query"), ",")
+		switch {
+		case tag != "":
+			names = append(names, tag)
+		case field.Anonymous:
+			names = append(names, declaredQueryNames(field.Type)...)
+		}
+	}
+	return names
+}
+
+func TestEachFilterOfAV2ListIsAppliedOrRefusedAtACut(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
+	const project, advanced = "ATVF", "advanced-at-the-cut"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Filters at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": advanced, "title": "Advanced at the cut"}, "alice")
+	patch := func(key string, body map[string]any) {
+		t.Helper()
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
+	}
+	parent := apitest.CreateAtCutIssue(t, handler, project, "The parent", nil)
+	later := apitest.CreateAtCutIssue(t, handler, project, "It matches after the cut", nil)
+	shut := apitest.CreateAtCutIssue(t, handler, project, "Closed at the cut", nil)
+	patch(shut, map[string]any{"status": "done"})
+	aside := apitest.CreateAtCutIssue(t, handler, project, "Set aside at the cut", nil)
+	patch(aside, map[string]any{"status": "backlog"})
+	matching := map[string]any{"parent": parent, "labels": []string{"kept"}, "priority": 1, "advances": []string{advanced}, "status": "in_progress"}
+	held := apitest.CreateAtCutIssue(t, handler, project, "It matches at the cut", nil)
+	patch(held, matching)
+	heir := apitest.CreateAtCutIssue(t, handler, project, "It inherits at the cut", map[string]any{"parent": held})
+	cut := apitest.CutAfterSettling(t, database, settle)
+	patch(held, map[string]any{"parent": nil, "labels": []string{}, "priority": nil, "advances": []string{}, "status": "todo"})
+	patch(later, matching)
+	patch(shut, map[string]any{"status": "todo"})
+	patch(aside, map[string]any{"status": "todo"})
+	made := apitest.CreateAtCutIssue(t, handler, project, "Made after the cut", nil)
+	settle()
+
+	list := "/api/v2/projects/" + project + "/issues?"
+	sent := func(values url.Values) string { return list + values.Encode() }
+	past := func(target string) issuePageAtCut {
+		t.Helper()
+		page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, testserver.WithAsOf(t, target, cut))
+		return page
+	}
+	whole := past(list)
+	timeOf := func(key, member string) string {
+		t.Helper()
+		at, _ := whole.Items[slices.Index(whole.keys(), key)][member].(string)
+		if at == "" {
+			t.Fatalf("%s has no %s at the cut", key, member)
+		}
+		return at
+	}
+	updated, closed := timeOf(held, "updated_at"), timeOf(shut, "closed_at")
+	applied := map[string]struct {
+		sent url.Values
+		want []string
+	}{
+		"status":       {url.Values{"status": {"in_progress"}}, []string{held}},
+		"parent":       {url.Values{"parent": {parent}}, []string{held}},
+		"label":        {url.Values{"label": {"kept"}}, []string{held}},
+		"priority":     {url.Values{"priority": {"1"}}, []string{held, heir}},
+		"advances":     {url.Values{"advances": {advanced}}, []string{held, heir}},
+		"own":          {url.Values{"advances": {advanced}, "own": {"true"}}, []string{held}},
+		"open":         {url.Values{"open": {"true"}}, []string{parent, later, aside, held, heir}},
+		"updated_from": {url.Values{"updated_from": {updated}}, []string{held, heir}},
+		"updated_to":   {url.Values{"updated_to": {updated}}, []string{parent, later, shut, aside}},
+		"closed_from":  {url.Values{"closed_from": {closed}}, []string{shut}},
+		"closed_to":    {url.Values{"closed_to": {cut.Time().Format(time.RFC3339Nano)}}, []string{shut}},
+		"key":          {url.Values{"key": {held, made}}, []string{held}},
+	}
+	for name, row := range applied {
+		target := sent(row.sent)
+		want := slices.Sorted(slices.Values(row.want))
+		page := past(target)
+		if got := slices.Sorted(slices.Values(page.keys())); !slices.Equal(got, want) || page.Total != len(want) {
+			t.Errorf("GET %s as of the cut lists %v of %d, want %v, which %s kept then", target, got, page.Total, want, name)
+		}
+		if present, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, target); slices.Equal(slices.Sorted(slices.Values(present.keys())), want) {
+			t.Errorf("GET %s lists %v now as at the cut, so its answer there proves nothing", target, want)
+		}
+	}
+	withMoves := past(sent(url.Values{"moved": {"true"}}))
+	for _, row := range withMoves.Items {
+		if at, given := row["moved_at"]; (at != nil && given) != (row["key"] == aside) {
+			t.Errorf("moved=true as of the cut gives %v the moved_at %v, want a time for %s alone, which stood in the backlog then", row["key"], at, aside)
+		}
+	}
+	if !slices.Equal(withMoves.keys(), whole.keys()) {
+		t.Errorf("moved=true as of the cut lists %v, want every issue, %v", withMoves.keys(), whole.keys())
+	}
+
+	known := append(slices.Collect(maps.Keys(applied)), "moved", "sort", "limit", "offset")
+	for form := range listFormsRefusedAtACut(held) {
+		name, _, _ := strings.Cut(form, "=")
+		known = append(known, name)
+	}
+	for form := range listFormsRefusedAtACutAlone {
+		name, _, _ := strings.Cut(form, "=")
+		known = append(known, name)
+	}
+	for _, name := range declaredQueryNames(reflect.TypeFor[issues.IssueFiltersV2]()) {
+		if !slices.Contains(known, name) {
+			t.Errorf("the /api/v2 issue lists take %s, and no test says whether a past time applies it or refuses it: apply it in the list's statement at a cut or refuse it in RefuseIssueListAtCut, then add it here", name)
 		}
 	}
 }

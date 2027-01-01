@@ -1299,14 +1299,20 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		shared := []any{
-			projects, statuses, parent, store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
+	shared := func() []any {
+		return []any{
+			projects, statuses, parent,
+			store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+			priorities, unsetPriority,
 			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-			advances, noAdvances, anyAdvances, filters.Moved, filters.Own, labelsFrom, labelsTo,
-			store.MicrosecondCeiling(filters.UpdatedTo), viewerArg,
+			advances, noAdvances, anyAdvances,
+			filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo),
+			viewerArg,
 		}
-		s.answerIssueListV2AtCut(w, r, cut, order, shared, keySet, filters.PageQuery)
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery)
 		return
 	}
 	noProjectSeen := false
@@ -1322,17 +1328,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			priorities, unsetPriority = []int16{}, false
 		}
 	}
-	common := []any{
-		projects, statuses, parent,
-		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
-		priorities, unsetPriority,
-		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-		advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo,
-		store.MicrosecondCeiling(filters.UpdatedTo),
-		viewerArg,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
-	}
+	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.rank()

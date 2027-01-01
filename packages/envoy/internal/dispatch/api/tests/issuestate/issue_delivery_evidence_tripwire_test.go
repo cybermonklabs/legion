@@ -23,7 +23,8 @@ func TestPlannedBlockerDeliveryNeedsNoLockOfACheckedAdmission(t *testing.T) {
 	if enabled {
 		t.Fatal("issue_planned_blocker_delivery_enabled() answers true on a migrated database. A checked admission needs no lock " +
 			"for that: it judges links and delivery facts in one statement with no VOLATILE function " +
-			"(store.TestTheUnmetBlockersAreJudgedInOneSnapshot). Check that the deployment removed its deploy-only starts, then " +
-			"change this test.")
+			"(store.TestTheUnmetBlockersAreJudgedInOneSnapshot). The reads at a past time judge a blocker by its status, and no " +
+			"record gives what it had delivered by then, so they must leave out eligible and unmet_blockers from now on. Check that " +
+			"the deployment removed its deploy-only starts, then change this test.")
 	}
 }

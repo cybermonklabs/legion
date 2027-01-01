@@ -50,10 +50,12 @@ func IssueReadAbsentFields() []asof.AbsentField {
 		{Pointer: "/components/unknown", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
 		{Pointer: "/plan_needed_by", Reason: selectedPlanNeedsAtTheCut},
 		{Pointer: "/children/*/plan_needs", Reason: selectedPlanNeedsAtTheCut},
-	}, asof.StillRequiring(asof.SharedWithInboxRow, asof.AskFields("/open_asks/*"),
+	}, asof.StillRequiring(sharedWithInboxRow, asof.AskFields("/open_asks/*"),
 		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents",
 	), asof.DocumentFields("/artifacts/*"), asof.DocumentFields("/approval_gate/*"))
 }
+
+const sharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
 
 const requiredByComponentsLine = "The web app draws the components of an issue from a type that requires this member, and asks for no past time."
 
@@ -76,7 +78,7 @@ func (s *Server) IssueReadV2AtTheCut(ctx context.Context, answer *IssueReadV2, t
 		documentkit.ApprovalGateAtTheCut(ctx, *answer.ApprovalGate, "")
 	}
 	if answer.Progress != nil {
-		tasks, err := s.TasksAtTheCut(ctx, []string{answer.Key})
+		tasks, err := s.tasksAtTheCut(ctx, []string{answer.Key})
 		if err != nil {
 			return err
 		}

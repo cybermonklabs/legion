@@ -153,9 +153,12 @@ The state of a delivery attempt is `sent` once a reply answered it at the cut, a
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
 The issue lists, `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, filter and order an issue that nobody touched since the cut by its row as it stands, and build only the others from their events (`asof.IssueRowsAtCut`).
-Each then builds the issues it lists by their keys, so the issues it does not list and that nobody touched add no read of events, except that a filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`) reads one event of each closed issue.
+Each then builds the issues it lists by their keys, so the issues it does not list and that nobody touched add no read of events, with three exceptions.
+A filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`) reads one event of each closed issue.
+`ref` and, without `own=true`, `advances` read the newest state event of every issue, since the links and the parent of an issue at a cut stand in no other record.
 At the present the `/api/v2` lists read tables that are kept up to date with each write and hold no past state, such as `issue_resolved`, `priority_members` and `issue_last_event`, so at a cut they send a statement of their own that names none of them (`issues.answerIssueListV2AtCut`).
-A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed between two pages is neither skipped nor shown twice.
+A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed after the cut, between two pages, is neither skipped nor shown twice.
+A write that begins before the cut and commits between two pages is the exception, as under "The error of a cut": the later page can then skip an issue or show one twice.
 An issue's row can speak for the cut because each write of a column that `asof.IssueRowsAtCut` names raises `updated_at` to at least its event's time: a write that changes one without raising it would show in the past.
 A post kept for a role with no holder has a receipt that names no agent.
 From the reply that answers it on, a read at a cut names the agent that its row names.

@@ -12,8 +12,9 @@ body: |-
   send the same `as_of` with each `offset`.
 
   What the records of a past time cannot answer is `400 AS_OF_NOT_SERVED`, and the refusal names it. On the
-  lists that is `route_status`, `claim`, `pinned`, `unread`, `changed_after`, `continuation`, `page_token`,
-  `q`, `open_asks`, `roots`, `ancestor`, and `include` with `steps` or `billing_owner_email`. On one issue it
+  lists that is `route_status`, `claim`, `pinned=true`, `unread=true`, `changed_after`, `continuation=true`,
+  `page_token`, `q`, `open_asks=true`, `roots=true`, `ancestor`, and `include` with `steps` or
+  `billing_owner_email`. On one issue it
   is `include` with `design_gates`, `reach`, `referenced_by_count`, `legion`, `blocker_evidence`,
   `plan_needs`, `pull_request` or `conversation_nodes`.
 
