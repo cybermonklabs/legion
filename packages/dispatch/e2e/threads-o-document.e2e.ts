@@ -51,7 +51,7 @@ const QUESTION = "Should the rollout pause over the weekend?";
 const MESSAGE = "The staging run finished clean.";
 const PLAN_WORDS = "Paragraph 12 of the plan";
 const DRAFT = "Half a reply";
-const JOURNEY_WIDTHS = [1440, 1024, 1023] as const;
+const JOURNEY_WIDTHS = [1440, 1024, 1023, 800] as const;
 
 function paragraphs(document: string, from: number, count: number): string[] {
   return Array.from({ length: count }, (_, index) => [
@@ -200,21 +200,28 @@ async function stepTo(page: Page, row: Locator, name: string): Promise<void> {
 
 async function walkTo(page: Page, row: Locator, name: string): Promise<void> {
   await expect(row).toBeVisible();
-  const focused = () =>
-    page.evaluate(() => {
-      const at = document.activeElement;
-      return at?.getAttribute("data-inbox-row") ?? `<${at?.tagName.toLowerCase() ?? "none"}>`;
-    });
-  const walked: string[] = [await focused()];
-  for (let press = 0; press < 40; press += 1) {
-    if (await row.evaluate((element) => element === document.activeElement)) break;
+  const target = await row.getAttribute("data-inbox-row");
+  const selected = () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector("[data-testid='inbox-list'] [data-inbox-selected='true']")
+          ?.getAttribute("data-inbox-row") ?? "none"
+    );
+  const walked: string[] = [await selected()];
+  for (let press = 0; press < 40 && walked.at(-1) !== target; press += 1) {
     const from = walked.at(-1);
     await page.keyboard.press("j");
-    await expect.poll(focused, { message: `j moved the focus on from ${from}` }).not.toBe(from);
-    walked.push(await focused());
+    await expect
+      .poll(selected, { message: `j moved the selection on from ${from}` })
+      .not.toBe(from);
+    walked.push(await selected());
   }
-  console.log(`j walked the focus through ${walked.join(" > ")}`);
-  await expect(row, `j never reached ${name}`).toBeFocused();
+  console.log(`j walked the selection through ${walked.join(" > ")}`);
+  await expect(selectedRow(page), `j never reached ${name}`).toHaveAttribute(
+    "data-inbox-row",
+    target ?? ""
+  );
 }
 
 async function whereIs(target: Locator): Promise<string> {
@@ -592,7 +599,7 @@ for (const under of PAGES) {
   });
 
   // SLOW(>=2s): it seeds two documents and twenty threads, waits out a read mark's dwell, and follows o out of two lists at three widths.
-  test(`on ${under.name} with Details open from the first paint at ${JOURNEY_WIDTHS.join(", ")} px, and in the Inbox, Back after o puts the row the reader left where it stood with the focus on it and the words in its reply box, and j goes on from it`, async ({
+  test(`on ${under.name} with Details open from the first paint at ${JOURNEY_WIDTHS.join(", ")} px, and in the Inbox, Back after o puts the row the reader left where it stood with the focus on it and the words in its reply box, r reaches those words, and j goes on from it`, async ({
     page,
   }) => {
     test.slow();
@@ -602,6 +609,7 @@ for (const under of PAGES) {
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(threads);
     await openIssueDetails(page);
+    const backs: string[] = [];
     for (const width of JOURNEY_WIDTHS) {
       await page.setViewportSize({ height: 900, width });
       await page.goto(threads);
@@ -610,8 +618,12 @@ for (const under of PAGES) {
         `Details open from the first paint at ${width} px`
       ).toHaveAttribute("aria-expanded", "true");
       await expect(page.locator(`${LIST} [data-inbox-row]`).first()).toBeVisible();
-      const layout = await page.locator("[data-issue-threads]").getAttribute("data-issue-threads");
-      console.log(`at ${width} px with Details open the Threads tab draws ${layout}`);
+      const box = page.locator("[data-issue-threads]");
+      const layout = await box.getAttribute("data-issue-threads");
+      const across = await box.evaluate((drawn) => Math.round(drawn.getBoundingClientRect().width));
+      console.log(
+        `at ${width} px with Details open the Threads tab is ${across} px across and draws ${layout}`
+      );
       const later = replyRowId(seeded.later);
       const words = `${DRAFT} at ${width} px`;
       if (layout === "columns") {
@@ -637,10 +649,18 @@ for (const under of PAGES) {
           await expectCommentLanded(page, seeded);
         });
         await expect(reply, "the words stayed in the reply box").toHaveValue(words);
+        await page.keyboard.press("r");
+        await expect(reply, "r put the caret in the reply box of the row's thread").toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(
+          threadsRow(page, later),
+          "Escape from the words went back to the row"
+        ).toBeFocused();
         expect(next).toBe(replyRowId(seeded.first));
         await page.keyboard.press("j");
         await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
         await expect(threadsPane(page), "j opened the next thread").toContainText(FIRST_COMMENT);
+        backs.push(String(layout));
       } else {
         expect(layout, `the Threads tab at ${width} px`).toBe("single");
         await expect(threadsPane(page), "the single layout opens no thread by itself").toHaveCount(
@@ -652,8 +672,13 @@ for (const under of PAGES) {
         });
         await page.keyboard.press("j");
         await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+        backs.push(String(layout));
       }
     }
+    expect(
+      [...new Set(backs)].sort(),
+      `Back was tried in both layouts: ${backs.join(", ")}`
+    ).toEqual(["columns", "single"]);
 
     const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
     await page.setViewportSize({ height: 900, width: 1440 });

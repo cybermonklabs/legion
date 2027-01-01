@@ -9,7 +9,7 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-function Rows({ ids }: { readonly ids: readonly string[] }) {
+function Rows({ ids, selected }: { readonly ids: readonly string[]; readonly selected?: string }) {
   const list = useRef<HTMLUListElement>(null);
   const navigate = useNavigate();
   useBackToTheRow(() => list.current, true);
@@ -20,7 +20,12 @@ function Rows({ ids }: { readonly ids: readonly string[] }) {
       </button>
       <ul ref={list}>
         {ids.map((id) => (
-          <li data-inbox-row={id} key={id} tabIndex={-1}>
+          <li
+            data-inbox-row={id}
+            data-inbox-selected={id === selected ? "true" : undefined}
+            key={id}
+            tabIndex={-1}
+          >
             {id}
           </li>
         ))}
@@ -41,11 +46,11 @@ function Elsewhere() {
   );
 }
 
-function drawList(ids: readonly string[]) {
+function drawList(ids: readonly string[], selected?: string) {
   return render(
     <BrowserRouter>
       <Routes>
-        <Route element={<Rows ids={ids} />} path="/" />
+        <Route element={<Rows ids={ids} selected={selected} />} path="/" />
         <Route element={<Elsewhere />} path="/elsewhere" />
       </Routes>
     </BrowserRouter>
@@ -96,4 +101,32 @@ test("each visit of the list gets back the row the reader left that visit from",
   await screen.findByText("Elsewhere");
   await back();
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText("b")));
+});
+
+test("Back to the list gives the focus to the selected row the reader left, though it never held the focus", async () => {
+  drawList(["a", "b", "c", "d"], "c");
+  act(() => screen.getByRole("button", { name: "Leave" }).click());
+  await screen.findByText("Elsewhere");
+  await back();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("c")));
+});
+
+test("Back returns to the list's entry with its whole search part", async () => {
+  window.history.replaceState(null, "", "/?conversation=tree&assignee=everyone");
+  drawList(["a", "b", "c"]);
+  await leaveFrom("b");
+  await back();
+  expect(window.location.search).toBe("?conversation=tree&assignee=everyone");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("b")));
+});
+
+test("a list drawn again on the same entry with no Back leaves the focus where it is", () => {
+  const drawn = drawList(["a", "b"]);
+  act(() => screen.getByText("b").focus());
+  act(() => {
+    screen.getByText("b").dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "x" }));
+  });
+  drawn.unmount();
+  drawList(["a", "b"]);
+  expect(document.activeElement).not.toBe(screen.getByText("b"));
 });

@@ -7,6 +7,8 @@ import { useHistoryEntry } from "../../lib/page-address";
 
 const KEPT_ENTRIES = 50;
 
+const SELECTED_ROW = '[data-inbox-selected="true"]';
+
 interface KeptRow {
   readonly id: string;
   readonly near: readonly string[];
@@ -14,6 +16,18 @@ interface KeptRow {
 }
 
 const keptRows = new Map<string, KeptRow>();
+
+let traversals = 0;
+let placedAfter = 0;
+let counting = false;
+
+function countTraversals(): void {
+  if (counting) return;
+  counting = true;
+  window.addEventListener("popstate", () => {
+    traversals += 1;
+  });
+}
 
 function rowsIn(list: HTMLElement): HTMLElement[] {
   return [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
@@ -47,7 +61,8 @@ function keep(list: HTMLElement, id: string, entry: string): void {
 }
 
 /** The row the reader left a list from, kept for the history entry they left: where it stood in
- *  the window and the rows beside it. Back to that entry puts the row where it stood and gives it
+ *  the window and the rows beside it. The row is the focused one, else the selected one, else the
+ *  one that last held the focus. Back to that entry puts the row where it stood and gives it
  *  the focus, or the nearest row still drawn when it went. */
 export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean): void {
   const entry = useHistoryEntry();
@@ -69,24 +84,32 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
     };
     const hold = () => {
       const box = listNow.current();
-      if (box !== null && left.current !== undefined) keep(box, left.current, entryNow.current);
+      if (box === null) return;
+      const focused = document.activeElement;
+      const row =
+        (focused !== null && box.contains(focused) ? focused.closest(ROW_SELECTOR) : null) ??
+        box.querySelector(SELECTED_ROW)?.closest(ROW_SELECTOR);
+      const id = row == null ? left.current : idOf(row);
+      if (id !== undefined) keep(box, id, entryNow.current);
     };
     document.addEventListener("focusin", note, { signal: listening.signal });
     document.addEventListener("keydown", hold, { capture: true, signal: listening.signal });
     document.addEventListener("click", hold, { capture: true, signal: listening.signal });
     return () => listening.abort();
   }, [shown]);
-  const backAt = useRef<string | undefined>(undefined);
   const landing = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => landing.current?.abort(), []);
+  useEffect(() => {
+    countTraversals();
+    return () => landing.current?.abort();
+  }, []);
   useLayoutEffect(() => {
-    if (!shown || entry.navigationType !== "POP" || backAt.current === entry.key) return;
+    if (!shown || entry.navigationType !== "POP" || traversals === placedAfter) return;
     const kept = keptRows.get(entry.key);
     const box = list();
     if (kept === undefined || box === null) return;
     const rows = rowsIn(box);
     if (rows.length === 0) return;
-    backAt.current = entry.key;
+    placedAfter = traversals;
     const row = [kept.id, ...kept.near]
       .map((id) => rows.find((each) => idOf(each) === id))
       .find((each) => each !== undefined);
