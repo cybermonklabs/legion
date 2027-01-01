@@ -74,12 +74,18 @@ The script gives the driver container a route to the pods' addresses through the
 
 It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
 
+## `check-states-publish.sh`
+
+The driver, `check-states-publish.ts`, acts as one session with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`.
+It subscribes to `notifications.dispatch.issue.ACME.ACME-1.>`, which holds the subject the daemon's durable consumes (`notifications.dispatch.issue.>`), keeps every event it reads there, and parses the payload of every `check.state_changed` event with `CheckStateChangedEventPayloadSchema` of `packages/contracts`.
+
 ## `check-states.sh`
 
 The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded on its open pull request, with its spec's design gate opened: in testing, or, for the tester pane's issue, admitted, so that the daemon starts the tester from the issue's task plan.
 A case may also file issues while it runs, without the label `legion`; the driver is then the team of their tasks.
 The project's default repository is the first selected case's.
 The driver first names every selected case's repository as the default once, because Dispatch reads a repository's GitHub id then, and otherwise only in a later pass.
+A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…` and Dispatch's `check_states`; its case document names what else it reads.
 
 ### The `applicability` group
 
@@ -96,6 +102,10 @@ The reports name the pull requests, because a plan can name one only in the issu
 | Row | Input | Assertions |
 | :--- | :--- | :--- |
 | `unnamed-gates` | Pass both named checks, and pass `k1` on two unnamed branches, one in each repository, until real groups hold both; then retract those two passes and fail `k1` there; run the real bot in land mode. | Both named pull requests actually merge into their real git origins; after those merges, both unnamed pull requests remain unmerged and real groups leave them out for `issue_results_not_passed`. |
+
+## `check-states/ci-results-from-record.sh`
+
+It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and the cutoff of each CI repair pass in Dispatch's log.
 
 ## `claude-backend-tmux.sh`
 
@@ -435,6 +445,8 @@ Every other process case, case c in case d's own target among them, starts its s
 - `search_items_queue` is empty, and so is `search_coverage_deltas` while `search_upkeep_kept_triggers_stand()` answers true.
   Once the database has switched to search upkeep it answers false and no server folds `search_coverage_deltas`, so a row left there is no debt.
 
+- `meaningwork.Settled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every graph of every partition is valid, ready and live.
+
 - `/healthz` answers 200; each Warm tick reads it once and records its nullable commit as `health_commit`.
 
 After the high control stops gracefully and passes its unchanged-frozen-XID check, the low-threshold head (`seed-low`) starts and rechecks every Warm probe after restart as well.
@@ -462,6 +474,23 @@ Dispatch judges a session's claim by that session's record in the Envoy registry
 | :--- | :--- | :--- |
 | `a-fresh-session-releases-the-left-session` | a session creates a root with the `legion` label, the person sets it todo, the daemon admits it and launches its architect, which comes up as session S1, and the root plans; S1 claims the root with `dispatch claim`; S1's registration on the listener ends; the controller's `fresh_session` on the root's architect; the daemon launches it again and it comes up as session S2, which claims nothing | the claim records S2; Dispatch's events of the root hold an `issue.released` whose actor is the daemon's own session `legion-daemon:<PROJECT>` and whose previous claim is S1's (`released`), waited for two minutes at most; `dispatch read --issue <root>` prints `Claimed by: nobody` (`claimed-by-nobody`) |
 
+## `lib/dispatch-thread-pages.ts`
+
+The walk reads, on each `--walk` issue, every page of `comments?order=activity&person=in`, `comments?order=activity&person=none`, `messages?order=activity&person=in`, `messages?order=activity&person=none` and `asks?order=activity&thread=1`, following each `before` until it is null.
+On the comment pages, a thread is on the page of `person=in` where a person (an author of the kind `user`) wrote in it, where one of its comments names a person, where a person's Inbox holds its first comment, where its first comment has an anchor, or where a reply in it shows `reply_block.quote`, and every other thread is on the page of `person=none`.
+A reply to a reply is in no thread on these pages, and the probe groups the lists the same way, so such a reply counts for neither page.
+A reply to a block of a post since deleted shows no `quote`, since every answer leaves it out (R8) while the page reads the stored one.
+The lists do not show whom a comment names or whose Inbox holds a thread.
+The server keeps a name at the write, from the person links (`dispatch://person/`) of the text and from the `person:` targets of `mentions`, keeps no name of a person the writer may not name, and keeps the name after an edit or a delete takes its link away.
+A person's Inbox holds a thread's first comment where a comment of the thread named that person, or where that person put a check-in on the thread.
+So where such a reply, whose `reply_block.deleted_at` is set, or a comment whose text holds a person link, is all that could put a thread on the page of `person=in`, the probe accepts the thread on either page, and counts such threads as `either_way` on the lines of both pages.
+A thread that the lists tie to no person can still be on the page of `person=in`, for a name or an Inbox that the lists do not show: the probe accepts it there, and counts such threads as `unseen_person` on the line of `person=in`.
+A thread that the lists tie to a person must be on the page of `person=in`, and every thread but the daemon's below must be on exactly one of the two comment pages.
+On the message pages, a thread whose root the issue's daemon wrote, `legion-daemon:` and the issue's project key, is on neither page; on the comment pages, such a thread whose first comment has no anchor is on neither page.
+The timing makes the seven first-page reads of R7, each with `Dispatch-Trees: 1`: All's three, Mine's three with `author=` a person's login, and Agents' `messages?order=activity&person=none`.
+It times an eighth read beside them, Agents' `comments?order=activity&person=none`, against the same bound.
+A step fails where a read answers other than `200`, or `201` for a write, where a page read answers the bare list or no page, where a walk leaves out, adds, reorders or misdates a thread, where a comment thread that the lists select is on both comment pages or on neither, and where a page's `remaining` is not the number of threads after it.
+
 ## `lib/github-apps.sh`
 
 `require_app_inputs` builds that list with `app_credential_unsets [SECRET...]`, which strips each broker secret it is given and its read profile (`SECRET_READ`) before the names above: a rig whose two role Apps are both broker secrets, as `single-node-acceptance.sh`'s are on its broker route, calls it with both and reads no other input of this lib.
@@ -480,6 +509,17 @@ After the high control stops gracefully and its unchanged-frozen-XID control pas
 
 Before it writes the profile, the installer runs `<key-dir>/anthropic-key --preflight`, the file the profile runs, and refuses unless it prints a key.
 A `--key-dir` where that file cannot run, on a `noexec` mount for example, is refused there and not at a pane's first model call.
+
+## `lib/kind-sandbox.sh`
+
+- `kind_sandbox_await_image NODE IMAGE`
+
+  waits until the CRI of `NODE` resolves `IMAGE`, which the caller imported or tagged in the node's containerd: the CRI learns of it from containerd's events, a moment after `ctr` returns.
+  It asks up to 30 times, with a second between two tries, and returns 1 when the last one fails
+
+Each Docker, kind, kubectl and curl command of the functions above runs under `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds, and each has the 10-second KILL grace after its limit:
+
+- `kind_sandbox_await_image`: 10 for each `crictl inspecti`.
 
 ## `lib/leftovers.sh`
 
@@ -582,6 +622,10 @@ Use `rig_docker` to run a Docker command after choosing that backend.
   The wait removes its journal before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
+- `start_event_bus NATSD STORE`
+
+  starts NATSD (`packages/envoy/internal/testnats/cmd/natsd`) as the service `nats` on a port of its own choice, with its JetStream store in STORE, waits until it has provisioned `ENVOY_NOTIFICATIONS`, and sets `nats_url`
+
 ## `lib/run-verdict.sh`
 
 A library that makes the run for its proofs sources it for them, as `lib/live-daemon-proof.sh`, `lib/two-builds.sh` and `lib/hnsw-freeze.sh` do.
@@ -612,6 +656,10 @@ Sourcing it sources [`lib/airlock.sh`](docs/lib/airlock.md#libairlocksh), the da
 The daemon admits a child only with its own `legion` label, so a proof whose child must start adds the label to it first.
 
 `wait_for_architect ISSUE` and so `architect_takes_catch_up ISSUE LABEL`, which then waits for that architect's `catch-up` notice, require that architect to be live.
+
+## `live-rig-smoke.sh`
+
+- `the-scratch-dispatch-publishes-on-the-rigs-nats`: an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<project>.<key>.>` within 2 minutes
 
 ## `merger-role/probe.py`
 
