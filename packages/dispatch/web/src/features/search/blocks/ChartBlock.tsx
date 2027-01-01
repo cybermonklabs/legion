@@ -18,6 +18,7 @@ import {
   TableShell,
 } from "../../../components/TableShell";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
+import { remPixels } from "../../../lib/rem-pixels";
 import { answerChart, textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { issueStatuses } from "../../project/board-model";
@@ -151,8 +152,7 @@ function useLabelWidth(host: RefObject<HTMLElement | null>): LabelWidth {
     }
     let set = "";
     const read = () => {
-      const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
-      const font = `${LABEL_SIZE * rem}px ${window.getComputedStyle(element).fontFamily}`;
+      const font = `${LABEL_SIZE * remPixels()}px ${window.getComputedStyle(element).fontFamily}`;
       if (font !== set) {
         context.font = font;
         set = font;

@@ -78,7 +78,7 @@ func (r *ListenerCIRig) Open(conn *natsgo.Conn) *cirecord.Reader {
 	if err != nil {
 		r.T.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cirecord.OpenReader(conn, js, cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.T, clock.Real())))
+	reader, err := cirecord.OpenReader(r.T.Context(), conn, js, cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.T, clock.Real())))
 	if err != nil {
 		r.T.Fatalf("open the settler's CI reader: %v", err)
 	}
