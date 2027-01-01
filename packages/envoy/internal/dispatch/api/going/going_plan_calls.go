@@ -467,12 +467,13 @@ func (a *AgentListener) carryOutCall(
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
 	if call.Outside {
+		if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.MarkSent); err != nil {
+			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		began.Store(true)
 		serving = core.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {
-			if began.Load() || !call.Keyed {
-				return nil
-			}
-			return goingplan.MarkSent(ctx, tx, request.Run, plan, row.Number)
-		}, began)
+			return nil
+		}, new(atomic.Bool))
 	}
 	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
 	if began.Load() && (answer.Status < 200 || answer.Status >= 300) {
