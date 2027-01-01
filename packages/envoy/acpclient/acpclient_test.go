@@ -338,7 +338,7 @@ func TestRule5AnAnswerArrivesWhileTheHandlerIsBlocked(t *testing.T) {
 		answered <- err
 	}()
 	m := a.next(legionacp.MethodState)
-	a.reply(m.ID, legionacp.StateResult{SessionID: "ses-1", State: "idle"})
+	a.reply(m.ID, legionacp.StateResult{SessionID: "ses-1", Activity: "idle"})
 
 	select {
 	case err := <-answered:

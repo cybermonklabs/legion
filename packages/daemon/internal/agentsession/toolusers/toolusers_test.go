@@ -3,24 +3,20 @@ package toolusers
 import (
 	"context"
 	"os"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"testing"
 )
 
 func TestToolUsersRefuseInvalidEntries(t *testing.T) {
 	t.Parallel()
-	u, err := user.Lookup("nobody")
-	if err != nil {
-		t.Skipf("the fixture needs a non-root nobody account: %v", err)
+	const uid = 65534
+	accounts := map[string]User{
+		"nobody": {Name: "nobody", UID: uid, GID: uid, Groups: []uint32{uid}},
+		"root":   {Name: "root", Groups: []uint32{0}},
 	}
-	uid, err := strconv.ParseUint(u.Uid, 10, 32)
-	if err != nil || uid == 0 {
-		t.Fatalf("nobody's uid %q: %v", u.Uid, err)
-	}
-	if _, err := user.Lookup("legion_n5e_no_such_user_907826"); err == nil {
-		t.Fatal("the missing-user control account exists")
+	lookup := func(_ context.Context, name string) (User, bool, error) {
+		u, ok := accounts[name]
+		return u, ok, nil
 	}
 	const executorUID = uint32(0xfffffffe)
 	cases := []struct {
@@ -32,19 +28,19 @@ func TestToolUsersRefuseInvalidEntries(t *testing.T) {
 		{"duplicate", "users: [nobody, nobody]\n", executorUID, false},
 		{"empty", "users: ['']\n", executorUID, false},
 		{"root", "users: [root]\n", executorUID, false},
-		{"executor", "users: [nobody]\n", uint32(uid), false},
+		{"executor", "users: [nobody]\n", uid, false},
 		{"missing", "users: [legion_n5e_no_such_user_907826]\n", executorUID, false},
 		{"unknown key", "users: [nobody]\nother: true\n", executorUID, false},
 		{"second document", "users: [nobody]\n---\nusers: [root]\n", executorUID, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parse(context.Background(), []byte(tc.yaml), tc.executor)
+			got, err := parse(context.Background(), []byte(tc.yaml), tc.executor, lookup)
 			if (err == nil) != tc.ok {
 				t.Fatalf("parse users: %v, want success=%v", err, tc.ok)
 			}
 			if tc.ok {
-				if len(got) != 1 || got["nobody"].Name != "nobody" || got["nobody"].UID != uint32(uid) || len(got["nobody"].Groups) == 0 {
+				if len(got) != 1 || got["nobody"].Name != "nobody" || got["nobody"].UID != uid || len(got["nobody"].Groups) == 0 {
 					t.Fatalf("allowed users = %+v, want nobody uid %d", got, uid)
 				}
 			}

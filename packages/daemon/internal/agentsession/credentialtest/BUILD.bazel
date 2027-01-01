@@ -3,6 +3,7 @@ load(":defs.bzl", "CGROUP_PROBE_ENV", "CGROUP_PROBE_IMAGES", "CREDENTIAL_ENV", "
 
 # gazelle:exclude slice_a_test.go
 # gazelle:exclude cgroup_probe_test.go
+# gazelle:exclude stop_test.go
 exports_files(
     ["slice_a_test.go"],
     visibility = ["//packages/daemon:__subpackages__"],

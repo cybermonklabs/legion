@@ -114,6 +114,7 @@ go_test(
         "-test.skip",
         anchored([name for _, _, _, name in SIM_PART_TESTS]),
     ],  # keep
+    data = glob(["testdata/**"]),
     deadline = 59,  # keep
     embed = [":sim"],
     embedsrcs = glob([

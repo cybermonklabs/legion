@@ -47,10 +47,12 @@ func Load(ctx context.Context, path string, executorUID uint32) (map[string]User
 	if err != nil {
 		return nil, fmt.Errorf("read tool users %s: %w", path, err)
 	}
-	return parse(ctx, data, executorUID)
+	return parse(ctx, data, executorUID, LookupAccount)
 }
 
-func parse(ctx context.Context, data []byte, executorUID uint32) (map[string]User, error) {
+type accountLookup func(context.Context, string) (User, bool, error)
+
+func parse(ctx context.Context, data []byte, executorUID uint32, lookup accountLookup) (map[string]User, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var config file
@@ -72,7 +74,7 @@ func parse(ctx context.Context, data []byte, executorUID uint32) (map[string]Use
 		if _, exists := users[name]; exists {
 			return nil, fmt.Errorf("tool users: duplicate user %q", name)
 		}
-		u, err := resolve(ctx, name, executorUID)
+		u, err := resolve(ctx, name, executorUID, lookup)
 		if err != nil {
 			return nil, err
 		}
@@ -138,8 +140,8 @@ func LookupAccount(ctx context.Context, name string) (User, bool, error) {
 	return User{Name: name, UID: uint32(uid), GID: uint32(gid), Groups: groups, Home: fields[5]}, true, nil
 }
 
-func resolve(ctx context.Context, name string, executorUID uint32) (User, error) {
-	found, ok, err := LookupAccount(ctx, name)
+func resolve(ctx context.Context, name string, executorUID uint32, lookup accountLookup) (User, error) {
+	found, ok, err := lookup(ctx, name)
 	if err != nil {
 		return User{}, err
 	}
