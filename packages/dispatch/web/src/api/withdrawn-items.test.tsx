@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect } from "react";
 
 import { ApiError } from "./client";
+import { ASK_LOOKUP_KEY, ASK_THREAD_KEY } from "./item-refusals";
 import { type ItemQuery, useWithdrawnItems } from "./withdrawn-items";
 
 interface Row {
@@ -25,7 +26,7 @@ interface Read {
 const ROW: Row = { id: "item-a" };
 
 function keyOf(row: Row): readonly string[] {
-  return ["withdrawn-items-test", row.id, row.key ?? "first"];
+  return [row.key === "second" ? ASK_LOOKUP_KEY : ASK_THREAD_KEY, row.id];
 }
 
 function drawn(rows: readonly Row[], options: { readonly staleTime?: number } = {}) {
@@ -223,7 +224,7 @@ test("a row whose read the cache holds fresh is read again once it is held", asy
   }
 });
 
-test("an item that leaves the held rows is no longer withdrawn", async () => {
+test("an item that leaves the held rows stays withdrawn until a read that starts after the refusal succeeds", async () => {
   const page = drawn([ROW]);
   try {
     await waitFor(() => expect(page.reads.length).toBe(1));
@@ -231,6 +232,10 @@ test("an item that leaves the held rows is no longer withdrawn", async () => {
     await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
     page.view.rerender({ rows: [] });
     await settle();
+    expect(page.withdrawn(ROW.id)).toBe(true);
+    await act(async () => {
+      await page.client.fetchQuery({ queryFn: async () => "Words read again", queryKey: keyOf(ROW) });
+    });
     expect(page.withdrawn(ROW.id)).toBe(false);
   } finally {
     page.view.unmount();

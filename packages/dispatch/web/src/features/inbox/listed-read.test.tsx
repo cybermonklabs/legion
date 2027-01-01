@@ -15,7 +15,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
-import { askRefusals, keepAskRefusals } from "../../api/ask-refusals";
+import { keepItemRefusals } from "../../api/item-refusals";
 import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
@@ -49,7 +49,7 @@ function newClient(retry: number | false = false): QueryClient {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry, retryDelay: 10 } },
   });
-  keepAskRefusals(client);
+  keepItemRefusals(client);
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return client;
 }
@@ -333,7 +333,7 @@ for (const status of [403, 404]) {
         });
       }
       expect(client.getQueryState(KEY)?.fetchStatus).toBe(readOut ? "fetching" : "idle");
-      expect(askRefusals(client).has("ask-1")).toBe(true);
+      expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
       const requests = mock(() => Promise.reject(new ApiError(500, { error: "failed again" })));
       const inbox = renderHook(
         () => useAskThreadRead({ ask: listed.ask, getAskThread: requests, initialThread: listed }),
@@ -359,7 +359,7 @@ for (const status of [403, 404]) {
         await waitFor(() =>
           expect(drawnCard(pane.container)?.textContent).toContain(listed.ask.question)
         );
-        expect(askRefusals(client).has("ask-1")).toBe(false);
+        expect(keepItemRefusals(client).askRefused("ask-1")).toBe(false);
       } finally {
         pane.unmount();
       }

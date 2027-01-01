@@ -524,3 +524,42 @@ test("beside the list, j moves from the first row, Enter puts the caret in the o
   expect(opened()).toBe("ask-1");
   expect(tab.priorities).toEqual([]);
 });
+
+test("a withdrawn row that is not open stays out of the list when a list read that started before the refusal lands after it", async () => {
+  const tab = drawThreadsTab();
+  await waitFor(() => expect(opened()).toBe("c-5"));
+  const old = await rowDrawn("reply:c-4");
+  act(() => old.focus());
+  const refusal = Promise.withResolvers<CommentRead>();
+  tab.withdraw("c-4", refusal.promise);
+  const earlierList = Promise.withResolvers<CommentThreadPage>();
+  const listRead = spyOn(api, "listCommentThreads").mockReturnValue(earlierList.promise);
+  undo.push(() => listRead.mockRestore());
+  const olderRead: ReturnType<typeof tab.client.fetchInfiniteQuery>[] = [];
+  await act(async () => {
+    olderRead.push(
+      tab.client.fetchInfiniteQuery({
+        ...issueCommentThreadsQuery(ISSUE.key),
+        staleTime: 0,
+      })
+    );
+  });
+  await waitFor(() => expect(listRead).toHaveBeenCalledTimes(1));
+  tab.listAgain(["c-5", "c-3"]);
+  await afterFrameAndTasks();
+  expect(row("reply:c-4"), "held row before the refusal").not.toBeNull();
+  await act(async () => refusal.reject(new ApiError(403, { error: "forbidden" })));
+  const query = commentQuery("c-4").queryKey;
+  await waitFor(() => expect(tab.client.getQueryState(query)?.status).toBe("error"));
+  await waitFor(() => expect(row("reply:c-4"), "403 removes the held row").toBeNull());
+  expect(opened()).toBe("c-5");
+  await act(async () => {
+    const first = page(THREADS).pages[0];
+    if (first === undefined) throw new Error("no comment page");
+    earlierList.resolve(first);
+    await olderRead[0];
+  });
+  await afterFrameAndTasks();
+  expect(tab.client.getQueryState(query)?.status, "no successful item read").toBe("error");
+  expect(rowIds(), "old list words after the refusal").not.toContain("reply:c-4");
+});

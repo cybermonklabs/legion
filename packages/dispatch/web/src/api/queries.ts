@@ -31,7 +31,7 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-import { ASK_THREAD_KEY } from "./ask-refusals";
+import { ASK_THREAD_KEY } from "./item-refusals";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,

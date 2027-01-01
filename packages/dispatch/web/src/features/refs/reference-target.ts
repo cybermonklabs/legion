@@ -17,7 +17,7 @@ import {
   queryOptions,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-import { ASK_LOOKUP_KEY } from "../../api/ask-refusals";
+import { ASK_LOOKUP_KEY } from "../../api/item-refusals";
 import { ApiError, api, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {

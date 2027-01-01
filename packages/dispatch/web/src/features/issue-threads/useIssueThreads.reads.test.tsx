@@ -41,7 +41,7 @@ import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
-import { keepAskRefusals } from "../../api/ask-refusals";
+import { keepItemRefusals } from "../../api/item-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
@@ -145,7 +145,7 @@ function seededClient(seed: {
       },
     },
   });
-  keepAskRefusals(client);
+  keepItemRefusals(client);
   clients.push(client);
   const replies = [...(seed.replies ?? [])];
   client.setQueryData(
