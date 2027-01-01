@@ -31,6 +31,17 @@ registry_test_files_test(
     size = "small",
 )
 
+# The registry's entries, which //packages/dispatch:ratchets reads to see whether a change adds a
+# move.
+filegroup(
+    name = "entries",
+    srcs = glob(
+        ["*/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 genquery(
     name = "inputs_loads",
     expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/refuse:all_files))',

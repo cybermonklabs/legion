@@ -500,7 +500,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, kind string, body json.Ra
 	if kind == core.LegionBoardViewForTest {
 		return apitest.GetBody(t, handler, "/api/v1/projects/"+shape.Project+"/legion/board")
 	}
-	return apitest.GetBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
+	return apitest.LegionIssueBody(t, handler, shape.Issue)
 }
 
 func RequireLandsOnRead(t *testing.T, handler http.Handler, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
