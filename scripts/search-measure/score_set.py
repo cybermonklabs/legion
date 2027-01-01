@@ -28,7 +28,7 @@ from quality_gate import (
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
     kappa_text, load_prompt, model_family, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades,
-    sample_grades,
+    read_left_out, sample_grades,
 )
 from quality_output import (
     OutputRefused, PublicOutput, choice, commit as checked_commit, join, message, phrase, position, prompt_hash, token,
@@ -204,6 +204,7 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
 
 
 def _judging_for(args, query_set, artifacts, *, promptless=False):
+    left_out, asked = read_left_out(getattr(args, "left_out_items", None), getattr(args, "asked_items", None))
     sample_path = getattr(args, "sample", None)
     sample = None
     if sample_path:
@@ -215,7 +216,8 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
-                         workers=args.judge_workers, blind_gate=args.blind_gate)
+                         workers=args.judge_workers, blind_gate=args.blind_gate,
+                         left_out=left_out, asked=asked)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
