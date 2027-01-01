@@ -328,6 +328,9 @@ func TestACatchUpDoesNotPublishAnAnswerTakenBackAfterItWasQueued(t *testing.T) {
 	if strings.Contains(decided, takenBackRef) || !strings.Contains(decided, standingRef) {
 		t.Errorf("published catch-up names %q, want only %s", decided, standingRef)
 	}
+	if kept := published[0].CatchUp.Kept; kept == nil || len(kept.Decisions) != 1 || kept.Decisions[0].Ref != standingRef {
+		t.Errorf("published catch-up carries %+v, want only %s", kept, standingRef)
+	}
 	if len(after) != 1 || after[0].Ref != standingRef {
 		t.Errorf("kept after the take-back = %+v, want only %s", after, standingRef)
 	}
@@ -362,6 +365,9 @@ func TestACatchUpRetryDoesNotPublishAnAnswerTakenBackAfterItsFailedSend(t *testi
 	sent := d.publisher.published()
 	if len(sent) != 1 {
 		t.Fatalf("published %d notices after the refusal, want one", len(sent))
+	}
+	if sent[0].key == row.FirstPublish.DedupeKey {
+		t.Errorf("the corrected catch-up reused the key %q of the old bytes", sent[0].key)
 	}
 	notice := sent[0].payload.(record.Notice)
 	if decided := notice.CatchUp.Decided; strings.Contains(decided, takenBackRef) || !strings.Contains(decided, standingRef) {
