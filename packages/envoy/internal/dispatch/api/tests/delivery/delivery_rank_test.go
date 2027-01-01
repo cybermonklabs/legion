@@ -279,14 +279,14 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
 				request.Header.Set("Content-Type", "application/json")
-				apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
+				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
 			})
 		}
 		valid := issueswire.DeliveryRankRequest{Returned: []string{issue}, Starting: []string{}}
-		apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
-		apitest.AssertRankRouteRefusal(t, rig.Send(t, apitest.NamingToken, http.MethodPost, path, valid), http.StatusForbidden, "PROJECT_SCOPE")
-		apitest.AssertRankRouteRefusal(t, rig.AsPerson(t, http.MethodPost, "/api/"+version+"/projects/NONE/delivery-rank", valid), http.StatusNotFound, "PROJECT_NOT_FOUND")
-		apitest.AssertRankRouteRefusal(t, rig.AsPerson(t, http.MethodPost, path, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
+		apitest.RequireRefused(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, rig.Send(t, apitest.NamingToken, http.MethodPost, path, valid), http.StatusForbidden, "PROJECT_SCOPE")
+		apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPost, "/api/"+version+"/projects/NONE/delivery-rank", valid), http.StatusNotFound, "PROJECT_NOT_FOUND")
+		apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPost, path, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
 		unread := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{issue}, Holding: []string{foreign}})
 		if unread.Code != http.StatusOK || strings.Contains(unread.Body.String(), foreign) {
 			t.Fatalf("foreign holder: %d %s", unread.Code, unread.Body.String())
@@ -297,7 +297,7 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 		}
 		duplicate := rig.Send(t, apitest.ScopedToken, http.MethodPost, path,
 			issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: []string{foreign, foreign}})
-		apitest.AssertRankRouteRefusal(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
+		apitest.RequireRefused(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
 		if strings.Contains(duplicate.Body.String(), foreign) {
 			t.Fatalf("duplicate refusal exposes the foreign holder: %s", duplicate.Body.String())
 		}

@@ -124,7 +124,7 @@ func TestTheShadowReportRefusesRepositoriesOutsideTheWindow(t *testing.T) {
 		}}),
 	})
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo=another/repo&day="+shadowDay.Format("2006-01-02"), nil, "alice")
-	apitest.AssertRankRouteRefusal(t, response, http.StatusNotFound, "NOT_FOUND")
+	apitest.RequireRefused(t, response, http.StatusNotFound, "NOT_FOUND")
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("an unserved repository made %d GitHub reads", got)
 	}
