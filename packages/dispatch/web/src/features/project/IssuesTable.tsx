@@ -192,6 +192,23 @@ function FocusBeforeRemoval({
   return null;
 }
 
+function FailedRead({
+  children,
+  onRemoval,
+}: {
+  children: ReactNode;
+  onRemoval: (focused: HTMLElement) => void;
+}): ReactNode {
+  return (
+    <>
+      <FocusBeforeRemoval onRemoval={onRemoval} />
+      <p className={ERROR_LINE} role="alert">
+        {children}
+      </p>
+    </>
+  );
+}
+
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
@@ -708,7 +725,7 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <p className={ERROR_LINE} role="alert">
+              <FailedRead onRemoval={handFocusOn}>
                 Could not load {closedMissing ? "closed " : ""}issues.{" "}
                 <Button
                   aria-label={
@@ -719,15 +736,15 @@ export function IssuesTable({
                 >
                   Retry
                 </Button>
-              </p>
+              </FailedRead>
             ) : null}
             {planFacts.failed ? (
-              <p className={ERROR_LINE} role="alert">
+              <FailedRead onRemoval={handFocusOn}>
                 Could not load plans and ratings.{" "}
                 <Button onClick={factsPress.onClick} variant="link">
                   Retry loading plans and ratings
                 </Button>
-              </p>
+              </FailedRead>
             ) : null}
             {wantsDone && everyIssue.isPending ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
@@ -791,15 +808,12 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <>
-          <FocusBeforeRemoval onRemoval={handFocusOn} />
-          <p className={ERROR_LINE} role="alert">
-            {ISSUES_NOT_LOADED}{" "}
-            <Button onClick={firstPress.onClick} variant="link">
-              Retry loading issues
-            </Button>
-          </p>
-        </>
+        <FailedRead onRemoval={handFocusOn}>
+          {ISSUES_NOT_LOADED}{" "}
+          <Button onClick={firstPress.onClick} variant="link">
+            Retry loading issues
+          </Button>
+        </FailedRead>
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>

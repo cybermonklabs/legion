@@ -157,7 +157,8 @@ export function useDoneIssues(
     () => every.data && { items: every.data, total: every.data.length },
     [every.data]
   );
-  const whole = !paging || (counting && everyRow !== undefined && everyRow.total > 0);
+  const whole =
+    !paging || (counting && everyRow !== undefined && everyRow.total > view.page * view.pageSize);
   const source = whole ? every : page;
   const wholeAnswer = readsEvery ? everyRow : undefined;
   const answer = whole ? wholeAnswer : shown;

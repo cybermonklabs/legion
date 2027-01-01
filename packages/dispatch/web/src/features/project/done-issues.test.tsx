@@ -386,6 +386,29 @@ test("a count that fails after its filter menu closed says nothing", async () =>
   expect(keysShown()[0]).toBe("CORE-61");
 });
 
+test("a filter menu opened on the last page keeps it while an older, shorter list stands", async () => {
+  const server = answerDoneReads({ issues: doneIssues(50) });
+  const client = openProject();
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-50"));
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  await waitFor(() => expect(server.wholes).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  server.issues = doneIssues(51);
+  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+  await user.click(await screen.findByRole("button", { name: /Next/ }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+
+  const count = Promise.withResolvers<void>();
+  server.hold = { wholes: count.promise };
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  await waitFor(() => expect(server.wholes).toHaveLength(2));
+  expect(keysShown()).toEqual(["CORE-1"]);
+  count.resolve();
+  await waitFor(() => expect(client.isFetching({ queryKey: doneIssuesKey("CORE") })).toBe(0));
+  expect(keysShown()).toEqual(["CORE-1"]);
+});
+
 test("a filter menu of a list with no done issue stays open", async () => {
   const server = answerDoneReads();
   const client = openProject();
@@ -565,6 +588,25 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   held.resolve();
   await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+});
+
+test("the focus stays in the page when a failed refresh over standing rows is made good by the next one", async () => {
+  const server = answerDoneReads({ issues: doneIssues(30) });
+  const client = openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+  expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+  const refresh = () =>
+    act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+
+  for (const name of ["Retry loading issues", "Retry loading plans and ratings"]) {
+    server.failing = true;
+    refresh();
+    const retry = await screen.findByRole("button", { name });
+    act(() => retry.focus());
+    server.failing = false;
+    refresh();
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+  }
 });
 
 test("a failed read of the facts leaves the rows, and a retry that succeeds clears it", async () => {
