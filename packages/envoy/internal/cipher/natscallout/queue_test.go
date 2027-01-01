@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
@@ -873,6 +874,72 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	require.True(t, testwait.Receive(t, "Close to return", closed), "Close returned before the decision ended")
 }
 
+// requestingHub sends the service a hub's authorization requests with the times that a test chooses:
+// a real hub dates each request by its own clock and gives the login up by it, which no test can hold.
+type requestingHub struct {
+	conn          *nats.Conn
+	server, curve nkeys.KeyPair
+	xkey          string
+	issued        time.Time
+}
+
+func startRequestingHub(t *testing.T, keys testnats.CalloutKeys, issued time.Time) (*requestingHub, string) {
+	t.Helper()
+	seed, key := testnats.User(t)
+	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: keys.ServicePublic, Publish: []string{authReplies}, Subscribe: []string{authSubject}},
+		testnats.StaticUser{NKey: key, Publish: []string{authSubject}, Subscribe: []string{authReplies}},
+	), nil, false)
+	conn, err := testnats.ConnectSeed(t, url, seed)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	server, err := nkeys.CreateServer()
+	require.NoError(t, err)
+	curve, err := nkeys.CreateCurveKeys()
+	require.NoError(t, err)
+	return &requestingHub{conn: conn, server: server, curve: curve, xkey: keys.XKeyPublic, issued: issued}, url
+}
+
+func (h *requestingHub) ask(t *testing.T, s *session) *nats.Subscription {
+	t.Helper()
+	_, user := testnats.User(t)
+	server, err := h.server.PublicKey()
+	require.NoError(t, err)
+	curve, err := h.curve.PublicKey()
+	require.NoError(t, err)
+	request := s.requestAt(t, "nonce-of-"+s.id, h.issued)
+	claims := jwt.NewAuthorizationRequestClaims(user)
+	claims.UserNkey = user
+	claims.Server.ID = server
+	claims.Audience = "nats-authorization-request"
+	claims.Expires = h.issued.Add(testnats.CalloutAuthTimeout * time.Second).Unix()
+	claims.ClientInformation.Host, claims.ClientInformation.Nonce = request.Host, request.Nonce
+	claims.ConnectOptions.Token, claims.ConnectOptions.SignedNonce = request.Token, request.Sig
+	encoded, err := claims.Encode(h.server)
+	require.NoError(t, err)
+	encoded = signedAgain(t, encoded, h.server, func(claims map[string]json.RawMessage) {
+		claims["iat"] = json.RawMessage(strconv.FormatInt(h.issued.Unix(), 10))
+	})
+	sealed, err := h.curve.Seal([]byte(encoded), h.xkey)
+	require.NoError(t, err)
+	reply := "$SYS._INBOX." + s.id
+	replies, err := h.conn.SubscribeSync(reply)
+	require.NoError(t, err)
+	require.NoError(t, h.conn.PublishMsg(&nats.Msg{Subject: authSubject, Reply: reply, Data: sealed, Header: nats.Header{serverXKeyHeader: {curve}}}))
+	return replies
+}
+
+func (h *requestingHub) answer(t *testing.T, replies *nats.Subscription) *jwt.AuthorizationResponseClaims {
+	t.Helper()
+	reply, err := replies.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err, "no answer arrived")
+	opened, err := h.curve.Open(reply.Data, h.xkey)
+	require.NoError(t, err)
+	answer, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
+	require.NoError(t, err)
+	return answer
+}
+
 func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *testing.T) {
 	t.Parallel()
 	for name, skew := range map[string]time.Duration{
@@ -883,8 +950,9 @@ func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *test
 			t.Parallel()
 			hold := newDeliveryHold()
 			keys := testnats.NewCalloutKeys(t)
-			_, url := startQuickCalloutServer(t, keys)
-			fake := clocktest.Held()
+			start := time.Now().Truncate(time.Second)
+			hub, url := startRequestingHub(t, keys, start)
+			fake := clocktest.New(start)
 			live, late := newSession(t, "ses_live", 15*time.Minute), newSession(t, "ses_late", 15*time.Minute)
 			var asked atomic.Int32
 			introspect := introspector(live, late)
@@ -903,13 +971,14 @@ func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *test
 			service := startTuned(t, url, keys, deps, Decide, replicaHoldDelivery(hold))
 			t.Cleanup(hold.release)
 
-			admitted := connectSessionInBackground(t, url, live)
-			require.NoError(t, testwait.Receive(t, "the live client's admission", admitted),
+			admitted := hub.answer(t, hub.ask(t, live))
+			require.Empty(t, admitted.Error,
 				"a live request was not admitted with the broker's clock %s off the hub's:\n%s", skew, log.String())
+			require.NotEmpty(t, admitted.Jwt, "the live client's answer holds no user")
 			require.EqualValues(t, 1, asked.Load(), "the live request was not decided")
 
 			hold.arm()
-			refused := connectSessionInBackground(t, url, late)
+			unanswered := hub.ask(t, late)
 			testwait.Receive(t, "the late request held in delivery", hold.entered)
 			fake.Advance(7 * time.Second)
 			hold.release()
@@ -919,8 +988,10 @@ func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *test
 				"the drop was not counted under its reason:\n%s", log.String())
 			require.Contains(t, log.String(), "hub_gave_up=1", "the drop was not logged")
 			require.EqualValues(t, 1, asked.Load(), "the broker was asked about a request the hub had given up on:\n%s", log.String())
-			require.ErrorIs(t, testwait.Receive(t, "the late client's refusal", refused), nats.ErrAuthorization,
-				"the hub admitted a client whose request it had given up on")
+			require.NoError(t, hub.conn.FlushWithContext(testwait.Context(t)))
+			answers, _, err := unanswered.Pending()
+			require.NoError(t, err)
+			require.Zero(t, answers, "the service answered a request that the hub had given up on")
 		})
 	}
 }
