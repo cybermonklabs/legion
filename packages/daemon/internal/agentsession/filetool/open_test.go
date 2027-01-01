@@ -16,7 +16,9 @@ func TestOpenVerifiedTakesOnlyTheRegularFileItSaw(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	regular := filepath.Join(dir, "regular")
-	writeTestFile(t, regular, "text\n")
+	if err := os.WriteFile(regular, []byte("text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	targets, unlock, err := lockTargets(map[string]bool{regular: false})
 	if err != nil {
 		t.Fatal(err)

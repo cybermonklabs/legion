@@ -156,7 +156,7 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if copied, err = newCopySink(ctx, strings.TrimSpace(string(raw)), sid, owner, head.HeadSeq, head.CheckpointSeq); err != nil {
+		if copied, err = newCopySink(ctx, strings.TrimSpace(string(raw)), sid, owner, epoch, head.HeadSeq, head.CheckpointSeq); err != nil {
 			return uuid.Nil, err
 		}
 		defer func() { retErr = errors.Join(retErr, copied.close()) }()

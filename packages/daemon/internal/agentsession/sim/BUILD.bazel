@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel:controls.bzl", "go_control_run_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
@@ -161,18 +162,14 @@ go_test(
 # a glob because only Bazel compiles this list: a source left out would be a case the binary cannot
 # run, and no local go test would show it.
 # keep
-go_test(
+go_test_binary(
     name = "stop_guest",
-    size = "small",
+    testonly = True,
     srcs = glob(["*_test.go"]),
     embed = [":sim"],
     embedsrcs = glob(["testdata/**/*.itf.json"]),
-    fixture_binary = True,
     gotags = ["simstop"],
-    tags = [
-        "ci-inner",
-        "manual",
-    ],
+    tags = ["manual"],
     visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",

@@ -54,6 +54,7 @@ go_test(
         "patch_memory_fuzz_test.go",
         "workspace_test.go",
     ],
+    data = glob(["testdata/fuzz/**"]),  # keep
     deadline = 60,
     embed = [":filetool"],
     # The fault children install seccomp filters on the runner kernel.

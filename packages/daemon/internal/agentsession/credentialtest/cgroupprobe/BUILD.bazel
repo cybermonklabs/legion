@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("@rules_go//go:def.bzl", "go_test_binary")
 
 # gazelle:exclude probe_linux_test.go
 # gazelle:exclude observe_linux_test.go
@@ -8,18 +8,14 @@ load("//bazel/go:defs.bzl", "go_test")
 
 # Raw test executable owned and run by ../:cgroup_probe_test inside its containers.
 # keep
-go_test(
+go_test_binary(
     name = "guest",
-    size = "small",
+    testonly = True,
     # Every case in this package, by construction. Enumerating them was the defect three times:
     # a source added to the list by replacing another reads correctly either way, and no local
     # go build or vet can catch it, because only Bazel compiles this list.
     srcs = glob(["*_linux_test.go"]),  # keep
-    fixture_binary = True,
-    tags = [
-        "ci-inner",
-        "manual",
-    ],
+    tags = ["manual"],
     visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
     deps = [
         "//packages/daemon/internal/agentsession/reaper",
