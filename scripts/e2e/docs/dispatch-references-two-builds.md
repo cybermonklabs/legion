@@ -24,6 +24,8 @@ The base build migrates the empty database and seeds a public project and a priv
 
 The seed waits for its documents to settle, since that makes the question a document holds, and the base build then starts again with a settlement delay of an hour, so that no answer moves between two comparisons.
 Both builds run Dispatch's development embedder, so that a search also reads by meaning, and a comparison that asks a search first waits until the search has taken in every text.
+That takes up to half a minute after an edit: a pass of the server that runs each 30 seconds cuts a text into the pieces that are embedded, and `GET /api/v1/comments/{id}/blocks` says `none` for a part until then.
+`GET /api/v1/search/results` is asked four times for each text: as it is, by words alone, for issues alone, and with `Dispatch-Meaning-Vector-Arms: on`, since a statement of its own answers each.
 This build starts beside it and migrates forward.
 Six readers are authenticated through `two_builds_identity`: signed-in author/owner, full and limited members on and off the private project's access list, and the shared agent bearer.
 For each of them both builds' status and raw response bytes are compared.
@@ -92,7 +94,9 @@ With `--shapes SHARE` it makes that data itself in the emptied database: `cmd/di
 
 ## What it needs
 
-Its database must already hold the `vector` extension, and its role must be a superuser, which alone may load `auto_explain`.
+The role of its database must be a superuser, which alone may load `auto_explain`.
+While the answers are compared, each build closes a connection to the database after a minute.
+PostgreSQL keeps on a connection the plan of each kind of statement that it served, and over all these reads that grows past 10 GiB.
 The run holds free ports of its own; `REFERENCES_TWO_BUILDS_BASE_PORT`, `REFERENCES_TWO_BUILDS_HEAD_PORT` and `REFERENCES_TWO_BUILDS_ENVOY_PORT` set them, each refused when something already answers on it.
 Through `legion-remote-test` with `--postgres-data-disk`, give it `--postgres-mem 10Gi`: at the runner's default of 3Gi there, PostgreSQL is killed for memory during the first comparison, and both builds then answer 500 at whatever forms they read at that moment, with `pgconn.ConnectError` in their logs.
 

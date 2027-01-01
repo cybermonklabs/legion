@@ -301,6 +301,13 @@ fixture_manifest() {
           {label: "two documents", id: "from=dispatch%3A%2F%2FPUB-2%2Fartifact%2Fplan-md&to=dispatch%3A%2F%2FPUB-2%2Fspec"},
           {label: "a document and a deleted block", id: "from=dispatch%3A%2F%2FPUB-1%2Fartifact%2Fnotes-md&to=dispatch%3A%2F%2FPUB-2%2Fspec"}
         ],
+        branches: [
+          {label: "a spec", id: "PUB-2/spec"},
+          {label: "a requirement with a check", id: "PUB-2/spec#r1"},
+          {label: "a plan", id: "PUB-2/plan-md"},
+          {label: "a comment with replies to its parts", id: $thread_id},
+          {label: "a question with a link in an option", id: $question_id}
+        ] | map(. + {issue: "PUB-2"}),
         projects: [{label: "PUB", id: "PUB"}],
         searches: [("requirement", "paragraph", "moved", "PUB-2") | {label: ., id: .}]
       },
@@ -434,7 +441,7 @@ sampled_items() {
     order by m.issue_key, m.created_at desc
   ),
   artifact_picks as (
-    select distinct on (d.issue_key, d.is_primary) d.issue_key || case when d.is_primary then ' spec' else ' most cited document' end as label, d.id,
+    select distinct on (d.issue_key, d.is_primary) d.issue_key || case when d.is_primary then ' spec' else ' most cited document' end as label, d.id, d.issue_key, d.ref_key,
       'dispatch://' || d.issue_key || case when d.is_primary then '/spec' else '/artifact/' || d.slug end as ref
     from artifacts d join sampled s on s.key = d.issue_key
     order by d.issue_key, d.is_primary,
@@ -445,6 +452,7 @@ sampled_items() {
     'asks', (select coalesce(json_agg(json_build_object('label', label, 'id', id, 'ref', ref)), '[]') from ask_picks),
     'messages', (select coalesce(json_agg(json_build_object('label', label, 'id', id)), '[]') from message_picks),
     'artifacts', (select coalesce(json_agg(json_build_object('label', label, 'id', id, 'ref', ref)), '[]') from artifact_picks),
+    'branches', (select coalesce(json_agg(json_build_object('label', label, 'id', ref_key, 'issue', issue_key)), '[]') from artifact_picks),
     'cuts', (select json_build_array(to_char((max(s.created_at) + ((select created_at from events order by id desc limit 1) - max(s.created_at)) / 2) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')) from sampled s))"
 }
 
@@ -462,7 +470,11 @@ take_cut() {
 }
 
 search_settled() {
-  [ "$(sql_value "select (select count(*) from search_items_queue) + (select count(*) from embedding_queue where ${#embedder[@]} > 0 and not dead)")" = 0 ]
+  local owed
+  owed=$(sql_value "select string_agg(format('(select count(*) from %I where windows_owed_at is not null)', table_name), ' + ') from information_schema.columns where table_schema = 'public' and column_name = 'windows_owed_at'")
+  [ "$(sql_value "select ${owed:-0} + (select count(*) from search_items_queue)")" = 0 ] || return 1
+  [ ${#embedder[@]} -eq 0 ] ||
+    [ "$(sql_value "select (select count(*) from search_upkeep_marks where source = 'issue_text') + (select count(*) from embedding_queue where not dead) + (select count(*) from meaning_vectors_fill where not done)")" = 0 ]
 }
 
 search_answers_at() {
@@ -528,15 +540,21 @@ compare_all() {
   note "$out"
 }
 
+short_lived_url() {
+  local separator='?'
+  [[ $database_url != *\?* ]] || separator='&'
+  printf '%s%spool_max_conn_lifetime=1m' "$database_url" "$separator"
+}
+
 serve_base() {
-  start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY="$1" "${embedder[@]}"
+  database_url=$(short_lived_url) start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY="$1" "${embedder[@]}"
   await_start base "$base_pid" "$base_start_seconds" "the base build to answer /healthz" \
     curl -fsS --max-time 2 "$base_url/healthz"
 }
 
 head_build_stage() {
   begin head-build
-  start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h "${embedder[@]}"
+  database_url=$(short_lived_url) start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h "${embedder[@]}"
   await_start head "$head_pid" "$head_start_seconds" "this build to answer /healthz" \
     curl -fsS --max-time 2 "$head_url/healthz"
   kill -0 "$base_pid" 2>/dev/null || fail "the base build exited when this build migrated the schema"

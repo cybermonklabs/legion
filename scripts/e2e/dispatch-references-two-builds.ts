@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 
 type Answer = { status: number; body: string };
 type Reader = { name: string; headers: Record<string, string> };
-type Item = { label: string; id: string };
+type Item = { label: string; id: string; issue?: string };
 type Page = Record<string, unknown>;
 type ReadOn = (page: Page, query: URLSearchParams) => Record<string, string> | undefined;
 type RouteForm = {
@@ -15,6 +15,7 @@ type RouteForm = {
   trees?: boolean;
   header?: string;
   varies?: string[];
+  vectorArms?: boolean;
 };
 type ItemRead = {
   route: string;
@@ -24,6 +25,7 @@ type ItemRead = {
   past?: boolean;
   header?: string;
   varies?: string[];
+  vectorArms?: boolean;
 };
 
 const cfg = JSON.parse(readFileSync(process.env.COMPARE_MANIFEST as string, "utf8"));
@@ -144,6 +146,7 @@ const itemReads: Record<string, ItemRead[]> = {
       query: "relation=mentions_out&limit=50",
     },
     { counted: true, route: "GET /api/v2/issues/{id}/reference-summary" },
+    { counted: true, route: "GET /api/v2/issues/{id}/reference-summary", query: "mentions=false" },
     ...["header", "details"].flatMap((surface) => {
       const query = `to=dispatch://{id}&surface=${surface}&kind=${edgeKinds}&node_kind=${nodeKinds}`;
       return [
@@ -214,12 +217,12 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v1/references", query: "to={id}&view=node" },
     { route: "GET /api/v2/references", query: "to={id}&after=0&limit=2", readOn: byPublication },
     { counted: true, route: "GET /api/v2/references", query: "to={id}&limit=2", readOn: byOffset },
-    { route: "GET /api/v2/issues/{issue}/tree", query: "branch={id}" },
     { route: "GET /api/v1/reference-targets", query: "ref={id}" },
     { route: "GET /api/v2/reference-targets", query: "ref={id}" },
     { route: "GET /api/v1/lenses", query: "on={id}" },
     { route: "GET /api/v2/lenses", query: "on={id}" },
   ],
+  branches: [{ route: "GET /api/v2/issues/{issue}/tree", query: "branch={id}" }],
   pairs: [
     { counted: true, route: "GET /api/v1/block-links", query: "{id}" },
     { counted: true, route: "GET /api/v2/block-links", query: "{id}" },
@@ -244,6 +247,16 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v1/search", query: "q={id}", past: true, varies: searchVaries },
     { route: "GET /api/v1/search/results", query: "q={id}", past: true, varies: searchVaries },
     { route: "GET /api/v2/search-results", query: "q={id}", varies: searchVaries },
+    ...[
+      { query: "q={id}&keywords_only=true" },
+      { query: "q={id}&kind=issue" },
+      { query: "q={id}", vectorArms: true },
+    ].map((form) => ({
+      ...form,
+      route: "GET /api/v1/search/results",
+      past: true,
+      varies: searchVaries,
+    })),
   ],
 };
 
@@ -336,12 +349,11 @@ const items: Record<string, Item[]> = {
 for (const [kind, reads] of Object.entries(cfg.mode === "compare" ? {} : itemReads)) {
   for (const item of items[kind] ?? []) {
     for (const { route, query, past, ...read } of reads) {
-      const name = query === undefined ? route : `${route}?${query}`;
-      const issue = item.id.match(/^dispatch:\/\/([A-Z0-9]+-\d+)/)?.[1];
-      if (route.includes("{issue}") && issue === undefined) continue;
-      const path = name
+      const asked = query === undefined ? route : `${route}?${query}`;
+      const name = read.vectorArms ? `${asked} by vector arms` : asked;
+      const path = asked
         .replace("GET ", "")
-        .replace("{issue}", issue ?? "")
+        .replace("{issue}", item.issue ?? "")
         .replaceAll("{id}", kind === "pairs" ? item.id : encodeURIComponent(item.id));
       requests.push({ ...read, route: name, form: item.label, path });
       requests.push({ ...read, route: name, form: `${item.label} with trees`, path, trees: true });
@@ -428,7 +440,11 @@ const mostPages = 4;
 
 async function read(base: string, reader: Reader, req: RouteForm): Promise<Answer> {
   const url = new URL(base + req.path);
-  const headers = { ...reader.headers, ...(req.trees ? { "Dispatch-Trees": "1" } : {}) };
+  const headers = {
+    ...reader.headers,
+    ...(req.trees ? { "Dispatch-Trees": "1" } : {}),
+    ...(req.vectorArms ? { "Dispatch-Meaning-Vector-Arms": "on" } : {}),
+  };
   let answered = "";
   for (let page = 1; ; page++) {
     const res = await fetch(url, { headers, signal: AbortSignal.timeout(cfg.timeoutMs) });
@@ -577,14 +593,12 @@ async function compareCosts() {
       ? [{ ...req, readOn: undefined, form: `${req.form}, the first page` }, req]
       : [req]
   );
-  const counted = readers
-    .slice(0, 2)
-    .flatMap((reader, n) =>
-      reads.map((req) => ({
-        reader,
-        req: n === 0 ? req : { ...req, form: `${req.form}, for bob` },
-      }))
-    );
+  const counted = readers.slice(0, 2).flatMap((reader, n) =>
+    reads.map((req) => ({
+      reader,
+      req: n === 0 ? req : { ...req, form: `${req.form}, for bob` },
+    }))
+  );
   for (const { reader, req } of counted) {
     const pastSearch = req.route.includes("/search") && req.route.endsWith(atPastTime);
     if (req.trees || !(req.counted || pastSearch)) continue;
