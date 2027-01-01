@@ -20,9 +20,9 @@ type SessionReturn struct {
 
 const stayMetadataKey = "envoy.stay"
 
-// SetReturns gives each session's return. Where a session has one, only a consumer and a note with the number of
-// its stay count: any other is of a time before the other path served the session. returned must answer from
-// memory.
+// SetReturns gives each session's return. Where a session has one, a consumer with a lower number than its stay
+// does not count, nor a note with another: it is of a time before the other path served the session. returned must
+// answer from memory.
 func (s *SessionConsumers) SetReturns(returned func(sessionID string) SessionReturn) {
 	s.returned = returned
 }
