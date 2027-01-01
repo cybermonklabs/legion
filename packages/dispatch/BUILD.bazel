@@ -754,6 +754,23 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The rules eslint.config.js gives each file, and what the runner web/scripts/lint-eslint.ts does
+# with ESLint's report and the suppressions file, over trees each row plants in its $TMPDIR. Each
+# row that lints runs ESLint with type information, a few seconds each, so the target is medium.
+bun_test(
+    name = "lint_eslint_test",
+    size = "medium",
+    srcs = ["scripts/lint-eslint.test.ts"],
+    bun_args = ["scripts/lint-eslint.test.ts"],
+    data = [
+        "eslint.config.js",
+        "web/scripts/lint-eslint.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+    tools = ["node"],
+)
+
 # The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
 # known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
 bun_script_test(

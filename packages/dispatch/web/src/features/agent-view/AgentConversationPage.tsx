@@ -267,6 +267,7 @@ export function AgentConversationPage({
     afterResize(() => {
       for (const release of releases) release?.();
     });
+    return undefined;
   }, [front, holdChildLine, holdLine, listsDrawn, listsWanted]);
   const listsShown = listsDrawn === "pane" || listsDrawn === "pills";
   useLayoutEffect(() => {

@@ -4,8 +4,9 @@ import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yDocToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
+import { docJSON } from "../src/fragment-json";
 import { BLOCK_ID_ATTR, blockIdOf } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, sharedUndoBatchPlugin } from "../src/shared-undo";
@@ -88,7 +89,7 @@ test("U1: shared Undo and Redo change only the reader's own typing", async () =>
 function expectDocument({ alice, bob, aliceDoc, bobDoc, server }: Room, expected: Node): void {
   for (const view of [alice, bob]) expect(view.state.doc.toJSON()).toEqual(expected.toJSON());
   for (const doc of [aliceDoc, bobDoc, server]) {
-    expect(expected.type.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)).eq(expected)).toBe(true);
+    expect(expected.type.schema.nodeFromJSON(docJSON(doc)).eq(expected)).toBe(true);
   }
 }
 
@@ -624,7 +625,7 @@ test("U19: a list key while the first batches build is a shared step of its own,
     ["TargetXYZ", "Parent"],
   ];
   const shared = (view: EditorView, ydoc: Y.Doc) =>
-    itemsOf(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)));
+    itemsOf(view.state.schema.nodeFromJSON(docJSON(ydoc)));
   await withMarksEditor(
     `- Parent\n- Target\n\n${paragraphs(BLOCKS - 1)}`,
     ({ view, ydoc }) => {
@@ -688,8 +689,7 @@ test("U20: a caret move numbers a numbered list in the editors and the shared do
     (room) => {
       const { alice, aliceDoc, aliceHandle, bob, bobDoc, bobHandle, server, sync } = room;
       const manager = managerOf(alice);
-      const shared = (doc: Y.Doc) =>
-        itemNumbers(alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)));
+      const shared = (doc: Y.Doc) => itemNumbers(alice.state.schema.nodeFromJSON(docJSON(doc)));
       const markdown = aliceHandle.getMarkdown();
       const unnumbered = ["• bullet", "• bullet"];
       expect(itemNumbers(alice.state.doc)).toEqual(unnumbered);

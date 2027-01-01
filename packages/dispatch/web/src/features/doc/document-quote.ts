@@ -130,6 +130,7 @@ export function documentQuoteKey(
     }
     const range = documentQuoteRange(view.dom);
     if (range !== undefined) return { range, view };
+    return undefined;
   };
   const binding = quoteReplyKey(
     "Quote selected document words in a reply",

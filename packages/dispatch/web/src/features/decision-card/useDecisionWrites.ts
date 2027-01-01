@@ -55,6 +55,7 @@ export function useDecisionWrites({
         return holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press);
       }
       applyDecisionKeep(queryClient, decisionsKey, kept, decision);
+      return undefined;
     },
     onError: (error, _input, press) =>
       endedWithoutVerdict(error)

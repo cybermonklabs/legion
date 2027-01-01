@@ -385,6 +385,7 @@ function useSingleView(
       placed.current = record;
       box.scrollIntoView({ block: "start" });
     }
+    return undefined;
   }, [box, jump, landing, phone, record, setAway, single]);
   useLayoutEffect(() => {
     const row = showing.current;

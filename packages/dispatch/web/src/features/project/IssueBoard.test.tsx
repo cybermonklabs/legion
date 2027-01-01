@@ -1077,6 +1077,7 @@ function pagedTodoColumn(container?: HTMLElement) {
       if (refresh === undefined) return;
       refreshReads += 1;
       await refresh.promise;
+      return undefined;
     })
   );
   return {

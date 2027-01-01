@@ -32,6 +32,7 @@ function firstScreenStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined
   if (mark.view === AGENT_LIVE_PATH) return "live-first";
   if (mark.issue === a) return "issue-a-first";
   if (mark.issue === b) return "issue-b-first";
+  return undefined;
 }
 
 export function collectFirstScreens(input: Inputs, marks: readonly Mark[], collect: Collect): void {

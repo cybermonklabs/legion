@@ -360,6 +360,7 @@ export function IssueHistory({
   const [scroller] = useState(() => scrollerOf(anchorRoot));
   useLayoutEffect(() => {
     if (listDrawn) return () => bodies.band.stop();
+    return undefined;
   }, [bodies.band, listDrawn]);
   useLayoutEffect(() => {
     if (listDrawn) bodies.band.observeIn(scroller.current);

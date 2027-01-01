@@ -1273,6 +1273,7 @@ export class Writes {
             }
           }
           turn.settled.reject(refusal);
+          return undefined;
         }
       );
     void decided().finally(() => clearTimeout(deadline));

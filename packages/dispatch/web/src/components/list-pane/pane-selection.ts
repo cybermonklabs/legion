@@ -609,6 +609,7 @@ export function usePaneSelection<Row extends ListRow>({
         };
       }
     }
+    return undefined;
   }, [columns, drawUndrawnRow, paneId, rowElement]);
 
   const lastSelected = useRef<string | undefined>(undefined);

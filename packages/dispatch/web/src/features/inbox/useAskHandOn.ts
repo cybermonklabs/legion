@@ -108,6 +108,7 @@ function handOnWrite(
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       void queryClient.invalidateQueries({ queryKey: myInboxKey });
       if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
+      return undefined;
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),

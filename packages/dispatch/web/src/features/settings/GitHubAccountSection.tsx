@@ -42,6 +42,7 @@ export function GitHubAccountSection(): ReactNode {
       }
       replaceQueryData(queryClient, query.queryKey, () => status);
       void queryClient.invalidateQueries({ queryKey: query.queryKey });
+      return undefined;
     },
     onError: (error, _input, press) =>
       endedWithoutVerdict(error)
