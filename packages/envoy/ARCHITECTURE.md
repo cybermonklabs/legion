@@ -602,6 +602,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Who follows the thread of a comment, and who left it, is read from the `followed_by` links of the thread's first comment alone (`recipients.ThreadFollows`).
   The newest link to a session decides: it is asserted where the session follows, and not where it left.
+  A comment that the session writes in the thread after it left ends that leave: the session gets replies again, and its newest link still says that it left.
   A session that only wrote in the thread has no link.
   A follow and a leave are still stored in `comment_thread_follows` alone, and the trigger `comment_thread_follows_link` gives each write of that table its link before the commit, because the release before reads only the table.
   The link takes its actor from the event `thread.follower_added` or `thread.follower_removed` of the same transaction, so a write of the table without that event fails.

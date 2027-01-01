@@ -180,6 +180,52 @@ func TestTheMigrationLinksAFollowAsItStandsWhenTheTableIsLocked(t *testing.T) {
 	requireFollowLinks(t, db, "after the migration", "busy", busy)
 }
 
+func TestTheMigrationRunsAgainAfterItsDownFileAndKeepsTheLinksThatStand(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openMigratedTestStore(t, migrationBefore(t, threadFollowLinksVersion))
+	if err := db.MigrateThrough(ctx, threadFollowLinksVersion); err != nil {
+		t.Fatal(err)
+	}
+	seedFollowedComments(t, db)
+	still := followedBefore(t, db, followedIssueComment, "still", true, "alice")
+	followed := followedBefore(t, db, followedIssueComment, "busy", true, "alice")
+	left := followedBefore(t, db, followedIssueComment, "busy", false, "bob")
+
+	if err := runDownScript(t, db, "20270101041500_comment_thread_follow_links", psqlStops); err != nil {
+		t.Fatal(err)
+	}
+	var applied bool
+	if err := db.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, threadFollowLinksVersion).Scan(&applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied {
+		t.Fatal("the down file keeps the version, so the next start makes no trigger")
+	}
+	between := followedBefore(t, db, followedIssueComment, "between", false, "alice")
+	followedBefore(t, db, followedIssueComment, "busy", true, "alice")
+	requireFollowLinks(t, db, "after the down file", "between")
+
+	busy := followLink{Root: followedIssueComment, Session: "busy", Follows: true, Who: "carol", Node: followingSessionNode}
+	migration := make(chan error, 1)
+	if err := inTransaction(t, db, func(tx pgx.Tx) {
+		followAsBefore(t, ctx, tx, followedIssueComment, "busy", false, "bob")
+		go func() { migration <- db.MigrateThrough(ctx, threadFollowLinksVersion) }()
+		waitForQueuedLock(t, db, migrationLockKey, "public.comment_thread_follows", "ShareRowExclusiveLock")
+		busy.At, busy.Cause = followAsBefore(t, ctx, tx, followedIssueComment, "busy", true, "carol")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-migration; err != nil {
+		t.Fatal(err)
+	}
+	requireFollowLinks(t, db, "after the second run", "still", still)
+	requireFollowLinks(t, db, "after the second run", "between", between)
+	requireFollowLinks(t, db, "after the second run", "busy", followed, left, busy)
+	again := followedBefore(t, db, followedIssueComment, "between", true, "alice")
+	requireFollowLinks(t, db, "after a follow behind the second run", "between", between, again)
+}
+
 func TestAStoredFollowHasItsLinkFromTheCommitOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

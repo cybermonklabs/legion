@@ -49,11 +49,13 @@ func ThreadRootless(commentID string) error {
 		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
-// SetThreadFollow stores that a session follows a thread, or left it, where its links do not say so
-// already. The trigger comment_thread_follows_link turns the stored row into the next of those links,
-// and takes who and why from the session's last event in the thread. So the caller appends that
-// event, and then runs linkThreadFollow: at the commit the link would come too late for a read of
-// the followers in the same transaction.
+// SetThreadFollow stores that a session follows a thread, or left it, and answers whether it did. It
+// stores nothing where that is so already, with the comments of the session counted: a session that
+// wrote in the thread follows it with no link, and a comment after a leave ends the leave. The
+// trigger comment_thread_follows_link turns the stored row into the session's next link, and takes
+// who and why from the session's last event in the thread. So the caller appends that event, and then
+// runs linkThreadFollow: at the commit the link would come too late for a read of the followers in
+// the same transaction.
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
 	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {

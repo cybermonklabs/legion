@@ -16,7 +16,8 @@
 -- Locks. The first pass over the rows takes no lock on comment_thread_follows, so follows and leaves go on. Then the table gets
 -- SHARE ROW EXCLUSIVE, which create trigger takes too: a follow and a leave wait from there to the commit, and no read does. The
 -- second pass compares every row. A row that changed since the first pass gets one link in place of the first pass's, which nobody
--- has read yet: a session can give two commands in between, and the links of a pair would miss the earlier one. No row changes
+-- has read yet: a session can give two commands in between, and the links of a pair would miss the earlier one. The xmin of a link
+-- tells that this transaction wrote it. A link from before the down file stays, because reads have answered with it. No row changes
 -- between that pass and the trigger. Nothing else of graph_nodes and graph_tuples changes, and rows are only added to them.
 --
 -- The way back is an image rollback alone.
@@ -105,7 +106,8 @@ begin
   for follow in select f.* from public.comment_thread_follows f where not public.comment_thread_follow_linked(f) loop
     delete from public.graph_tuples link
      where link.from_kind = 'comment' and link.from_id = follow.comment_id::text
-       and link.kind = 'followed_by' and link.to_kind = 'session' and link.to_id = follow.session_id;
+       and link.kind = 'followed_by' and link.to_kind = 'session' and link.to_id = follow.session_id
+       and link.xmin = pg_current_xact_id()::xid;
     perform public.link_comment_thread_follow(follow.comment_id, follow.session_id);
     if not public.comment_thread_follow_linked(follow) then
       raise exception 'the row of session % and the thread of comment % has no equal link', follow.session_id, follow.comment_id;

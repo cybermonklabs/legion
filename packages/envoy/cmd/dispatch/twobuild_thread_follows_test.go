@@ -16,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const threadFollowWorkers = 6
+const (
+	threadFollowWorkers  = 6
+	longestThreadCommand = 3 * time.Second
+)
 
 type threadFollowWorld struct {
 	builds   *twoBuilds
@@ -74,8 +77,8 @@ func TestEachFollowAndLeaveOfAThreadHasItsLinkWhileTwoBuildsServe(t *testing.T) 
 		const session = "session-leaves-twice"
 		thread := world.threads[0]
 		world.follow(t, previous, http.MethodDelete, thread, session)
-		previous.sendExpecting(t, agentBearer(), "/api/v1/issues/"+world.issue+"/comments",
-			map[string]any{"body": "One more thought.", "reply_to": thread, "actor": threadFollowActor(session)}, http.StatusCreated, nil)
+		seedAgentCall(t, previous, http.MethodPost, "/api/v1/issues/"+world.issue+"/comments",
+			map[string]any{"body": "One more thought.", "reply_to": thread, "actor": seedSession(session)}, http.StatusCreated)
 		for _, server := range []*dispatchProcess{previous, current} {
 			if !world.follows(t, server, thread, session) {
 				t.Errorf("the %s does not list the session that left and then wrote", builds.buildName(server))
@@ -114,17 +117,11 @@ func newThreadFollowWorld(t *testing.T, builds *twoBuilds, p *dispatchProcess) *
 	project := uniqueProjectKey(t, "TFL")
 	p.createProject(t, project, "Threads and who follows them")
 	world.issue, _ = p.createIssueIn(t, project, "Threads and who follows them", "The quick brown fox jumps.\n")
-	var uploaded struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	p.sendExpecting(t, asUser(dispatchTestLogin), "/api/v1/projects/"+project+"/artifacts",
-		map[string]any{"name": "threads.md", "content": "The quick brown fox jumps.\n"}, http.StatusCreated, &uploaded)
+	document := seedProjectDocument(t, p, project, "threads.md", "The quick brown fox jumps.\n")
 	for range 2 {
 		world.threads = append(world.threads,
 			world.comment(t, p, "/api/v1/issues/"+world.issue+"/comments"),
-			world.comment(t, p, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/comments"))
+			world.comment(t, p, "/api/v1/artifacts/"+document+"/comments"))
 	}
 	for at := range 4 {
 		world.sessions = append(world.sessions, fmt.Sprintf("session-in-the-load-%d", at))
@@ -132,30 +129,9 @@ func newThreadFollowWorld(t *testing.T, builds *twoBuilds, p *dispatchProcess) *
 	return world
 }
 
-func threadFollowActor(session string) map[string]string {
-	return map[string]string{"kind": "session", "id": session}
-}
-
-func (p *dispatchProcess) sendExpecting(t *testing.T, header http.Header, path string, body any, status int, into any) {
-	t.Helper()
-	answer := p.send(t, http.MethodPost, path, jsonBody(t, body), header)
-	if answer.status != status {
-		t.Fatalf("POST %s: %s, want %d", path, answer, status)
-	}
-	if into != nil {
-		if err := json.Unmarshal(answer.body, into); err != nil {
-			t.Fatalf("read the answer of POST %s: %v: %s", path, err, answer.body)
-		}
-	}
-}
-
 func (w *threadFollowWorld) comment(t *testing.T, p *dispatchProcess, path string) string {
 	t.Helper()
-	var created struct {
-		ID string `json:"id"`
-	}
-	p.sendExpecting(t, asUser(dispatchTestLogin), path, map[string]string{"body": "A thread to follow."}, http.StatusCreated, &created)
-	return created.ID
+	return seededID(t, "the comment", p.call(t, http.MethodPost, path, jsonBody(t, map[string]string{"body": "A thread to follow."}), http.StatusCreated))
 }
 
 func (w *threadFollowWorld) move(t *testing.T, p *dispatchProcess, comment, under, revision string) string {
@@ -164,16 +140,16 @@ func (w *threadFollowWorld) move(t *testing.T, p *dispatchProcess, comment, unde
 	if revision != "" {
 		op["revision"] = revision
 	}
-	var answer struct {
+	answer := p.call(t, http.MethodPost, "/api/v2/issues/"+w.issue+"/node-operations", jsonBody(t, map[string]any{"ops": []any{op}}), http.StatusOK)
+	var moved struct {
 		Nodes []struct {
 			Revision string `json:"revision"`
 		} `json:"nodes"`
 	}
-	p.sendExpecting(t, asUser(dispatchTestLogin), "/api/v2/issues/"+w.issue+"/node-operations", map[string]any{"ops": []any{op}}, http.StatusOK, &answer)
-	if len(answer.Nodes) != 1 || answer.Nodes[0].Revision == "" {
-		t.Fatalf("the %s answers the move with %+v, want the comment and its revision", w.builds.buildName(p), answer)
+	if err := json.Unmarshal(answer, &moved); err != nil || len(moved.Nodes) != 1 || moved.Nodes[0].Revision == "" {
+		t.Fatalf("the %s answers the move with %s, want the comment and its revision: %v", w.builds.buildName(p), answer, err)
 	}
-	return answer.Nodes[0].Revision
+	return moved.Nodes[0].Revision
 }
 
 func (w *threadFollowWorld) tryFollow(p *dispatchProcess, method, thread, session string, byPerson bool) error {
@@ -274,6 +250,9 @@ func (l *threadFollowLoad) report(t *testing.T, on string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t.Logf("%s: %d commands, the longest %s", on, l.commands, l.longest)
+	if l.longest > longestThreadCommand {
+		t.Errorf("%s: the longest command took %s, want at most %s", on, l.longest, longestThreadCommand)
+	}
 	l.commands, l.longest = 0, 0
 }
 
