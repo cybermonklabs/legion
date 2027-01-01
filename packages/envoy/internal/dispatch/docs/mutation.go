@@ -2048,93 +2048,6 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	return write.prepared.tree.Node(), nil
 }
 
-var (
-	tableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', row_open
-		from ` + asksAnchorTarget.from + `
-		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
-	`
-	tableCommentAnchorsQuery = `
-		select id::text, anchor->>'mark_id', resolved
-		from comments
-		where ` + commentsAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
-	`
-)
-
-func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, snapshots []tableAnchorSnapshot) error {
-	byMark := make(map[string]tableAnchorSnapshot)
-	for _, snapshot := range snapshots {
-		for _, markID := range snapshot.markIDs {
-			byMark[markID] = snapshot
-		}
-	}
-	if len(byMark) == 0 {
-		return nil
-	}
-	markIDs := make([]string, 0, len(byMark))
-	for markID := range byMark {
-		markIDs = append(markIDs, markID)
-	}
-	sort.Strings(markIDs)
-	seen := make(map[string]struct{}, len(markIDs))
-	var active []string
-	rows, err := tx.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
-	if err != nil {
-		return fmt.Errorf("read table ask anchors: %w", err)
-	}
-	for rows.Next() {
-		var id, markID string
-		var open bool
-		if err := rows.Scan(&id, &markID, &open); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan table ask anchor: %w", err)
-		}
-		seen[markID] = struct{}{}
-		if open {
-			active = append(active, "ask "+id+" (anchor "+markID+")")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate table ask anchors: %w", err)
-	}
-	rows.Close()
-
-	rows, err = tx.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
-	if err != nil {
-		return fmt.Errorf("read table comment anchors: %w", err)
-	}
-	for rows.Next() {
-		var id, markID string
-		var resolved bool
-		if err := rows.Scan(&id, &markID, &resolved); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan table comment anchor: %w", err)
-		}
-		seen[markID] = struct{}{}
-		if !resolved {
-			active = append(active, "comment "+id+" (anchor "+markID+")")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate table comment anchors: %w", err)
-	}
-	rows.Close()
-	for _, markID := range markIDs {
-		if _, found := seen[markID]; !found {
-			snapshot := byMark[markID]
-			return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor mark: %s", snapshot.axis, snapshot.index, markID)}
-		}
-	}
-	if len(active) == 0 {
-		return nil
-	}
-	sort.Strings(active)
-	first := byMark[markIDs[0]]
-	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d would remove active anchors: %s", first.axis, first.index, strings.Join(active, ", "))}
-}
-
 func (s *Service) warmLiveDocument(ctx context.Context, artifactID string) error {
 	err := s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
@@ -2185,9 +2098,6 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
-		}
-		if err := checkTableAnchorRows(ctx, tx, artifactID, prevalidated.snapshots); err != nil {
-			return EditOutcome{}, err
 		}
 		write.prevalidated = prevalidated
 		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
