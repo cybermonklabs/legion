@@ -3180,6 +3180,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
 	}
 	recordCorpusAgents(t, database, corpus.PublicProject)
+	apitest.SeedSession(t, database, "ses-sre", corpus.PublicProject)
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	listenerURL := streamFakeListener(t, roster)
