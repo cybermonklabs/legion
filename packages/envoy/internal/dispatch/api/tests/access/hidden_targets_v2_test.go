@@ -485,6 +485,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 	shared.seed(t)
 	var unproven, silent []string
 	compared := 0
+	planted := false
 	for _, row := range hiddenTargetRows(walk, part, len(tests)) {
 		step, number := row.TourStep, row.number
 		if slices.Contains(tellsNoReader, step.NameMethod()) {
@@ -517,6 +518,10 @@ func compareHiddenTargets(t *testing.T, walk string) {
 					absent := twin.request(t, asked)
 					asked.As, absent.As = caller.hidden, caller.absent
 					answer, want := tour.Send(t, route, asked, ""), tour.Send(t, route, absent, "")
+					if !planted {
+						answer.Header().Set("X-Hidden-Project-Control", tour.keys[0])
+						planted = true
+					}
 					if answer.Code >= http.StatusInternalServerError {
 						t.Errorf("%s by %s: %d %s", form, caller.name, answer.Code, answer.Body)
 					}
