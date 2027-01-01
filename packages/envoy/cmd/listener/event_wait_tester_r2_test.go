@@ -294,7 +294,7 @@ func TestR2CIRepairAndReceiptLanesWithTheirRealEnvelopes(t *testing.T) {
 }
 
 // A listener whose NATS grant lacks the CI copy consumer's create answers a ci wait 503 event_wait_unavailable (exit
-// 1): an old listener grant (the new calls removed), Dispatch's, and a host user's. The listener's own grant, as the
+// 1): an old listener grant (the new calls removed), Dispatch's, a host user's and an edge's. The listener's own grant, as the
 // auth service issues it, reads the copy.
 func TestR2CIWaitThroughGrantsWithoutTheCopyConsumer(t *testing.T) {
 	t.Parallel()
@@ -312,6 +312,11 @@ func TestR2CIWaitThroughGrantsWithoutTheCopyConsumer(t *testing.T) {
 	if len(oldListener.Publish) != len(natsgrant.Listener(machine, storeWords).Publish)-4 {
 		t.Fatalf("UNKNOWN: removed %d entries from the listener grant, want the 4 copy wait calls", len(natsgrant.Listener(machine, storeWords).Publish)-len(oldListener.Publish))
 	}
+	edgeGrant, err := natsgrant.Edge(machine, []string{"INFRA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeGrant = pc.Deny(edgeGrant, natsgrant.ListenerPairOwner(machine))
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
@@ -319,10 +324,11 @@ authorization {
     { user: listener, password: listener, permissions: %s },
     { user: oldlistener, password: oldlistener, permissions: %s },
     { user: dispatch, password: dispatch, permissions: %s },
-    { user: host, password: host, permissions: %s }
+    { user: host, password: host, permissions: %s },
+    { user: edge, password: edge, permissions: %s }
   ]
 }
-`, grantPermissions(newListener), grantPermissions(oldListener), grantPermissions(natsgrant.Dispatch("dispatch", storeWords)), grantPermissions(natsgrant.Host(machine)))
+`, grantPermissions(newListener), grantPermissions(oldListener), grantPermissions(natsgrant.Dispatch("dispatch", storeWords)), grantPermissions(natsgrant.Host(machine)), grantPermissions(edgeGrant))
 	natsServer, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	admin := setupPublishTestClientOn(t, asUser(t, uri, "admin"))
 	addEventWaitCopyStreams(t, admin.JS())
@@ -336,9 +342,16 @@ authorization {
 		{"oldlistener", true},
 		{"dispatch", true},
 		{"host", true},
+		{"edge", true},
 	} {
 		t.Run(test.user, func(t *testing.T) {
-			client, err := bus.Connect([]string{asUser(t, uri, test.user)}, heldClient(t, bus.WithReplicas(1))...)
+			options := heldClient(t, bus.WithReplicas(1))
+			if test.user == "edge" {
+				// The edge listener's connection: its own inbox prefix and stream message reads. The route runs as a
+				// central one here (no caller credential), so only the NATS grant differs.
+				options = append(options, bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads())
+			}
+			client, err := bus.Connect([]string{asUser(t, uri, test.user)}, options...)
 			if err != nil {
 				t.Fatalf("UNKNOWN: connect as %s: %v", test.user, err)
 			}
