@@ -1198,6 +1198,24 @@ describe("every committed recording answers what the generated contract declares
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
   });
 
+  test("a recording holds a read once, though two tabs sent it for two reasons", () => {
+    const sentBy = (tab: string, read: string): HarEntry => {
+      const entry = answered("GET", `${live}/api/v1/projects`, 200, {});
+      const named = [
+        { name: "Dispatch-Web-Browser", value: `${tab}-browser` },
+        { name: "Dispatch-Web-Tab", value: tab },
+        { name: "Dispatch-Web-Read", value: read },
+        { name: "Dispatch-Trees", value: "1" },
+      ];
+      return { ...entry, request: { ...entry.request, headers: named } };
+    };
+    const entries = [sentBy("tab-1", "initial"), sentBy("tab-2", "background")];
+    const { log } = normalise({ log: { entries } }, live);
+    expect(log.entries.map(({ request }) => request.headers)).toEqual([
+      [{ name: "Dispatch-Trees", value: "1" }],
+    ]);
+  });
+
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
     const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
     const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
