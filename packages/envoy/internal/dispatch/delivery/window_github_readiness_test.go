@@ -431,6 +431,56 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 	}
 }
 
+// GitHub's CONFLICTING decides nothing for the merge bot: just before the merge call git merges the
+// tested head into the default branch itself (dispatch://INFRA-7964/spec#b-r-land). So the read of a
+// conflicting pull request keeps the rules and the checks at its head, with which the bot judges it.
+// A pull request that still needs a review stays no candidate, with neither.
+func TestReadinessKeepsTheRulesAndHeadChecksOfAConflictingPullRequest(t *testing.T) {
+	t.Parallel()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := newReadinessTestReconcile(t)
+	for _, row := range []struct {
+		name, mergeable, review string
+		candidate               bool
+	}{
+		{"conflicting", "CONFLICTING", "APPROVED", true},
+		{"a review required", "MERGEABLE", "REVIEW_REQUIRED", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := readinessTestPull(row.mergeable, "base")
+			body["reviewDecision"] = row.review
+			body["potentialMergeCommit"] = nil
+			body["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 23)
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pull windowGitHubPull
+			if err := json.Unmarshal(raw, &pull); err != nil {
+				t.Fatal(err)
+			}
+			cost := &windowPassCost{}
+			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
+				Checks: mergewindow.BranchRules{Read: true}}, nil, windowTestStart)
+			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+			if got == nil || got.MergeCommit != "" || got.MergeChecks != nil {
+				t.Fatalf("readiness = %+v, want one with no test merge", got)
+			}
+			kept := got.Rules != nil && got.HeadChecks != nil && got.HeadChecks.Commit == "head-7" && got.HeadShows("ci-ok")
+			if got.NonCandidate == row.candidate || kept != row.candidate {
+				t.Fatalf("non_candidate=%t rules=%+v head checks=%+v; want candidate=%t with the rules and head checks only then",
+					got.NonCandidate, got.Rules, got.HeadChecks, row.candidate)
+			}
+			if row.mergeable == "CONFLICTING" && got.Conflict != "CONFLICTING" {
+				t.Fatalf("conflict = %q, want GitHub's CONFLICTING kept", got.Conflict)
+			}
+		})
+	}
+}
+
 func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 	t.Parallel()
 	const canary = "readiness-credential-canary"
