@@ -145,7 +145,7 @@ type KeyStatement struct {
 	shared  []bool
 	members []string
 	modes   []Mode
-	site    string
+	site    takeSite
 }
 
 // SQL returns the statement's text, which is the same for every statement of its row and form
@@ -269,9 +269,7 @@ func newKeyStatement(row *Row, sql string, keys []TakeKey) KeyStatement {
 	for i, key := range keys {
 		s.inputs[i], s.members[i] = key.input, key.member
 	}
-	if recording() {
-		s.site = callSite()
-	}
+	s.site = siteOfTake()
 	return s
 }
 

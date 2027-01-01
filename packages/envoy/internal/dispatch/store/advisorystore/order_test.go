@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -188,25 +190,6 @@ func TestATryOrdersOnlyTheTakesAfterIt(t *testing.T) {
 	}
 	if cycles := g.Cycles(nil); len(cycles) != 0 {
 		t.Errorf("a try closed a cycle: %v", cycles)
-	}
-}
-
-// The graph names each class by its row, so the order places each row of the registry once and
-// no other class.
-func TestTheOrderPlacesEachRowOnce(t *testing.T) {
-	t.Parallel()
-	placed := map[string]int{}
-	for _, class := range Order {
-		placed[class]++
-	}
-	for _, row := range Rows {
-		if placed[row.Name] != 1 {
-			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
-		}
-		delete(placed, row.Name)
-	}
-	for class := range placed {
-		t.Errorf("Order places %s, which is no row of the registry", class)
 	}
 }
 

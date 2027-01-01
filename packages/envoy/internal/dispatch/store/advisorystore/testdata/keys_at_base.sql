@@ -754,13 +754,6 @@ select pg_try_advisory_xact_lock_shared(hashtextextended('pull-request-link-read
 \echo '# captured at e54d6530 (internal/dispatch/api/workflow_tasks.go:1061)'
 select 'pull-request-link-read', 'tried shared', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
 rollback;
--- 6a84389c867c internal/dispatch/delivery/change_mover.go:23, the change log's lock, which a move of
--- the waiting changes tries
-begin;
-select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
-\echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
-select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
-rollback;
 -- 3925a28f internal/dispatch/store/meaning_vectors_graph_build.go:39,46, the meaning graph builds'
 -- key, which each graph build's connection holds shared for its session
 select pg_catalog.pg_advisory_lock_shared(0x4d47524150484244::pg_catalog.int8) \g /dev/null

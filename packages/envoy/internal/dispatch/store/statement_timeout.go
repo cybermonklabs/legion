@@ -143,14 +143,7 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
 // instead, on a transaction and on a session alike, except the callers that still take through
 // store's helpers until they move to the registry: the take lifts the default by itself.
-// The move of the delivery changes (`DrainPending` in `internal/dispatch/delivery`) queues its lock
-// wait itself, in a pipeline that runs outside a transaction block and whose lock ends with it:
-// `SaveStatementTimeout`, `LiftDefaultStatementTimeout`, the statement of the registry's take
-// (`Take.SQL`) and `RestoreStatementTimeout`, and then the move, which so runs under the bound that
-// was in force before the wait.
-// Queue a lock wait that way only where no statement of the pipeline names a table, because pgx
-// prepares them all before the lift runs, and the prepare of a statement that names a table can
-// wait for that table's lock.
+
 // No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)

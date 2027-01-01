@@ -1,7 +1,7 @@
 # go-step-reads-before-gate: TransactionStep reads the fence in a statement it sends before the one that takes the gate, so the read's snapshot is taken before it waits for the gate, and a write queued behind a raise compares its epoch with the fence the raise replaced, which violates fenceCodeAgrees.
 --- a/packages/envoy/internal/dispatch/legion/fence.go
 +++ b/packages/envoy/internal/dispatch/legion/fence.go
-@@ -205,6 +205,16 @@
+@@ -201,6 +201,16 @@
  		var isolation string
  		var fence int64
  		batch := &pgx.Batch{}
@@ -18,7 +18,7 @@
  		gate := advisorystore.LockLegionFenceGateIfWrote(project)
  		sql, args := gate.SQL()
  		taken := batch.Queue(sql, args...)
-@@ -218,16 +228,6 @@
+@@ -214,16 +224,6 @@
  		}
  		var locks advisorystore.Batch
  		locks.Track(taken, gate)

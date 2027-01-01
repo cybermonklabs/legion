@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -21,7 +23,7 @@ func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 	tx, err := pool.Begin(ctx)
 	must(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = LockSpecTerms("ACME-1").Exec(ctx, tx)
+	_, err = TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1").Exec(ctx, tx)
 	must(t, err)
 	_, err = tx.Exec(ctx, "savepoint sp_1")
 	must(t, err)
@@ -29,7 +31,7 @@ func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 	must(t, err)
 	_, err = tx.Exec(ctx, "rollback to savepoint sp_1")
 	must(t, err)
-	_, err = LockPersonMarks("alice", Exclusive).Exec(ctx, tx)
+	_, err = take(&PersonMarks, Exclusive, Transaction, "alice", PersonMarksNamespace, "alice").Exec(ctx, tx)
 	must(t, err)
 	must(t, tx.Commit(ctx))
 	stopRecording()

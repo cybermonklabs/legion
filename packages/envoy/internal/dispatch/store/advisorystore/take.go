@@ -173,14 +173,57 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
+// OwnerLocks takes the owner locks of keys (store.Owner.LockKey), of one or several kinds, in one
+// statement in mode: each key is timed, held and recorded as its own kind's row.
 func OwnerLocks(mode Mode, keys []string) Take {
 	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys)
 	t.keys, t.owners = keys, true
 	return t
 }
 
-func OwnerWrite(key string) Take {
-	return Take{row: ownerOf(key), key: key, statement: Statement{Exclusive, Transaction, ownerWriteLock}, args: []any{OwnerLockNamespace, key}}
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+func LockIndexRetirement() Take {
+	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
+}
+
+func LockMachineLoginApprovals(email string, mode Mode) Take {
+	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t.spelled = email
+	return t
+}
+
+func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
+}
+
+func LockSearchIndexBuild() Take {
+	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
+}
+
+func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
+
+// LockSessionMoves takes the lock of the moves of session, a session id.
+func LockSessionMoves(session string) Take {
+	return take(&SessionMoves, Exclusive, Transaction, session, session)
+}
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 }
 
 func ownerOf(key string) *Row {
@@ -214,24 +257,8 @@ func LockSessionTie(session string) Take {
 	return take(&SessionTie, Exclusive, Transaction, session, session)
 }
 
-func LockMachineLoginApprovals(email string, mode Mode) Take {
-	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
-	t.spelled = email
-	return t
-}
-
 func LockAccessGroupName(name string) Take {
 	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
-}
-
-func LockSlackChannels() Take { return take(&SlackChannels, Exclusive, Transaction, "") }
-
-func LockGroupOwner(owner string) Take {
-	return take(&GroupOwner, Exclusive, Transaction, owner, owner)
-}
-
-func LockProjectIssueDependencies(project string) Take {
-	return take(&ProjectIssueDependencies, Exclusive, Transaction, project, project)
 }
 
 func LockDeploymentIssueDependencies(mode Mode) Take {
@@ -291,17 +318,7 @@ func LockDeployProgramSet(repo string, mode Mode) Take {
 	return take(&DeployProgramSet, mode, Transaction, repo, repo)
 }
 
-func LockDeliverySessionGroups() Take {
-	return take(&DeliverySessionGroups, Exclusive, Transaction, "")
-}
-
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
-
-// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
-// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
-// tries the key only while a change waits, and its answer does not say whether it tried, so the
-// registry does not time it.
-func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, and logs one delivery change. Each argument is an SQL expression for the function's
@@ -313,20 +330,6 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
-}
-
-func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
-
-func LockSearchIndexBuild() Take {
-	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
-}
-
-func LockIndexRetirement() Take {
-	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
-}
-
-func LockOwedIndexBuild() Take {
-	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 }
 
 func LockProjectCopies(project string) Take {
@@ -370,24 +373,6 @@ func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "
 // TryBuildAnnounceSession tries the announcement publisher's session lock.
 func TryBuildAnnounceSession() Take {
 	return take(&BuildAnnounce, Tried, Session, "", BuildAnnounceKey)
-}
-
-func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
-
-func LockWorkflowTaskAttemptKeysFill() Take {
-	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
-}
-
-func LockClickHouseMigration() Take {
-	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
-}
-
-func LockDeferredIndexBuild() Take {
-	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
-}
-
-func LockMigrationRun() Take {
-	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
 func linkReadIdentity(repo string, number int64) string {
@@ -439,19 +424,9 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	return t
 }
 
-// LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
-// before it reads a source row, through the function that spells its key.
-func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }
-
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
 func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
-}
-
-// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
-// of that lane's connection it is taken on.
-func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
-	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
 }
 
 // LockGoingAgent takes the lock of instance's working command-bar runs.
@@ -536,11 +511,6 @@ func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive,
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
-}
-
-// LockSessionMoves takes the lock of the moves of session, a session id.
-func LockSessionMoves(session string) Take {
-	return take(&SessionMoves, Exclusive, Transaction, session, session)
 }
 
 // LockCILaneControls takes the lock of the CI lane's controls.

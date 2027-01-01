@@ -318,16 +318,13 @@ var (
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go: for
-	// a move of the waiting changes, which waits for the key (delivery.DrainPending) or tries it
-	// (delivery.ChangeMover), and in a testhooks build ahead of a session-group write (delivery's
-	// queueLockChanges). The registry times the session-group write's take alone.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), untimed, and so does
+	// Go, in a testhooks build, ahead of a session-group write (delivery's queueLockChanges).
 	DeliveryChangeLog = Row{
-		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:            "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:               "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		Statements:        []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}, {Tried, Transaction, deliveryChangeLogTry}},
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "6a84389c867c"}},
+		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -439,10 +436,10 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
-	// LockPriorityMembers takes PriorityMembers exclusive, through priority_members_lock, and only
-	// the SQL function priority_members_lock_shared (migration 20261206010100) takes it shared, so
-	// the row names that mode and its function apart (SQLModes), and the registry times only
-	// LockPriorityMembers' take.
+	// PriorityMembers' statement takes it exclusive, through priority_members_lock, and only the SQL
+	// function priority_members_lock_shared (migration 20261206010100) takes it shared, so the row
+	// names that mode and its function apart (SQLModes), and the registry times only the exclusive
+	// take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
