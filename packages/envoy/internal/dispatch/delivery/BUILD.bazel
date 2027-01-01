@@ -436,6 +436,7 @@ go_test(
         "window_slim_body_test.go",
         "window_snapshot_hooks_test.go",
         "window_snapshot_test.go",
+        "window_stack_refresh_test.go",
         "window_subjects_test.go",
         "window_sweep_test.go",
         "window_task_readiness_test.go",
