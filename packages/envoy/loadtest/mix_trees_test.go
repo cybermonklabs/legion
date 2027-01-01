@@ -358,7 +358,8 @@ func TestTheReplaySendsDispatchAsksOnABrowsersPlainTextRead(t *testing.T) {
 }
 
 type treesClass struct {
-	name, want       string
+	name             string
+	want             []string
 	queries, headers []string
 	statuses         []int
 }
@@ -377,8 +378,8 @@ func (c *treesClass) add(read treesRead) {
 
 func (c *treesClass) check(t *testing.T) {
 	t.Helper()
-	if !slices.Equal(c.queries, []string{c.want}) {
-		t.Errorf("%s were sent with the queries %q, want only %q", c.name, c.queries, c.want)
+	if !slices.Equal(slices.Sorted(slices.Values(c.queries)), slices.Sorted(slices.Values(c.want))) {
+		t.Errorf("%s were sent with the queries %q, want each of %q and no other", c.name, c.queries, c.want)
 	}
 }
 
@@ -426,8 +427,8 @@ func TestTheReplaysCredentialReadsNameTheApprover(t *testing.T) {
 	a := newAPI(server.URL, mixAgentToken, 1)
 	r := rand.New(rand.NewPCG(7159, 3))
 	classes := map[string]*treesClass{
-		"/api/v1/credential-requests": {name: "the credential requests reads", want: "approver=me"},
-		"/api/v1/credential-grants":   {name: "the credential grants reads", want: "approver=me"},
+		"/api/v1/credential-requests": {name: "the credential requests reads", want: []string{"approver=me"}},
+		"/api/v1/credential-grants":   {name: "the credential grants reads", want: []string{"approver=me"}},
 	}
 	for range 20 {
 		req, ok := d.draw(r)
@@ -467,15 +468,16 @@ func TestTheReplaysBrowserReadsSendTheBrowsersForm(t *testing.T) {
 	t.Cleanup(server.Close)
 	const questions = "GET /api/v1/references/questions"
 	forms := []struct {
-		mount, browser, plain string
-		trees                 bool
+		mount, browser string
+		plain          []string
+		trees          bool
 	}{
-		{"GET /api/v1/issues/{key}/comments", "limit=100&order=activity", "", true},
-		{"GET /api/v1/issues/{key}/results", "results=standing&comparisons=none", "", false},
-		{"GET /api/v1/me/replies", "kind=reply%2Cagent&limit=1", "", true},
-		{"GET /api/v1/issues/{key}/asks", "state=all", "", true},
-		{"GET /api/v1/issues/{key}", "artifacts=documents&versions=latest", "", true},
-		{questions, "", "", true},
+		{"GET /api/v1/issues/{key}/comments", "limit=100&order=activity", []string{""}, true},
+		{"GET /api/v1/issues/{key}/results", "results=standing&comparisons=none", []string{""}, false},
+		{"GET /api/v1/me/replies", "kind=reply%2Cagent&limit=1", []string{""}, true},
+		{"GET /api/v1/issues/{key}/asks", "state=all", []string{""}, true},
+		{"GET /api/v1/issues/{key}", "artifacts=documents&versions=latest", []string{"", "referenced_by_count=none"}, true},
+		{questions, "", []string{""}, true},
 	}
 	var routes []mixRoute
 	browser, other := map[string]*treesClass{}, map[string]*treesClass{}
@@ -487,7 +489,7 @@ func TestTheReplaysBrowserReadsSendTheBrowsersForm(t *testing.T) {
 		route.Peers.CallerKinds = map[string]mixCount{mixPersonKind: {Requests: 300, Callers: 3}}
 		route.Keys = []mixKeySpread{{Hole: "key", Distinct: 1, Top: []mixKeyWeight{{Key: "TB-1", Weight: 1}}}}
 		routes = append(routes, route)
-		browser[form.mount] = &treesClass{name: form.mount + "'s reads drawn as a browser's", want: form.browser}
+		browser[form.mount] = &treesClass{name: form.mount + "'s reads drawn as a browser's", want: []string{form.browser}}
 		other[form.mount] = &treesClass{name: form.mount + "'s other reads", want: form.plain}
 	}
 	mr, d := changedDrawer(t, isolatedTestDatabaseURL(t, ctx, database), mixDocument{Schema: mixSchema, Routes: routes},
@@ -520,5 +522,6 @@ func TestTheReplaysBrowserReadsSendTheBrowsersForm(t *testing.T) {
 		b.checkTrees(t, trees)
 		o.checkTrees(t, "")
 		b.admitted(t)
+		o.admitted(t)
 	}
 }
