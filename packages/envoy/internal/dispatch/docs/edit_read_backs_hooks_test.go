@@ -302,40 +302,51 @@ func TestAnEditBesideAQuoteThatAPersonEmptiedIsStored(t *testing.T) {
 			if test.headingID != "" {
 				peer.editTree(setHeadingID(test.headingID))
 			}
+			before := roomMarkdown(t, service, artifactID)
 
 			outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Text.", With: "Text, changed."}}, editingSession, nil)
 
 			if err != nil || !outcome.Changed {
 				t.Fatalf("the edit answered %+v, %v, want it stored", outcome, err)
 			}
-			if got, want := roomMarkdown(t, service, artifactID), "## Plan\n\n>\n\nText, changed.\n"; got != want {
+			if got, want := roomMarkdown(t, service, artifactID), strings.Replace(before, "Text.", "Text, changed.", 1); got != want {
 				t.Errorf("the document reads\n%q\nwant\n%q", got, want)
 			}
 		})
 	}
 }
 
-func TestAReplacementThatEmptiesAQuoteIsRefused(t *testing.T) {
+func TestAReplacementThatLeavesNothingButEmptyParagraphsIsRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	holdRoomsResident(t, service)
-	seedServiceText(t, service, artifactID, "> One.\n>\n> Two.\n\nText.\n")
-	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
-	peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Children[0].Children = nil
-		return tree
-	})
-	before := roomMarkdown(t, service, artifactID)
+	for _, test := range []struct{ name, markdown, first, last string }{
+		{"a quote", "> One.\n>\n> Two.\n\nText.\n", "One.", "Two."},
+		{"a ticked item", "- [x] Done.\n\n  Details.\n\nText.\n", "Details.", "Done."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, test.markdown)
+			empty := func(text string) error {
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: text, With: ""}}, editingSession, nil)
+				return err
+			}
+			if err := empty(test.first); err != nil {
+				t.Fatalf("empty the paragraph %q: %v", test.first, err)
+			}
+			before := roomMarkdown(t, service, artifactID)
 
-	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Two.", With: ""}}, editingSession, nil)
+			err := empty(test.last)
 
-	var refused *ErrInvalidOp
-	if !errors.As(err, &refused) || refused.Field != "with" {
-		t.Errorf("the replacement answered %v, want its new text refused", err)
-	}
-	if after := roomMarkdown(t, service, artifactID); after != before {
-		t.Errorf("the refused replacement left\n%q\nin place of\n%q", after, before)
+			var refused *ErrInvalidOp
+			if !errors.As(err, &refused) || refused.Field != "with" {
+				t.Errorf("the replacement of %q answered %v, want its new text refused", test.last, err)
+			}
+			if after := roomMarkdown(t, service, artifactID); after != before {
+				t.Errorf("the refused replacement left\n%q\nin place of\n%q", after, before)
+			}
+		})
 	}
 }
 
