@@ -581,6 +581,7 @@ type shadowBase struct {
 	files      map[string]shadowFailedFile
 	status     map[string]string
 	recordless map[string]bool
+	trainWhy   string
 }
 
 func (r *buildShadowRecord) baseCommitGap(base string) (gap string, read bool) {
@@ -637,13 +638,26 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 		return unknown("main's run at base %s has no time of its accepted result, so the base's failure records are unknown", s.BaseSHA)
 	}
 	b.runs = len(mains)
-	switch {
-	case b.runs == 0 && len(acceptedMainRuns(r.MainRuns, s.BaseSHA)) > 0:
+	unusable := func(why string) {
+		b.trainWhy = fmt.Sprintf("main's run at base %s failed, but the bot could not use its failure records for staging %s, so the train's new failures are unknown: part %s",
+			s.BaseSHA, s.ID, why)
+	}
+	noBase := fmt.Sprintf("Dispatch lists no accepted run of main at base %s that ended before the bot decided on staging %s", s.BaseSHA, s.ID)
+	switch late := acceptedMainRuns(r.MainRuns, s.BaseSHA); {
+	case b.runs == 0 && len(late) > 0:
+		ended := make([]string, len(late))
+		for i, run := range late {
+			ended[i] = fmt.Sprintf("its accepted run with Job %s ended at %s", mainRunKey(run), run.Build.Result.RecordedAt.UTC().Format(time.RFC3339))
+		}
+		b.trainWhy = fmt.Sprintf("%s at %s: %s, so the train's new failures are unknown", noBase, decided.UTC().Format(time.RFC3339), strings.Join(ended, ", and "))
 		return noRecords("Dispatch accepted no run of main at the base %s by %s, when the bot computed the target set, so, like the bot, the check reads no failure records at the base",
 			s.BaseSHA, decided.UTC().Format(time.RFC3339))
 	case b.runs == 0:
+		b.trainWhy = noBase + ", so the train's new failures are unknown"
 		return noRecords("Dispatch lists no accepted run of main at the base %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA)
 	case b.runs > 1:
+		b.trainWhy = fmt.Sprintf("Dispatch lists %d accepted runs of main at base %s that ended before the bot decided on staging %s, and the bot uses none, so the train's new failures are unknown",
+			b.runs, s.BaseSHA, s.ID)
 		return noRecords("Dispatch lists %d accepted runs of main at the base %s; like the bot, which takes exactly one, the check reads no failure records at the base", b.runs, s.BaseSHA)
 	}
 	mainRun := mains[0]
@@ -652,6 +666,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 	}
 	for _, job := range mainRun.Build.Jobs {
 		if job.Role == "part" && job.End != "complete" {
+			unusable(fmt.Sprintf("Job %s ended %s", job.Name, job.End))
 			return noRecords("main's run at base %s has part Job %s that ended %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, job.Name, job.End)
 		}
 	}
@@ -709,6 +724,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 				return unknown("main's run at base %s: part %s's test.xml files were not read, so the base's failure records are unknown", s.BaseSHA, part.Job)
 			}
 			if _, held := part.TestXML[label]; !held {
+				unusable(fmt.Sprintf("%s holds no whole test.xml output of %s", part.Job, label))
 				return noRecords("main's run at base %s: part %s holds no whole test.xml output of %s, so, like the bot (missing test output), the check reads no failure records at the base",
 					s.BaseSHA, part.Job, label)
 			}
@@ -720,6 +736,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 		}
 		file, listed := run.FailedTargets[part.Job]
 		if why := baseFileUnused(file, listed); why != "" {
+			unusable(part.Job + " " + why)
 			return noRecords("main's run at base %s: part %s %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, part.Job, why)
 		}
 	}
@@ -1486,7 +1503,12 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 	if len(newFailures) > 0 {
 		trainVerdict = "failed"
 	}
-	out.summary = append(out.summary, fmt.Sprintf("the train's full run gives %s: new failures %s", trainVerdict, joinedOrNone(newFailures)))
+	counted := base.trainWhy == "" || len(trainFailed) == 0
+	if counted {
+		out.summary = append(out.summary, fmt.Sprintf("the train's full run gives %s: new failures %s", trainVerdict, joinedOrNone(newFailures)))
+	} else {
+		out.unread("%s", base.trainWhy)
+	}
 	rows := map[string]bool{}
 	for _, labels := range [][]string{a.firstFailed, slices.Collect(maps.Keys(a.secondStatus)), trainFailed} {
 		for _, label := range labels {
@@ -1501,7 +1523,7 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 		}
 		out.summary = append(out.summary, fmt.Sprintf("%s: first run %s, second run %s, train %s, base match %s", label, or(a.firstStatus[label]), or(a.secondStatus[label]), or(status[label]), match))
 	}
-	if a.verdict == "" {
+	if !counted || a.verdict == "" {
 		return
 	}
 	if a.verdict != trainVerdict {
