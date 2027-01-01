@@ -38,7 +38,14 @@ var errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
 func noticeKeeper(st *store.Store) func(ctx context.Context, issue, key, reason string) error {
 	records := record.NewStore()
 	return func(ctx context.Context, issue, key, reason string) error {
-		return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, time.Now())
+		return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, "", time.Now())
+	}
+}
+
+func lateNoticeKeeper(st *store.Store) func(context.Context, string, string, string, claim.Token) error {
+	records := record.NewStore()
+	return func(ctx context.Context, issue, key, reason string, worker claim.Token) error {
+		return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, worker, time.Now())
 	}
 }
 
@@ -54,7 +61,7 @@ type taskwayRuns struct {
 	recorder      taskwayRunRecorder
 	now           func() time.Time
 	launches      claimLaunchReader
-	shorten       func(claim.Token)
+	registered    func(claim.Token)
 	reread        func(issue string)
 	readIssues    func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
@@ -108,6 +115,7 @@ type taskCustodyRefusals struct {
 	refusing map[claim.TaskLaunch]refusalSpan
 	told     map[string]bool
 	tell     func(ctx context.Context, issue, key, reason string) error
+	tellLate func(ctx context.Context, issue, key, reason string, worker claim.Token) error
 	now      func() time.Time
 }
 
@@ -385,10 +393,20 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 	return state.Turn
 }
 
-func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
+// registers sets what hears of each registration of an agent's session.
+func (t *taskwayRuns) registers(heard func(claim.Token)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.shorten = shorten
+	t.registered = heard
+}
+
+func (t *taskwayRuns) sessionRegistered(token claim.Token) {
+	t.mu.RLock()
+	heard := t.registered
+	t.mu.RUnlock()
+	if heard != nil {
+		heard(token)
+	}
 }
 
 func (t *taskwayRuns) rereads(reread func(issue string)) {
@@ -405,7 +423,7 @@ func (t *taskwayRuns) logger() *slog.Logger {
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
+	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -426,9 +444,6 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
-	}
-	if shorten != nil {
-		shorten(token)
 	}
 	if saved && log != nil {
 		log.Info("taskway: a turn of an agent that the launcher runs has ended",
@@ -475,7 +490,7 @@ func (t *taskwayRuns) silent(ctx context.Context, token claim.Token, ended shimw
 		if err := t.tellArchitect(issue, "silent/"+row.BindingID, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
 			"there is no report, and no wait that the agent declared is open. Legion asked it, and it ended that turn without an answer too. "+
 			"The task is still open. Ask the agent what it needs, or start the task again.",
-			slot, issue, row.Task, row.Issue, row.Attempt, row.Launch)); err != nil {
+			slot, issue, row.Task, row.Issue, row.Attempt, row.Launch), ""); err != nil {
 			return fmt.Errorf("save the notice about a silent agent: %w", err)
 		}
 	}
@@ -611,7 +626,7 @@ func (t *taskwayRuns) ReportsLate(token claim.Token, late []shimwire.LauncherLat
 			report.SavedAt.UTC().Format(time.RFC3339), storetext.FarSideError(report.Why))
 		go func() {
 			for failures := 1; ; failures++ {
-				err := t.tellArchitect(issue, "unanswered/"+report.Key, reason)
+				err := t.tellArchitect(issue, "unanswered/"+report.Key, reason, token)
 				if err == nil {
 					return
 				}
@@ -624,19 +639,22 @@ func (t *taskwayRuns) ReportsLate(token claim.Token, late []shimwire.LauncherLat
 	}
 }
 
-func (t *taskwayRuns) tellArchitect(issue, key, reason string) error {
+func (t *taskwayRuns) tellArchitect(issue, key, reason string, worker claim.Token) error {
 	t.mu.RLock()
 	refusals := t.refusals
 	t.mu.RUnlock()
 	refusals.mu.Lock()
-	tell := refusals.tell
+	tell, late := refusals.tell, refusals.tellLate
 	refusals.mu.Unlock()
-	if tell == nil {
-		return errors.New("the daemon still starts")
-	}
 	ctx, done := context.WithTimeout(context.Background(), lateNoticeBound)
 	defer done()
-	return tell(ctx, issue, key, reason)
+	if worker != "" && late != nil {
+		return late(ctx, issue, key, reason, worker)
+	}
+	if worker == "" && tell != nil {
+		return tell(ctx, issue, key, reason)
+	}
+	return errors.New("the daemon still starts")
 }
 
 func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
@@ -746,6 +764,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
+	w.custodyRefusals.tellLate = lateNoticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()
 	p.agentRuns.mu.Lock()
 	p.agentRuns.readIssues = func(token claim.Token) {
@@ -761,18 +780,18 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
 	}
 	p.agentRuns.opens(opening)
-	agents, registry, _ := p.agentRuns.held()
+	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 		w.outbox.agentRuns = p.agentRuns
 	}
-	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
-	p.agentRuns.tellAgain(notices.shorten)
+	p.agentRuns.registers(notices.registered)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}

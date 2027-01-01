@@ -111,6 +111,10 @@ type admittedBuild struct {
 	build func(units int) string
 }
 
+func (b admittedBuild) staleCount(found int) string {
+	return fmt.Sprintf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", b.name, b.units, found)
+}
+
 func heaviestAdmittedBuilds() []admittedBuild {
 	repeated := func(unit string) func(int) string {
 		return func(units int) string { return strings.Repeat(unit, units) }
@@ -142,6 +146,29 @@ func heaviestAdmittedBuilds() []admittedBuild {
 			return definitions.String()
 		}},
 	}
+}
+
+func heaviestBuildsOf[Part ~string](t *testing.T, tests string, partOf func(name string) Part, part Part, want int) []admittedBuild {
+	t.Helper()
+	return buildsOfPart(t, heaviestAdmittedBuilds(), tests, partOf, part, want)
+}
+
+func buildsOfPart[Part ~string](t *testing.T, builds []admittedBuild, tests string, partOf func(name string) Part, part Part, want int) []admittedBuild {
+	t.Helper()
+	selected := make([]admittedBuild, 0, want)
+	for _, build := range builds {
+		of := partOf(build.name)
+		if of == "" {
+			t.Fatalf("no %s test for %q", tests, build.name)
+		}
+		if of == part {
+			selected = append(selected, build)
+		}
+	}
+	if len(selected) != want {
+		t.Fatalf("%s part %q has %d of %d shapes, want %d", tests, part, len(selected), len(builds), want)
+	}
+	return selected
 }
 
 func escapedAdmittedBuilds() []admittedBuild {
@@ -195,7 +222,7 @@ var admittedDocuments = sync.OnceValues(func() (admittedFound, error) {
 		}
 		found.documents[build.name] = documents[index]
 		if counts[index] != build.units {
-			found.stale = append(found.stale, fmt.Sprintf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, counts[index]))
+			found.stale = append(found.stale, build.staleCount(counts[index]))
 		}
 	}
 	return found, nil
@@ -237,7 +264,7 @@ func requireAdmittedShape(t *testing.T, build admittedBuild) admittedShape {
 		t.Fatal(err)
 	}
 	if units != build.units {
-		t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+		t.Log(build.staleCount(units))
 	}
 	return admittedShape{name: build.name, markdown: markdown}
 }
