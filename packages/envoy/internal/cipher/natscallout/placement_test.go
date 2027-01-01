@@ -232,13 +232,20 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 
 func TestAStepThatIsNotCarriedIsRefused(t *testing.T) {
 	t.Parallel()
-	listener, jsread := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSJSRead)
-	r := newPlacementRig(t, config.NATSListener, config.NATSJSRead)
-	step, err := natslayout.StepFromTags([]string{natslayout.StepTag(natslayout.StepNative)})
+	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	require.Equal(t, natslayout.StepNative, step, "the declaration knows the step")
-	for _, occupant := range []natslayout.Occupant{listener, jsread, sessionOccupant} {
-		r.refusedAs(t, "layout_unknown", occupant, natslayout.StepTag(natslayout.StepNative))
+	older := maps.Clone(layouts)
+	delete(older, natslayout.StepNative)
+	for step, layout := range layouts {
+		got, refused := carriedLayout(older, step)
+		if step != natslayout.StepNative {
+			require.Nil(t, refused, "%s", step)
+			require.Equal(t, layout, got)
+			continue
+		}
+		require.NotNil(t, refused, "an auth service that does not carry %s answers a server that names it", step)
+		require.Equal(t, "layout_unknown", refused.Label)
+		require.Equal(t, natslayout.Layout{}, got)
 	}
 }
 
@@ -932,12 +939,13 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession,
+		natslayout.KindStatic, natslayout.KindBackup,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))
 	}
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative} {
 		layout, err := natslayout.Declared(step, natslayout.Inputs{})
 		require.NoError(t, err)
 		require.NotEmpty(t, layout.Placements, "%s places nothing", step)

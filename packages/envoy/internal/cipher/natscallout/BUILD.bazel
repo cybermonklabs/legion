@@ -314,6 +314,7 @@ go_test(
         "login_end_test.go",
         "login_test.go",
         "move_rows_test.go",
+        "new_servers_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
