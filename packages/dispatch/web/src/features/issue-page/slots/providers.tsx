@@ -8,6 +8,7 @@ import { OutlineRequestProvider } from "../outline-request";
 import { OutlineWriterProvider } from "../outline-writer";
 import type { SlotProps } from "../slot-props";
 import { DocumentToolbarsProvider } from "../useDocumentToolbars";
+import { IssueWritesProvider } from "../useIssueHeaderWrites";
 import { ViewPressProvider } from "./view-press";
 
 export function ProvidersSlot({
@@ -23,8 +24,10 @@ export function ProvidersSlot({
             <ViewPressProvider>
               <DocumentToolbarsProvider>
                 <DocumentAdmissionProvider>
-                  {}
-                  <PlanDrawingPage>{children}</PlanDrawingPage>
+                  <IssueWritesProvider issue={issue}>
+                    {}
+                    <PlanDrawingPage>{children}</PlanDrawingPage>
+                  </IssueWritesProvider>
                 </DocumentAdmissionProvider>
               </DocumentToolbarsProvider>
             </ViewPressProvider>

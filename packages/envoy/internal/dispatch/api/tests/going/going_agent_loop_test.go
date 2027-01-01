@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +64,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do", Level: "fast"})
 		w.Reaches(t, path, "waiting")
 		planned := testserver.RunUsedOf(t, w, apitest.RunIDOf(path))
-		apitest.SeedExec(t, w.Db, "a plan that has waited 10 minutes", `update going_runs set created_at = created_at - interval '10 minutes',
+		facts.Exec(t, w.Db.Pool, `update going_runs set created_at = created_at - interval '10 minutes',
 			first_step_at = first_step_at - interval '10 minutes', first_text_at = first_text_at - interval '10 minutes'
 			where id = $1::uuid`, apitest.RunIDOf(path))
 		w.Approve(t, path)

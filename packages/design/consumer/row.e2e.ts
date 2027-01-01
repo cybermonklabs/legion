@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { expectInsideTheWindow, SCHEMES, type Scheme, windowOfThePage } from "./rows";
 
+test.use({ timezoneId: "UTC" });
+
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
 const TITLE = "Keep the full title beside the issue key even when the list shortens it";
@@ -85,6 +87,86 @@ test("Proposed text has 4.5:1 contrast in both schemes", async ({ page }, info) 
     });
     expect.soft(witness.contrast, `${scheme} Proposed text contrast`).toBeGreaterThanOrEqual(4.5);
   }
+});
+
+test("a kind, an author and a day stand on one 12 px line, each sign 12 px wide", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const line = page.getByTestId("signed-forms");
+    await expect(line.getByText("21 Dec 2026", { exact: true })).toBeVisible();
+    const feet: number[] = [];
+    for (const words of ["quiet question", "Ada Kim", "Author unknown", "21 Dec 2026"]) {
+      const drawn = line.getByText(words, { exact: true });
+      feet.push(
+        await drawn.evaluate((element) => {
+          const text = document.createRange();
+          text.selectNodeContents(element);
+          return text.getBoundingClientRect().bottom;
+        })
+      );
+      await expect(drawn).toHaveCSS("font-size", "12px");
+      expect
+        .soft((await paintWitness(drawn, "color")).ink, `${scheme} ${words}`)
+        .toEqual((await paintWitness(line, "color")).ink);
+    }
+    expect
+      .soft(Math.max(...feet) - Math.min(...feet), `${scheme}: the words' feet, one below another`)
+      .toBeLessThan(0.6);
+    const signs = line.locator("svg");
+    await expect(signs).toHaveCount(5);
+    for (const sign of await signs.all()) {
+      expect.soft(await box(sign)).toMatchObject({ height: 12, width: 12 });
+    }
+    await expect(line.locator("[tabindex]")).toHaveCount(0);
+  }
+});
+
+test("a badge holds the whole first characters of a name and stays 20 or 32 px wide", async ({
+  page,
+}) => {
+  await openRows(page, 1440);
+  const badges = await page
+    .getByTestId("badge-letters")
+    .locator("[data-person-avatar]")
+    .evaluateAll((all) =>
+      all.map((badge) => {
+        const { height, width } = badge.getBoundingClientRect();
+        return `${badge.textContent} ${width} x ${height}`;
+      })
+    );
+  expect(badges).toEqual(
+    ["🚦", "E\u0301K", "AK"].flatMap((letters) =>
+      ["agent", "person"].flatMap(() => [`${letters} 20 x 20`, `${letters} 32 x 32`])
+    )
+  );
+});
+
+test("a selection and a copy of an author take the name and leave the badge's letters", async ({
+  page,
+}) => {
+  await openRows(page, 1440);
+  const author = page.getByTestId("badged-authors").locator(":scope > span").first();
+  await expect(author.locator("[data-person-avatar]")).toHaveText("AK");
+  const selected = await author.evaluate((element) => {
+    const all = document.createRange();
+    all.selectNode(element);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(all);
+    return selection?.toString().trim();
+  });
+  expect.soft(selected, "the selection").toBe("Ada Kim-Williams");
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.evaluate(() => {
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+  });
+  await page.keyboard.press("ControlOrMeta+v");
+  const pasted = await page.locator("body > textarea").inputValue();
+  expect(pasted.trim(), "the clipboard").toBe("Ada Kim-Williams");
 });
 
 test("the general Row folds without overflow at desktop and phone widths", async ({

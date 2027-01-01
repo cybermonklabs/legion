@@ -26,6 +26,7 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -494,7 +495,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 					testwait.Receive(t, "the held prose call", prose.Entered)
 				}
 				before := testserver.ReadRunLease(t, w, id)
-				apitest.SeedExec(t, w.Db, "ask the run a day ago", `update going_runs set created_at = created_at - interval '1 day' where id = $1::uuid`, id)
+				facts.Exec(t, w.Db.Pool, `update going_runs set created_at = created_at - interval '1 day' where id = $1::uuid`, id)
 				testwait.Span(t, testHold, "a run that goes on working sends no signal that a test can wait for")
 				testwait.Until(t, "the run's holder to renew its lease", func() (string, bool) {
 					api.ServerGoingRunEventsForTest(w.Server).Wake()

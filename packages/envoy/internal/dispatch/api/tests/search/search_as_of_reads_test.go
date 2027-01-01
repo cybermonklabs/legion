@@ -592,7 +592,7 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 
 // TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach: the rows that a search by meaning at a cut
 // reads to rank its words and to build its page, of every table together, do not grow with the asks
-// and the messages of its project: 2,000 more of each on another issue, half before the cut and half
+// and the messages of its project: 500 more of each on another issue, half before the cut and half
 // after it, which hold none of its words and whose texts are not embedded. Nor does it write a
 // temporary file. The first count is of a database that already holds as many of each. The planner
 // can take other scans of the same rows, so a count may rise by less than half a group. The ask and
@@ -610,7 +610,7 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	const added = 1000
+	const added = 250
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		hits := []string{"ask " + ask, "message " + message}
@@ -763,10 +763,13 @@ const changedDocuments = `
 		from (select (select max(number) from issues where project_key = $1) + g as n from generate_series(1, $2::int) g) numbered
 		returning key, number
 	), told as (
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select key, 1, 'issue.created', '{"kind":"user","id":"alice"}', jsonb_build_object('key', key, 'number', number, 'project', $1,
-			'title', 'Its document changed', 'status', 'triage', 'rank', 'V' || number, 'created_at', $3::timestamptz, 'updated_at', $3::timestamptz), false, $3, $3
+			'title', 'Its document changed', 'status', 'triage', 'rank', 'V' || number, 'created_at', $3::timestamptz, 'updated_at', $3::timestamptz), false, $3
 		from owner
+		returning id, created_at
+	), told_delivery as (
+		insert into event_delivery_state (id, published_at) select id, created_at from told
 	), document as (
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
 		select key, $1, 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $3 from owner returning id

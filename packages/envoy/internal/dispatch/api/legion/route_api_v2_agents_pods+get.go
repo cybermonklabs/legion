@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/pods", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:       core.SightOpenOnlyForAPI,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
 		Description: agentPodsDescription,
 		Handler:     (&Server{Server: s}).listAgentPods,

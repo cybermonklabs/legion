@@ -365,4 +365,6 @@ func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (stri
 	return goingStoredAnswer(text, &goingRunResults{blocks: f.Blocks, read: f.Read, drawn: f.Drawn}, &goingAnswerItems{})
 }
 
+var ServerKeepUnchangedGoingUndoForTest = (*Server).keepUnchangedGoingUndo
+
 const SourceSessionForTest = sourceSession

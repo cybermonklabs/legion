@@ -289,7 +289,7 @@ describe("a command that writes a document's content names the count of deletes 
     await run(row.tool, row.args, fetchImpl);
 
     expect(sent.map((one) => one.request)).toEqual([...row.before, row.read, row.write]);
-    expect(bodyOf(sent, row.write).delete_count).toBe(3);
+    expect(bodyOf(sent, row.write)["delete_count"]).toBe(3);
   });
 
   test.each(WRITES)("$command sends none where the text read answers no count", async (row) => {
@@ -377,7 +377,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts").delete_count).toBe(2);
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")["delete_count"]).toBe(2);
   });
 
   test("artifact --force over a document outside the Proof schema sends none where an older Dispatch's refusal names no count", async () => {
@@ -475,7 +475,7 @@ describe("a command that writes a document's content names the count of deletes 
       "GET /api/v1/artifacts/doc-spec/text",
       `PATCH /api/v2/asks/${BLOCK_ASK}`,
     ]);
-    expect(bodyOf(sent, `PATCH /api/v2/asks/${BLOCK_ASK}`).delete_count).toBe(3);
+    expect(bodyOf(sent, `PATCH /api/v2/asks/${BLOCK_ASK}`)["delete_count"]).toBe(3);
   });
 });
 
@@ -567,7 +567,7 @@ describe("a command that names the count its content was made at", () => {
       DOC_EDIT.read,
       DOC_EDIT.write,
     ]);
-    expect(bodyOf(sent, DOC_EDIT.write).delete_count).toBe(1);
+    expect(bodyOf(sent, DOC_EDIT.write)["delete_count"]).toBe(1);
   });
 
   test.each([
@@ -593,7 +593,7 @@ describe("a command that names the count its content was made at", () => {
 
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...row.reads, row.write]);
-    expect(bodyOf(sent, row.write).delete_count).toBe(0);
+    expect(bodyOf(sent, row.write)["delete_count"]).toBe(0);
   });
 
   test.each([-1, 1.5])("a count of %p is refused before any request", async (count) => {

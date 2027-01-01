@@ -15,7 +15,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
@@ -41,9 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			childReopenRuleText +
 			ChildStatusRightsText +
 			"Closing the issue (status done) withdraws its open asks and " +
-			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
-			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
-			"route answers its router's 404 NO_ROUTE." + issuekit.IssueCloseChecksText,
+			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. The Legion " +
+			"daemon calls this route, and a build without it answers its router's 404 NO_ROUTE." + issuekit.IssueCloseChecksText,
 		Going:    goingapi.Declared{LeftOut: "PATCH /api/v2/issues/{key} makes the same status change and keeps the issue's values for its Undo, and one act takes one name"},
 		Handler:  (&Server{Server: s}).createIssueStatusWrite,
 		Resource: "status-writes", Kind: core.KindCollectionForAPI,
@@ -57,7 +56,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
 			ParentStatusConflictRefusal, GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},

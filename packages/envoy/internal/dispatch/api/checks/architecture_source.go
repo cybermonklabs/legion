@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -39,7 +40,7 @@ func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -56,7 +57,7 @@ func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -107,7 +108,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+	if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

@@ -331,7 +331,7 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 		return err
 	}
 	if err := insertRows(ctx, w.tx, "the issues' role holders", `
-		insert into issue_role_holders (issue_key, role, session, recorded_at)
+		insert into issue_role_session_holders (issue_key, role, session, recorded_at)
 		select issue_key, role, session, recorded_at
 		from rows from (jsonb_to_recordset($1::jsonb) as (issue_key text, role text, session text, recorded_at timestamptz))
 		     with ordinality as r(issue_key, role, session, recorded_at, place)
@@ -575,7 +575,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err := graphstore.Caused(ctx, w.tx, blockWrite, graphstore.NoEvent); err != nil {
 		return fmt.Errorf("record what its block index stated: %w", err)
 	}
-	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
+	if err := refsindex.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
 	replacement, err := refs.PlanReplace(ctx, w.tx, "artifact", id, text.Refs(located), &at)

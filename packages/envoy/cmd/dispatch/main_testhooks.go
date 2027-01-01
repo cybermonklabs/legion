@@ -61,6 +61,10 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
+func openAPIAtBoot(boot bootConfig) bool {
+	return !boot.OpenAPIOnFirstRequest
+}
+
 func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	if testHooksOff {
 		return
@@ -71,7 +75,15 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
-	if testHooksOff || !boot.RoomOutageRenewalOff {
+	if testHooksOff {
+		return nil
+	}
+	if boot.RoomOutageRenewalPeriod > 0 {
+		if err := documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod); err != nil {
+			return err
+		}
+	}
+	if !boot.RoomOutageRenewalOff {
 		return nil
 	}
 	return documents.DisableAwarenessOutageRenewalForTest()

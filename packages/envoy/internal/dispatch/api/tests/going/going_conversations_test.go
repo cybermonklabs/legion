@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"net/http"
 	"strings"
 	"testing"
@@ -63,9 +64,7 @@ func TestCommandBarConversationsAnswerOnlyTheirPerson(t *testing.T) {
 	other := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "What is open on the ferry?"}, "")
 	apitest.RequireCommandStatus(t, "start another conversation", other, http.StatusCreated)
 	second := apitest.DecodeBody[struct{ ID string }](t, other).ID
-	if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set created_at = created_at - interval '1 minute' where id = $1`, second); err != nil {
-		t.Fatal(err)
-	}
+	facts.Exec(t, w.Db.Pool, `update going_runs set created_at = created_at - interval '1 minute' where id = $1`, second)
 	listed = testserver.ListGoingConversations(t, w.Alice, "")
 	if listed.Total != 2 || listed.Items[0].ID != id || listed.Items[0].Latest != followUp || listed.Items[0].TurnCount != 2 ||
 		listed.Items[0].State != "working" || listed.Items[1].ID != second {
@@ -88,10 +87,8 @@ func TestACommandBarConversationAndItsUndoLastSevenDaysFromItsLastTurn(t *testin
 	apitest.ApplyCommandRows(t, client, id, []int{0})
 	age := func(created, finished string) {
 		t.Helper()
-		if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set created_at = now() - $2::interval,
-			finished_at = now() - $3::interval where id = $1`, id, created, finished); err != nil {
-			t.Fatal(err)
-		}
+		facts.Exec(t, w.Db.Pool, `update going_runs set created_at = now() - $2::interval,
+			finished_at = now() - $3::interval where id = $1`, id, created, finished)
 	}
 
 	age("8 days", "6 days")

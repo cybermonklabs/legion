@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,9 +31,7 @@ func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest); err != nil {
 		t.Fatalf("give the run the grant of the proxy's assertion: %v", err)
 	}
-	if _, err := pool.Exec(t.Context(), `update going_runs set created_at = created_at - interval '1 hour' where id = $1::uuid`, run); err != nil {
-		t.Fatalf("date the run an hour back: %v", err)
-	}
+	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 hour' where id = $1::uuid`, run)
 	testserver.RunPlanner(t, w.Server)
 	// The claim has a bound of its own, far inside the test binary's deadline: a planner claims a
 	// queued run at once, however long ago it was asked, so a claim that passes over an old run

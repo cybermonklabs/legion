@@ -110,6 +110,7 @@ LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-4.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-6.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-7.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]

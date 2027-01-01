@@ -90,11 +90,13 @@ type SendOutcome struct {
 	sendMade        bool
 	destination     string
 	answer          *rolesend.Answer
+	roundTrip       time.Duration
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
 	if outcome.destination != "" {
 		fence.Delivered(outcome.destination)
+		fence.Acknowledged(outcome.roundTrip)
 	}
 }
 
@@ -168,12 +170,14 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	}
 	input.DirectSend, input.Project = d.directSend, d.project
 	input.LimitPassed = d.sendLimitPassed
+	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
+	roundTrip := time.Since(sentAt)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}
 	}
 	outcome := sendAnswer(d.resolvedDelivery, send, err)
-	outcome.sendMade = true
+	outcome.sendMade, outcome.roundTrip = true, roundTrip
 	return outcome
 }
 
@@ -266,6 +270,7 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		return refusedWith(&kept.listenerAnswer)
 	}
 	carried, _ := model.EventBody(d.body)
+	sentAt := time.Now()
 	published, err := s.Deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
 		Role:           kept.keepForRole,
 		Post:           d.post,
@@ -282,12 +287,12 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 	if err != nil {
 		return SendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
-	destination := "role_forward"
+	roundTrip, destination := time.Since(sentAt), "role_forward"
 	if published.Kept {
 		destination = "role_kept"
 	}
 	return SendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination, sendMade: true}
+		destination: destination, sendMade: true, roundTrip: roundTrip}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -313,9 +318,11 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 		return KeptRoleReplier{}, nil
 	}
 	if err != nil {
-		slog.Warn("dispatch: the Envoy listener did not say who holds a role",
-			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
-		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
+		refusal := core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
+		return KeptRoleReplier{}, core.DependencyRefusal(ctx, err, refusal, func() {
+			s.Log().WarnContext(ctx, "dispatch: the Envoy listener did not say who holds a role",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
+		})
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return KeptRoleReplier{}, nil
@@ -706,6 +713,14 @@ func (s *Server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	s.retryCommentMention(w, r, actor, input)
 }
 
+func mentionTargets(ctx context.Context, q core.Queryer, comment string) ([]string, error) {
+	rows, err := q.Query(ctx, `select target from comment_mentions where comment_id = $1 order by target`, comment)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !listenerwire.IsDeliveryMode(input.Delivery) {
 		core.WriteError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
@@ -724,27 +739,11 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
 		return
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	targets, err := mentionTargets(r.Context(), s.Deps.Store.Pool, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
 	if len(targets) == 0 {
 		core.WriteError(w, r, apicode.CommentNotFound, "comment has no mentions")
 		return
@@ -986,29 +985,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	rows, err := tx.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	targets, err := mentionTargets(r.Context(), tx, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			rows.Close()
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
 	target := ""
 	if input.Target == nil {
 		if len(targets) != 1 {
