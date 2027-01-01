@@ -419,7 +419,6 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	for _, route := range requestkit.MountRowForTest(failing) {
-		testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 		if !core.ApiRouteTagsItsAnswersForTest(route) {
 			t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 		}

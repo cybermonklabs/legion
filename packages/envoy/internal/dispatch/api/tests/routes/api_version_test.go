@@ -98,7 +98,6 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	plain := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: routing.OnlyV2, Undecoded: true,
 	})[0]
-	testserver.LeaveV2RouteUndocumented(plain.Method, plain.Pattern, testserver.MadeUpReason)
 	for _, control := range []struct {
 		path    string
 		handler http.Handler

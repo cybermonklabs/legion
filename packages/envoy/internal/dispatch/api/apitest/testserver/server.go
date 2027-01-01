@@ -77,9 +77,8 @@ import (
 // operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
 // the tests end each distinct body is checked once, so no case's time pays for the check. It prints
 // how many bodies it held and how long the checks took, and fails the binary on a body that holds to
-// none or whose route is in no document, naming its operation, its status and its code
-// (takeHeldV2Refusals). It lists the routes that no document holds and that it answers for with a
-// reason: the source map's, and each that a test left undocumented (LeaveV2RouteUndocumented).
+// none, naming its operation, its status and its code (takeHeldV2Refusals). It lists a route that
+// its document lacks and holds none of its bodies.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	return runTests(m, storetest.RunEagerFrom, first...)

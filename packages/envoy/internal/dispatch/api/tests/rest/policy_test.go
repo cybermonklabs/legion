@@ -72,7 +72,6 @@ func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 		return requestkit.MountRowForTest(row)[1]
 	}
 	answer := func(route core.ApiRouteForTest) *httptest.ResponseRecorder {
-		testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 		response := httptest.NewRecorder()
 		api.ServerRouteHandlerForTest(served, route).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), route.Method, route.Pattern, nil))
 		return response
@@ -116,7 +115,6 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfAnswersForTest, AtACut: "At a cut the widgets answer what they were then."}
 		row.RefusesCut = refuses
 		route := requestkit.MountRowForTest(row)[1]
-		testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		response := httptest.NewRecorder()
