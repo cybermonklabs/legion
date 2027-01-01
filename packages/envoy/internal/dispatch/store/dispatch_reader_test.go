@@ -1032,6 +1032,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",
+		"select sum(words) / sum(items), min(counted_at) from public.search_item_lengths",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)

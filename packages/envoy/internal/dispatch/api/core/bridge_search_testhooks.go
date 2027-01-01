@@ -48,7 +48,7 @@ var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
 
 const SearchKeywordListLengthsForTest = searchKeywordListLengths
 
-var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
+var SearchKeywordListLengthOfForTest = SearchKeywordListLengthOf
 
 const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
 
