@@ -123,9 +123,15 @@ run_check() {
   fi
 }
 expect() {
-  local name=$1 version=$2 want_status=$3 want_output=$4 want_calls=$5 reserved=${6:-} refuse=${7:-} candidate
+  local version=$2 reserved=${6:-}
+  CHECKER_REFUSAL=${7:-} expect_args "$1" "$3" "$4" "$5" "$version" CANDIDATE "$reserved"
+}
+expect_args() {
+  local name=$1 want_status=$2 want_output=$3 want_calls=$4 candidate arg args=()
+  shift 4
   candidate=$(g rev-parse HEAD)
-  CHECKER_REFUSAL=$refuse run_check "$name" "$version" "$candidate" "$reserved"
+  for arg; do args+=("${arg//CANDIDATE/$candidate}"); done
+  run_check "$name" "${args[@]}"
   local calls=${want_calls//CANDIDATE/$candidate}
   if [[ $status != "$want_status" ]]; then
     printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
@@ -178,6 +184,14 @@ if [[ $(<"$REPLAY_DSN") != 'postgres://legion:legion@127.0.0.1:55432/legion?sslm
 fi
 LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass whose container docker rm cannot remove' 1.0.0 0 '' \
   $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+
+expect_args 'a static check of a pull request, a new migration' 0 '' \
+  $'--records --release refs/tags/legion-v1.0.0 CANDIDATE\n--static refs/tags/legion-v1.0.0 CANDIDATE' --static 1.0.0 CANDIDATE
+CHECKER_REFUSAL=$refusal expect_args 'a static check of a pull request whose records step refuses' 1 "$refusal" \
+  '--records --release refs/tags/legion-v1.0.0 CANDIDATE' --static 1.0.0 CANDIDATE
+previous_commit=$(g rev-parse legion-v1.0.0)
+expect_args 'a previous-commit replay, a new migration' 0 '' \
+  "--records $previous_commit CANDIDATE"$'\n'"--replay $previous_commit CANDIDATE" --previous-commit "$previous_commit" CANDIDATE
 
 # The case fails unless the check exits with the status, prints exactly one no-verdict line that names the reason,
 # prints exactly one annotation, which is the ::error:: no-verdict line with the reason, and runs the checker as
