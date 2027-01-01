@@ -181,9 +181,7 @@ async function enterBeforeTheLine(page: Page, words: string): Promise<void> {
   await expect(bar(page), "the bar after Enter on Ask").toBeHidden();
 }
 
-test("words entered before the server names the line go as an Ask that the run settles: a change ends in a plan, and a question in an answer", async ({
-  page,
-}) => {
+async function pageBeforeTheLine(page: Page): Promise<string> {
   needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = await createIssue({ project: "CORE", title: "Hull plating survey" });
@@ -194,15 +192,25 @@ test("words entered before the server names the line go as an Ask that the run s
   await page.goto("/projects/CORE/issues");
   await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
   await page.route(`**${LINES}`, () => undefined);
+  return hull.key;
+}
 
+test("a change entered before the server names the line goes as an Ask that the run settles into a plan", async ({
+  page,
+}) => {
+  const hull = await pageBeforeTheLine(page);
   await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
-  await enterBeforeTheLine(page, `set ${hull.key} to P1`);
+  await enterBeforeTheLine(page, `set ${hull} to P1`);
   await expect(
     panel(page).getByRole("region", { name: "Plan" }),
     "the plan of the change, which the run read itself"
   ).toBeVisible();
-  await panel(page).getByRole("button", { name: "Close the panel" }).click();
+});
 
+test("a question entered before the server names the line goes as an Ask that the run answers", async ({
+  page,
+}) => {
+  await pageBeforeTheLine(page);
   await setDecisions({ picks: {}, yes: ["asks"] });
   await enterBeforeTheLine(page, "who owns the hull survey");
   const run = panel(page).getByTestId("plan-run");
