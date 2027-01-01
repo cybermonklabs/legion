@@ -1389,7 +1389,7 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 		if table == "graph_tuples" && !slices.ContainsFunc(slices.Concat(requiredGraphIndexes, laterGraphTuplesIndexes), func(want requiredGraphIndex) bool { return want.name == name }) {
 			t.Errorf("the migrated database holds %s on graph_tuples, an index outside the store's index set: %s", name, definition)
 		}
-		if table == "graph_tuples" && keysTheFarEnd.MatchString(standing[name].keys) && !strings.Contains(standing[name].keys, repeatDigest("")) {
+		if table == "graph_tuples" && name != repeatIndex && keysTheFarEnd.MatchString(standing[name].keys) {
 			for _, alternative := range topLevelAlternatives(standing[name].predicate) {
 				if !strings.Contains(alternative, "to_kind") {
 					t.Errorf("%s keys the far end under a predicate whose alternative %q names no to_kind: a value and an address share that key, and a key over to_id itself refuses the insert of a long value: %s",
