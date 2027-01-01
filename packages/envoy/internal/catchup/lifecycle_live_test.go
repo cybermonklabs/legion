@@ -363,7 +363,9 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	require.NoError(t, js.DeleteStream(presenceStream))
 	nextTrySays(http.StatusServiceUnavailable, "it does not exist, or has no leader")
 	for _, lacks := range []string{"it does not exist, or has no leader", "its allow_direct is off"} {
-		require.Equal(t, 2, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
+		said := func() int { return strings.Count(r.logs.String(), lacks) }
+		testwait.Eventually(t, "the log to say for the second time that "+lacks, func() bool { return said() >= 2 })
+		require.Equal(t, 2, said(), "the log says it once for each time that it begins:\n%s", r.logs)
 	}
 
 	_, err = admin.Subscribe(natsgrant.CatchupStore().Publish[1], func(*natsgo.Msg) {})
