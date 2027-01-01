@@ -707,7 +707,7 @@ class WorkflowMoveTest(PlanJobCase):
 
 class WaitAPITest(unittest.TestCase):
     def setUp(self):
-        selector = patch.object(rollback, "plan", return_value=(False, True, ["the test's plan needs the template replay alone"]))
+        selector = patch.object(rollback, "plan", return_value=(True, True, ["the test's plan needs every job"]))
         selector.start()
         self.addCleanup(selector.stop)
         # TESTED_SHA is no commit here: the wait reads the real daemon-rollback.yaml.
@@ -719,6 +719,11 @@ class WaitAPITest(unittest.TestCase):
         self.env = {"LEGION_BASE_SHA": "b" * 40, "TESTED_SHA": "a" * 40,
                     "GITHUB_REPOSITORY": "o/r", "PR_HEAD": self.head, "PR_NUMBER": "5", "GH_TOKEN": "t"}
 
+    def no_sleep(self, seconds):
+        # These runs are completed: a sleep means the wait found no run by its title, so fail now, not after
+        # the start window of real time.
+        self.fail(f"the wait slept {seconds} s: it found no completed run titled for #5 at {self.head}")
+
     def test_a_different_fork_run_at_the_same_head_cannot_pass(self):
         own = dict(run("failure"), display_title=f"Daemon rollback for #5 at {self.head}", pull_requests=[])
         other = dict(run(number=8), id=100, display_title=f"Daemon rollback for #6 at {self.head}", pull_requests=[])
@@ -729,9 +734,9 @@ class WaitAPITest(unittest.TestCase):
             if not path.endswith("/jobs?filter=all&per_page=100&page=1"):
                 return other if path.endswith("/runs/100") else own
             conclusion = "success" if "/runs/100/" in path else "failure"
-            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: conclusion}), "total_count": 2}
+            return {"jobs": jobs(**dict(PASSED, **{TEMPLATE_JOB: conclusion})), "total_count": len(PASSED)}
 
-        self.assertEqual(1, rollback.run_wait(self.env, call=call))
+        self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=self.no_sleep))
 
     def test_ready_ci_waits_for_the_run_after_draft_promotion(self):
         title = f"Daemon rollback for #5 at {self.head}"
@@ -745,7 +750,8 @@ class WaitAPITest(unittest.TestCase):
             if path.endswith("/runs/100"):
                 return ready
             conclusion = "success" if "/runs/100/" in path else "skipped"
-            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: conclusion}), "total_count": 2}
+            return {"jobs": jobs(**dict(PASSED, **{name: conclusion for name in PASSED if name != PLAN_JOB})),
+                    "total_count": len(PASSED)}
 
         slept = []
         self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=slept.append))
@@ -762,19 +768,18 @@ class WaitAPITest(unittest.TestCase):
                 return finished
             if "/attempts/" in path:
                 return {"jobs": [replay], "total_count": 1}
-            return {"jobs": [replay, {"name": PLAN_JOB, "conclusion": "success", "run_attempt": 1},
-                             dict(replay, run_attempt=1, conclusion="failure")], "total_count": 3}
+            first = [{"name": name, "conclusion": "success", "run_attempt": 1} for name in (PLAN_JOB, STATIC_JOB, REPLAY_JOB)]
+            return {"jobs": [replay, *first, dict(replay, run_attempt=1, conclusion="failure")], "total_count": 5}
 
-        self.assertEqual(0, rollback.run_wait(self.env, call=call))
+        self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=self.no_sleep))
 
     def test_a_rerun_that_starts_between_api_reads_cannot_use_the_old_verdict(self):
         title = f"Daemon rollback for #5 at {self.head}"
         earlier = dict(run(), display_title=title)
         later = dict(run("failure"), display_title=title, run_attempt=2)
         runs = iter((earlier, later))
-        results = [{"name": PLAN_JOB, "conclusion": "success", "run_attempt": 1},
-                   {"name": TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1},
-                   {"name": TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]
+        results = [{"name": name, "conclusion": "success", "run_attempt": 1} for name in PASSED]
+        results.append({"name": TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2})
 
         def call(path):
             if "/workflows/" in path:
@@ -793,8 +798,7 @@ class WaitAPITest(unittest.TestCase):
         earlier = dict(run(), display_title=title)
         queued = dict(run(status="queued", conclusion=None), display_title=title, run_attempt=2)
         later = dict(run("failure"), display_title=title, run_attempt=2)
-        first = [{"name": PLAN_JOB, "conclusion": "success", "run_attempt": 1},
-                 {"name": TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1}]
+        first = [{"name": name, "conclusion": "success", "run_attempt": 1} for name in PASSED]
         answers = iter([{"workflow_runs": [earlier]}, {"jobs": first}, queued,
                         {"workflow_runs": [later]},
                         {"jobs": first + [{"name": TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]},
@@ -816,9 +820,15 @@ class WaitAPITest(unittest.TestCase):
             attempts.append(path)
             if len(attempts) == 1:
                 raise urllib.error.HTTPError("https://github.test/jobs", 502, "Bad Gateway", {}, None)
-            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: "success"}), "total_count": 2}
+            return {"jobs": jobs(**PASSED), "total_count": len(PASSED)}
 
-        self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=lambda _: None))
+        # A clock that the retry's sleep moves: a wait that finds no run by its title ends at its start window.
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=sleep, clock=lambda: now[0]))
         self.assertEqual(2, len(attempts))
 
     def test_start_window_still_applies_during_an_api_outage(self):
@@ -848,7 +858,7 @@ class WaitAPITest(unittest.TestCase):
         throttled = urllib.error.HTTPError("https://github.test/runs", 403, "Forbidden", {},
                                            io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'))
         responses = iter([throttled, {"workflow_runs": [finished]},
-                          {"jobs": jobs(plan="success", **{TEMPLATE_JOB: "success"})}, finished])
+                          {"jobs": jobs(**PASSED)}, finished])
 
         def call(path):
             response = next(responses)
@@ -896,9 +906,9 @@ class WaitAPITest(unittest.TestCase):
             if path.endswith("/runs/99"):
                 return older
             conclusion = "failure" if "/runs/100/" in path else "success"
-            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: conclusion}), "total_count": 2}
+            return {"jobs": jobs(**dict(PASSED, **{TEMPLATE_JOB: conclusion})), "total_count": len(PASSED)}
 
-        self.assertEqual(1, rollback.run_wait(self.env, call=call))
+        self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=self.no_sleep))
 
 
 def expressions():

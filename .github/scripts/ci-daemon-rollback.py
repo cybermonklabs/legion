@@ -48,7 +48,12 @@ REGULAR_FILE = (b"100644", b"100755")
 # runs the base's copy, which refuses a job gated by a key it does not give, and a true key that gates no
 # job: a new key takes two pull requests. The first adds it here, to plan, which gives it false, and to the
 # plan job's outputs, and lets WorkflowTest's check that each key gates a job leave it out; the second
-# gates a job on it, gives it its value, and drops that exception.
+# gates a job on it, gives it its value, and drops that exception. Removing a key also takes two: while the
+# base gives it, the wait needs a job gated on it, and a pull request that changes this check makes every
+# key true. The first drops it here and from plan, keeps it among the plan job's outputs set to another
+# key's step output, so the job it gates still runs, and lets WorkflowTest's checks leave it out; the
+# second gates that job on another key or removes it, removes the output, and drops that exception. A
+# rename is an addition, then a removal.
 OUTPUTS = ("migrations", "templates")
 # The run-name the wait can read: a ready pull request's run title of its number and head, and a draft's
 # with a suffix, so that the wait cannot take a draft's run, whose jobs are all skipped.
