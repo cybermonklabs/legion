@@ -1,8 +1,7 @@
-import { MD_CLEARANCE_FOR_28, Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
+import { ChipText, MD_CLEARANCE_FOR_28, Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import { useKeptWords } from "./kept-room";
-import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {
   id: Id;
@@ -76,18 +75,16 @@ export function Tabs<Id extends string>({
             {tab.count !== undefined ? (
               <>
                 {" "}
-                <Pill>{tab.count}</Pill>
+                <ChipText label={String(tab.count)} tone="muted" />
               </>
             ) : counts[tab.id] === undefined ? null : (
               // A count shown on this visit keeps its room when it goes, so no tab after it moves
               // and the row keeps its lines. Its words are drawn by CSS, so no one reads them.
-              <Pill
-                aria-hidden="true"
-                className="invisible before:content-[attr(data-kept)]"
-                data-kept={counts[tab.id]}
-              >
-                {null}
-              </Pill>
+              <span aria-hidden="true" className="invisible inline-flex">
+                <ChipText tone="muted">
+                  <span className="before:content-[attr(data-kept)]" data-kept={counts[tab.id]} />
+                </ChipText>
+              </span>
             )}
           </Tab>
         ))}

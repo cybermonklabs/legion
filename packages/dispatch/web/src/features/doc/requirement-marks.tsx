@@ -1,9 +1,9 @@
+import { ChipText, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import type { RequirementCoverage } from "../../api/types";
-import { Pill } from "../../components/Pill";
-import { inlineWarningText } from "../../theme/classes";
+import { useTooltips } from "../../components/tooltips";
 import { BlockReferences } from "../refs/ReferencedBy";
 import type { ItemReference } from "../refs/routes";
 import type { RequirementBlockHost } from "./ask-block";
@@ -15,6 +15,7 @@ export function RequirementMarks({
   hosts: readonly RequirementBlockHost[];
   requirements: readonly RequirementCoverage[] | undefined;
 }): ReactNode {
+  const palette = useTooltips() ? null : "page";
   if (requirements === undefined) {
     return null;
   }
@@ -30,13 +31,17 @@ export function RequirementMarks({
         ? null
         : createPortal(
             <span className="flex flex-wrap gap-x-2 gap-y-1">
-              {gaps.map((gap) => (
-                <Pill key={gap} tone="label">
-                  <span className={inlineWarningText} data-testid="requirement-gap">
-                    {gap}
-                  </span>
-                </Pill>
-              ))}
+              <PaletteScope name={palette}>
+                {gaps.map((gap) => (
+                  <ChipText
+                    key={gap}
+                    label={gap}
+                    marks={{ "data-testid": "requirement-gap" }}
+                    tone="waiting"
+                    wrap
+                  />
+                ))}
+              </PaletteScope>
             </span>,
             host.marks,
             `${host.key}:marks`

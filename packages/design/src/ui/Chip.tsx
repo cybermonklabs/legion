@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import {
   APP_FLOOR_OFF,
   BAR_FACE,
@@ -15,7 +15,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
 export type StatedTone = ChipTone | "refused" | "success" | "waiting";
-type TextTone = StatedTone | "draft";
+type TextTone = StatedTone | "draft" | "status";
 export type ChoiceTone = "danger" | "neutral" | "question";
 
 const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
@@ -40,22 +40,29 @@ const PAGE_CHOICE: Readonly<Partial<Record<Look["tone"], { chosen: string; resti
     resting: "border-page-question bg-surface text-page-question",
   },
 } satisfies Record<ChoiceTone, unknown>;
-const PAGE_STATED: Readonly<Partial<Record<Look["tone"], string>>> = {
+const STATED = {
   danger: "border-border bg-surface-hover text-danger",
-  draft: "border-dashed border-border-strong bg-transparent text-text-muted",
   muted: RESTING,
   neutral: "border-transparent bg-surface-muted-strong text-text-muted",
   refused: "border-danger bg-transparent text-danger",
   success: "border-success bg-transparent text-success",
   waiting: "border-warning-line bg-attention-tint text-attention-text",
-} satisfies Record<TextTone, string>;
+} satisfies Record<StatedTone, string>;
+const PAGE_STATED: Readonly<Partial<Record<Look["tone"], string>>> = STATED;
+const TEXT_TONES: Readonly<Record<TextTone, string>> = {
+  ...STATED,
+  draft: "border-dashed border-border-strong bg-transparent text-text-muted",
+  muted: "border-transparent bg-surface-hover text-ink-muted-strong",
+  status: "border-transparent bg-surface-hover text-status-pill-ink",
+};
 
 const BOX = "inline-flex max-w-full items-center justify-center gap-1";
 const SHAPE = `${BOX} rounded-full border`;
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
-const IN_LINE = `${BOX} rounded-xl border px-2`;
+const IN_LINE = `${BOX} rounded-xl`;
+const WITHOUT_EDGE: ReadonlySet<TextTone> = new Set(["muted", "neutral", "status"]);
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 
@@ -63,7 +70,7 @@ interface Look {
   readonly selected: boolean | undefined;
   readonly size: BarSize | "page";
   readonly smallOnPhone?: boolean;
-  readonly tone: TextTone | "question";
+  readonly tone: StatedTone | "question";
   readonly wrap: boolean;
 }
 
@@ -105,28 +112,55 @@ function Words({ label, title, value, wrap }: WordsProps) {
   );
 }
 
-export interface ChipTextProps {
-  readonly label: string;
-  readonly size?: "line" | "page";
+export type ChipTextProps = {
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+  readonly title?: string | undefined;
   readonly tone?: TextTone;
-  readonly value?: MarkedValue | undefined;
   readonly wrap?: boolean;
-}
+} & (
+  | { readonly size?: "line"; readonly tight?: boolean }
+  | { readonly size: "page"; readonly tight?: never }
+) &
+  (
+    | {
+        readonly children?: never;
+        readonly label: string;
+        readonly value?: MarkedValue | undefined;
+      }
+    | { readonly children: ReactNode; readonly label?: never; readonly value?: never }
+  );
 
 export function ChipText({
+  children,
   label,
+  marks,
   size = "line",
+  tight = false,
+  title,
   tone = "neutral",
   value,
   wrap = false,
 }: ChipTextProps) {
-  const look =
-    size === "page"
-      ? `${SHAPE} ${lookOf({ selected: undefined, size, tone, wrap })}`
-      : `${IN_LINE} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 ${ONE_LINE}`} text-xs font-medium ${PAGE_STATED[tone]}`;
+  const palette = usePaletteMark();
+  const tooltips = useTooltipsOn();
+  const edge = WITHOUT_EDGE.has(tone) ? "" : "border";
+  const face =
+    size === "line"
+      ? `${IN_LINE} ${edge} ${tight ? "" : "px-2"} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 ${ONE_LINE}`}`
+      : `${SHAPE} px-2 ${wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`}`;
+  const weight = tone === "status" ? "font-semibold" : "font-medium";
   return (
-    <span {...usePaletteMark()} className={look}>
-      <Words label={label} value={value} wrap={wrap} />
+    <span
+      {...marks}
+      {...palette}
+      className={`${face} text-xs ${weight} ${TEXT_TONES[tone]}`}
+      title={tooltips ? title : undefined}
+    >
+      {label === undefined ? (
+        <span className={wrap ? "min-w-0" : "truncate"}>{children}</span>
+      ) : (
+        <Words label={label} value={value} wrap={wrap} />
+      )}
     </span>
   );
 }

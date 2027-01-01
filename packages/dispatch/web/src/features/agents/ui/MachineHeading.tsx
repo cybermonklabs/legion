@@ -1,9 +1,8 @@
-import { TextButton } from "@legion/design/ui";
+import { ChipText, TextButton } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
 
 import { ChevronIcon } from "../../../components/DisclosureToggle";
-import { LabelPill } from "../../../components/Pill";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
@@ -58,9 +57,10 @@ export function MachineHeading({
                 {matching === undefined ? "" : ` · ${matching} matching`}
               </span>
               {needsYou === 0 ? null : (
-                <LabelPill>
-                  {needsYou} {needsYou === 1 ? "needs" : "need"} you
-                </LabelPill>
+                <ChipText
+                  label={`${needsYou} ${needsYou === 1 ? "needs" : "need"} you`}
+                  tone="muted"
+                />
               )}
             </span>
             <span
