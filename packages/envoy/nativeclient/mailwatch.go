@@ -162,6 +162,8 @@ func (m *ownMail) waitsFor(what string, now time.Time) (string, slog.Level) {
 		switch {
 		case m.link == nil:
 			return "a connection", slog.LevelError
+		case m.core.list.awaitsIDs:
+			return "what the session before this one has handled", slog.LevelError
 		case m.core.list.tokenAsked && !m.core.list.mail().reads:
 			return "new rights", slog.LevelError
 		case !m.core.list.mail().reads:

@@ -1747,6 +1747,7 @@ go_test(
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",
+        "session_consumer_restore_hooks_test.go",
         "session_consumer_restore_test.go",
         "session_consumer_sweep_hooks_test.go",
         "session_consumer_sweep_test.go",
