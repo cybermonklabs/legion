@@ -318,8 +318,8 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // where the send failed otherwise, or where the definition names no answer route, and the question
 // stays owed. Error is that send's failure. Route is the route on which the earlier release takes the
 // answer: the comment route of the definition's document, or of the ask's issue where the ask has no
-// document. Kept is also the answer where the listener answered a later send under the question's key
-// as a repeat of the copy it keeps, and expired where a kept question's deadline passed with no take
+// document. Kept is also the answer where the listener answered 200 to a later send of a question whose
+// copy it kept, with or without a duplicate mark, and expired where a kept question's deadline passed with no take
 // proven, which settles it unsent, as this release's forward path expires an untaken kept copy.
 // EnvelopeID and Duplicate are the listener's answer to the send; Deadline is the question's deadline,
 // its creation plus its intent day.
@@ -526,13 +526,13 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 		return carried, s.leaveSideQuestionOwed(claim)
 	}
 	carried.EnvelopeID, carried.Duplicate = sent.EnvelopeID, sent.Duplicate
-	keptCopy := sent.Kept || sent.Duplicate && state.kept
+	keptCopy := sent.Kept || state.kept
 	carried.Answer = "delivered"
 	if keptCopy {
 		carried.Answer = "kept"
 	}
 	if !sent.Kept && keptCopy {
-		carried.Error = "the listener answered a repeat of the copy it keeps (envelope " + sent.EnvelopeID + ", duplicate), which is no delivery"
+		carried.Error = fmt.Sprintf("the listener answered 200 to a later send of the copy it keeps (envelope %s, duplicate %t), which proves no take", sent.EnvelopeID, sent.Duplicate)
 	}
 	slog.Info("dispatch: sent a definition's side question", "definition", claim.id, "session", carried.Session,
 		"answer", carried.Answer, "route", "earlier release", "envelope", sent.EnvelopeID, "duplicate", sent.Duplicate)

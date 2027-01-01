@@ -25,8 +25,8 @@ answer on the reply route only in the first 60 seconds after the question, so th
 with the comment route of the definition's document, or of the ask's issue where the ask has no
 document, on which the recipient posts its answer. It sends nothing to a writer session that holds a
 controller role, and reads that session's roles again after each send. It prints one line per
-question: delivered; kept (the listener kept the copy, which is no receipt, or answered a later send
-under the question's key as a repeat of the copy it keeps, which is no delivery either; the question
+question: delivered; kept (the listener kept the copy, which is no receipt, or answered 200 to a later
+send of a question whose copy it kept, with or without a duplicate mark, which is no delivery either; the question
 stays owed, the next run lists it again, and the line names the recipient and the question's deadline,
 its creation plus 24 hours in RFC 3339 UTC); expired (a kept question whose deadline passed with no
 take proven, settled unsent as this release's forward path expires an untaken kept copy, listed once);
