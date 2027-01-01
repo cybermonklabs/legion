@@ -110,7 +110,7 @@ export function NewMessageThread({
           address={
             party === undefined
               ? undefined
-              : { thread: { delivery: party.delivery, target: party.option.target } }
+              : { delivery: party.delivery, target: party.option.target }
           }
           autoFocus
           issueKey={issueKey}

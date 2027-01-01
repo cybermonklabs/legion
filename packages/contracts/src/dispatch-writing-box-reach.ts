@@ -69,29 +69,6 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     write: "comment-edit",
   },
   {
-    box: "threads-reply",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
-    reach: "Reply",
-    write: "comment",
-  },
-  {
-    box: "threads-comment-edit",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
-    reach: "Edit comment",
-    write: "comment-edit",
-  },
-  {
-    box: "threads-message",
-    covered: false,
-    files: ["packages/dispatch/web/src/features/issue-threads/MessageBox.tsx"],
-    reach: "Reply",
-    reason:
-      "A message names its agent by its target, so the box offers no @ and stores no mention (R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
-    write: "message-reply",
-  },
-  {
     box: "threads-new-thread",
     covered: false,
     files: [

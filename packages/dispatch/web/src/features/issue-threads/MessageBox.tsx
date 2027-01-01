@@ -31,9 +31,9 @@ import { type ThreadMessage, threadMessageWrite } from "../threads/thread-messag
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { MESSAGE_WORDS } from "./message-words";
 
-export interface MessageAddress {
-  readonly inReplyTo?: string;
-  readonly thread?: { readonly target: string; readonly delivery: DeliveryCapability };
+interface MessageAddress {
+  readonly delivery: DeliveryCapability;
+  readonly target: string;
 }
 
 interface MessagePress {
@@ -41,12 +41,9 @@ interface MessagePress {
   readonly input: CreateMessageInput;
 }
 
-function messageInput(body: string, address: MessageAddress): CreateMessageInput {
-  const reply = address.inReplyTo === undefined ? {} : { in_reply_to: address.inReplyTo };
-  const { thread } = address;
-  if (thread === undefined) return { body, ...reply };
-  const plan = deliveryPlan(body, thread.delivery);
-  return { body: plan.body, delivery: plan.delivery, target: thread.target, ...reply };
+function messageInput(body: string, { delivery, target }: MessageAddress): CreateMessageInput {
+  const plan = deliveryPlan(body, delivery);
+  return { body: plan.body, delivery: plan.delivery, target };
 }
 
 function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {
@@ -61,7 +58,6 @@ export function MessageBox({
   autoFocus = false,
   issueKey,
   label,
-  onLeave,
   onSent,
   sendKey,
 }: {
@@ -69,7 +65,6 @@ export function MessageBox({
   readonly autoFocus?: boolean;
   readonly issueKey: string;
   readonly label: string;
-  readonly onLeave?: () => void;
   readonly onSent?: (message: Message) => void;
   readonly sendKey: MutationKey;
 }): ReactNode {
@@ -88,7 +83,7 @@ export function MessageBox({
   const { sendingNow: escapeHeld } = useSending(sendKey, { untilDeadline: true });
   const held = useHeldThroughAnswer(sending);
   const sendHeld = () => held || sendingNow();
-  const target = address?.thread?.target;
+  const target = address?.target;
   const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
@@ -97,8 +92,7 @@ export function MessageBox({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
     kind: threadMessageWrite,
-    label: (press) =>
-      press.input.in_reply_to === undefined ? MESSAGE_WORDS.new_thread : MESSAGE_WORDS.reply,
+    label: () => MESSAGE_WORDS.new_thread,
     method: "POST",
     mutationKey: sendKey,
     onSuccess: (message, press) => {
@@ -144,11 +138,9 @@ export function MessageBox({
               if (submitOnModifiedEnter(event)) return;
               if (textareaListNewline(event, event.currentTarget, "Enter")) return;
               if (event.key !== "Escape" || inputMethodKey(event)) return;
-              const blocked = escapeHeld();
-              if (onLeave === undefined && !blocked) return;
+              if (!escapeHeld()) return;
               event.preventDefault();
               event.stopPropagation();
-              if (!blocked) onLeave?.();
             }}
             ref={fieldRef}
             value={body}
@@ -182,11 +174,7 @@ export function MessageBox({
           {write.error instanceof ApiError ? (
             <span data-author-text="">{write.error.message}</span>
           ) : (
-            <span data-page-chrome="">
-              {address?.inReplyTo === undefined
-                ? MESSAGE_WORDS.message_not_sent
-                : MESSAGE_WORDS.reply_not_sent}
-            </span>
+            <span data-page-chrome="">{MESSAGE_WORDS.message_not_sent}</span>
           )}
           <Button
             data-page-chrome=""

@@ -9,10 +9,10 @@ import type {
 import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
-import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
-import commentsInBody from "../issue-page/threads/fixtures/comments-in.json";
-import commentsInBeforeBody from "../issue-page/threads/fixtures/comments-in-before.json";
-import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
+import asksThreadBody from "./fixtures/asks-thread.json";
+import commentsInBody from "./fixtures/comments-in.json";
+import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import messagesInBody from "./fixtures/messages-in.json";
 import {
   type AskSource,
   firstLine,

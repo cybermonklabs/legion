@@ -10,18 +10,20 @@ import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
+import ask404Body from "../issue-threads/fixtures/ask-404.json";
+import comment404Body from "../issue-threads/fixtures/comment-404.json";
+import messagesBareBody from "../issue-threads/fixtures/messages-bare.json";
+import messagesNoneBody from "../issue-threads/fixtures/messages-none.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
+import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { KEY_REPORTS } from "./page-structure";
-import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
-import ask404Body from "./threads/fixtures/ask-404.json";
-import comment404Body from "./threads/fixtures/comment-404.json";
-import messagesBareBody from "./threads/fixtures/messages-bare.json";
-import messagesNoneBody from "./threads/fixtures/messages-none.json";
-import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
+
+const KEY = "PDFD720CB-1";
+const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
 
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];
 
@@ -82,21 +84,36 @@ function drawMessage(
   id: string,
   conversation: readonly MessageRead[] | Promise<readonly MessageRead[]> = CONVERSATION
 ): DrawnMessage {
-  const window = stubWindow(1440);
   const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
   (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockImplementation(async () => [
     ...(await conversation),
   ]);
-  answerThreads();
   const agents = messagesNoneBody as unknown as MessageThreadPage;
+  const noThreads = () => Response.json({ before: null, remaining: 0, threads: [] });
   answerRequests(
+    http.get("/api/v1/issues/:key", () => Response.json(ISSUE)),
+    http.get("/api/v1/issues/:key/asks", noThreads),
+    http.get("/api/v1/issues/:key/comments", noThreads),
+    http.get("/api/v1/issues/:key/events", () => Response.json([])),
+    http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0 })),
+    http.get("/api/v1/me/state", () => Response.json({})),
     http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
     http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 })),
+    http.get("/api/v1/handoffs/:id", () => Response.json(comment404Body, { status: 404 })),
+    http.get("/api/v1/issues/:key/messages/:id", ({ params }) =>
+      Response.json(
+        CONVERSATION.find(({ message, replies }) =>
+          [message, ...(replies ?? [])].some(({ id }) => id === params.id)
+        )
+      )
+    ),
     http.get("/api/v1/messages/:id", () =>
       Response.json({ message: BETWEEN_AGENTS.message, replies: BETWEEN_AGENTS.replies })
     ),
     http.get("/api/v1/issues/:key/messages", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
+      new URL(request.url).searchParams.get("person") === "none"
+        ? Response.json(agents)
+        : noThreads()
     )
   );
   const held: Held = {};
@@ -113,17 +130,11 @@ function drawMessage(
     done(): void {
       view.unmount();
       for (const stub of stubs) stub.mockRestore();
-      window.restore();
     },
   };
 }
 
-const threadsView = () =>
-  document.querySelector(`section[aria-label="${PRESET_NAMES.threads}"]`) ?? undefined;
-const pressed = (name: string) =>
-  [...document.querySelectorAll("[data-thread-choices] button")].find(
-    (button) => button.textContent === name
-  );
+const threadsTab = () => document.querySelector("[data-issue-threads]") ?? undefined;
 
 let drawn: DrawnMessage | undefined;
 
@@ -136,52 +147,18 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-describe("a message no view draws opens in Threads, its record open and the message focused", () => {
-  test("a reply of a thread between agents opens its thread's record under Agents", async () => {
-    const reply = BETWEEN_AGENTS.replies?.[0]?.id ?? "";
-    drawn = drawMessage(reply);
-    const at = drawn.held;
-    await waitFor(() =>
-      expect(at.pathname).toBe(
-        buildIssuePath({ key: KEY, kind: "threads", record: BETWEEN_AGENTS.message.id })
-      )
-    );
-    await waitFor(() =>
-      expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
-        "data-thread-record",
-        BETWEEN_AGENTS.message.id
-      )
-    );
-    expect(threadsView(), "the record opened outside Threads").toBeDefined();
-    expect(pressed(THREADS_WORDS.choices.agents)).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() =>
-      expect(document.activeElement, "the message is not focused").toBe(
-        document.querySelector(`[data-thread-entry="${reply}"]`)
-      )
-    );
-  });
-
-  test("an agent's note opens its own record under All", async () => {
-    drawn = drawMessage(NOTE.message.id);
-    const at = drawn.held;
-    await waitFor(() =>
-      expect(at.pathname).toBe(
-        buildIssuePath({ key: KEY, kind: "threads", record: NOTE.message.id })
-      )
-    );
-    await waitFor(() =>
-      expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
-        "data-thread-record",
-        NOTE.message.id
-      )
-    );
-    expect(pressed(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() =>
-      expect(document.activeElement, "the note is not focused").toBe(
-        document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)
-      )
-    );
-  });
+test.each([
+  ["a reply of a thread between agents", BETWEEN_AGENTS.replies?.[0]?.id ?? "", BETWEEN_AGENTS],
+  ["an agent's note", NOTE.message.id, NOTE],
+])("%s, which no view draws, opens its thread in the Threads tab", async (_what, id, thread) => {
+  drawn = drawMessage(id);
+  const at = drawn.held;
+  await waitFor(() =>
+    expect(at.pathname).toBe(
+      buildIssuePath({ key: KEY, kind: "threads", record: thread.message.id })
+    )
+  );
+  await waitFor(() => expect(threadsTab(), "the address drew no Threads tab").toBeDefined());
 });
 
 for (const removed of [false, true]) {
@@ -189,7 +166,7 @@ for (const removed of [false, true]) {
     const messages = Promise.withResolvers<readonly MessageRead[]>();
     drawn = drawMessage(NOTE.message.id, messages.promise);
     await waitFor(() => expect(api.listIssueMessages).toHaveBeenCalled());
-    expect(threadsView()).toBeUndefined();
+    expect(threadsTab()).toBeUndefined();
     const control = document.createElement("button");
     document.body.append(control);
     try {
@@ -200,13 +177,7 @@ for (const removed of [false, true]) {
       expect(control).toHaveFocus();
       if (removed) act(() => control.remove());
       await act(async () => messages.resolve(CONVERSATION));
-      await waitFor(() =>
-        expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
-          "data-thread-record",
-          NOTE.message.id
-        )
-      );
-      expect(document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)).not.toBeNull();
+      await waitFor(() => expect(threadsTab()).toBeDefined());
       await act(nextFrame);
       expect(document.activeElement).toBe(removed ? document.body : control);
     } finally {
@@ -226,7 +197,7 @@ describe("every other message opens as on main", () => {
       ).not.toBeNull()
     );
     expect(drawn.held.pathname).toBe(buildIssuePath({ id: reply, key: KEY, kind: "message" }));
-    expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    expect(threadsTab(), "the message opened in Threads").toBeUndefined();
   });
 
   test("a message of a thread the Legion daemon began that only agents wrote in lands as main lands it", async () => {
@@ -242,6 +213,6 @@ describe("every other message opens as on main", () => {
       ).toHaveTextContent(KEY_REPORTS.agents_thread)
     );
     expect(drawn.held.pathname).toBe(buildIssuePath({ id, key: KEY, kind: "message" }));
-    expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    expect(threadsTab(), "the message opened in Threads").toBeUndefined();
   });
 });

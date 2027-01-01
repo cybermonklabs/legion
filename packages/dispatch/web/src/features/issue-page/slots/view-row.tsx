@@ -6,6 +6,7 @@ import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
+import { useThreadsWaiting } from "../../issue-threads/waiting";
 import { parseIssuePath } from "../../refs/page-routes";
 import { OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { standingDetailsControl } from "../DetailsControl";
@@ -16,7 +17,6 @@ import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
 import { useTakeViewPress, useViewPress } from "./view-press";
@@ -50,7 +50,7 @@ const ViewRowCounts = memo(function ViewRowCounts({
         : undefined,
     [filter, namesHeld, readsHeld, root, viewer]
   );
-  const waiting = useWaitingCount(issue.key, issue.project);
+  const waiting = useThreadsWaiting(issue.key, true);
   return (
     <ViewRowControls
       contentsPaned={contentsPaned}

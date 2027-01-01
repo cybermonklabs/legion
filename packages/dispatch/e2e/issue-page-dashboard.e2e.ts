@@ -33,9 +33,9 @@ import {
   PHASE_WORDS,
   PRESET_NAMES,
   type Preset,
-  THREADS_WORDS,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { MESSAGE_WORDS } from "../web/src/features/issue-threads/message-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import {
@@ -1131,7 +1131,7 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
 
     await gotoIssue(page, threadsPath(key));
     await expectPageColours(showMore, "the button for more threads");
-    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectPageColours(newThread, "New thread");
 
     await gotoIssue(page, presetPath(key, "plan"));
@@ -1419,7 +1419,7 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
 
     await gotoIssue(page, threadsPath(key));
     await expectOwnArea(showNextControl(page), "Show the next 20 in Threads");
-    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectOwnArea(newThread, "New thread");
   } finally {
     await alice.close();
@@ -1470,7 +1470,7 @@ test("on a narrow phone the buttons that show more rows and New thread break the
       await open(threadsPath(key), width, font);
       const more = showNextControl(page);
       const list = more.locator("xpath=ancestor::*[@data-thread-list]");
-      const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+      const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
       return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
     };
     const outAt = (width: number, font: number) =>

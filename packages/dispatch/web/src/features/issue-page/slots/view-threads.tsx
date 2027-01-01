@@ -1,15 +1,20 @@
 import { type ReactNode, useEffect } from "react";
 
-import { ThreadsView } from "../threads/ThreadsView";
+import ThreadsTab from "../../issue-threads/ThreadsTab";
 import type { ViewSlotProps } from "./stage";
 
-export function ViewThreadsSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewThreadsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   useEffect(() => onAddressDrawn(false), [onAddressDrawn]);
   return (
-    <ThreadsView
-      {...(acts === undefined ? {} : { addressActs: acts })}
-      issue={issue}
-      route={route}
+    <ThreadsTab
+      issueKey={issue.key}
+      priorities={{
+        priority: issue.priority,
+        priority_from: issue.priority_from ?? null,
+        resolved_priority: issue.resolved_priority ?? null,
+      }}
+      record={route.kind === "threads" ? route.record : undefined}
+      title={issue.title}
     />
   );
 }

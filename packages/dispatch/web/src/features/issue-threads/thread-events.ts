@@ -4,7 +4,7 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { DispatchEvent } from "../../api/types";
 
-export const EVENTS_PAGE = 200;
+const EVENTS_PAGE = 200;
 
 export const threadEventsQuery = (key: string) =>
   infiniteQueryOptions({

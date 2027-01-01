@@ -3,18 +3,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useCallback } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
-import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import { issueAsk, mockAskReads, selectWords } from "../inbox/inbox-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { node } from "./decisions-filter/decisions-fixtures";
@@ -24,18 +22,7 @@ import { FocusedNodeProvider } from "./focused-node";
 import { IssueMarginCards } from "./IssueMargin";
 import { IssueTree } from "./IssueTree";
 import { DETAILS_ATTRIBUTE, MarginSlotProvider, useFillMarginSlot } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
 import { publishedTree } from "./projection-fixture";
-import { AppProviders } from "./slots/stage-fixtures";
-import asksThreadBody from "./threads/fixtures/asks-thread.json";
-import commentsInBody from "./threads/fixtures/comments-in.json";
-import { ThreadsView } from "./threads/ThreadsView";
-import {
-  answerThreads,
-  ISSUE as THREADS_ISSUE,
-  KEY as THREADS_KEY,
-  threadsAt,
-} from "./threads/threads-view-fixture";
 import { useIssueKeymap } from "./useIssueKeymap";
 
 beforeAll(async () => {
@@ -72,128 +59,6 @@ function desktopWidth(): void {
 function PageKeys({ issueKey }: { readonly issueKey: string }): ReactNode {
   useIssueKeymap(issueKey);
   return null;
-}
-
-const COMMENT = (() => {
-  const found = commentsInBody.threads.find(
-    (row) => row.comment.body === "The list should name the daemon by its project."
-  );
-  if (found === undefined) throw new Error("No comment page of the fixtures holds the remark.");
-  return found.comment;
-})();
-
-const OPEN_QUESTION = (() => {
-  const found = asksThreadBody.threads.find((row) => row.state === "open");
-  if (found === undefined) throw new Error("No ask page of the fixtures holds an open question.");
-  return found;
-})();
-
-function ThreadsPage(): ReactNode {
-  const { pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  return (
-    <>
-      <PageKeys issueKey={THREADS_KEY} />
-      {route === undefined ? null : <ThreadsView issue={THREADS_ISSUE} route={route} />}
-    </>
-  );
-}
-
-function renderRecord(id: string) {
-  answerThreads();
-  const spies = [
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-  ];
-  const view = render(
-    <MemoryRouter initialEntries={[threadsAt(id)]}>
-      <AppProviders client={signedInAsReader(newQueryClient())}>
-        <NoTooltips>
-          <ThreadsPage />
-        </NoTooltips>
-      </AppProviders>
-    </MemoryRouter>
-  );
-  return {
-    done(): void {
-      view.unmount();
-      for (const spy of spies) spy.mockRestore();
-    },
-  };
-}
-
-async function openedRecord(id: string, entryId: string, words: string): Promise<HTMLElement> {
-  return waitFor(() => {
-    const record = document.querySelector<HTMLElement>(`[data-thread-record="${id}"]`);
-    if (record === null) throw new Error(`the record of ${id} is not open`);
-    const entry = record.querySelector(`[data-thread-entry="${entryId}"]`);
-    if (!entry?.textContent?.includes(words)) {
-      throw new Error(`the record's entry has not drawn "${words}"`);
-    }
-    return record;
-  });
-}
-
-const RECORD_PLACES = {
-  "on its row in the list": (id: string) => {
-    const row = document.querySelector(`[data-thread-row="${id}"] a`);
-    if (!(row instanceof HTMLElement)) throw new Error(`the list draws no row of ${id}`);
-    act(() => row.focus());
-    expect(document.activeElement).toBe(row);
-  },
-  "on the page": () => {
-    act(() => (document.activeElement as HTMLElement | null)?.blur());
-    expect(document.activeElement).toBe(document.body);
-  },
-} as const;
-
-for (const [place, focus] of Object.entries(RECORD_PLACES)) {
-  test(`with the focus ${place}, q quotes the words selected in a thread's record into its box`, async () => {
-    desktopWidth();
-    const user = userEvent.setup();
-    const drawn = renderRecord(COMMENT.id);
-    try {
-      const record = await openedRecord(COMMENT.id, COMMENT.id, COMMENT.body);
-      const foot = record.querySelector<HTMLElement>('[data-thread-box="foot"]');
-      if (foot === null) throw new Error("the record draws no box at its foot");
-      const reply = within(foot).getByRole<HTMLTextAreaElement>("textbox");
-      expect(reply.value).toBe("");
-      focus(COMMENT.id);
-      selectWords(record, `[data-thread-entry="${COMMENT.id}"] .dispatch-markdown`);
-      expect(appKeymap.conflicts()).toEqual([]);
-      await user.keyboard("q");
-      await waitFor(() => expect(reply.value).toBe(`> ${COMMENT.body}\n\n`));
-      expect(document.activeElement).toBe(reply);
-    } finally {
-      drawn.done();
-    }
-  });
-
-  test(`with the focus ${place}, d defines the words selected in an open question's record`, async () => {
-    desktopWidth();
-    const user = userEvent.setup();
-    const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
-    const drawn = renderRecord(OPEN_QUESTION.id);
-    try {
-      const record = await openedRecord(OPEN_QUESTION.id, OPEN_QUESTION.id, OPEN_QUESTION.question);
-      const body = record.querySelector<HTMLElement>("[data-ask-answering]");
-      if (body === null) throw new Error("the record draws no ask body for the question");
-      stateCardBox(body);
-      focus(OPEN_QUESTION.id);
-      selectWords(body, "[data-ask-question] .dispatch-markdown");
-      expect(appKeymap.conflicts()).toEqual([]);
-      await user.keyboard("d");
-      await waitFor(() =>
-        expect(defineWords).toHaveBeenCalledWith(
-          { ask_id: OPEN_QUESTION.id, words: [OPEN_QUESTION.question] },
-          expect.anything()
-        )
-      );
-    } finally {
-      drawn.done();
-      defineWords.mockRestore();
-    }
-  });
 }
 
 const OUTLINE = node({

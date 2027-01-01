@@ -560,12 +560,6 @@
   {
     "rule": "feature-cycle",
     "from": "doc",
-    "to": "issue-page",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "doc",
     "to": "kept-edits",
     "owner": "INFRA-7732"
   },
@@ -885,12 +879,6 @@
     "rule": "feature-cycle",
     "from": "issue-page",
     "to": "agent-view",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-page",
-    "to": "agents",
     "owner": "INFRA-1196"
   },
   {

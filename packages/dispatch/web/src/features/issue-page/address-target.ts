@@ -23,10 +23,10 @@ import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-ro
 import { referenceNodeQuery } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
+import { isThreadsOnly } from "./agents-only";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
-import { useFollowing } from "./slots/following";
-import { type EntryFocus, messageRecord } from "./threads/thread-address";
+import { type ContinuedFollowing, useFollowing } from "./slots/following";
 
 export interface AddressedNode {
   readonly named: ReadonlySet<string>;
@@ -181,17 +181,18 @@ export function useAddressFallback({
     () =>
       threadsMessage === undefined
         ? undefined
-        : messageRecord(threadsMessage, messages, issue.project),
-    [issue.project, messages, threadsMessage]
+        : messages?.find(
+            (thread) =>
+              isThreadsOnly(thread) &&
+              [thread.message, ...(thread.replies ?? [])].some(({ id }) => id === threadsMessage)
+          )?.message.id,
+    [messages, threadsMessage]
   );
   const navigate = useNavigate();
   useEffect(() => {
     if (threadsMessage === undefined || threadsRecord === undefined) return;
     const to = buildIssuePath({ key: issue.key, kind: "threads", record: threadsRecord });
-    const state: EntryFocus = {
-      continuedFrom: { address: to, following },
-      threadEntry: threadsMessage,
-    };
+    const state: ContinuedFollowing = { continuedFrom: { address: to, following } };
     navigate(to, {
       replace: true,
       state,

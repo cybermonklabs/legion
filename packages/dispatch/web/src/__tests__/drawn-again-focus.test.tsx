@@ -13,7 +13,7 @@ import { rowIdOf } from "../features/conversation-tree/assemble";
 import { ROW_ATTRIBUTE } from "../features/conversation-tree/row-name";
 import { IDS, samplePage } from "../features/conversation-tree/tree-fixtures";
 import { PageDrawings } from "../features/issue-page/drawing";
-import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
+import commentThreads from "../features/issue-threads/fixtures/comments-in.json";
 import { issue } from "../features/margin/margin-fixture";
 import { treeRowPath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";

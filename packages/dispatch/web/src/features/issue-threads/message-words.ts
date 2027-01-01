@@ -9,8 +9,6 @@ export const MESSAGE_WORDS = Object.freeze({
   new_thread: "New thread",
   no_delivery:
     "This agent advertises no delivery mode, so a message sent to it records a failed attempt.",
-  reply: "Reply",
-  reply_not_sent: "Could not send the reply.",
   retry: "Retry",
   send: "Send",
   sending: "Sending…",
