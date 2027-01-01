@@ -3064,13 +3064,11 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	}
 }
 
-// retryNow reads one issue whose retry is owed, before the timer of all owed reads. It answers an
-// event, a launcher's state report, so its read is not a retry the queue scheduled.
+// retryNow reads one issue whose retry is owed, before the timer of all owed reads.
 func (q *taskIssueQueue) retryNow(issue string) {
 	q.readOwed(issue, false)
 }
 
-// readOwed reads one issue whose retry is owed; scheduled says that a timer of the queue makes it.
 func (q *taskIssueQueue) readOwed(issue string, scheduled bool) {
 	q.mu.Lock()
 	revision, owed := q.retryReads[issue]

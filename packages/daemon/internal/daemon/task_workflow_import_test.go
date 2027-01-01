@@ -1303,7 +1303,6 @@ func (r *staleContinuationQueue) refused(done <-chan error) {
 	}
 }
 
-// A retry the queue makes fails again and is owed again, after the daemon has answered the refusal.
 func (r *staleContinuationQueue) retry() {
 	r.t.Helper()
 	asked := r.asked()
