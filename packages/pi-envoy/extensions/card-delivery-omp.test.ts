@@ -320,16 +320,16 @@ test.skipIf(skip).each([
   {
     card: "a card that Oh My Pi still has at the next heartbeat",
     heartbeatMs: 200,
-    then: [],
+    commands: [],
     handOver: "run-active",
   },
   {
     card: "a card that Oh My Pi drops with a cleared context",
     heartbeatMs: 1_000,
-    then: ["clear_context"],
+    commands: ["clear_context"],
     handOver: "startup",
   },
-])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, then, handOver }) => {
+])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, commands, handOver }) => {
   const session = await startSession({ heartbeatMs });
   await session.command({ type: "prompt", message: "Start case h." });
   await session.nextTurn("the request that the abort cuts");
@@ -345,7 +345,7 @@ test.skipIf(skip).each([
     return handOversIn(await storedEntries(sessionFile)).length > 0 ? true : undefined;
   });
   await session.heartbeats(2);
-  for (const type of ["abort", ...then]) await session.command({ type });
+  for (const type of ["abort", ...commands]) await session.command({ type });
 
   const woken = await session.nextTurn("the turn that the card gets");
   expect(conversation(woken.request)).toContain(card);

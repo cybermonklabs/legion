@@ -9,7 +9,22 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
+import {
+  type ApprovalGateLine,
+  type Artifact,
+  type Ask,
+  type AskRead,
+  type Comment,
+  type CredentialPendingRow,
+  type DispatchEvent,
+  INBOX_DISMISSED_PAGE,
+  type InboxRow,
+  type Issue,
+  type IssueDetails,
+  type MyRepliesResponse,
+  type MyReplyRow,
+  type Project,
+} from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -101,21 +116,6 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  ApprovalGateLine,
-  Artifact,
-  Ask,
-  AskRead,
-  Comment,
-  CredentialPendingRow,
-  DispatchEvent,
-  InboxRow,
-  Issue,
-  IssueDetails,
-  MyRepliesResponse,
-  MyReplyRow,
-  Project,
-} from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
@@ -136,7 +136,8 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { plainWrite, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";

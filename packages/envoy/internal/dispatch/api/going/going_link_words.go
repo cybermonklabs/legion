@@ -61,7 +61,7 @@ func goingKeepLinkWords(ctx context.Context, q core.Queryer, run string, caller 
 }
 
 func goingStoredAnswer(text string, results *goingRunResults, items *goingAnswerItems) (string, error) {
-	text = lineending.ToLF(text)
+	text = dispatchtext.KeepLeadingRule(lineending.ToLF(text))
 	dropped := dispatchtext.DropFences(text, results.drawnFence)
 	if results.err != nil {
 		return "", results.err
