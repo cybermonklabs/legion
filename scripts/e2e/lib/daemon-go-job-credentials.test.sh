@@ -35,7 +35,7 @@ FIXTURE_TAR=$(command -v tar)
 for job in a-job retry-job; do
   mkdir -p "$work/$job/artifacts"
   printf '%s\n' "$job" >"$work/$job/artifacts/from-job"
-  "$FIXTURE_TAR" -cf "$work/$job.tar" -C "$work/$job" artifacts
+  tar -cf "$work/$job.tar" -C "$work/$job" artifacts
 done
 
 cat >"$bin/gcloud" <<'BASH'
