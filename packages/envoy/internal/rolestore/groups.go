@@ -228,7 +228,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (st
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
 		last, newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool {
 			group, err := roles.DecodeGroup(key, value)
-			if group.Number > read.Number {
+			if group.Number > 0 && group.Number >= read.Number {
 				read = group
 			}
 			later := errors.Is(err, roles.ErrNewerGroup)
