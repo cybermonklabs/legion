@@ -937,6 +937,7 @@ func TestTheBotTriesItsStartSweepAgainSoonAfterTheWindowHeldItsLease(t *testing.
 			useBuildTesterForLanding(t, r)
 			landing := 10 * time.Millisecond
 			r.b.Intervals = mergebot.Intervals{Step: time.Hour, Staging: time.Hour, Landing: landing}
+			r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
 			var held, passes atomic.Int32
 			held.Store(tc.held)
 			lease := r.b.WindowLease
