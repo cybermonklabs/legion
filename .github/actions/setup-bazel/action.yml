@@ -12,6 +12,13 @@ inputs:
     description: Restore the shared repository cache. Disable this when the job restores its own repository cache.
     required: false
     default: "true"
+  restore-go-repository-contents:
+    description: >-
+      'true' to restore main's newest repo contents cache entries of the Go modules, gazelle's tools
+      and the Zig C++ toolchain (repository-cache.yaml's go-repository-contents job), which the
+      analysis of each Go target waits for.
+    required: false
+    default: "false"
   bazel-diff:
     description: >-
       Install the pinned bazel-diff binary alongside Bazel.
@@ -103,6 +110,17 @@ runs:
         # Both the head and the base worktree use the same repository downloads.
         downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
+
+    # Before any Bazel command of the job reads the cache. No key is a commit, so restore-keys
+    # takes main's newest entry; Bazel checks each entry's recorded inputs and fetches what an
+    # entry lacks or has out of date.
+    - name: Restore the Go repository contents
+      if: inputs.restore-go-repository-contents == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repository-cache/contents
+        key: bazel-go-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-go-repo-contents-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Restore Bazel repository cache
       if: inputs.restore-repository-cache == 'true'

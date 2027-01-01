@@ -371,6 +371,7 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
+          restore-go-repository-contents: 'true'
           # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
           tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
 

@@ -247,6 +247,16 @@ The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's res
 Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
 Without the patch, a change in insertion order alone would select unrelated Go targets.
 
+## Repository fetches in CI
+
+A CI job fetches the external repositories again in a new output base before its analysis can finish.
+The analysis of each Go target waits for the Zig C++ toolchain (`@zig_config`) and for its Go modules, which wait for the tools Gazelle builds.
+`build:ci` in `.bazelrc` sets `--loading_phase_threads=HOST_CPUS*2`: each analysis thread waits for the repository it fetches, so the default of one thread a processor fetched at most four repositories at a time on a 4-processor runner.
+`repository-cache.yaml`'s `go-repository-contents` job writes, on main, the repo contents cache entries of the Go modules, Gazelle's tools and `@zig_config` (`.github/scripts/repo-contents-keep.py` cuts the cache to them), and setup-bazel's `restore-go-repository-contents` input restores main's newest entry in the `ci` and `package-part` jobs before Bazel starts.
+`build:ci` fixes `GOCACHE` and `GOPATH` for repository rules, because Gazelle's tools put both in their entry's key.
+`bazel/patches/gazelle-tools-no-srcs-check.patch` skips the check of Gazelle's source list that compiles and runs a lister before Gazelle builds its tools.
+`bazel/patches/hermetic_cc_toolchain-one-sdk-extraction.patch` extracts the Zig SDK once where the exec platform is the host, and `bazel/patches/hermetic_cc_toolchain-reproducible-zig.patch` lets Bazel cache `@zig_config`.
+
 ## Compiled types for the source walks
 
 `workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so neither test builds or type-checks those dependencies again.
