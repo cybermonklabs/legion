@@ -6607,7 +6607,7 @@ func markPlanUnfit(path string, idx []int, cause string, recallWait bool) error 
 		switch cause {
 		case runLateOwnSteps:
 			runs[k]["copy_fits"] = json.RawMessage("false")
-		case runLateForLoadRuling, runLateForSearchIndexFix:
+		case runLateForLoadRuling, runLateForSearchIndexFix, runLateForHold:
 			runs[k]["late_cause"] = json.RawMessage(strconv.Quote(cause))
 		}
 		if recallWait {

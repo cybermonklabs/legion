@@ -1951,7 +1951,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 					continue
 				}
 				died := gone && !moved
-				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, ownSteps: ((!r.CopyFits && r.LateCause != runLateForLoadRuling && r.LateCause != runLateForSearchIndexFix) || gone) && !r.RecallWait, died: died,
+				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, ownSteps: ((!r.CopyFits && r.LateCause != runLateForLoadRuling && r.LateCause != runLateForSearchIndexFix && r.LateCause != runLateForHold) || gone) && !r.RecallWait, died: died,
 					reason: fmt.Sprintf("goes to the next dump: late for want of a place: every place it could take was held by runs ahead of it in the order until too late to make and patch its clone, planned in wave %d for %s, by its start_by %s", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))}
 				switch {
 				case died:
@@ -1962,6 +1962,8 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7170's architect's ruling on a neighbour database that holds the counted runs, either one not idle at the first dump's hour with no series in the replayed hour or one the neighbour profile holds because the catalog snapshot cannot read it, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.LateCause == runLateForSearchIndexFix:
 					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7302's fix of its copy's search index build, until which its copy makes no clone, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
+				case r.LateCause == runLateForHold:
+					o.reason = fmt.Sprintf("goes to the next dump: the word on the first run held it, and no word to start came by its start_by %s, its clone planned in wave %d for %s; it counts toward no stop and no hold", stamp(r.StartBy), w.Wave, stamp(r.CloneStart))
 				case r.RecallWait:
 					o.reason = fmt.Sprintf("goes to the next dump: late from its own steps only because its case's verdicts waited on a recall check that counts toward no hold, its clone planned in wave %d for %s, past its start_by %s; it counts toward no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case o.ownSteps:
@@ -3571,7 +3573,8 @@ that a run, a -derived move or a -plan names:
     that is moved) late from its own steps; one the campaign marked late_cause for_load_ruling
     is late for INFRA-7170's architect's ruling on a database not idle at the first dump's hour with no replayed series, or one the neighbour profile holds because the catalog snapshot cannot read it,
     and one it marked for_search_index_fix late for INFRA-7302's fix of its copy's search index
-    build, each counting toward no stop and no hold;
+    build, and one it marked for_hold late for the word that held it after the first run, each
+    counting toward no stop and no hold;
   - every other late run, of any kind and for any cause, goes to the next dump; a second run and
     its two controls, which start in one wave of their case on clones of one copy, go there
     together where any of the three is late;
