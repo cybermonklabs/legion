@@ -236,6 +236,7 @@ class BiomeSelectionTest(RequiredFixture):
         sources = {
             'packages/daemon/sub/plant.tsx': 'daemon',
             'packages/envoy/internal/dispatch/plant.ts': 'dispatch_server',
+            'dispatch/internal/plant.ts': 'dispatch_server',
             'packages/dispatch/web/plant.css': 'dispatch_web',
             'packages/envoy/sub/plant.json': 'envoy',
             'scripts/plant.mjs': 'rest',
@@ -251,6 +252,7 @@ class BiomeSelectionTest(RequiredFixture):
         (self.root / 'scripts/BUILD').unlink()
         self.write('scripts/BUILD.bazel')
         self.write('packages/envoy/internal/dispatch/BUILD.bazel')
+        self.write('dispatch/internal/BUILD.bazel')
         self.write('packages/dispatch/web/BUILD.bazel')
         self.write('config/BUILD.bazel')
         self.write('biome.json', '{"extends": ["./config/biome-base.json"]}\n')
@@ -1053,6 +1055,16 @@ class NativeVetTest(RequiredFixture):
         result = self.select(with_go, build, fails=True)
         self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
         self.assertIn('scripts/new-module/real.go', result.stderr)
+
+    def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        self.write('go.mod', 'module example.com/root\n')
+        (self.root / 'go.work').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        labels = self.select(head, rows).stdout.splitlines()
+        self.assertIn('//packages/envoy:go_vet_linux', labels)
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
 
 
 class KeptGraphTest(RequiredFixture):

@@ -3,7 +3,7 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
 _PARTS = {
-    "dispatch_server": ["packages/envoy/internal/dispatch"],
+    "dispatch_server": ["packages/envoy/internal/dispatch", "dispatch/internal"],
     "envoy": ["packages/envoy"],
     "daemon": ["packages/daemon"],
     "dispatch_web": ["packages/contracts", "packages/dispatch"],
@@ -116,7 +116,11 @@ def biome_tree_tests():
             name = "check_biome_tree_" + part,
             size = "small",
             src = "check-biome-tree.sh",
-            args = ["$(rootpath %s)" % _BIOME, "$(rlocationpath %s)" % _MODE, "$(rlocationpath %s)" % paths] + roots + ["--"] + previous,
+            args = [
+                "$(rootpath %s)" % _BIOME,
+                "$(rlocationpath %s)" % _MODE,
+                "$(rlocationpath %s)" % paths,
+            ] + roots + ["--"] + previous,
             data = [":biome_tree_inputs", _BIOME, _MODE, paths],
             tags = ["block-network", "cpu:4"],
         )

@@ -92,7 +92,9 @@ case "$(<"$mode_file")" in
 esac
 
 for root in "${roots[@]}"; do
-  add_paths "$root"
+  if [[ -e $root ]]; then
+    add_paths "$root"
+  fi
 done
 if ((${#paths[@]} == 0)); then
   echo 'check-biome-tree: no paths to check' >&2
