@@ -432,7 +432,7 @@ func (field QueryField) decodeLimit(values []string, present bool, into reflect.
 	limit, err := strconv.ParseInt(SoleValue(values), 10, 0)
 	switch {
 	case bounds.Whole && (len(values) != 1 || err != nil || limit < int64(least)):
-		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer of 1 or more")
+		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer of %d or more", least)
 	case !bounds.Whole && (len(values) != 1 || err != nil || limit < int64(least) || limit > int64(most)):
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from %d to %d", least, most)
 	}

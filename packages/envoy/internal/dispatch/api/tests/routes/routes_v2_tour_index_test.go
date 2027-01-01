@@ -44,8 +44,11 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 	if past.Total != whole.Total || past.Items == nil || len(past.Items) != 0 {
 		t.Fatalf("a page past the end answered %d items (nil %v), want an empty list", len(past.Items), past.Items == nil)
 	}
+	if counted := read("/api/v2?limit=0"); counted.Total != whole.Total || len(counted.Items) != 0 || counted.Next != nil {
+		t.Fatalf("limit=0 answered total %d, %d items and the next page %v, want the count %d alone", counted.Total, len(counted.Items), counted.Next, whole.Total)
+	}
 	for _, refusal := range []struct{ target, code string }{
-		{"/api/v2?limit=0", "INVALID_LIMIT"},
+		{"/api/v2?limit=-1", "INVALID_LIMIT"},
 		{"/api/v2?offset=-1", "INVALID_OFFSET"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, refusal.target, nil, "")

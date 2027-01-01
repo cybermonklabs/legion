@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/deploys` and `GET /api/v2`, the list of every route, name their next page: `next` is the address to send as it stands, and null on the last page. `limit=0` answers the count alone. `offset` still works.
+time: 2027-01-01T04:45:00Z
+custom:
+  Issue: INFRA-10462

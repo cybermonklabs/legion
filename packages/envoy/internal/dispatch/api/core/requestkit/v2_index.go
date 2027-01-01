@@ -7,16 +7,26 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type RouteIndexV2Query struct {
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string `query:"page_token"`
+}
+
+// RouteIndexV2Order is the order of the index: no two routes have one path and one method.
+var RouteIndexV2Order = keyset.Order{Name: "path", Fixed: true, Columns: []keyset.Column{{Type: keyset.Text}, {Type: keyset.Text}}}
+
+func placeOfRoute(entry core.RouteIndexV2Entry) keyset.Place {
+	return keyset.Place{keyset.TextValue(entry.Path), keyset.TextValue(entry.Method)}
 }
 
 type RouteIndexV2 struct {
 	Docs                              string `json:"docs"`
 	core.Page[core.RouteIndexV2Entry] `dispatch:"private"`
+	Next                              *string `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 }
 
 func RouteIndexV2Entries(routes []core.ApiRoute) []core.RouteIndexV2Entry {
@@ -45,10 +55,12 @@ func RouteIndexV2Entries(routes []core.ApiRoute) []core.RouteIndexV2Entry {
 
 const RouteIndexV2Docs = "skill://using-dispatch"
 
-func RouteIndexV2Body(entries []core.RouteIndexV2Entry, query core.PageQuery) RouteIndexV2 {
-	return RouteIndexV2{Docs: RouteIndexV2Docs, Page: core.PageOf(entries, query)}
+// WholeRouteIndexV2 is the index of every entry on one page.
+func WholeRouteIndexV2(entries []core.RouteIndexV2Entry) RouteIndexV2 {
+	return RouteIndexV2{Docs: RouteIndexV2Docs, Page: core.PageOf(entries, core.PageQuery{})}
 }
 
 func (s *Server) GetRouteIndexV2(w http.ResponseWriter, r *http.Request) {
-	routing.WriteJSON(w, http.StatusOK, RouteIndexV2Body(s.RouteIndexV2, core.V2Query[RouteIndexV2Query](r).PageQuery))
+	page, next := core.SortedPage(r, core.V2Query[RouteIndexV2Query](r).PageQuery, slices.Clone(s.RouteIndexV2), placeOfRoute)
+	routing.WriteJSON(w, http.StatusOK, RouteIndexV2{Docs: RouteIndexV2Docs, Page: page, Next: next})
 }

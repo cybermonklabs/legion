@@ -53,7 +53,7 @@ func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
 	case core.ApiV1:
 		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))
 	case core.ApiV2:
-		return json.NewEncoder(w).Encode(requestkit.RouteIndexV2Body(requestkit.RouteIndexV2Entries(requestkit.ServedAt(core.ApiV2, composed)), core.PageQuery{}))
+		return json.NewEncoder(w).Encode(requestkit.WholeRouteIndexV2(requestkit.RouteIndexV2Entries(requestkit.ServedAt(core.ApiV2, composed))))
 	}
 	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

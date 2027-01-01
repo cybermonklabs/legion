@@ -1,13 +1,13 @@
 {
   "get": {
-    "description": "This index: every /api/v2 route, sorted by path then method; every route is on one page unless the request names a limit (any of 1 or more) or an offset. The response uses the list envelope. Its docs member names the skill that guides an agent through the routes, skill://using-dispatch.",
+    "description": "This index: every /api/v2 route, sorted by path then method; every route is on one page unless the request names a limit (any number; 0 answers the count alone) or an offset. next is the address of the next page or null. The response uses the list envelope. Its docs member names the skill that guides an agent through the routes, skill://using-dispatch.",
     "operationId": "getApiV2",
     "parameters": [
       {
         "name": "limit",
         "in": "query",
         "schema": {
-          "minimum": 1,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -18,6 +18,13 @@
           "default": 0,
           "minimum": 0,
           "type": "integer"
+        }
+      },
+      {
+        "name": "page_token",
+        "in": "query",
+        "schema": {
+          "type": "string"
         }
       },
       {
@@ -111,7 +118,7 @@
     "x-list": {
       "default_limit": null,
       "max_limit": null,
-      "min_limit": 1
+      "min_limit": 0
     },
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
@@ -123,6 +130,9 @@
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "NUL_CHARACTER": 400,
+      "PAGE_TOKEN_FILTERS": 400,
+      "PAGE_TOKEN_INVALID": 400,
+      "PAGE_TOKEN_OFFSET": 400,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
