@@ -90,8 +90,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		if !fact.AdmissionBound() {
 			if recorded := records[fact.Key]; recorded != nil {
-				// The worker settles the todo, but the listing can record its priority if the root resumes during this read.
-				standing = append(standing, fact)
 				// A stopped root's missed todo that a later in_progress move hides from the listing still
 				// waits for its own event, as on an admission-bound listing below, where the issue worker
 				// takes that todo: on an open, labelled, unparked listing of a root that never began. A
@@ -111,6 +109,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 						continue
 					}
 				}
+				standing = append(standing, fact)
 				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 					unseen = append(unseen, fact)
 				}
