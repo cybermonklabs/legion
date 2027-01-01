@@ -342,9 +342,9 @@ var ErrNotRun = errors.New("advisorystore: the statement over keys holds no key:
 
 // ErrNotRead is the error that KeyAnswer.Err answers for a statement over keys whose answer the
 // registry cannot read and that it cannot tell Postgres did not run (Batch.QueueKeys says when),
-// such as one behind a failure that a caller's callback met on the client, which pgx in its default
-// mode hands on to every later read of the batch. The statement may hold its keys, which the
-// registry neither times nor records, so roll the transaction back. It wraps no other error.
+// such as one behind a failure left in the rows that a caller's callback read, which pgx in its
+// default mode hands on to every later read of the batch. The statement may hold its keys, which
+// the registry neither times nor records, so roll the transaction back. It wraps no other error.
 var ErrNotRead = errors.New("advisorystore: the statement over keys may have run but its answer could not be read, so its keys may be held: roll the transaction back")
 
 var keyProbeSQL = `select 1`
@@ -391,8 +391,8 @@ func (a *KeyAnswer) Granted() []int { return a.granted }
 // Err returns the statement's own error as pgx answered it, unchanged, such as SQLSTATE 57014 at the
 // statement_timeout in force or 40P01; Listed and Granted then hold the rows Postgres sent before
 // it. A key that a try found busy is no error. A statement that the registry knows holds no key
-// answers ErrNotRun, and one that may have run but could not be read ErrNotRead
-// (Batch.QueueKeys); either lists and was granted nothing.
+// answers ErrNotRun, and one whose answer it cannot read and that it cannot tell did not run
+// ErrNotRead (Batch.QueueKeys); either lists and was granted nothing.
 func (a *KeyAnswer) Err() error {
 	switch a.outcome {
 	case keyRan:
@@ -450,15 +450,16 @@ func (a *KeyAnswer) grants(member string) bool {
 //   - In QueryExecModeExec and QueryExecModeSimpleProtocol, the probe answers a failure that pgx
 //     met before it sent anything of the pgx batch (pgconn.SafeToRetry), such as the part's context
 //     that ended before the send: pgx never sent that pgx batch, and s answers ErrNotRun. Those
-//     modes hand no callback's failure on to the reads after it, so the probe's is pgx's own. The
-//     modes that send the pgx batch as a pipeline hand a callback's failure on, of whatever type,
-//     and run no callback of a pgx batch they never sent.
+//     modes hand on no failure that a callback met, so the probe's is pgx's own. The modes that
+//     send the pgx batch as a pipeline hand on a failure left in the rows a callback read, of
+//     whatever type, though not one that the callback answers itself, such as pgx.ErrNoRows, and
+//     run no callback of a pgx batch they never sent.
 //   - The probe answers any other failure: the registry cannot tell that Postgres did not run s,
-//     and s answers ErrNotRead. Such are a failure that a caller's callback met on the client, which
-//     the modes that hand a callback's failure on hand to the probe; the part's ended context while
-//     pgx still reads results it holds; and, in QueryExecModeExec, pgconn's failure to encode a
-//     message of the pgx batch, such as a statement of more than 65535 parameters: pgx meets it
-//     before the send, but nothing marks it so.
+//     and s answers ErrNotRead. Such are a failure left in the rows a caller's callback read, which
+//     the modes that send the pgx batch as a pipeline hand on to the probe; the part's ended
+//     context while pgx still reads results it holds; and, in QueryExecModeExec, pgconn's failure
+//     to encode a message of the pgx batch, such as a statement of more than 65535 parameters: pgx
+//     meets it before the send, but nothing marks it so.
 //   - pgx's reading of the batch stops before the probe: where pgx ran no callback of the pgx batch
 //     that carries s, it never sent that pgx batch, as where it cannot encode an argument, or a
 //     statement of it with no callback failed first, and s answers ErrNotRun; elsewhere s answers
