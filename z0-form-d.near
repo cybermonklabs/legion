@@ -1,0 +1,4 @@
+step program copied ef6da52373676533bb15467ab4ec532fc26e5b1f
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step lane copiedeight copied 2 slots=8
+step nearest copiednearest copied slots=8
