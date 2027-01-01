@@ -1519,11 +1519,25 @@ class ReplayClosureTest(unittest.TestCase):
             "replayPackages set again in another file": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + '\nfunc init() { replayPackages = append(replayPackages, "x") }\n'},
             "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
             "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
+            # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
+            # does not parse: only its Incomplete shows the error.
+            "a closure package whose import block does not parse": {PG + "tx.go": 'package pg\n\nimport (\n\t"fmt"\n\nfunc begin() {}\n'},
         }
         for case, files in broken.items():
             with self.subTest(case=case):
                 reasons = self.assertSelects(self.tree_edit(files), later)
                 self.assertIn("is unknown, so it runs", reasons[-1])
+
+    def test_a_package_only_a_file_go_cannot_parse_imports_runs_the_template_replay(self):
+        # Tester19718's case C4g: go keeps the Dir of store, whose unchanged file's import block does not
+        # parse, so only Incomplete shows that go could not read that file's import of zzq, the package the
+        # merge changes.
+        zzq = "packages/daemon/internal/zzq/q.go"
+        broken = self.tree_edit({zzq: "package zzq\n\nfunc Q() {}\n",
+                                 STORE + "zzq.go": f'package store\n\nimport (\n\t"{DAEMON_MODULE}/internal/zzq"\n\nvar _ = zzq.Q\n'})
+        reasons = self.assertSelects(broken, {zzq: "package zzq\n\nfunc Q() { _ = 1 }\n"})
+        self.assertIn("is unknown, so it runs", reasons[-1])
+        self.assertIn("cannot load", reasons[-1])
 
     def test_go_list_output_that_is_not_all_of_it_runs_the_template_replay(self):
         later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
