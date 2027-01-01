@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch read --issue <KEY>` keeps the row of a link with a kind of its own, such as `serves`, that a text sets to the issue's parent, or to another issue that also stands under Links. A plain mention of such an issue is still left out. Before, it left the row out of References, and with it the comment or document that holds the link.
-time: 2027-01-01T08:20:01.000000000Z
-custom:
-    Issue: INFRA-7284
