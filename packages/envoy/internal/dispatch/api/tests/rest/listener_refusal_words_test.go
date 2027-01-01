@@ -57,7 +57,7 @@ func holdPlantedRefusal(t *testing.T, logged *apitest.LogBuffer, route core.ApiR
 	if strings.Contains(logs, canary) {
 		t.Errorf("the API's log names the upstream's words: %s", logs)
 	}
-	apitest.HoldConversionLine(t, logs, message, wire, route.Method+" "+route.Pattern)
+	apitest.RequireConversionLog(t, logs, "", message, wire, []string{route.Method + " " + route.Pattern})
 }
 
 // A role-holder lookup that the Envoy listener fails is refused 503 ENVOY_UNAVAILABLE in
@@ -240,5 +240,5 @@ func TestAnUndecodedTestHookCallLogsItsCodeAndTheListenersOperation(t *testing.T
 	if strings.Contains(logs, decodeErr.Error()) {
 		t.Errorf("the API's log names the decoder's words %q: %s", decodeErr.Error(), logs)
 	}
-	apitest.HoldConversionLine(t, logs, "dispatch: a test-hook call could not be read", apicode.TestHookFailed.Name(), "LISTEN "+core.TestHooksChannelForTest)
+	apitest.RequireConversionLog(t, logs, "", "dispatch: a test-hook call could not be read", apicode.TestHookFailed.Name(), []string{"LISTEN " + core.TestHooksChannelForTest})
 }
