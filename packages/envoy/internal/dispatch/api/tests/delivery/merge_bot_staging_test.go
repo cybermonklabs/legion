@@ -418,7 +418,8 @@ func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 }
 
 // A check wait of zero that the journal holds is a recorded wait, so it reads as the duration 0s;
-// only lost work with no stored wait, as an earlier build stored it, reads a null check_wait.
+// only lost work that an earlier build stored, with no wait, reads a null check_wait, and its reason
+// and names, which that build did not store either, read null too.
 func TestMergeBotStagingRouteGivesAStoredZeroCheckWaitAsADuration(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -439,7 +440,7 @@ func TestMergeBotStagingRouteGivesAStoredZeroCheckWaitAsADuration(t *testing.T) 
 	want := stagingJSONText(t, []map[string]any{
 		{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{}, "check_wait": "0s",
 			"works": []map[string]any{{"work": "a-work", "run": 41, "observed_at": "2026-12-07T00:02:00Z"}}}},
-		{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{}, "check_wait": nil,
+		{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": nil, "named": nil, "check_wait": nil,
 			"works": []map[string]any{{"work": "b-work", "run": 42, "observed_at": "2026-12-07T00:02:00Z"}}}},
 	})
 	if got := stagingPushEnds(t, stagings[0]); got != want {

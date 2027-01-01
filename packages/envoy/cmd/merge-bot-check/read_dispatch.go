@@ -89,11 +89,13 @@ type dispatchStagingPush struct {
 }
 
 // A dispatchStagingPushCancel is the lost work Dispatch stored for a push: the reason of the push
-// after it, the pull requests its departures name, and each lost work, ordered by work.
+// after it, the pull requests its departures name, and each lost work, ordered by work. The reason
+// and the names are as stored: null where an earlier build stored the lost work without them (not
+// known), and an empty Named list where the bot stored no names (names none).
 type dispatchStagingPushCancel struct {
 	closedObject
-	Reason    string                          `json:"reason"`
-	Named     []int                           `json:"named"`
+	Reason    *string                         `json:"reason"`
+	Named     *[]int                          `json:"named"`
 	CheckWait *string                         `json:"check_wait"`
 	Works     []dispatchStagingPushCancelWork `json:"works"`
 }
