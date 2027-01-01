@@ -118,7 +118,7 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 		t.Parallel()
 		rig, sender := newStoppingRig(t)
 		event := rig.event(t)
-		rig.exec(t, `update events set attempt_count = $1 where id = $2`, retry.DeadLetterAttempts-1, event.ID)
+		rig.exec(t, `update event_delivery_state set attempt_count = $1 where id = $2`, retry.DeadLetterAttempts-1, event.ID)
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		rig.told.tell(maybeStored)
