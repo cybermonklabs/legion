@@ -282,7 +282,8 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"request. A pull request is Legion if it uses its issue's Legion branch or a record from a proven " +
 	"Legion daemon session for the issue names it. Another person, an issue with no assignee, a run " +
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
-	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
+	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. So is a write that would make " +
+	"the record of a run that a task's attempt holds, for every writer but the daemon of the project that runs it. "
 
 func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
 	if s.CallerHoldsScope(r, model.ScopePerson) {
@@ -566,19 +567,13 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
+	steps, native = workflowstore.OverNodes(steps, native)
 	read := IssueStepTasks(key, versions, steps)
-	if len(native) != 0 {
-		recorded := make(map[string]bool, len(steps))
-		for _, step := range steps {
-			recorded[step.ID] = true
-		}
-		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
-		read.Tasks = appendNativeStepTasks(read.Tasks, native)
-	}
+	read.Tasks = appendNativeStepTasks(read.Tasks, native)
 	return read, nil
 }
 
-func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+func appendNativeStepTasks(tasks []model.StepTask, native []workflowstore.StepRead) []model.StepTask {
 	indexes := make(map[string]int, len(tasks))
 	for index, task := range tasks {
 		indexes[task.Task] = index
@@ -588,9 +583,9 @@ func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []
 		if !known {
 			index = len(tasks)
 			indexes[step.Task] = index
-			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.Document})
 		}
-		tasks[index].Steps = append(tasks[index].Steps, step)
+		tasks[index].Steps = append(tasks[index].Steps, step.Record())
 	}
 	return tasks
 }
@@ -629,10 +624,15 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	if err != nil {
 		return nil, err
 	}
+	imported, err := nativeReader.Imported(ctx, q, runs)
+	if err != nil {
+		return nil, err
+	}
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))
 	budgets := make(map[string]map[string]int, len(nativeCounts))
 	for _, key := range keys {
-		tasks := IssueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		steps, _ := workflowstore.OverNodes(runs[key].Steps, imported[key])
+		tasks := IssueStepTasks(key, plans[key].Versions, steps).Tasks
 		tasksByIssue[key] = tasks
 		if budget := listedNativeStepBudget(tasks, nativeCounts[key], limit); len(budget) != 0 {
 			budgets[key] = budget
@@ -644,10 +644,7 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	}
 	read := make(map[string]firstStepRecords, len(keys))
 	for _, key := range keys {
-		tasks := tasksByIssue[key]
-		if len(native[key]) != 0 {
-			tasks = appendNativeStepTasks(tasks, native[key])
-		}
+		tasks := appendNativeStepTasks(tasksByIssue[key], native[key])
 		total := runs[key].Runs + nativeCounts[key].Total
 		records := make([]model.StepRecord, 0, min(total, limit))
 		for _, task := range tasks {

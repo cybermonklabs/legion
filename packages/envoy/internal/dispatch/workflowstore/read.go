@@ -15,17 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// IssueSteps answers every run of every step of one issue, each with its attempt, in the order
-// the runs happened: by generation, then by start, a run whose start never arrived first, then by
-// id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
-// that order, from 1, so the retro and the merge, both at step 0, each count from 1. An issue
-// Legion never ran answers none. It reads as IssuesStepReads reads.
+// IssueSteps answers every run that a step node of the issue holds, each with its attempt, in the
+// order the runs happened: by generation, then by start, a run whose start never arrived first, then
+// by id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
+// that order, from 1, so the retro and the merge, both at step 0, each count from 1. A run that only
+// an attempt of a task holds is not among them: IssuesRuns answers the runs of both forms.
 func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
-	reads, err := IssuesStepReads(ctx, q, []string{issue})
+	read, err := readSteps(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	return reads[issue], nil
+	return withAttempts(read[issue]), nil
 }
 
 // IssueStepsByWriter numbers the visible positional records after dropping hidden writers.
@@ -62,13 +62,21 @@ func (step Step) runPlace() runPlace { return runPlace{step.Task, step.Kind, ste
 
 func withAttempts(steps []Step) []StepRead {
 	reads := make([]StepRead, 0, len(steps))
-	attempts := map[runPlace]int{}
 	for _, step := range steps {
-		key := step.runPlace()
-		attempts[key]++
-		reads = append(reads, StepRead{Step: step, Attempt: attempts[key]})
+		reads = append(reads, nodeRun(step))
 	}
-	return reads
+	return numberRuns(reads)
+}
+
+func numberRuns(runs []StepRead) []StepRead {
+	attempts := map[runPlace]int{}
+	for i := range runs {
+		run := &runs[i]
+		key := run.runPlace()
+		attempts[key]++
+		run.Attempt = attempts[key]
+	}
+	return runs
 }
 
 // AttemptSeen answers the attempt of the run id for a reader who sees the runs whose maker visible admits: its place among those of
@@ -100,7 +108,7 @@ type IssueFirstRuns struct {
 //
 // The order indexes bound each task's run read before it fetches the node payloads. Group counts,
 // the issue's exact total and the retained nodes come from one statement snapshot. Each task's
-// historical prefix preserves the attempt numbers of IssuesStepReads.
+// historical prefix preserves the attempt numbers of IssueSteps.
 func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int, native map[string]map[string]int, visibleProjects []string) (map[string]IssueFirstRuns, error) {
 	order, groups, counts := "workflow_step_order", "workflow_step_groups", "workflow_step_counts"
 	args := []any{keys, planned, limit, native}
@@ -216,10 +224,14 @@ func (step StepRead) Record() model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
 		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
+		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Attempt: step.Attempt, PlanDocument: step.Document,
 		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
 		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
 		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
+	}
+	if step.Generation != 0 {
+		generation := step.Generation
+		record.Generation = &generation
 	}
 	if step.Answers != nil {
 		record.Answers = make([]model.StepAnswer, len(*step.Answers))
@@ -249,14 +261,15 @@ func textOrNull(value string) *string {
 	return &value
 }
 
-// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
-// issue has a run of a step written at or after since, the SQL of a timestamptz. Each write of a
+// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that a
+// step node of the issue was written at or after since, the SQL of a timestamptz. Each write of a
 // run appends its facts as `value` tuples of the run's node stamped with the write's moment
 // (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
 // written, whatever time it states. It reads the `part_of` tuples into the issue as
-// IssuesStepReads does. A run's write appends no event of the issue (the step.recorded its route appends is a row
+// IssuesStepReads does. A node's write appends no event of the issue (the step.recorded its route appends is a row
 // no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
-// asks this beside that column.
+// asks this beside that column. A run that an attempt of a task holds needs no such question: each
+// write of it appends an event of the issue, which moves that column.
 func StepWrittenSince(issueKey, since string) string {
 	return `exists (select 1 from workflow_tuples t
 			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
@@ -329,19 +342,29 @@ func compareRuns(left, right Step) int {
 // so the count rises with each commit of such a write and never falls. The live view of the issue's
 // Legion state carries it, and moves on RunsChannel, which the same writes signal.
 //
+// A run that an attempt of a task holds has no such tuple. Each write that begins, changes or ends
+// one appends an event of the issue, so for an issue that has an attempt the revision also counts
+// the seq of the newest event of runEventTypes, on which the live view moves too.
+//
 // It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
 // issue's runs hold the issue's owner lock shared (api/issues/steps.go's lockRecordedIssue), so neither
 // waits for the other, and seq is a bigserial drawn before the commit, so the write that drew the
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
-// the later seq, and the newest seq then stays where it was when the other write lands.
+// the later seq, and the newest seq then stays where it was when the other write lands. An event's
+// seq has no such gap: its append counts up the issue's own row, and so waits for the one before it.
 //
 // It reads the `part_of` tuples into the issue through workflow_tuples_inbound, each run's value
 // tuples through workflow_tuples_values and its relations through workflow_tuples_current. Each is
 // a partial index whose predicate a literal to_kind implies, so the count costs the issue's own
-// runs' tuples and nothing else; a read that named no to_kind would read the whole table.
+// runs' tuples and, for an issue that has an attempt, the events after the newest one that it
+// counts; a read that named no to_kind would read the whole table.
 func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
 	rows, err := q.Query(ctx, `
-		select count(*)
+		select count(*) + case when exists (
+			select from workflow_task_attempts where issue_key = $1
+		) then coalesce((
+			select seq from events where issue_key = $1 and type = any($2) order by seq desc limit 1
+		), 0) else 0 end
 		from workflow_tuples part, lateral (
 			select 1 from workflow_tuples v
 			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = '`+KindValue+`'
@@ -350,7 +373,7 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> '`+KindValue+`') tuples
 		where part.to_kind = '`+KindIssue+`' and part.to_id = $1 and part.kind = '`+RelationPartOf+`'
 			and part.from_kind = '`+KindStep+`' and part.asserted
-	`, issue)
+	`, issue, runEventTypes)
 	if err != nil {
 		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
 	}

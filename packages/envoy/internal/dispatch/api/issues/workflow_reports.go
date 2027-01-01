@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -372,10 +373,10 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *Server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := core.V2Body[report.Binding](r)
 	id, err := core.RunReportUUID("binding_id", input.BindingID)
@@ -387,7 +388,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.ProvesProjectDaemon(write.project) {
 		return nil, legionkit.ErrReportDaemon
@@ -551,12 +552,19 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
 			return nil, err
 		}
+		released := false
 		if launch.Placement != nil {
 			events, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, write.writer.Actor)
 			if err != nil {
 				return nil, err
 			}
 			write.events = append(write.events, events...)
+			released = len(events) > 0
+		}
+		if !released {
+			if err := s.tellRunChanged(write); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
@@ -1021,6 +1029,9 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
 			}
+		}
+		if err := checkkit.OweCIAttesters(ctx, write.tx, write.Issue); err != nil {
+			return nil, err
 		}
 	}
 	if err := write.recovery.Bind(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {

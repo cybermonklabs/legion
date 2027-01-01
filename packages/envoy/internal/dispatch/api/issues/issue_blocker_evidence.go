@@ -116,7 +116,7 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		plans[i] = issueBlockerPlan{Generation: version.Plan.Generation, MadeAt: version.Made, Tasks: tasks}
 	}
 
-	steps, err := workflowstore.IssueStepsByWriter(ctx, pool, key, core.RunSeen(ctx))
+	runs, err := workflowstore.IssuesRuns(ctx, pool, []string{key}, core.ReferenceSeen(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +152,12 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		generationClearedAt = &at
 	}
 	merges := []issueBlockerMerge{}
-	for _, step := range steps {
+	for _, step := range runs[key] {
 		if step.StartedAt == nil {
 			continue
 		}
 		startedAt := step.StartedAt.UTC()
-		if first, ok := byGeneration[step.Generation]; !ok || startedAt.Before(first) {
+		if first, ok := byGeneration[step.Generation]; step.Generation != 0 && (!ok || startedAt.Before(first)) {
 			byGeneration[step.Generation] = startedAt
 		}
 		if step.Kind == workflowstore.StepKindMerge && step.PullRequest != nil {

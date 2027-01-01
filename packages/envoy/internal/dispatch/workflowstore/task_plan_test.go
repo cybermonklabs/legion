@@ -25,7 +25,7 @@ func TestAReaddedTaskKeepsItsCancellationReason(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(t.Context())
-		if err := SyncTaskPlan(t.Context(), tx, issue, previous, selected, reasons); err != nil {
+		if _, err := SyncTaskPlan(t.Context(), tx, issue, previous, selected, reasons); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
@@ -103,7 +103,7 @@ func TestAPullEditUpdatesOnlyAnUnstartedCheckAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := SyncTaskPlan(ctx, tx, issue, nil, prior, nil); err != nil {
+	if _, err := SyncTaskPlan(ctx, tx, issue, nil, prior, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i, tc := range cases {
@@ -127,7 +127,7 @@ func TestAPullEditUpdatesOnlyAnUnstartedCheckAttempt(t *testing.T) {
 			}
 		}
 	}
-	if err := SyncTaskPlan(ctx, tx, issue, prior, edited, nil); err != nil {
+	if _, err := SyncTaskPlan(ctx, tx, issue, prior, edited, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i, tc := range cases {
