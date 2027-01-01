@@ -455,7 +455,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	}
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range testserver.ServedRoutes(served) {
-		if testserver.Toured(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
