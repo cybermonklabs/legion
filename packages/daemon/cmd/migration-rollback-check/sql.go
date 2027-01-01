@@ -925,7 +925,8 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 // drops, such as a view. It adds each relation that the statement creates in the session's temporary
 // schema, pg_temp, to temporary in place of names, with each index on a table there, which PostgreSQL
 // creates in pg_temp too. PostgreSQL searches pg_temp first for a relation named with no schema, so a
-// table that a CREATE INDEX names with no schema is in pg_temp where it is one of temporary.
+// relation that a statement names with no schema, the table of a CREATE INDEX or what a DROP, a rename
+// or a SET SCHEMA acts on, is in pg_temp where it is one of temporary.
 func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]string, temporary map[string]bool) {
 	schemaOf := func(schema string) string {
 		switch {
@@ -951,8 +952,11 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		}
 	}
 	remove := func(schema, name string) {
-		if schemaOf(schema) == "public" {
+		switch schemaOf(schema) {
+		case "public":
 			delete(names, name)
+		case "pg_temp":
+			delete(temporary, name)
 		}
 	}
 	put := func(schema, name string) {
@@ -982,7 +986,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	// and keeps the table of an index that it renames.
 	relocate := func(schema, name, toSchema, toName string) {
 		remove(schema, name)
-		add(toSchema, toName)
+		put(toSchema, toName)
 		if table, ok := indexes[[2]string{schemaOf(schema), name}]; ok {
 			delete(indexes, [2]string{schemaOf(schema), name})
 			indexes[[2]string{schemaOf(toSchema), toName}] = table
@@ -991,7 +995,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			delete(indexes, index)
 			remove(schema, index[1])
 			indexes[[2]string{schemaOf(toSchema), index[1]}] = toName
-			add(toSchema, index[1])
+			put(toSchema, index[1])
 		}
 	}
 	// drop removes the relation schema.name and each index on it.
@@ -1049,7 +1053,8 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		rename := typed.RenameStmt
 		switch {
 		case relations[rename.GetRenameType()]:
-			relocate(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname(), rename.GetRelation().GetSchemaname(), rename.GetNewname())
+			schema := resolve(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname())
+			relocate(schema, rename.GetRelation().GetRelname(), schema, rename.GetNewname())
 		case types[rename.GetRenameType()]:
 			schema, name := split(rename.GetObject().GetList().GetItems())
 			remove(schema, name)
@@ -1059,7 +1064,8 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		move := typed.AlterObjectSchemaStmt
 		switch {
 		case relations[move.GetObjectType()]:
-			relocate(move.GetRelation().GetSchemaname(), move.GetRelation().GetRelname(), move.GetNewschema(), move.GetRelation().GetRelname())
+			schema := resolve(move.GetRelation().GetSchemaname(), move.GetRelation().GetRelname())
+			relocate(schema, move.GetRelation().GetRelname(), move.GetNewschema(), move.GetRelation().GetRelname())
 		case types[move.GetObjectType()]:
 			schema, name := split(move.GetObject().GetList().GetItems())
 			remove(schema, name)
@@ -1070,7 +1076,8 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		switch {
 		case relations[dropped.GetRemoveType()]:
 			for _, object := range dropped.GetObjects() {
-				drop(split(object.GetList().GetItems()))
+				schema, name := split(object.GetList().GetItems())
+				drop(resolve(schema, name), name)
 			}
 		case types[dropped.GetRemoveType()]:
 			for _, object := range dropped.GetObjects() {
