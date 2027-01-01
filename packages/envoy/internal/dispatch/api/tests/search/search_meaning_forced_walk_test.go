@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -134,7 +134,7 @@ func newForcedWalkWorld(t *testing.T) *forcedWalkWorld {
 }
 
 func forcedWalkTarget(project string) string {
-	query := url.Values{"q": {walkTwinQuery}, "limit": {fmt.Sprint(apiMoveSearch.SearchMaxLimitForTest)}}
+	query := url.Values{"q": {walkTwinQuery}, "limit": {fmt.Sprint(search.SearchMaxLimitForTest)}}
 	if project != "" {
 		query.Set("project", project)
 	}
@@ -316,7 +316,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 		apitest.SeedExec(t, w.database, "forget "+project+"'s issue graph was read", `delete from public.meaning_vectors_residency
 			where graph_oid = to_regclass('public.' || $1)`, store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(project), "issue"))
 	}
-	target := "/api/v1/search/results?" + url.Values{"q": {walkTwinQuery}, "kind": {"issue"}, "limit": {fmt.Sprint(apiMoveSearch.SearchMaxLimitForTest)}}.Encode()
+	target := "/api/v1/search/results?" + url.Values{"q": {walkTwinQuery}, "kind": {"issue"}, "limit": {fmt.Sprint(search.SearchMaxLimitForTest)}}.Encode()
 	marked := func(t *testing.T, w *forcedWalkWorld, answer string) (bool, string, string) {
 		t.Helper()
 		var response struct {

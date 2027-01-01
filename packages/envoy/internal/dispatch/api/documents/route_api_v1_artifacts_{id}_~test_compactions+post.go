@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Test hook: compact the document's stored rows now. A positive hold_ms releases its armed pause after that many milliseconds, at most 60000.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).forceCompaction(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).forceCompaction(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeProjectForAPI,

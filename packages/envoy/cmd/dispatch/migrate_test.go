@@ -254,7 +254,6 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
-			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			if count > 0 {
 				facts.LetRowsDiffer(t, db.Pool)
 				migrateSQL(t, db, migrateProject+`
@@ -275,7 +274,6 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	db := storetest.Open(t)
 	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
 	env := migrateEnv(t, dsn)
-	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	ctx := testwait.Context(t)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -296,7 +294,6 @@ var releasePassFixtures = []releasePassFixture{
 	{"person-answers-fill", `delete from release_pass_receipts where pass = 'person-answers-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-answers-fill'", "pass person-answers-fill"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
-	{"decisions-phase-1", `delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -540,7 +537,6 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'person-answers-fill'`:                  true,
 				`select done from workflow_step_fill where singleton`:                                                true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,
 				`select count(*) = 2 and count(*) filter (where version_count = 1) = 2 from artifact_version_counts`: seeded,
 				`select not exists(select 1 from projects where owner is null)`:                                      true,
@@ -754,7 +750,6 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
 	ctx := testwait.Context(t)

@@ -1,3 +1,5 @@
+import { sameRead } from "./read-purpose";
+
 const PAGES_IN_FLIGHT = 4;
 export const WALKS = 3;
 
@@ -54,12 +56,13 @@ export function wholeList<Page extends { readonly total: number }, Row>({
     readPage: (page: PageRequest) => Promise<Page>
   ): Promise<{ first: Page; rows: Row[] }> => {
     const withPageSlot = pageSlot ?? pageSlots();
+    const same = sameRead();
     let failure: { error: unknown } | undefined;
     const read = (offset: number) =>
       withPageSlot(async () => {
         if (failure !== undefined) throw failure.error;
         try {
-          return await readPage({ limit, offset });
+          return await same(() => readPage({ limit, offset }));
         } catch (error) {
           failure ??= { error };
           throw error;

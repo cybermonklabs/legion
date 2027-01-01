@@ -490,9 +490,10 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	}
 }
 
-// TestAMovedAskBlockStandsAtACutWhereItStoodThen: the decisions step moves an ask's block to another
-// document of its issue and leaves no event. The text at a cut before the move shows the ask in the
-// document that its newest event names, and in a copy of that document.
+// TestAMovedAskBlockStandsAtACutWhereItStoodThen: an ask's block can stand in another document of
+// its issue than the one its newest event names, with no event of the move. The text at a
+// cut before the move shows the ask in the document that its newest event names, and in a copy of
+// that document.
 func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})

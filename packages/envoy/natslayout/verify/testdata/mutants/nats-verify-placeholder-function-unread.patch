@@ -8,7 +8,7 @@
 # must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -367,9 +367,6 @@
+@@ -368,9 +368,6 @@
  // each export and import.
  func Placeholder(name string) string {
  	for token := range strings.SplitSeq(name, ".") {
