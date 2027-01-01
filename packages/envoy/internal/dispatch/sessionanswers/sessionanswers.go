@@ -949,7 +949,7 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 var unfoundQuery = `select ` + access.UnfoundSessionClause("$1::text", "$2")
 
 // Unfound reports whether session is one that OutOfSight reports, or one that Dispatch has no record of
-// for a viewer that names a person (access.UnfoundSessionClause).
+// (access.UnfoundSessionClause).
 func Unfound(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
 	return judgeSession(ctx, q, unfoundQuery, viewer, session)
 }

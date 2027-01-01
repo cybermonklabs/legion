@@ -168,14 +168,21 @@ test("each of the five fields filters, bands and orders the list", async ({ page
       new Set(rows.filter((row) => String(row[field]) === chosen).map((row) => row.id))
     );
 
-    const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
-    const search = page.getByRole("combobox", { name: searchLabel });
-    await search.fill(chosenName.slice(0, 3));
-    await expect(offeredOptions).not.toHaveCount(offered);
-    const matching = await offeredOptions.count();
-    expect(matching, `${field} search`).toBeGreaterThan(0);
-    expect(matching, `${field} search`).toBeLessThan(offered);
-    await search.fill("");
+    if (field === "project" || field === "assignee") {
+      const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
+      const search = page.getByRole("combobox", { name: searchLabel });
+      await search.fill(chosenName.slice(0, 3));
+      await expect(offeredOptions).not.toHaveCount(offered);
+      const matching = await offeredOptions.count();
+      expect(matching, `${field} search`).toBeGreaterThan(0);
+      expect(matching, `${field} search`).toBeLessThan(offered);
+      await search.fill("");
+    } else {
+      await expect(
+        page.getByRole("combobox", { name: `Search ${field}` }),
+        `${field}: a short list draws no text box`
+      ).toHaveCount(0);
+    }
 
     await options.getByRole("option", { name: new RegExp(`^${chosenName},`) }).click();
     await expect(listed).toHaveCount(rows.length);

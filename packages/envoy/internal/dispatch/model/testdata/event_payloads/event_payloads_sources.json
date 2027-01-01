@@ -2517,6 +2517,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordProductionDeploys",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2534,6 +2535,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordDeploy",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2555,6 +2557,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordDeploy",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -4848,6 +4851,7 @@
       "payload_members": [
         "commit",
         "config_fingerprint",
+        "current",
         "deployed_at",
         "generation",
         "id",
@@ -5398,7 +5402,6 @@
         "id",
         "issue",
         "plan_group",
-        "production_check_role",
         "source",
         "tasks",
         "text_edit_base_version",

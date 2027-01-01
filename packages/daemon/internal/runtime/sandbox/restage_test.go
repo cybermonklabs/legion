@@ -349,15 +349,14 @@ func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath 
 }
 
 func ghItemsFor(owners ...string) []corev1.KeyToPath {
-	items := make([]corev1.KeyToPath, 0, 2*len(owners)+2)
+	items := make([]corev1.KeyToPath, 0, 2*len(owners)+1)
 	for _, owner := range owners {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 	}
 	if len(items) > 0 {
-		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
-			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
+		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
 	}
 	return items
 }
@@ -435,20 +434,81 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	}
 }
 
-func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
+func TestAPodThatProjectsTheRetiredPrepushListHasNotDrifted(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"} }))
+	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name := loc.Sandbox.Name
-	before := slices.DeleteFunc(ghItemsFor(staticDirs...), func(item corev1.KeyToPath) bool { return item.Key == PrepushRepositoriesKey })
-	projectGhItems(t, g, g.r, name, before)
+	projectTheRetiredPrepushList(t, g, g.r, name)
 	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
-		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
+		t.Fatalf("PodDrift of a pod that projects the key kept for earlier pods = %q, want no reason", drifted)
 	}
 	reasons, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
 	if err != nil || len(reasons) != 0 {
-		t.Errorf("IssuePodDrift for the pod projecting no trusted list = %v, %v; want no reason or error", reasons, err)
+		t.Errorf("IssuePodDrift for the pod that projects the key kept for earlier pods = %v, %v; want no reason or error", reasons, err)
 	}
+	if held := heldInPod(g.r, g.pod(name), claim.Roles); len(held) > 0 {
+		t.Errorf("the pod that projects the key kept for earlier pods holds %+v, which a pod created now is not handed", held)
+	}
+	g.r.refreshGitHubCredentials(g.ctx)
+	for _, role := range podKindFor(claim.RoleTester).roles(g.r.issueRoles) {
+		if kept, held := g.secret(roleSecretName(name, role)).Data[earlierPodsPrepushRepositoriesKey]; !held || len(kept) != 0 {
+			t.Errorf("after a refresh %s's Secret holds %s %q (held: %t), want it held and empty: the pod projects the key, and the kubelet updates none of the volume's files while a key it names is missing",
+				role, earlierPodsPrepushRepositoriesKey, kept, held)
+		}
+	}
+}
+
+func projectTheRetiredPrepushList(t *testing.T, g *rig, r *Runtime, name string) {
+	t.Helper()
+	add := func(items []corev1.KeyToPath) []corev1.KeyToPath {
+		at := slices.IndexFunc(items, func(item corev1.KeyToPath) bool { return item.Key == GitHubPairsKey })
+		if at < 0 {
+			return items
+		}
+		prefix := strings.TrimSuffix(items[at].Path, ghconfig.PairsFile)
+		return append(slices.Clone(items), corev1.KeyToPath{Key: earlierPodsPrepushRepositoriesKey, Path: prefix + "prepush-repositories.txt"})
+	}
+	project := func(spec *corev1.PodSpec) {
+		for i := range spec.Volumes {
+			volume := &spec.Volumes[i]
+			switch {
+			case volume.Projected != nil:
+				for j := range volume.Projected.Sources {
+					if source := volume.Projected.Sources[j].Secret; source != nil {
+						source.Items = add(source.Items)
+					}
+				}
+			case volume.Secret != nil:
+				volume.Secret.Items = add(volume.Secret.Items)
+			}
+		}
+	}
+	s := g.sandbox(name)
+	if s == nil {
+		t.Fatalf("sandbox %s is absent", name)
+	}
+	project(&s.Spec.PodTemplate.Spec)
+	u, err := encodeSandbox(*s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	g.update(g.pod(name), func(pod *corev1.Pod) { project(&pod.Spec) })
+	holds := func(spec corev1.PodSpec) bool {
+		source := slotSecretProjection(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}, claim.RoleTester)
+		return source != nil && slices.ContainsFunc(source.Items, func(item corev1.KeyToPath) bool { return item.Key == earlierPodsPrepushRepositoriesKey })
+	}
+	g.eventually("the sandbox and pod stores to see "+name+" projecting the key an earlier daemon handed it", func() bool {
+		stored, err := r.storedSandbox(name)
+		if err != nil || stored == nil {
+			return false
+		}
+		pod := r.storedPod(name)
+		return pod != nil && holds(stored.Spec.PodTemplate.Spec) && holds(pod.Spec)
+	})
 }
 
 const repositoryDirectory = "acme/widgets"
@@ -705,7 +765,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	build := launchOf(t, r3, spec)
 	launched := ghItems(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: build.name}, Spec: r3.podTemplate(build).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
-		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
+		if item.Key == GitHubPairsKey {
 			continue
 		}
 		if !slices.Contains(launched, item) || slices.Contains(ghItems(t, pod, claim.RoleTester), item) {
