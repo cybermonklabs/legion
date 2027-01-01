@@ -3,6 +3,7 @@ package asof
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -85,18 +86,39 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
 }
 
+const preparedCutSetting = "dispatch.prepared_cut"
+const preparedCutExpr = `current_setting('` + preparedCutSetting + `')::timestamptz`
+
+type preparedCutQueriesKey struct{}
+
+// SendBatchWithPreparedCut reuses prepared statements at the given zero-based positions of a pool
+// batch at a cut. Those statements read the cut from the batch's transaction.
+func SendBatchWithPreparedCut(ctx context.Context, pool *store.Pool, batch *pgx.Batch, positions ...int) pgx.BatchResults {
+	if _, atCut := CutFrom(ctx); atCut {
+		ctx = context.WithValue(ctx, preparedCutQueriesKey{}, positions)
+	}
+	return pool.SendBatch(ctx, batch)
+}
+
 func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	cut, ok := CutFrom(ctx)
 	if !ok || batch.Len() == 0 {
 		return d.inner.SendBatch(ctx, batch)
 	}
-	statements, err := bindBatch(batch, cut)
+	prepared, _ := ctx.Value(preparedCutQueriesKey{}).([]int)
+	statements, err := bindBatch(batch, cut, prepared)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
 	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
+	}
+	if len(prepared) != 0 {
+		if _, err := tx.Exec(ctx, store.LocalSettingSQL, pgx.QueryExecModeCacheDescribe, preparedCutSetting, cut.String()); err != nil {
+			store.RollbackDetached(ctx, tx)
+			return pgx.FailedBatchResults(batch, err)
+		}
 	}
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
@@ -224,7 +246,7 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	statements, err := bindBatch(batch, t.cut)
+	statements, err := bindBatch(batch, t.cut, nil)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
@@ -253,14 +275,26 @@ type cutStatement struct {
 	fn   func(pgx.BatchResults) error
 }
 
-func bindBatch(batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
+func bindBatch(batch *pgx.Batch, cut Cut, prepared []int) ([]cutStatement, error) {
+	literal := cut.Literal()
 	statements := make([]cutStatement, len(batch.QueuedQueries))
 	for index, queued := range batch.QueuedQueries {
-		bound, err := Bind(queued.SQL, cut)
+		prepare := slices.Contains(prepared, index)
+		cutExpr := literal
+		if prepare {
+			cutExpr = preparedCutExpr
+		}
+		bound, err := bind(queued.SQL, cutExpr)
 		if err != nil {
 			return nil, err
 		}
-		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		var args []any
+		if prepare {
+			args = append([]any{pgx.QueryExecModeCacheStatement}, queued.Arguments...)
+		} else {
+			args = boundArgs(queued.SQL, bound, queued.Arguments)
+		}
+		statements[index] = cutStatement{sql: bound, args: args, fn: queued.Fn}
 	}
 	return statements, nil
 }

@@ -1019,6 +1019,8 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
 	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
+	preparedCutQueries := make([]int, 1, 3)
+	preparedCutQueries[0] = first.Len()
 	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := form.Scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1075,12 +1077,14 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.openAsks {
+		preparedCutQueries = append(preparedCutQueries, first.Len())
 		var err error
 		if read.asks, err = s.AskReads().Queue(ctx, first, asks.Reader{Who: who}, asks.OfIssue(key, asks.StateOpen, nil)); err != nil {
 			return IssueRead{}, err
 		}
 	}
 	if parts.Children {
+		preparedCutQueries = append(preparedCutQueries, first.Len())
 		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.Children = scanned
@@ -1137,7 +1141,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
+	if err := asof.SendBatchWithPreparedCut(ctx, s.Deps.Store.Pool, first, preparedCutQueries...).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {

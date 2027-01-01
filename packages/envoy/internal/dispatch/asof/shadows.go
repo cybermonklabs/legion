@@ -303,8 +303,7 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
-func shadowList(cut Cut, named *[len(shadows)]bool) string {
-	literal := cut.Literal()
+func shadowList(cutExpr string, named *[len(shadows)]bool) string {
 	length := 0
 	for index := range shadows {
 		if !named[index] {
@@ -314,7 +313,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 			length += len(",\n")
 		}
 		template := &shadowTemplates[index]
-		length += template.length + (len(template.parts)-1)*len(literal)
+		length += template.length + (len(template.parts)-1)*len(cutExpr)
 	}
 	var list strings.Builder
 	list.Grow(length)
@@ -328,7 +327,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		parts := shadowTemplates[index].parts
 		list.WriteString(parts[0])
 		for _, part := range parts[1:] {
-			list.WriteString(literal)
+			list.WriteString(cutExpr)
 			list.WriteString(part)
 		}
 	}
