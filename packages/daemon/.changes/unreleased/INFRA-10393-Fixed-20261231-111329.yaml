@@ -19,6 +19,16 @@ body: |-
   A worker that the release before left failed at its launch limit while its issue was held now
   retries in one new session on the same task attempt, in the issue's workspace, not in its failed
   session.
+  A test that the release before ended with a pass, while the review after it waited, now gives
+  that pass to Dispatch on the launch the import gave the test, and the review goes on once the
+  checks that Dispatch holds at the tested head pass the test. When
+  Dispatch refuses a second time, as stale, to continue a run that the release before started, the
+  issue's architect gets one notice that names the refusal and what Dispatch holds of the run's
+  inputs. A refusal after the run ended, or after the issue moved to another generation, tells
+  nothing.
+  The import of an issue that the release before re-admitted with its run at a new generation now
+  counts the runs that the new generation carried from the earlier one: a carried step keeps its own
+  attempt and pass, and the import makes up no run in its place.
 time: 2026-12-31T11:13:29Z
 custom:
   Issue: INFRA-10393
