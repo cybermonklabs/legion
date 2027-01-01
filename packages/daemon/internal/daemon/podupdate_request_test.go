@@ -228,13 +228,16 @@ func TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits(t *testing.T) {
 	rig.tick()
 	rig.awaitRounds("the sweep opened the drifted issue's round", drifted)
 
-	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_max_open_rounds (1)") {
-		t.Errorf("the refusal under the cap on open rounds says %q, want it to name pod_update_max_open_rounds (1)", refusal)
+	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_max_open_rounds (1)") ||
+		!strings.Contains(refusal, "None can open before the round of one of these issues ends: "+drifted) {
+		t.Errorf("the refusal under the cap on open rounds says %q, want it to name pod_update_max_open_rounds (1) and the issue whose round is open, %s", refusal, drifted)
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
-	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_rounds_per_minute (1)") {
-		t.Errorf("the refusal under the rounds a minute says %q, want it to name pod_update_rounds_per_minute (1)", refusal)
+	rig.clock.advance(20 * time.Second)
+	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_rounds_per_minute (1)") ||
+		!strings.Contains(refusal, "None can open before 2026-10-30T09:00:50Z") {
+		t.Errorf("the refusal under the rounds a minute says %q, want it to name pod_update_rounds_per_minute (1) and 2026-10-30T09:00:50Z, 50 seconds after the last opening", refusal)
 	}
 	rig.awaitRounds("two refused requests", drifted)
 

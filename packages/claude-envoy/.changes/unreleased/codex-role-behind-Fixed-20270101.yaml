@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  In Codex, a session's role now comes along after `/new` or `/resume` also where
+  the plugin server of the thread that you left ends before it has moved the role,
+  or is still registered when the next one asks for it. Until now the role could
+  stay with the older thread for good, so its messages reached nobody, and nobody
+  was told. The plugin now asks for the role at each heartbeat until that server's
+  registration ends or expires, also in a third thread if you move on before that.
+  If the older session runs on in another terminal, it keeps the role, and the
+  agent is told so once, after about five minutes.
+time: 2027-01-01T04:55:00Z
+custom:
+    Issue: INFRA-8612
