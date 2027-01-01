@@ -130,7 +130,8 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 		}, false},
 		{"never held", func(*testing.T, *sidesRig, string) {}, false},
 		{"held, and nobody can say which projects are private", func(t *testing.T, rig *sidesRig, _ string) {
-			rig.takes(t, rig.register(t, sidesThird, "epoch-1", "PRIV"), sidesThird, sidesRole)
+			const hidden = "ses_sides_hidden"
+			rig.takes(t, rig.register(t, hidden, "epoch-1", "PRIV"), hidden, sidesRole)
 			rig.makePrivate(t, "PRIV")
 			rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 		}, false},
