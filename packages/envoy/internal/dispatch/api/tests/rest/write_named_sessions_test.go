@@ -3,16 +3,12 @@
 package rest_test
 
 import (
-	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type writeNamedSession struct {
@@ -45,30 +41,29 @@ func proveWriteSessions(t *testing.T, rig testserver.WriteRig) {
 
 func (rig writeMatrixRig) runNaming(t *testing.T, each writeMatrixCase, named writeNamedSession) {
 	t.Helper()
-	each.state, each.traced = named.state, true
+	each.state = named.state
 	each.want = func(apitest.CredentialClass) apitest.CallWant { return named.want }
 	rig.class.Acting = false
 	if named.session != "" {
-		actor := map[string]any{"actor": apitest.NamedSession(named.session)}
-		each.policy, each.added = mergeMap(each.policy, actor), actor
+		each.added = map[string]any{"actor": apitest.NamedSession(named.session)}
 	}
 	rig.Run(t, each)
 }
 
-func TestACheckHoldsAnIssueWritersSessionToItsPersonAsTheWriteDoes(t *testing.T) {
+func TestAnIssueWriteHoldsItsSessionToItsPerson(t *testing.T) {
 	t.Parallel()
-	base := testserver.NewWriteRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	base := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	rig := writeMatrixRig{WriteRig: base, class: base.Class(t, "writing-personal")}
 	proveWriteSessions(t, base)
 	for _, named := range writeNamedSessions {
 		t.Run(named.state, func(t *testing.T) {
-			targets, policy := titleUpdate(apitest.WriteIssueTitled, "Renamed naming "+named.state)
-			rig.runNaming(t, writeMatrixCase{tool: "dispatch_issue_update", targets: targets, policy: policy}, named)
+			targets, arguments := titleUpdate(apitest.WriteIssueTitled, "Renamed naming "+named.state)
+			rig.runNaming(t, writeMatrixCase{tool: "dispatch_issue_update", targets: targets, arguments: arguments}, named)
 		})
 	}
 }
 
-func TestACheckHoldsTheSessionThatActsForAPersonToThatPersonAsTheCloseDoes(t *testing.T) {
+func TestACloseHoldsTheSessionThatActsForAPersonToThatPerson(t *testing.T) {
 	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	rig := newWriteMatrixRig(t, writeMatrixFamilies["asks"], "writing-personal")
@@ -76,11 +71,11 @@ func TestACheckHoldsTheSessionThatActsForAPersonToThatPersonAsTheCloseDoes(t *te
 	asks := map[string]string{apitest.BrokerTestSession: matrixAskResolveActor, apitest.SessionPersonOtherSession: matrixAskResolveSession, apitest.SessionPersonUnprovedID: matrixAskResolveOpen, "": matrixAskResolveBlank}
 	for _, named := range writeNamedSessions {
 		t.Run(named.state, func(t *testing.T) {
-			policy := map[string]any{"kind": "resolved", "reason": "The person settled the question."}
-			resolve := writeMatrixCase{tool: "dispatch_resolve_ask", lookup: matrixAskBy(asks[named.session]), policy: policy}
-			ask := matrixTargets(t, rig.Check, resolve)["ask"]
+			arguments := map[string]any{"kind": "resolved", "reason": "The person settled the question."}
+			resolve := writeMatrixCase{tool: "dispatch_resolve_ask", lookup: matrixAskBy(asks[named.session]), arguments: arguments}
+			ask := rig.targets(t, resolve)["ask"]
 			rig.runNaming(t, resolve, named)
-			if named.want.Verdict == "denied" {
+			if named.want.Code != "" {
 				apitest.RequireAskState(t, rig.Database, "after the refused close", ask, "open")
 				return
 			}
@@ -95,15 +90,14 @@ func TestACheckHoldsTheSessionThatActsForAPersonToThatPersonAsTheCloseDoes(t *te
 
 // The sight gate answers a missing document before the handler reads who acts, except while no
 // project is private.
-func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) {
+func TestARestoreRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) {
 	t.Parallel()
-	base := testserver.NewWriteRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	base := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	rig := writeMatrixRig{WriteRig: base, class: base.Class(t, "writing-personal")}
 	leaveNoPrivateProject(t, base)
 	proveWriteSessions(t, base)
-	restore := writeMatrixCase{tool: "dispatch_artifact_restore", route: "POST /api/v2/artifacts/{id}/restores", targets: map[string]string{"artifact": writeMissingID}}
-	unread := targetHidden
-	unread.CallCode = "ARTIFACT_NOT_FOUND"
+	restore := writeMatrixCase{tool: "dispatch_artifact_restore", targets: map[string]string{"artifact": writeMissingID}}
+	unread := apitest.CallAnswers(http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 	for _, named := range []writeNamedSession{
 		{"own-session", apitest.BrokerTestSession, unread},
 		{"session-of-another-person", apitest.SessionPersonOtherSession, apitest.CallRefused("ACTOR_SESSION_MISMATCH")},
@@ -114,16 +108,16 @@ func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) 
 	}
 }
 
-// A check chooses no follower route for a personal token, which proves no session, so the path
+// A personal token proves no session and so has no follower route, so the path
 // always names the caller's own. That session is another person's only where another process tied
 // it since this one last did.
-func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T) {
+func TestAFollowHoldsItsPathsSessionToItsPerson(t *testing.T) {
 	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	rig := newWriteMatrixRig(t, writeMatrixFamilies["asks"], "person-broker")
 	proveWriteSessions(t, rig.WriteRig)
 	follow := writeMatrixCase{tool: "dispatch_follow", lookup: matrixAskBy(matrixAskFollow)}
-	targets := matrixTargets(t, rig.Check, follow)
+	targets := rig.targets(t, follow)
 	other := writeNamedSession{"actor-of-another-session", apitest.SessionPersonUnprovedID, apitest.CallRefused("ACTOR_SESSION_MISMATCH")}
 	refusals := map[string]string{}
 	for _, person := range []string{apitest.BrokerTestPerson, apitest.SessionPersonOther} {
@@ -134,21 +128,19 @@ func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T
 			rig.runNaming(t, follow, other)
 			rig.runNaming(t, follow, writeNamedSession{"no-actor-session", "", apitest.CallTaken()})
 		})
-		answer := rig.Ask(t, rig.class, follow.tool, targets, map[string]any{"actor": apitest.NamedSession(other.session)}).Answer
-		refusals[person] = apitest.OneStep(t, "a follow for "+person+"'s session", answer).Message
+		call := rig.MakeCall(t, rig.class, follow.tool, callArguments(targets, nil), map[string]any{"actor": apitest.NamedSession(other.session)})
+		refusals[person] = call.Body
 	}
 	if refusals[apitest.BrokerTestPerson] == refusals[apitest.SessionPersonOther] {
-		t.Errorf("the check refuses both follows with %q, so whose the path's session is decided neither", refusals[apitest.BrokerTestPerson])
+		t.Errorf("the route refuses both follows with %q, so whose the path's session is decided neither", refusals[apitest.BrokerTestPerson])
 	}
 }
 
-func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testing.T) {
+func TestAnUnchangedAnswerHoldsItsSessionToItsPerson(t *testing.T) {
 	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	rig := newWriteMatrixRig(t, writeMatrixFamilies["asks"], "writing-personal")
 	proveWriteSessions(t, rig.WriteRig)
-	const pattern = "/api/v2/asks/{id}/state"
-	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), http.MethodPut, pattern)
 	for state, write := range map[string]struct {
 		question string
 		body     map[string]any
@@ -157,30 +149,19 @@ func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testi
 		"declined": {matrixAskResolveActor, map[string]any{"reason": "The person needs no answer."}},
 	} {
 		t.Run(state, func(t *testing.T) {
-			ask := matrixTargets(t, rig.Check, writeMatrixCase{tool: state, lookup: matrixAskBy(write.question)})["ask"]
-			step := func(session string) api.PlannedStepForTest {
+			ask := rig.RowID(t, matrixAskBy(write.question)["ask"])
+			answered := func(session string) apitest.CallResult {
 				t.Helper()
-				body, err := json.Marshal(mergeMap(write.body, map[string]any{"state": state, "actor": apitest.NamedSession(session)}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-					Route: route, Path: strings.Replace(pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: body,
-				})
+				return rig.SendCall(t, rig.class, http.MethodPut, "/api/v2/asks/{id}/state", "/api/v2/asks/"+ask+"/state",
+					mergeMap(write.body, map[string]any{"state": state, "actor": apitest.NamedSession(session)}))
 			}
-			if first := testserver.ServeRawPairCall(t, rig, rig.class, step(apitest.BrokerTestSession)); first.Status != http.StatusOK {
-				t.Fatalf("the first write answered %d %s, want 200", first.Status, first.Body)
-			}
+			apitest.RequireCall(t, "the first write", answered(apitest.BrokerTestSession), apitest.CallTaken())
 			for _, named := range writeNamedSessions {
 				if named.session == "" {
 					continue
 				}
 				t.Run(named.state, func(t *testing.T) {
-					advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step(named.session))
-					if advice.Step.Verdict != named.want.Verdict || advice.Step.Code != named.want.Code {
-						t.Errorf("the check answered %+v, want %s", *advice.Step, named.want)
-					}
-					requireAdviceMatchesCall(t, "the unchanged repeat", advice, testserver.ServeRawPairCall(t, rig.Call, rig.class, step(named.session)))
+					apitest.RequireCall(t, "the unchanged repeat", answered(named.session), named.want)
 				})
 			}
 		})

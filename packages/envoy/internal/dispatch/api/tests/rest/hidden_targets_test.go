@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -27,31 +25,25 @@ import (
 
 const writeConversationAsk = "c0ffee00-0000-4000-8000-0000000000a1"
 
-func TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall(t *testing.T) {
+func TestAWriteToATargetItsCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
-	judged := func(t *testing.T, class apitest.CredentialClass, command string, targets map[string]string, policy map[string]any, want apitest.CallWant) {
+	requireCall := func(t *testing.T, class apitest.CredentialClass, command string, arguments map[string]any, want apitest.CallWant) {
 		t.Helper()
-		step := apitest.OneStep(t, command, rig.Ask(t, class, command, targets, policy).Answer)
-		call := rig.MakeCall(t, class, command, callArguments(targets, policy), nil)
-		if step.Verdict != want.Verdict || step.Reason != want.Reason || step.Code != want.Code {
-			t.Errorf("%s of %v by %s: the step is %+v, want %s; its call answered %d %s",
-				command, targets, class.Name, step, want, call.Status, call.Body)
-		}
-		apitest.RequireStepAsCall(t, command+" by "+class.Name, step, call, want)
+		apitest.RequireCall(t, command+" by "+class.Name, rig.MakeCall(t, class, command, arguments, nil), want)
 	}
 	t.Run("an ask on a conversation's file, for a caller outside it", func(t *testing.T) {
 		if _, err := rig.Database.Pool.Exec(t.Context(), `
 			with file as (
 				insert into artifacts (session_id, slug, name, kind, created_by)
-				values ($1, 'capability-conversation-file', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+				values ($1, 'conversation-file', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
 				returning id)
 			insert into asks (id, artifact_id, author, question)
 			select $2::uuid, id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file`,
 			apitest.ConversationSession, writeConversationAsk); err != nil {
 			t.Fatalf("store an ask on a conversation's file: %v", err)
 		}
-		judged(t, rig.Class(t, "person-broker"), "dispatch_follow", map[string]string{"ask": writeConversationAsk}, nil, wantTargetNotReadable())
+		requireCall(t, rig.Class(t, "person-broker"), "dispatch_follow", map[string]any{"ask": writeConversationAsk}, targetHidden)
 	})
 	t.Run("a token naming the private project, held by a person who does not read it", func(t *testing.T) {
 		var ask string
@@ -67,11 +59,11 @@ func TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall(t *testing.T) {
 			Request: func(t *testing.T, method, path string, body any) *http.Request {
 				return caller.Presenting(t, method, path, token, body)
 			}}
-		judged(t, naming, "dispatch_resolve_ask", map[string]string{"ask": ask}, map[string]any{"kind": "resolved", "reason": "Settled unseen."},
+		requireCall(t, naming, "dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "resolved", "reason": "Settled unseen."},
 			apitest.CallRefused("PROJECT_SCOPE"))
-		judged(t, naming, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssuePrivate}, map[string]any{"title": "Retitled unseen"},
+		requireCall(t, naming, "dispatch_issue_update", map[string]any{"issue": apitest.WriteIssuePrivate, "title": "Retitled unseen"},
 			apitest.CallRefused("PROJECT_SCOPE"))
-		judged(t, naming, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"parent": apitest.WriteIssuePrivate},
+		requireCall(t, naming, "dispatch_issue_update", map[string]any{"issue": apitest.WriteIssueTitled, "parent": apitest.WriteIssuePrivate},
 			apitest.CallRefused("PARENT_INPUT"))
 	})
 }
@@ -99,7 +91,7 @@ type hiddenTargetFixtures struct {
 	privateSpecNode    hiddenTargetPair
 }
 
-type judgedBodyTarget struct {
+type writeBodyTarget struct {
 	name      string
 	argument  string
 	pair      hiddenTargetPair
@@ -110,13 +102,13 @@ type judgedBodyTarget struct {
 	directKey string
 }
 
-type judgedRouteTargetDrive struct {
+type writeTargetDrive struct {
 	tool            string
 	pathArgs        map[string]any
 	refused         map[string]any
 	noRefusedReason string
 	pathRefusedOnly bool
-	bodyTargets     []judgedBodyTarget
+	bodyTargets     []writeBodyTarget
 	noTargetReason  string
 }
 
@@ -132,7 +124,7 @@ var pairsWhoseCallsDiffer = map[string]string{
 	"writing-personal: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":   lensOfItsOwnAuthor,
 }
 
-func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
+func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 	fixture := fillWriteMatrixAlone(t, "comments", "documents", "messages", "records")
 	t.Parallel()
 	callers := []string{"browser-outsider", "person-broker", "writing-personal", "shared-agent", "project-scoped"}
@@ -142,21 +134,12 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 			rig, class := newHiddenPairRig(t, fixture, className)
 			targets := readHiddenTargetFixtures(t, rig)
 			requireHiddenPairFixtures(t, rig, class, targets)
-			drives := judgedRouteTargetDrives(targets)
-
-			routes := api.ServerCapabilityRoutesForTest(rig.Served)
-			for _, routeName := range slices.Sorted(maps.Keys(core.JudgedRoutesForTest)) {
-				drive, declared := drives[routeName]
-				if !declared {
-					t.Errorf("judgedRoutes declares %s with no hidden-vs-missing target driver", routeName)
-					continue
-				}
+			drives := writeTargetDrives(targets)
+			for _, routeName := range slices.Sorted(maps.Keys(drives)) {
+				drive := drives[routeName]
 				t.Run(routeName, func(t *testing.T) {
-					method, pattern, ok := strings.Cut(routeName, " ")
-					if !ok {
-						t.Fatalf("malformed judged route key %q", routeName)
-					}
-					route := api.RouteMountedAtForTest(routes, method, pattern)
+					mounted := testserver.TableRoute(t, routeName)
+					route := &mounted
 					pathKinds := routePathObjectKinds(route)
 					if drive.noTargetReason != "" {
 						if len(pathKinds) != 0 || route.Scope == core.ScopeProjectInBodyForTest {
@@ -174,7 +157,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					if len(pathKinds) > 1 {
 						t.Fatalf("%s names %d objects in its path, and the test drives the first alone", routeName, len(pathKinds))
 					}
-					if route.Scope == core.ScopeProjectInBodyForTest && !slices.ContainsFunc(drive.bodyTargets, func(target judgedBodyTarget) bool {
+					if route.Scope == core.ScopeProjectInBodyForTest && !slices.ContainsFunc(drive.bodyTargets, func(target writeBodyTarget) bool {
 						return target.argument == "project"
 					}) {
 						t.Fatalf("%s has scopeProjectInBody and no project body target pair", routeName)
@@ -183,17 +166,17 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 						t.Fatalf("%s declares neither a pre-read refusal policy nor a reason it has none", routeName)
 					}
 					if len(pathKinds) > 0 {
-						pathArg, goingRoute := goingPathArgument(t, api.ServerGoingV2ForTest(rig.Served), drive.tool, route)
+						pathArg, _ := goingPathArgument(t, api.ServerGoingV2ForTest(rig.Served), drive.tool, route)
 						pair, held := targets.byPath[pathKinds[0]]
 						if !held {
 							t.Fatalf("%s has path target kind %d with no hidden/missing fixture", routeName, pathKinds[0])
 						}
 						if !drive.pathRefusedOnly {
-							checkHiddenMissingPathPair(t, rig, class, route, goingRoute, drive.tool, pathArg, pair, drive.pathArgs, "valid")
+							checkHiddenMissingPathPair(t, rig, class, route, drive.tool, pathArg, pair, drive.pathArgs, "valid")
 						}
 						if drive.refused != nil {
 							merged := mergeMap(drive.pathArgs, drive.refused)
-							checkHiddenMissingPathPair(t, rig, class, route, goingRoute, drive.tool, pathArg, pair, merged, "refused")
+							checkHiddenMissingPathPair(t, rig, class, route, drive.tool, pathArg, pair, merged, "refused")
 						}
 					}
 					for _, bodyTarget := range drive.bodyTargets {
@@ -207,13 +190,6 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					}
 				})
 			}
-			for _, routeName := range slices.Sorted(maps.Keys(drives)) {
-				if _, judged := core.JudgedRoutesForTest[routeName]; !judged {
-					t.Errorf("hidden-vs-missing driver names %s, which is not in judgedRoutes", routeName)
-				}
-			}
-			t.Run("documents by name", func(t *testing.T) { requireHiddenOwnersAnsweredAsMissing(t, rig, class) })
-			t.Run("an issue by its GitHub reference", func(t *testing.T) { requireHiddenReferenceAnsweredAsMissing(t, rig, class) })
 		})
 	}
 }
@@ -222,47 +198,33 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 	t.Helper()
 	options := matrixRecordsServers(t, nil)
 	options.EnvoyURL = apitest.LiveSessionListener(t).URL
-	issuer := apitest.NewServiceTokenIssuer(t)
-	options.Oidc = issuer.Verifier(t)
-	check, call := testserver.CapabilityTwins(t, fixture, options)
-	for _, twin := range []*testserver.BrokerTokenRig{check, call} {
-		testserver.SeedMember(t, twin.Database, twin.Deps, apitest.UnlistedPerson, "full", "")
-		apitest.SeedExec(t, twin.Database, "mark session pairs filled",
-			`insert into session_projects_filled default values on conflict do nothing`)
-		apitest.SeedExec(t, twin.Database, "place the hidden session in the private project",
-			`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
-			writePairHiddenSession, apitest.PrivateTestProject)
-		apitest.SeedExec(t, twin.Database, "tie the hidden session to the private project owner",
-			`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`,
-			writePairHiddenSession, apitest.BrokerTestPerson)
-		apitest.SeedExec(t, twin.Database, "store a private screenshot artifact",
-			`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			 values ($1, $2, $3, $4, 'image', $5::jsonb) on conflict do nothing`,
-			apitest.WriteIssuePrivate, apitest.PrivateTestProject, writePairPrivateShot, writePairPrivateShot+".png", apitest.IdPrefixAuthor)
-		seedHiddenDocuments(t, twin)
-	}
-	cut := asof.CutAt(apitest.DatabaseClock(t, check.Database).Add(-time.Hour))
-	rig := testserver.WriteRig{Check: check, Call: call, Classes: testserver.CredentialClasses(t, issuer, cut, check, call)}
+	rig := testserver.NewWriteRigOn(t, fixture, options)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	apitest.SeedExec(t, rig.Database, "mark session pairs filled",
+		`insert into session_projects_filled default values on conflict do nothing`)
+	apitest.SeedExec(t, rig.Database, "place the hidden session in the private project",
+		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
+		writePairHiddenSession, apitest.PrivateTestProject)
+	apitest.SeedExec(t, rig.Database, "tie the hidden session to the private project owner",
+		`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`,
+		writePairHiddenSession, apitest.BrokerTestPerson)
+	apitest.SeedExec(t, rig.Database, "store a private screenshot artifact",
+		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		 values ($1, $2, $3, $4, 'image', $5::jsonb) on conflict do nothing`,
+		apitest.WriteIssuePrivate, apitest.PrivateTestProject, writePairPrivateShot, writePairPrivateShot+".png", apitest.IdPrefixAuthor)
 	if className == "browser-outsider" {
-		return rig, browserClassOf(t, className, apitest.UnlistedPerson, check, call)
+		return rig, browserClassOf(t, className, apitest.UnlistedPerson, rig)
 	}
 	return rig, rig.Class(t, className)
 }
 
-func browserClassOf(t *testing.T, name, login string, check, call *testserver.BrokerTokenRig) apitest.CredentialClass {
+func browserClassOf(t *testing.T, name, login string, rig testserver.WriteRig) apitest.CredentialClass {
 	t.Helper()
-	checkGen, err := peoplestore.NewPgSessionStore(check.Database.Pool).EnsureSession(t.Context(), login)
+	generation, err := peoplestore.NewPgSessionStore(rig.Database.Pool).EnsureSession(t.Context(), login)
 	if err != nil {
-		t.Fatalf("ensure %s browser session on check twin: %v", login, err)
+		t.Fatalf("ensure %s browser session: %v", login, err)
 	}
-	callGen, err := peoplestore.NewPgSessionStore(call.Database.Pool).EnsureSession(t.Context(), login)
-	if err != nil {
-		t.Fatalf("ensure %s browser session on call twin: %v", login, err)
-	}
-	if checkGen != callGen {
-		t.Fatalf("%s session generation differs across twins: check=%d call=%d", login, checkGen, callGen)
-	}
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, checkGen, apitest.TestSigningKey, true))
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, apitest.TestSigningKey, true))
 	if err != nil {
 		t.Fatalf("parse %s session cookie: %v", login, err)
 	}
@@ -338,7 +300,7 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.WriteRig, class apit
 	rig.RequireRowsHeld(t, "the hidden targets", targets.projectDocumentID, targets.privateResultCheck.hiddenRow, targets.privateScreenshot.hiddenRow,
 		targets.privateSpecNode.hiddenRow, matrixAuthorLens)
 	owner := rig.Class(t, "browser")
-	testserver.WithCallerTx(t, rig.Check, class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
+	rig.WithCallerTx(t, class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
 		for _, kind := range []core.ProjectPathForTest{
 			core.ProjectPathIssueForTest, core.ProjectPathProjectForTest, core.ProjectPathArtifactForTest, core.ProjectPathAskForTest,
 			core.ProjectPathCommentForTest, core.ProjectPathMessageForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
@@ -367,7 +329,7 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.WriteRig, class apit
 			}
 		}
 	})
-	testserver.WithCallerTx(t, rig.Check, owner, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
+	rig.WithCallerTx(t, owner, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
 		for _, kind := range []core.ProjectPathForTest{
 			core.ProjectPathIssueForTest, core.ProjectPathProjectForTest, core.ProjectPathArtifactForTest, core.ProjectPathAskForTest,
 			core.ProjectPathCommentForTest, core.ProjectPathMessageForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
@@ -419,7 +381,7 @@ func goingPathArgument(t *testing.T, catalogue core.GoingCatalogue, tool string,
 	return "", core.GoingRoute{}
 }
 
-func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRouteTargetDrive {
+func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive {
 	otherActor := map[string]any{"actor": matrixOtherSession}
 	longQuestion := strings.Repeat("x", 999) + "\U0001F600"
 	longArtifactName := strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest)
@@ -432,12 +394,12 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 	askPair := targets.byPath[core.ProjectPathAskForTest]
 	messagePair := targets.byPath[core.ProjectPathMessageForTest]
 
-	return map[string]judgedRouteTargetDrive{
+	return map[string]writeTargetDrive{
 		"POST /api/v2/issues/{key}/asks": {
 			tool:     "dispatch_ask",
 			pathArgs: map[string]any{"question": "Which direction?"},
 			refused:  map[string]any{"question": longQuestion},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "anchored-document",
 					argument: "anchor",
@@ -483,7 +445,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_comment",
 			pathArgs: map[string]any{"body": "A comment."},
 			refused:  map[string]any{"body": apitest.TheDecisionBlock},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "reply_to",
 					argument: "reply_to",
@@ -514,7 +476,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_comment",
 			pathArgs: map[string]any{"body": "A document comment."},
 			refused:  map[string]any{"body": apitest.TheDecisionBlock},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "reply_to",
 					argument: "reply_to",
@@ -565,7 +527,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_issue_update",
 			pathArgs: map[string]any{"title": "Renamed issue"},
 			refused:  map[string]any{"title": "   "},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "parent",
 					argument: "parent",
@@ -597,7 +559,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 		"POST /api/v2/issues": {
 			tool:            "dispatch_issue",
 			noRefusedReason: "each body target carries its own pre-read refusal policy",
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "project",
 					argument: "project",
@@ -637,7 +599,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_message",
 			pathArgs: map[string]any{"body": "A message."},
 			refused:  map[string]any{"body": "   "},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "in_reply_to",
 					argument: "in_reply_to",
@@ -653,7 +615,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			pathArgs:        map[string]any{"delivery": "btw"},
 			refused:         map[string]any{"body": "   "},
 			pathRefusedOnly: true,
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "in_reply_to",
 					argument: "in_reply_to",
@@ -687,7 +649,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_result",
 			pathArgs: map[string]any{"check": "k1", "verdict": "fail", "commit": apitest.HeadCommit},
 			refused:  map[string]any{"check": "k1", "verdict": "pass", "commit": apitest.HeadCommit, "failed": 1, "negative_control": "Removed the guard and the test failed."},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "check",
 					argument: "check",
@@ -710,7 +672,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_result",
 			pathArgs: map[string]any{"check": matrixCarryCheck, "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
 			refused:  map[string]any{"reason": " "},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "check",
 					argument: "check",
@@ -748,7 +710,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_lens",
 			pathArgs: map[string]any{"on": matrixLensSpec, "kind": "trade-off"},
 			refused:  map[string]any{"findings": []any{"   "}},
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "on-author-lens",
 					argument: "on",
@@ -788,77 +750,32 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 	}
 }
 
-func checkHiddenMissingPathPair(
-	t *testing.T,
-	rig testserver.WriteRig,
-	class apitest.CredentialClass,
-	route *core.ApiRouteForTest,
-	goingRoute core.GoingRoute,
-	tool, pathArg string,
-	pair hiddenTargetPair,
-	args map[string]any,
-	variant string,
-) {
+func checkHiddenMissingPathPair(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass, route *core.ApiRouteForTest, tool, pathArg string, pair hiddenTargetPair, args map[string]any, variant string) {
 	t.Helper()
 	t.Run("path/"+variant, func(t *testing.T) {
 		name := class.Name + ": " + route.Method + " " + route.Pattern + " path/" + variant
-		hiddenArgs := mergeMap(args, map[string]any{pathArg: pair.hidden})
-		missingArgs := mergeMap(args, map[string]any{pathArg: pair.missing})
-		callSession := class.Session
-		if callSession == "" && usesCallerSession(goingRoute) {
-			callSession = apitest.WriteActingSession
-		}
-		hiddenStep := planPairStep(t, rig.Served, class, tool, route, hiddenArgs, callSession)
-		missingStep := planPairStep(t, rig.Served, class, tool, route, missingArgs, callSession)
-		hiddenTargets, hiddenPolicy := splitPairInputs(goingRoute, hiddenArgs)
-		missingTargets, missingPolicy := splitPairInputs(goingRoute, missingArgs)
-		hiddenAdvice := httpPairAdvice(t, rig, class, tool, route, hiddenTargets, hiddenPolicy, class.Session == "" && usesCallerSession(goingRoute))
-		missingAdvice := httpPairAdvice(t, rig, class, tool, route, missingTargets, missingPolicy, class.Session == "" && usesCallerSession(goingRoute))
-		hiddenCall := testserver.ServeRawPairCall(t, rig.Call, class, hiddenStep)
-		missingCall := testserver.ServeRawPairCall(t, rig.Call, class, missingStep)
-		assertHiddenMissingPair(t, name, pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
+		requireHiddenMissingPair(t, name, pair,
+			sendPlannedWrite(t, rig, class, tool, route, mergeMap(args, map[string]any{pathArg: pair.hidden})),
+			sendPlannedWrite(t, rig, class, tool, route, mergeMap(args, map[string]any{pathArg: pair.missing})))
 	})
 }
 
-func checkHiddenMissingBodyPair(
-	t *testing.T,
-	rig testserver.WriteRig,
-	class apitest.CredentialClass,
-	route *core.ApiRouteForTest,
-	tool string,
-	target judgedBodyTarget,
-	args map[string]any,
-	variant string,
-) {
+func checkHiddenMissingBodyPair(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass, route *core.ApiRouteForTest, tool string, target writeBodyTarget, args map[string]any, variant string) {
 	t.Helper()
 	t.Run(variant, func(t *testing.T) {
 		name := class.Name + ": " + route.Method + " " + route.Pattern + " body/" + target.name + "/" + variant
-		hiddenArgs := mergeMap(args, map[string]any{target.argument: target.valueOf(target.pair.hidden)})
-		missingArgs := mergeMap(args, map[string]any{target.argument: target.valueOf(target.pair.missing)})
-		if target.direct {
-			hiddenStep := directBodyStep(t, class, route, target.directKey, hiddenArgs)
-			missingStep := directBodyStep(t, class, route, target.directKey, missingArgs)
-			hiddenAdvice := testserver.DirectStepAdvice(t, rig.Check, class, hiddenStep)
-			missingAdvice := testserver.DirectStepAdvice(t, rig.Check, class, missingStep)
-			hiddenCall := testserver.ServeRawPairCall(t, rig.Call, class, hiddenStep)
-			missingCall := testserver.ServeRawPairCall(t, rig.Call, class, missingStep)
-			assertHiddenMissingPair(t, name, target.pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
-			return
+		send := func(value string) apitest.CallResult {
+			t.Helper()
+			body := mergeMap(args, map[string]any{target.argument: target.valueOf(value)})
+			if !target.direct {
+				return sendPlannedWrite(t, rig, class, tool, route, body)
+			}
+			if actor := class.Actor(); actor != nil {
+				body["actor"] = actor
+			}
+			return rig.SendCall(t, class, route.Method, route.Pattern, strings.ReplaceAll(route.Pattern, "{key}", target.directKey), body)
 		}
-		_, goingRoute := goingPathArgument(t, api.ServerGoingV2ForTest(rig.Served), tool, route)
-		callSession := class.Session
-		if callSession == "" && usesCallerSession(goingRoute) {
-			callSession = apitest.WriteActingSession
-		}
-		hiddenStep := planPairStep(t, rig.Served, class, tool, route, hiddenArgs, callSession)
-		missingStep := planPairStep(t, rig.Served, class, tool, route, missingArgs, callSession)
-		hiddenTargets, hiddenPolicy := splitPairInputs(goingRoute, hiddenArgs)
-		missingTargets, missingPolicy := splitPairInputs(goingRoute, missingArgs)
-		hiddenAdvice := httpPairAdvice(t, rig, class, tool, route, hiddenTargets, hiddenPolicy, false)
-		missingAdvice := httpPairAdvice(t, rig, class, tool, route, missingTargets, missingPolicy, false)
-		hiddenCall := testserver.ServeRawPairCall(t, rig.Call, class, hiddenStep)
-		missingCall := testserver.ServeRawPairCall(t, rig.Call, class, missingStep)
-		assertHiddenMissingPair(t, name, target.pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
+		requireHiddenMissingPair(t, name, target.pair, send(target.pair.hidden), send(target.pair.missing))
 	})
 }
 
@@ -871,183 +788,65 @@ func usesCallerSession(route core.GoingRoute) bool {
 	return false
 }
 
-func splitPairInputs(route core.GoingRoute, args map[string]any) (map[string]string, map[string]any) {
-	pathArgs := map[string]bool{}
-	for _, arg := range core.GoingRoutePathForTest(&route) {
-		if arg != goingtools.CallerSession {
-			pathArgs[arg] = true
-		}
-	}
-	targets := map[string]string{}
-	policy := map[string]any{}
-	for name, value := range args {
-		if pathArgs[name] {
-			if text, ok := value.(string); ok {
-				targets[name] = text
-				continue
-			}
-		}
-		policy[name] = value
-	}
-	return targets, policy
-}
-
-func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.CredentialClass, tool string, route *core.ApiRouteForTest, args map[string]any, session string) api.PlannedStepForTest {
+// sendPlannedWrite sends what the command makes of args, without the tool's own check of them: a
+// command sends no body that its tool refuses, and the route must refuse one for either target.
+func sendPlannedWrite(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass, tool string, route *core.ApiRouteForTest, args map[string]any) apitest.CallResult {
 	t.Helper()
-	entry, held := api.ServerGoingV2ForTest(served).Lookup(tool)
+	catalogue := api.ServerGoingV2ForTest(rig.Served)
+	entry, held := catalogue.Lookup(tool)
 	if !held {
 		t.Fatalf("going catalogue holds no action %q", tool)
 	}
-	cleaned := maps.Clone(args)
-	actor, named := cleaned["actor"]
-	delete(cleaned, "actor")
+	sent := maps.Clone(args)
+	actor, named := sent["actor"]
+	delete(sent, "actor")
 	if !named {
 		actor = class.Actor()
 	}
-	steps, gaps, err := api.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, apitest.GoingArguments(t, cleaned), session)
-	if err != nil {
-		t.Fatalf("plan %s for %s %s: %v", tool, route.Method, route.Pattern, err)
+	_, going := goingPathArgument(t, catalogue, tool, route)
+	session := class.Session
+	if session == "" && usesCallerSession(going) {
+		session = apitest.WriteActingSession
 	}
-	if len(gaps) != 0 || len(steps) != 1 {
-		t.Fatalf("plan %s for %s %s produced %d steps and gaps %+v, want 1 step and no gaps",
-			tool, route.Method, route.Pattern, len(steps), gaps)
+	given := apitest.GoingArguments(t, sent)
+	chosen, path, ok := core.ChooseGoingRoute(entry, given, session)
+	if !ok || chosen.Method != route.Method || chosen.Pattern != route.Pattern {
+		t.Fatalf("%s with %v takes %s %s, want %s %s", tool, sent, chosen.Method, chosen.Pattern, route.Method, route.Pattern)
 	}
-	step := steps[0]
-	if api.PlannedStepRouteForTest(&step).Method != route.Method || api.PlannedStepRouteForTest(&step).Pattern != route.Pattern {
-		t.Fatalf("plan %s targeted %s %s, want %s %s",
-			tool, api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, route.Method, route.Pattern)
+	if route.Body.Kind == api.BodyNoneForTest {
+		return rig.SendCall(t, class, route.Method, route.Pattern, path, nil)
 	}
-	return withPairActor(t, testserver.WithKnownIDs(step), actor)
+	var body map[string]any
+	if err := json.Unmarshal(core.GoingRequestBody(entry, chosen, given).JSON(), &body); err != nil {
+		t.Fatalf("%s: read its body: %v", tool, err)
+	}
+	if actor != nil {
+		body["actor"] = actor
+	}
+	return rig.SendCall(t, class, route.Method, route.Pattern, path, body)
 }
 
-func withPairActor(t *testing.T, step api.PlannedStepForTest, actor any) api.PlannedStepForTest {
+func requireHiddenMissingPair(t *testing.T, name string, pair hiddenTargetPair, hidden, missing apitest.CallResult) {
 	t.Helper()
-	if actor == nil {
-		return step
+	if max(hidden.Status, missing.Status) >= http.StatusInternalServerError {
+		t.Errorf("%s: the hidden target answered %d %s, and the missing one %d %s", name, hidden.Status, hidden.Body, missing.Status, missing.Body)
 	}
-	named, err := json.Marshal(actor)
-	if err != nil {
-		t.Fatalf("encode the acting session: %v", err)
-	}
-	body, err := api.WithStepActorForTest(step, named)
-	if err != nil {
-		t.Fatalf("attach actor to %s %s: %v", api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, err)
-	}
-	(*api.PlannedStepBodyForTest(&step)) = body
-	return step
-}
-
-func directBodyStep(t *testing.T, class apitest.CredentialClass, route *core.ApiRouteForTest, key string, bodyMap map[string]any) api.PlannedStepForTest {
-	t.Helper()
-	encoded, err := json.Marshal(bodyMap)
-	if err != nil {
-		t.Fatalf("encode direct body for %s %s: %v", route.Method, route.Pattern, err)
-	}
-	return withPairActor(t, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-		Route:  route,
-		Path:   strings.ReplaceAll(route.Pattern, "{key}", key),
-		Values: core.StepPathForTest{"key": key},
-		Body:   encoded,
-	}), class.Actor())
-}
-
-func httpPairAdvice(
-	t *testing.T,
-	rig testserver.WriteRig,
-	class apitest.CredentialClass,
-	tool string,
-	route *core.ApiRouteForTest,
-	targets map[string]string,
-	policy map[string]any,
-	expectRouteGap bool,
-) apitest.PairAdviceAnswer {
-	t.Helper()
-	answered := rig.Ask(t, class, tool, targets, policy)
-	if expectRouteGap {
-		if answered.Answer.Decision != "at-call" || len(answered.Answer.Steps) != 0 ||
-			len(answered.Answer.Gaps) != 1 || answered.Answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" {
-			t.Fatalf("%s (%s %s) as %s answered %+v, want at-call with one ROUTE_NOT_CHOSEN gap",
-				tool, route.Method, route.Pattern, class.Name, answered.Answer)
+	message := func(call apitest.CallResult, identifiers ...string) string {
+		if call.Status < http.StatusBadRequest {
+			return ""
 		}
-		return apitest.PairAdviceAnswer{Raw: answered.Response.Body.String(), Gap: true}
-	}
-	if len(answered.Answer.Gaps) != 0 {
-		t.Fatalf("%s (%s %s) as %s returned unexpected gaps %+v",
-			tool, route.Method, route.Pattern, class.Name, answered.Answer.Gaps)
-	}
-	step := apitest.OneStep(t, tool+" "+route.Method+" "+route.Pattern, answered.Answer)
-	if step.Method != route.Method || step.Route != route.Pattern {
-		t.Fatalf("%s as %s planned %s %s, want %s %s",
-			tool, class.Name, step.Method, step.Route, route.Method, route.Pattern)
-	}
-	return apitest.PairAdviceAnswer{Raw: answered.Response.Body.String(), Step: &step}
-}
-
-func assertHiddenMissingPair(
-	t *testing.T,
-	name string,
-	pair hiddenTargetPair,
-	hiddenAdvice, missingAdvice apitest.PairAdviceAnswer,
-	hiddenCall, missingCall apitest.PairCallAnswer,
-) {
-	t.Helper()
-	if hiddenCall.Status >= http.StatusInternalServerError {
-		t.Errorf("%s: hidden call answered %d %s", name, hiddenCall.Status, hiddenCall.Body)
-	}
-	if missingCall.Status >= http.StatusInternalServerError {
-		t.Errorf("%s: missing call answered %d %s", name, missingCall.Status, missingCall.Body)
-	}
-	requireAdviceMatchesCall(t, name+", hidden", hiddenAdvice, hiddenCall)
-	requireAdviceMatchesCall(t, name+", missing", missingAdvice, missingCall)
-
-	hiddenCallMessage := normalizePairIdentifier(hiddenCall.Message, pair.hidden, pair.hiddenRow)
-	missingCallMessage := normalizePairIdentifier(missingCall.Message, pair.missing, pair.missingRow)
-	reason, recorded := pairsWhoseCallsDiffer[name]
-	if hiddenCall.Status != missingCall.Status || hiddenCall.Code != missingCall.Code || hiddenCallMessage != missingCallMessage {
-		if reason == "" {
-			t.Errorf("%s: the real calls differ, and pairsWhoseCallsDiffer gives no reason:\n  hidden:  %d %s\n  missing: %d %s",
-				name, hiddenCall.Status, hiddenCall.Body, missingCall.Status, missingCall.Body)
+		var refusal apitest.RefusalAnswer
+		if err := json.Unmarshal([]byte(call.Body), &refusal); err != nil {
+			t.Fatalf("%s: read the refusal %s: %v", name, call.Body, err)
 		}
-		return
+		return normalizePairIdentifier(refusal.Error, identifiers...)
 	}
-	if recorded {
-		t.Errorf("%s: pairsWhoseCallsDiffer names this pair, and its real calls answered alike: %d %s %q", name, hiddenCall.Status, hiddenCall.Code, hiddenCallMessage)
-	}
-	hiddenAdviceNorm := normalizePairIdentifier(hiddenAdvice.Raw, pair.hidden, pair.hiddenRow)
-	missingAdviceNorm := normalizePairIdentifier(missingAdvice.Raw, pair.missing, pair.missingRow)
-	if hiddenAdviceNorm != missingAdviceNorm {
-		t.Errorf("%s: real calls answered alike (%d %s %q), but advice differed:\n  hidden:  %s\n  missing: %s",
-			name, hiddenCall.Status, hiddenCall.Code, hiddenCallMessage, hiddenAdvice.Raw, missingAdvice.Raw)
-	}
-}
-
-func requireAdviceMatchesCall(t *testing.T, what string, advice apitest.PairAdviceAnswer, call apitest.PairCallAnswer) {
-	t.Helper()
-	if advice.Gap {
-		return
-	}
-	step := *advice.Step
-	switch step.Verdict {
-	case "allowed":
-		if call.Status < http.StatusOK || call.Status >= http.StatusMultipleChoices {
-			t.Errorf("%s: advice is allowed, but call answered %d %s", what, call.Status, call.Body)
-		}
-	case "denied":
-		if call.Status < http.StatusBadRequest || call.Status >= http.StatusInternalServerError ||
-			call.Code != step.Code || call.Message != step.Message {
-			t.Errorf("%s: advice is denied %s %q, but call answered %d %s %q (%s)",
-				what, step.Code, step.Message, call.Status, call.Code, call.Message, call.Body)
-		}
-	case "at-call":
-		if step.Reason == "INPUT_REFUSED" {
-			if call.Status < http.StatusBadRequest || call.Status >= http.StatusInternalServerError ||
-				call.Code != step.Code || call.Message != step.Message {
-				t.Errorf("%s: advice is INPUT_REFUSED %s %q, but call answered %d %s %q (%s)",
-					what, step.Code, step.Message, call.Status, call.Code, call.Message, call.Body)
-			}
-		}
-	default:
-		t.Errorf("%s: unexpected advice verdict %+v (call answered %d %s)", what, step, call.Status, call.Body)
+	_, recorded := pairsWhoseCallsDiffer[name]
+	alike := hidden.Status == missing.Status && hidden.Code == missing.Code &&
+		message(hidden, pair.hidden, pair.hiddenRow) == message(missing, pair.missing, pair.missingRow)
+	if alike == recorded {
+		t.Errorf("%s: the calls answer alike: %t, and pairsWhoseCallsDiffer names the pair: %t:\n  hidden:  %d %s\n  missing: %d %s",
+			name, alike, recorded, hidden.Status, hidden.Body, missing.Status, missing.Body)
 	}
 }
 
