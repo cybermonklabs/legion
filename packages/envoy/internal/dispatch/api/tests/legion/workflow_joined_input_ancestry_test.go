@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -216,13 +217,13 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			testserver.WantCloseRefused(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), apicode.CloseDeliveryMissing, "joined")
 
 			// The forward-merge read never answers: the settler's gate has no forward-merge worker.
-			marks, _, err := api.DueMarksOfForTest(t.Context(), r.Database.Pool, r.Issue.Key)
+			marks, _, err := apiMoveDelivery.DueMarksOfForTest(t.Context(), r.Database.Pool, r.Issue.Key)
 			if err != nil || len(marks) == 0 {
 				t.Fatalf("the merge and the closes left no due settlement: marks=%v err=%v", marks, err)
 			}
-			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
-				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the merge: %v", round, err)
 				}
@@ -445,9 +446,9 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				!slices.Equal(owed, []string{review.ID}) {
 				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
 			}
-			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
-				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the CI ended: %v", round, err)
 				}
@@ -469,7 +470,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			// The review's own CI credits the joined merge with nothing: the gate's joined containment
 			// proof finds the reviewed commit outside the joined head, so it names the review.
 			reviewKey := apitest.TaskSlotIn(t, r.Workflow(t), "a-review").Key
-			gate, err := api.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
+			gate, err := apiMoveDelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
 			if err != nil {
 				t.Fatalf("the gate's answer for #%d at %s: %v", joinedPull, joinedHead, err)
 			}
@@ -485,5 +486,76 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				t.Fatalf("#%d at %s, which lacks the reviewed commit, carries the review %s=%t: %v", joinedPull, joinedHead, review.ID, carried, err)
 			}
 		})
+	}
+}
+
+// TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt stops a review that passed while CI still ran
+// at the reviewed head: its task closes, its launch ends, and the task opens again. Open keeps the
+// waiting review as the task's result, so no second review can take the task, and the end of the CI
+// settles that same receipt to a standing pass.
+func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
+	r := newJoinedInputRig(t)
+	const aPull = 71
+	const ciRun, ciSuite = int64(9201), int64(9200)
+	aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+	r.Open(t, aPull, "input-a", aHead)
+	r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
+		map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}})
+	r.Run(t, "a", "session-a", aHead, aPull, "{}")
+	ci := cieventstest.New(t, r.Database.Pool)
+	ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: aHead, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Status: "in_progress"})
+	attempt := r.Take(t, "a-review", r.Team)
+	worker := r.Worker(t, "session-a-review")
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "confirm the review at its exact head", r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, map[string]any{
+		"team_run": r.Team, "session": "session-a-review", "agent_key": "session-a-review", "binding_id": binding,
+		"repository": mergewindowtest.Repo, "pull_request": aPull, "revision": aHead,
+		"readiness_revision": r.LaunchRevision(t, attempt),
+	}), http.StatusOK)
+	review := r.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reviewed a", Verdict: "pass", Commit: aHead, Body: "{}"})
+	if got := apitest.TaskAttemptIn(t, r.Workflow(t), attempt); got.Decision != report.TaskWaiting {
+		t.Fatalf("the review passed while CI ran at its head, but it is decided %s", got.Decision)
+	}
+
+	closed := testserver.CloseReportedTask(t, r.TaskSettlementFixture, "a-review", attempt)
+	ended := slices.Clone(closed.Launches)
+	ended[0].BindingID = binding
+	apitest.WantStatus(t, "open the stopped review after its launch ended", r.Call(t, http.MethodPost, "/tasks/a-review/release/open", r.Daemon,
+		report.TaskOpenInput{TeamRun: r.Team, ReleaseID: closed.ReleaseID, Ended: ended}), http.StatusOK)
+	opened := r.Workflow(t)
+	if slot := apitest.TaskSlotIn(t, opened, "a-review"); slot.ClosedAt != nil || slot.Attempt != "" || slot.Ready {
+		t.Fatalf("the opened task of a review waiting on its checks is %+v, want it open, held by no attempt and not ready to take", slot)
+	}
+	if got := apitest.TaskAttemptIn(t, opened, attempt); got.Report == nil || got.Report.ID != review.ID || got.Decision != report.TaskWaiting {
+		t.Fatalf("the open changed the waiting review: %+v", got)
+	}
+
+	ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: aHead, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Conclusion: "success"})
+	var owed []string
+	if err := r.Database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(receipt::text order by receipt::text), '{}')
+		from workflow_review_checks_owed where issue_key = $1`, r.Issue.Key).Scan(&owed); err != nil ||
+		!slices.Equal(owed, []string{review.ID}) {
+		t.Fatalf("the end of the CI owes the review checks of %v, want the kept review %s: %v", owed, review.ID, err)
+	}
+	settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	for round := 1; ; round++ {
+		more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+		if err != nil {
+			t.Fatalf("settle round %d after the CI ended: %v", round, err)
+		}
+		if !more {
+			break
+		}
+		if round == 5 {
+			t.Fatal("the settlement after the CI ended still owed work after five rounds")
+		}
+	}
+	settled := r.Workflow(t)
+	if got := apitest.TaskAttemptIn(t, settled, attempt); got.Report == nil || got.Report.ID != review.ID || got.Decision != report.TaskPass || !got.PassStands {
+		t.Fatalf("the end of the CI did not settle the kept review to a standing pass: %+v", got)
+	}
+	if slot := apitest.TaskSlotIn(t, settled, "a-review"); slot.Attempt != "" || slot.Ready {
+		t.Fatalf("the task of the settled review is %+v, want no second review to take it", slot)
 	}
 }

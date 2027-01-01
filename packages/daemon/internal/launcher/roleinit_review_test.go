@@ -5,10 +5,13 @@ package launcher
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -109,18 +113,30 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 	if _, err := run.Try(ws.Clone, git, "merge-base", base, head); err == nil {
 		t.Fatal("stock Git still traversed the missing intervening commit")
 	}
+	var asked atomic.Int64
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(origin.Close)
+	originCA := filepath.Join(t.TempDir(), "origin-ca.pem")
+	if err := os.WriteFile(originCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: origin.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	f := newFleetOf(t, Config{StopGrace: 10 * time.Second, MicroVM: true}, "reviewer")
 	reviewer := f.role("reviewer")
 	for n, label := range []string{"agent-authenticated-legacy", "agent-authenticated-recorded"} {
 		env := []string{"PATH=" + filepath.Dir(git) + ":" + plan.Path, "LEGION_WORKSPACE=" + ws.Dir,
 			"LEGION_ISSUE=ACME-1", workspace.ReviewBaseEnv + "=" + base, workspace.ReviewHeadEnv + "=" + head,
-			workspace.GitBaseURLVariable + "=https://127.0.0.1:65536", reviewAgentEnv + "=" + label + " " + root}
+			workspace.GitBaseURLVariable + "=" + origin.URL, workspace.GitOriginCAFileVariable + "=" + originCA,
+			"NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1", reviewAgentEnv + "=" + label + " " + root}
 		if n == 1 {
 			env = append(env, fmt.Sprintf(`%s={"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`,
 				workspace.ReviewComparisonEnv, base, head, ancestor))
 		}
 		generation := uint64(n + 1)
 		offset := len(f.stderr.String())
+		requestsBefore := asked.Load()
 		start := reviewer.start(shimwire.LauncherStart{ID: label, Generation: generation,
 			Argv: append([]string{plan.Self}, reentry(t, "TestReviewAgentHelper")...), Env: env})
 		if !start.OK {
@@ -128,12 +144,13 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 		}
 		exit := reviewer.awaitExit(generation)
 		log := f.stderr.String()[offset:]
+		requests := asked.Load() - requestsBefore
 		if n == 0 {
-			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") {
-				t.Fatalf("legacy control exited %+v:\n%s", exit, log)
+			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") || requests != 2 {
+				t.Fatalf("legacy control exited %+v after %d requests to the origin, want a failure and 2 requests:\n%s", exit, requests, log)
 			}
-		} else if exit.Code != 0 || exit.Signal != "" || strings.Contains(log, "merge-base took") {
-			t.Fatalf("recorded review exited %+v:\n%s", exit, log)
+		} else if exit.Code != 0 || exit.Signal != "" || strings.Contains(log, "merge-base took") || requests != 0 {
+			t.Fatalf("recorded review exited %+v after %d requests to the origin, want success and no requests:\n%s", exit, requests, log)
 		}
 	}
 	output := reported(strings.ReplaceAll(f.stderr.String(), "\nreviewer: ", "\n"))
@@ -221,6 +238,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		report["stage divergent status"], report["agent-divergent file"], report["agent-divergent base-file"])
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
+	}
+	if _, refused, _ := strings.Cut(string(output), "\nstage third="); !strings.Contains(refused, "fetch pinned review commits: ") {
+		t.Errorf("the start at a missing review commit did not stop at its fetch\n%s", output)
 	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
@@ -541,7 +561,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third); err != nil {
+	// Git refuses this port at once. An address that does not answer is tried again for 110 seconds.
+	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third, workspace.GitBaseURLVariable+"=https://127.0.0.1:65536"); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {

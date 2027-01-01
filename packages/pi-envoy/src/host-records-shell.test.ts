@@ -312,6 +312,39 @@ describe("a person's shell command runs at most once", () => {
   );
 
   test(
+    "the agent is told where Dispatch refuses the word that the result of a command made by an edit is not known",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const raw = personMail();
+      const edited = personMail({ body: COMMAND });
+      const journal = new ConfirmedJournal();
+      const first = await bootRecordedHost("command-word-refused", journal, { cwd });
+      first.relay(1, raw);
+      first.dispatch.stores(edited);
+      await until(
+        "the command to run",
+        rowProbe(() => runsIn(cwd) === "run\n")
+      );
+      const kept = journal.reopened();
+      const dispatch = new RecordedDispatch(first.dispatch);
+      journal.leave();
+
+      const restarted = await bootRecordedHost("command-word-refused-again", kept, {
+        cwd,
+        dispatch,
+      });
+      dispatch.refusesReplies = { status: 403, code: "REPLY_FORBIDDEN" };
+      const inbox = restarted.relay(1, raw, { delivered: 2 });
+      dispatch.stores(edited);
+      await settlement(restarted, inbox);
+      expect(restarted.settled(inbox)).toEqual(["done"]);
+      expect(dispatch.replies).toEqual([]);
+      expect(restarted.shown("did not store the outcome of this command")).toHaveLength(1);
+      expect(runsIn(cwd)).toBe("run\n");
+    })
+  );
+
+  test(
     "a command whose corrected words the take brought runs once, also when a copy and a Retry with the time of the edit follow, and a Retry that is no command shows",
     inRow(async () => {
       const cwd = workDirectory();

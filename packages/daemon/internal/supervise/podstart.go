@@ -378,7 +378,7 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	switch state {
 	case StateQueued:
 		return podEnded
-	case StateFailed:
+	case StateFailed, StateExhausted:
 		return podProcessEnded
 	}
 	return live

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -15,6 +16,14 @@ type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
+	copies            int
+	epoch             int64
+	at                time.Time
+	stored            *storedTimes
+}
+
+func (s sessionStreamState) answer() NotificationStreamState {
+	return NotificationStreamState{FirstSeq: s.firstSeq, LastSeq: s.lastSeq, Epoch: s.epoch, Now: s.at, Replicas: s.copies}
 }
 
 func (s sessionStreamState) streamID() (string, error) {
@@ -90,20 +99,50 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	defer cancel()
 	read.state, read.err = s.client.readStreamState(ctx)
 	if read.err == nil {
-		read.state = s.trailed(read.state)
+		read.state = s.afterStreamReadForTest(read.state)
+		read.state.stored = &storedTimes{}
 	}
 	close(read.done)
 }
 
-func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
-	s.streamMu.Lock()
-	until, by := s.trailUntil, s.trailBy
-	s.streamMu.Unlock()
-	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
-		return state
+type storedTimes struct {
+	mu    sync.Mutex
+	reads map[uint64]*storedTime
+}
+
+type storedTime struct {
+	done chan struct{}
+	at   time.Time
+	err  error
+}
+
+func (s *SessionConsumers) storedAt(times *storedTimes) func(context.Context, uint64) (time.Time, error) {
+	return func(ctx context.Context, seq uint64) (time.Time, error) {
+		times.mu.Lock()
+		read, joined := times.reads[seq]
+		if !joined {
+			read = &storedTime{done: make(chan struct{})}
+			if times.reads == nil {
+				times.reads = map[uint64]*storedTime{}
+			}
+			times.reads[seq] = read
+			go s.readStoredTime(read, seq)
+		}
+		times.mu.Unlock()
+		select {
+		case <-read.done:
+			return read.at, read.err
+		case <-ctx.Done():
+			return time.Time{}, namedOn(ctx, s.client.Connection(), ctx.Err())
+		}
 	}
-	state.lastSeq -= min(by, state.lastSeq)
-	return state
+}
+
+func (s *SessionConsumers) readStoredTime(read *storedTime, seq uint64) {
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
+	defer cancel()
+	read.at, read.err = s.client.MessageStoredAt(ctx, seq)
+	close(read.done)
 }
 
 func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
@@ -113,13 +152,19 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	}
 	state, err := decodeStreamState(reply.Data)
 	eventline.APIError("Client.readStreamState", "STREAM.INFO", err)
+	if err == nil && state.id != "" {
+		c.lastStreamID.Store(&state.id)
+	}
 	return state, err
 }
 
 func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
-		Config struct {
+		Created time.Time `json:"created"`
+		At      time.Time `json:"ts"`
+		Config  struct {
 			Metadata map[string]string `json:"metadata"`
+			Copies   int               `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
 			FirstSeq   uint64 `json:"first_seq"`
@@ -139,6 +184,9 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
+		copies:     response.Config.Copies,
+		epoch:      StreamEpoch(response.Created),
+		at:         response.At,
 	}, nil
 }
 
@@ -154,6 +202,14 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 	}
 	id, err := state.streamID()
 	return id, state.lastSeq, err
+}
+
+// LastReadStreamID returns the stream's id as this client last read it, and reads the stream only where it never has.
+func (c *Client) LastReadStreamID(ctx context.Context) (string, error) {
+	if id := c.lastStreamID.Load(); id != nil {
+		return *id, nil
+	}
+	return c.StreamID(ctx)
 }
 
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {

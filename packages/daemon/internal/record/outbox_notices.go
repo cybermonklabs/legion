@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -52,10 +51,7 @@ type Notice struct {
 	Decision         DecisionKind     `json:"decision,omitempty"`
 	Root             string           `json:"root,omitempty"`
 	Update           *UpdateStalled   `json:"update,omitempty"`
-	Pause            *ProjectPause    `json:"pause,omitempty"`
 	Volume           *VolumeNearFull  `json:"volume,omitempty"`
-	Count            int              `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
 }
@@ -78,6 +74,13 @@ type ClosedChildCheckNotice struct {
 	Proof ClosedChildNoticeProof `json:"closed_child"`
 }
 
+// StoredNotice is what a row of the kind notice stores. Each pointer beside Notice marks a payload
+// type of its own, which another executor sends.
+type StoredNotice struct {
+	Notice
+	Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
+}
+
 func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
@@ -92,54 +95,6 @@ type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
-}
-
-type NoticeGiveUp struct {
-	ID       int64  `json:"id"`
-	Consumer string `json:"consumer"`
-	Subject  string `json:"subject"`
-}
-
-type ProjectPause struct {
-	ID     int64      `json:"id"`
-	By     PauseActor `json:"by"`
-	At     time.Time  `json:"at"`
-	Reason string     `json:"reason,omitempty"`
-}
-
-type PauseActor struct {
-	Kind    string `json:"kind"`
-	Session string `json:"session,omitempty"`
-}
-
-const (
-	PauseByController = "controller"
-	PauseByOperator   = "operator"
-)
-
-func (p ProjectPause) validate(kind NoticeKind) error {
-	if p.ID <= 0 || p.At.IsZero() {
-		return fmt.Errorf("a %s notice names its pause and when it was acted on", kind)
-	}
-	switch p.By.Kind {
-	case PauseByController:
-		if p.By.Session == "" {
-			return fmt.Errorf("a %s notice by the controller names the controller's session", kind)
-		}
-	case PauseByOperator:
-		if p.By.Session != "" {
-			return fmt.Errorf("a %s notice by the operator names no session; it names %q", kind, p.By.Session)
-		}
-	default:
-		return fmt.Errorf("a %s notice is by the controller or the operator, not %q", kind, p.By.Kind)
-	}
-	if kind == ProjectPausedNotice && strings.TrimSpace(p.Reason) == "" {
-		return fmt.Errorf("a %s notice names the reason the project was paused", kind)
-	}
-	if kind != ProjectPausedNotice && p.Reason != "" {
-		return fmt.Errorf("a %s notice carries no reason; only a project-paused notice does", kind)
-	}
-	return nil
 }
 
 type VolumeNearFull struct {
@@ -343,7 +298,7 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
-	n = n.WithPacingOf(Notice{})
+	n = n.unpaced()
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
@@ -356,9 +311,9 @@ func (n Notice) PublishKey(row OutboxRow) string {
 	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
-func (n Notice) WithPacingOf(from Notice) Notice {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
-	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
+func (n Notice) unpaced() Notice {
+	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, 0
+	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = time.Time{}, 0, 0, 0
 	return n
 }
 

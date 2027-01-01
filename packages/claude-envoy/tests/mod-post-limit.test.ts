@@ -11,6 +11,7 @@ import {
 } from "../hooks/mod-protocol"
 import { startModLink } from "../src/mod-link"
 import { modSocketScratch } from "./mod-socket-scratch"
+import { startClock } from "./started-mod"
 
 const SESSION_ID = "mod-post-limit"
 
@@ -97,13 +98,7 @@ async function startMod() {
     model: { fork: unused },
     http: { fetch: fetchOverSocket },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: {
-      sleep: () => {
-        const { promise, resolve } = Promise.withResolvers<void>()
-        setImmediate(resolve)
-        return promise
-      },
-    },
+    clock: startClock(),
     store: { get: unused, set: unused, delete: unused, keys: unused },
   }
   const collect: On = (pattern: string, ...rest: unknown[]) => {
@@ -161,7 +156,7 @@ async function startMod() {
     await until("the start of the next turn", () =>
       events.some((event) => event.kind === "turn-start" && event.turnId === "after"),
     )
-    return events.filter((event) => event.kind !== "hello" && event.kind !== "model")
+    return events.filter(({ kind }) => !["session-id", "hello", "model"].includes(kind))
   }
   return { posted, refused, step, toolResult, turnOf }
 }

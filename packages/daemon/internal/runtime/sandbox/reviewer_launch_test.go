@@ -74,9 +74,9 @@ func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *tes
 			}
 			var refusal *runtime.AwaitingPodRound
 			if !errors.As(err, &refusal) || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-				!strings.Contains(refusal.Reason, "64-digit") || !strings.Contains(refusal.Reason, "contract 245") ||
+				!strings.Contains(refusal.Reason, "SHA-256 repository's head") || !strings.Contains(refusal.Reason, "contract 245") ||
 				!strings.Contains(refusal.Reason, "contract 240") {
-				t.Fatalf("the reviewer's launch at a 64-digit head into a pod recorded at 240 = %+v, %v; want a wait for pod %s's round that names the 64-digit head and both contracts",
+				t.Fatalf("the reviewer's launch at a 64-digit head into a pod recorded at 240 = %+v, %v; want a wait for pod %s's round that names the SHA-256 repository's head and both contracts",
 					started, err, loc.Sandbox.PodUID)
 			}
 		})

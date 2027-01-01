@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testwait"
 )
 
 const docsTestParallelism = 6
@@ -44,6 +45,9 @@ func TestMain(m *testing.M) {
 	}
 	if err := flag.Set("test.parallel", strconv.Itoa(docsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
+	}
+	if os.Getenv(pruneCopyDatabaseEnv) == "" {
+		testwait.SkipChildTests("TestPruneInACopyOfThisProcess")
 	}
 	code := storetest.Main(m)
 	if reportLeakedServices() && code == 0 {

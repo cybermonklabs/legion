@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -26,7 +28,7 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the sixteen pools (fifteen of store.Pool.Stats plus registry),
+// connection gauges for exactly the seventeen pools (sixteen of store.Pool.Stats plus registry),
 // reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
 // and sums every pool's max_conns but listen's, plus store.ListenerConnections,
 // store.HNSWFreezeConnections and store.HealthRetirementConnections, to
@@ -61,7 +63,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if _, err := database.Pool.RoomAppends(); err != nil {
 		t.Fatalf("open room-appends pool: %v", err)
 	}
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := database.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("open health pool: %v", err)
 	}
 	listener, err := database.Pool.Listener(ctx)
@@ -91,6 +93,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	}
 	if _, err := database.Pool.Horizon(); err != nil {
 		t.Fatalf("open horizon pool: %v", err)
+	}
+	if _, err := database.Pool.EventWakes(); err != nil {
+		t.Fatalf("open event wakes pool: %v", err)
 	}
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
@@ -154,6 +159,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	wantPools := []string{
 		"compaction",
 		"document-checks",
+		"event-wakes",
 		"github-graphql-bulk",
 		"github-graphql-targeted",
 		"health",
@@ -225,7 +231,7 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Pool.Close)
-	if _, err := server.Pool.Healthy(ctx); err != nil {
+	if _, err := server.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("open the health pool: %v", err)
 	}
 	rooms, err := server.Pool.Rooms()

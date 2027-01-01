@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -53,17 +52,6 @@ type holdDispatch struct {
 	ahead   atomic.Int64
 }
 
-// countingKeeper still reads the counts once its store is closed, as a broker does that can keep no
-// answer: without the counts, which are in the database of the tokens, it makes no trade at all.
-type countingKeeper struct {
-	*store.Store
-	counts *store.Store
-}
-
-func (k countingKeeper) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
-	return k.counts.AccessCounts(ctx, names)
-}
-
 func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people ...string) *holdDispatch {
 	t.Helper()
 	kinds := map[string]string{}
@@ -74,17 +62,13 @@ func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people
 	d.account = &brokerAccount{bearer: d.standIn.Token}
 	d.access = projectaccess.New(d.standIn.URL, d.account, nil)
 	d.access.UseClock(d.now)
-	databaseURL := storetest.URL(t)
-	open := func() *store.Store {
-		st, err := store.Open(context.Background(), databaseURL)
-		if err != nil {
-			t.Fatalf("open the gate's store: %v", err)
-		}
-		t.Cleanup(st.Close)
-		return st
+	st, err := store.Open(context.Background(), storetest.URL(t))
+	if err != nil {
+		t.Fatalf("open the gate's store: %v", err)
 	}
-	d.store = open()
-	d.access.Keep(countingKeeper{Store: d.store, counts: open()}, nil, nil)
+	t.Cleanup(st.Close)
+	d.store = st
+	d.access.Keep(st, nil, nil)
 	d.gate = hold.New(hold.Config{Access: d.access, Now: d.now})
 	return d
 }
@@ -93,6 +77,7 @@ func (d *holdDispatch) now() time.Time { return time.Now().Add(time.Duration(d.a
 
 func (d *holdDispatch) configure(c *oauth.Config) {
 	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
+	c.Exchange.Member = projectaccess.Members(d.access, []string{signInDomain})
 }
 
 func (d *holdDispatch) pastCache() { d.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }

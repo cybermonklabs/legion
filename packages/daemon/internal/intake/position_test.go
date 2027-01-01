@@ -18,7 +18,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -371,7 +370,7 @@ func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 				t.Fatalf("control: original DeliverNew consumer = %+v, want it past the earlier event", first)
 			}
 			target := barrierNow(t, consumers, publish(t, js, anotherRepositorysSubject, nil).Sequence)
-			consumers.names = &afterConsumerInfo{consumerNaming: consumers.names, run: func() {
+			consumers.js = &afterConsumerInfo{JetStream: consumers.js, run: func() {
 				if err := tc.lose(ctx, js, stream, name); err != nil {
 					t.Fatal(err)
 				}
@@ -405,7 +404,7 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 	if old := consumerInfo(t, stream, name); old.NumPending != 0 {
 		t.Fatalf("control: the original filters counted a delivery: %+v", old)
 	}
-	consumers.names = &afterConsumerInfo{consumerNaming: consumers.names, run: func() {
+	consumers.js = &afterConsumerInfo{JetStream: consumers.js, run: func() {
 		if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
 			t.Fatal(err)
 		}
@@ -418,17 +417,17 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 }
 
 type afterConsumerInfo struct {
-	consumerNaming
+	jetstream.JetStream
 	run func()
 }
 
-func (n *afterConsumerInfo) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := n.consumerNaming.info(ctx, name)
+func (n *afterConsumerInfo) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := n.JetStream.Consumer(ctx, stream, name)
 	if run := n.run; run != nil {
 		n.run = nil
 		run()
 	}
-	return info, err
+	return consumer, err
 }
 
 func TestDispatchPositionStaysShortWhenTheLeaderReadIsRefused(t *testing.T) {
@@ -598,51 +597,44 @@ func TestAMissingWakeConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 }
 
 func TestChangingRankProjectsDoesNotRecheckAnExistingConsumerForAStartupGap(t *testing.T) {
-	for _, name := range []string{"fixed", "generated"} {
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			js, stream, _ := freshJetStream(t)
-			spec := consumerSpec(&lockedBuffer{})
-			if name == "generated" {
-				cutover(t, pool, consumernames.CutoverDone)
-				spec = freshSpec(t, &lockedBuffer{}, js)
-			}
-			ctx := testwait.Context(t)
-			var recoveries atomic.Int64
-			spec.DispatchGap = func() {
-				recoveries.Add(1)
-			}
-			consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(consumers.Close)
-			before := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created
-			stop := runConsumers(t, consumers, factMarks())
-			defer stop()
+	t.Parallel()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	ctx := testwait.Context(t)
+	var recoveries atomic.Int64
+	spec.DispatchGap = func() {
+		recoveries.Add(1)
+	}
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	before := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created
+	stop := runConsumers(t, consumers, factMarks())
+	defer stop()
 
-			publish(t, js, "notifications.test.retained", []byte("retained"))
-			info, err := stream.Info(ctx)
-			if err != nil || info.State.FirstTime.IsZero() {
-				t.Fatalf("the fixture must retain a message: %v", err)
-			}
-			logical := dispatchConsumerName(spec.Project)
-			old := info.State.FirstTime.Add(-100 * time.Hour)
-			if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)`, logical, old); err != nil {
-				t.Fatal(err)
-			}
+	publish(t, js, "notifications.test.retained", []byte("retained"))
+	info, err := stream.Info(ctx)
+	if err != nil || info.State.FirstTime.IsZero() {
+		t.Fatalf("the fixture must retain a message: %v", err)
+	}
+	logical := dispatchConsumerName(spec.Project)
+	old := info.State.FirstTime.Add(-100 * time.Hour)
+	if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)`, logical, old); err != nil {
+		t.Fatal(err)
+	}
 
-			initial := recoveries.Load()
-			if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-				t.Fatal(err)
-			}
-			if got := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created; !got.Equal(before) {
-				t.Fatal("SetRankProjects replaced the durable; this test must update it in place")
-			}
-			if got := recoveries.Load() - initial; got != 0 {
-				t.Fatalf("updating a live durable marked startup reads %d times, want 0", got)
-			}
-		})
+	initial := recoveries.Load()
+	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created; !got.Equal(before) {
+		t.Fatal("SetRankProjects replaced the durable; this test must update it in place")
+	}
+	if got := recoveries.Load() - initial; got != 0 {
+		t.Fatalf("updating a live durable marked startup reads %d times, want 0", got)
 	}
 }
 

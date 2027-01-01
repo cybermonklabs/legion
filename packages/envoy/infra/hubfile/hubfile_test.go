@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -19,6 +22,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -124,16 +128,16 @@ func (c *cluster) changePod(ordinal int, change func(*corev1.Pod)) {
 
 func relabel(pod *corev1.Pod) { pod.Labels = map[string]string{"example.org/hub": "another"} }
 
-func templateOf(annotations map[string]string, config corev1.VolumeSource) corev1.PodTemplateSpec {
+func templateOf(annotations map[string]string, volume string, file corev1.VolumeSource) corev1.PodTemplateSpec {
 	return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: annotations},
 		Spec: corev1.PodSpec{Volumes: []corev1.Volume{
 			{Name: "other", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "example-other"}}}},
-			{Name: "config", VolumeSource: config},
+			{Name: volume, VolumeSource: file},
 		}}}
 }
 
 func flatTemplate() corev1.PodTemplateSpec {
-	return templateOf(nil, corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: oldPlace}}})
+	return templateOf(nil, "config", corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: oldPlace}}})
 }
 
 func fromConfigMap(name string, items ...corev1.KeyToPath) corev1.VolumeProjection {
@@ -147,11 +151,16 @@ func fromAnnotation(path, field string) corev1.VolumeProjection {
 const annotationField = "metadata.annotations['" + annotation + "']"
 
 func projected(natsConf string, sources ...corev1.VolumeProjection) corev1.PodTemplateSpec {
-	return templateOf(map[string]string{annotation: natsConf}, corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: sources}})
+	return templateOf(map[string]string{annotation: natsConf}, "hub-file", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: sources}})
 }
 
-func fileOf(text, natsConf string) hubfile.File {
-	return hubfile.File{ConfigMap: hubfile.ConfigMapName(statefulSet, []byte(text)), AuthConf: text, NatsConf: natsConf}
+func fileOf(t *testing.T, text, natsConf string) hubfile.File {
+	t.Helper()
+	name, err := hubfile.ConfigMapName(statefulSet, []byte(text))
+	require.NoError(t, err)
+	named, err := natslayout.WithFileEntry(name, []byte(text))
+	require.NoError(t, err)
+	return hubfile.File{ConfigMap: name, AuthConf: string(named), NatsConf: natsConf}
 }
 
 func (c *cluster) holds(file hubfile.File) corev1.PodTemplateSpec {
@@ -171,6 +180,9 @@ func (c *cluster) requireFiles(now hubfile.File, ofPods map[string]hubfile.File)
 	file, err := hubfile.Now(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, now, file)
+	name, err := hubfile.ConfigMapOf(c.objects[hubPath].(appsv1.StatefulSet).Spec.Template.Spec)
+	require.NoError(c.t, err)
+	require.Equal(c.t, now.ConfigMap, name)
 	files, err := hubfile.OfPods(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, ofPods, files)
@@ -181,7 +193,7 @@ func (c *cluster) requireFiles(now hubfile.File, ofPods map[string]hubfile.File)
 func TestTheHubsFileFollowsTheRoll(t *testing.T) {
 	t.Parallel()
 	flat := hubfile.File{ConfigMap: oldPlace, AuthConf: flatText, NatsConf: oldNatsConf}
-	first, second := fileOf(oneAccount, newNatsConf), fileOf(oneAccount+"debug: false\n", newNatsConf+"trace: false\n")
+	first, second := fileOf(t, oneAccount, newNatsConf), fileOf(t, oneAccount+"debug: false\n", newNatsConf+"trace: false\n")
 	require.NotEqual(t, first.ConfigMap, second.ConfigMap)
 
 	c := newCluster(t)
@@ -227,7 +239,7 @@ func TestThePodsAreThoseOfTheDeclaredOrdinals(t *testing.T) {
 func TestAFileInADirectoryIsNotTheHubsFile(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
-	file := fileOf(oneAccount, newNatsConf)
+	file := fileOf(t, oneAccount, newNatsConf)
 	template := c.holds(file)
 	template.Spec.Volumes[1].Projected.Sources = append(template.Spec.Volumes[1].Projected.Sources,
 		fromConfigMap(oldPlace, corev1.KeyToPath{Key: "auth.conf", Path: "old/auth.conf"}, corev1.KeyToPath{Key: "nats.conf", Path: "old/nats.conf"}))
@@ -297,6 +309,9 @@ func TestAPodOutsideTheDeclaredRangeIsNotPassedOver(t *testing.T) {
 			c.hubWithStatus(flatTemplate(), row.first, row.replicas, row.status)
 			for _, ordinal := range row.pods {
 				c.pod(ordinal, flatTemplate())
+				if ordinal < int(row.first) || ordinal >= int(row.first+row.replicas) {
+					c.changePod(ordinal, func(pod *corev1.Pod) { pod.DeletionTimestamp = &metav1.Time{Time: time.Now()} })
+				}
 			}
 			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
 			require.Empty(t, files)
@@ -306,14 +321,40 @@ func TestAPodOutsideTheDeclaredRangeIsNotPassedOver(t *testing.T) {
 	}
 }
 
-// The status counts the pods that the StatefulSet controls and whose labels fit its selector. A declared
-// pod that is none of these would stand in the count for a server outside the range.
-func TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn(t *testing.T) {
+// A pod with a server's name beside the declared range can run a server that no count of the StatefulSet
+// holds, whoever controls it now.
+func TestAPodBesideTheRangeCountsWhoeverControlsIt(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*corev1.Pod){
 		"other labels":            relabel,
 		"no owner":                func(pod *corev1.Pod) { pod.OwnerReferences = nil },
 		"a StatefulSet of before": func(pod *corev1.Pod) { pod.OwnerReferences[0].UID = "another" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.hub(flatTemplate(), 0, 2)
+			for ordinal := range 3 {
+				c.pod(ordinal, flatTemplate())
+			}
+			c.changePod(2, change)
+			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+			require.Empty(t, files)
+			require.ErrorContains(t, err, "does not declare example-nats-2")
+		})
+	}
+}
+
+// The status counts the pods that the StatefulSet controls and whose labels fit its selector. A declared
+// pod that is none of these would stand in the count for a server outside the range.
+func TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*corev1.Pod){
+		"other labels":             relabel,
+		"no owner":                 func(pod *corev1.Pod) { pod.OwnerReferences = nil },
+		"a StatefulSet of before":  func(pod *corev1.Pod) { pod.OwnerReferences[0].UID = "another" },
+		"an owner of another kind": func(pod *corev1.Pod) { pod.OwnerReferences[0].Kind = "ReplicaSet" },
+		"an owner of another name": func(pod *corev1.Pod) { pod.OwnerReferences[0].Name = "example-other" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -328,55 +369,41 @@ func TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn(t *testing.T
 			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" does not count the pod example-nats-1")
 		})
 	}
-	t.Run("and the first server ends", func(t *testing.T) {
-		t.Parallel()
-		c := newCluster(t)
-		c.hub(flatTemplate(), 1, 2)
-		for ordinal := range 3 {
-			c.pod(ordinal, flatTemplate())
-		}
-		c.changePod(2, relabel)
-		files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
-		require.Empty(t, files)
-		require.ErrorContains(t, err, "does not declare example-nats-0")
-	})
+}
+
+// A StatefulSet's first ordinal can be any number, and a reader that builds each name below it would not end.
+func TestARangeThatIsFarTooHighIsRefusedBeforeAPodIsRead(t *testing.T) {
+	t.Parallel()
+	for first, says := range map[int32]string{990: "the test refuses", 991: "at most 1000 are read", math.MaxInt32: "at most 1000 are read"} {
+		t.Run(fmt.Sprint(first), func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.hub(flatTemplate(), first, 2)
+			c.refused = podPath(0)
+			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+			require.Empty(t, files)
+			require.ErrorContains(t, err, says)
+			require.Equal(t, says == "the test refuses", slices.Contains(c.calls, "GET "+c.refused))
+		})
+	}
 }
 
 // The hub can change while OfPods reads its pods, so a count of them is of the same moment as they are
 // only where nothing wrote the StatefulSet between.
 func TestAHubThatChangesBetweenTheReadsIsNotPassedOver(t *testing.T) {
 	t.Parallel()
-	for name, row := range map[string]struct {
-		counts int32
-		change func(*appsv1.StatefulSet)
-	}{
-		"a server is made while one outside the range ends":       {3, func(hub *appsv1.StatefulSet) { hub.Status.Replicas = 4 }},
-		"a declared server goes while one outside the range ends": {4, func(hub *appsv1.StatefulSet) { hub.Status.Replicas = 3 }},
-		"one server is made and another goes":                     {3, func(*appsv1.StatefulSet) {}},
-		"the range changes": {3, func(hub *appsv1.StatefulSet) {
-			hub.Generation++
-			hub.Status.ObservedGeneration++
-			hub.Spec.Ordinals.Start++
-		}},
-		"another StatefulSet takes the name": {3, func(hub *appsv1.StatefulSet) { hub.UID = "another" }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			c := newCluster(t)
-			c.hubWithStatus(flatTemplate(), 0, 3, appsv1.StatefulSetStatus{ObservedGeneration: generation, Replicas: row.counts})
-			for _, ordinal := range []int{0, 1, 2, farAbove} {
-				c.pod(ordinal, flatTemplate())
-			}
-			held := c.objects[hubPath].(appsv1.StatefulSet)
-			hub := held.DeepCopy()
-			hub.ResourceVersion = "a later one"
-			row.change(hub)
-			c.hubFrom = map[string]*appsv1.StatefulSet{podPath(2): hub}
-			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
-			require.Empty(t, files)
-			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" changed while its pods were read")
-		})
+	c := newCluster(t)
+	c.hub(flatTemplate(), 0, 3)
+	for _, ordinal := range []int{0, 1, 2, farAbove} {
+		c.pod(ordinal, flatTemplate())
 	}
+	held := c.objects[hubPath].(appsv1.StatefulSet)
+	hub := held.DeepCopy()
+	hub.ResourceVersion = "a later one"
+	c.hubFrom = map[string]*appsv1.StatefulSet{podPath(2): hub}
+	files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+	require.Empty(t, files)
+	require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" changed while its pods were read")
 }
 
 // A second read that fails does not show that the hub stayed as it was.
@@ -392,17 +419,25 @@ func TestAHubThatCannotBeReadAgainIsNotPassedOver(t *testing.T) {
 	require.ErrorContains(t, err, hubPath+" is not here")
 }
 
-// The legacy-subjects gate gives the same name to the same text, and its test holds the same line.
-func TestANameHoldsTheHashOfTheText(t *testing.T) {
+// The legacy-subjects gate gives the same name to the same text, and its test holds the same line. The
+// name can stand in the file's own entry, because the hash leaves the entry out.
+func TestANameHoldsTheHashOfTheTextWithoutItsEntry(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "example-nats-config-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hubfile.ConfigMapName(statefulSet, []byte("abc")))
+	file := fileOf(t, `server_metadata: {"envoy-login-level": "1"}`+"\n", newNatsConf)
+	require.Equal(t, "example-nats-config-c4b0bd5314c975eec30478c1bcade516fafcf57d3a02c44ad460185fc3b1aa96", file.ConfigMap)
+	again, err := hubfile.ConfigMapName(statefulSet, []byte(file.AuthConf))
+	require.NoError(t, err)
+	require.Equal(t, file.ConfigMap, again)
+	entry, err := natslayout.FileEntryOf([]byte(file.AuthConf))
+	require.NoError(t, err)
+	require.Equal(t, file.ConfigMap+" c4b0bd5314c975eec30478c1bcade516fafcf57d3a02c44ad460185fc3b1aa96", entry)
 }
 
 // What does not name one whole file is refused by the object that is wrong, for the template and for a
 // pod alike.
 func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 	t.Parallel()
-	file := fileOf(oneAccount, newNatsConf)
+	file := fileOf(t, oneAccount, newNatsConf)
 	auth, nats := corev1.KeyToPath{Key: "auth.conf", Path: "auth.conf"}, fromAnnotation("nats.conf", annotationField)
 	named := namespace + "/" + file.ConfigMap
 	for name, row := range map[string]struct {
@@ -437,7 +472,7 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 		"no nats-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected("", fromConfigMap(file.ConfigMap, auth))
-		}, []string{"nats.conf", "config"}},
+		}, []string{"nats.conf", `"hub-file"`}},
 		"nats-conf from no annotation": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), fromAnnotation("nats.conf", "metadata.name"))
@@ -486,6 +521,11 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 			c.configMap(file.ConfigMap, map[string]string{"auth.conf": strings.Replace(file.AuthConf, "EXAMPLE_A", "EXAMPLE_B", 1)})
 			return template
 		}, []string{"hash", named}},
+		"a text that is no file of a hub": {func(c *cluster) corev1.PodTemplateSpec {
+			template := c.holds(file)
+			c.configMap(file.ConfigMap, map[string]string{"auth.conf": "include ./EXAMPLE_FILE\n"})
+			return template
+		}, []string{named, "line 1"}},
 		"a name of another StatefulSet": {func(c *cluster) corev1.PodTemplateSpec {
 			c.configMap("example-other-config", map[string]string{"auth.conf": flatText, "nats.conf": oldNatsConf})
 			return projected(newNatsConf, fromConfigMap("example-other-config"))
@@ -498,11 +538,20 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 		"a Secret": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), nats, corev1.VolumeProjection{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "example"}}})
-		}, []string{"config"}},
+		}, []string{`"hub-file"`}},
 		"a volume of another kind": {func(*cluster) corev1.PodTemplateSpec {
-			return templateOf(nil, corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}})
-		}, []string{"config"}},
-		"no volume": {func(*cluster) corev1.PodTemplateSpec { return corev1.PodTemplateSpec{} }, []string{"config"}},
+			return templateOf(nil, "config", corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}})
+		}, []string{`"config"`}},
+		"names with a newline": {func(c *cluster) corev1.PodTemplateSpec {
+			c.configMap("example\nname", map[string]string{"nats.conf": oldNatsConf})
+			return projected(newNatsConf, fromConfigMap("example\nname", corev1.KeyToPath{Key: "example\nkey", Path: "auth.conf"}))
+		}, []string{`example\nname`, `example\nkey`}},
+		"no volume": {func(*cluster) corev1.PodTemplateSpec { return corev1.PodTemplateSpec{} }, []string{`"config"`, `"hub-file"`}},
+		"the volume of each form": {func(c *cluster) corev1.PodTemplateSpec {
+			template := c.holds(file)
+			template.Spec.Volumes = append(template.Spec.Volumes, flatTemplate().Spec.Volumes[1])
+			return template
+		}, []string{"both", `"config"`, `"hub-file"`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -516,6 +565,7 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 				require.ErrorContains(t, err, says)
 			}
 			require.NotContains(t, err.Error(), "EXAMPLE_", "a refusal gives no line of the file")
+			require.NotContains(t, err.Error(), "\n", "a refusal is one line")
 			c.pod(0, template)
 			files, err := hubfile.OfPods(t.Context(), client, namespace, statefulSet)
 			require.Empty(t, files)
@@ -523,6 +573,24 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 				require.ErrorContains(t, err, says)
 			}
 		})
+	}
+}
+
+// The name alone is read where one ConfigMap gives auth.conf, and is an error where none or two do.
+func TestTheNameOfTheFileIsThatOfOneConfigMap(t *testing.T) {
+	t.Parallel()
+	auth := corev1.KeyToPath{Key: "auth.conf", Path: "auth.conf"}
+	for name, row := range map[string]struct {
+		template corev1.PodTemplateSpec
+		says     string
+	}{
+		"no volume":      {corev1.PodTemplateSpec{}, `"hub-file"`},
+		"no ConfigMap":   {projected(newNatsConf, fromAnnotation("nats.conf", annotationField)), "from 0 ConfigMaps"},
+		"two ConfigMaps": {projected(newNatsConf, fromConfigMap("example-one", auth), fromConfigMap("example-two", auth)), "from 2 ConfigMaps"},
+	} {
+		got, err := hubfile.ConfigMapOf(row.template.Spec)
+		require.Empty(t, got, name)
+		require.ErrorContains(t, err, row.says, name)
 	}
 }
 
@@ -548,7 +616,7 @@ func TestAFailedReadGivesNoAddress(t *testing.T) {
 	for kind, object := range map[string]string{
 		"statefulsets": "the StatefulSet " + namespace + "/" + statefulSet,
 		"pods":         "the pod " + namespace + "/example-nats-0",
-		"configmaps":   "the ConfigMap " + namespace + "/" + oldPlace,
+		"configmaps":   `the ConfigMap "` + namespace + "/" + oldPlace + `"`,
 	} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-func activateTestQueue(t *testing.T, db *store.Store) {
+func activateTestQueue(t testing.TB, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `update search_upkeep_state set marking = true,
 		activated_at = coalesce(activated_at, now()), ages_filled_at = coalesce(ages_filled_at, now()) where id`)
@@ -44,7 +44,7 @@ func releaseTestQueue(t *testing.T, hold *duty.Hold) {
 	}
 }
 
-func enqueueLegacyFixtures(t *testing.T, db *store.Store) {
+func enqueueLegacyFixtures(t testing.TB, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `insert into embedding_queue as q (kind,id,text_snapshot,content_hash,covers,project_key,
 		attempt_count,confirmed_failures,next_attempt_at,dead,dead_model,pending_since)
@@ -58,7 +58,7 @@ func enqueueLegacyFixtures(t *testing.T, db *store.Store) {
 		where q.content_hash is distinct from excluded.content_hash`)
 }
 
-func legacyQueueDeps(t *testing.T, deps Deps) Deps {
+func legacyQueueDeps(t testing.TB, deps Deps) Deps {
 	t.Helper()
 	activateTestQueue(t, deps.Store)
 	enqueueLegacyFixtures(t, deps.Store)
@@ -81,7 +81,7 @@ func testCover(t *testing.T, ctx context.Context, deps Deps) error {
 	return Cover(ctx, deps)
 }
 
-func clearFixtureIssueMarks(t *testing.T, db *store.Store) {
+func clearFixtureIssueMarks(t testing.TB, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `delete from search_upkeep_marks where source = any($1) and source = 'issue_text'`, upkeep.OwnSources)
 }

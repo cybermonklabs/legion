@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A listener that stops logs a send of the role service that it refuses with the outcome `listener_stopping`. It logged `role_pass_busy`, although its answer said that it stops.
+time: 2026-12-31T03:35:00Z
+custom:
+  Issue: INFRA-8535

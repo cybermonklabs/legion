@@ -13,6 +13,7 @@ const (
 	HandshakeHostReason    = `its host does not parse once decoded, as the NATS client's websocket handshake decodes it; write the host as it is read, with no percent-encoding`
 	CommaReason            = `it holds a comma, which the NATS client reads as a list of servers: list each server as its own nats_urls entry, and write a comma in a credential percent-encoded (%2C)`
 	TailReason             = `it carries a user name or password and names none of the schemes nats, tls, ws and wss, as the part after a comma in a credential does once the list is split on its commas; in a nats or tls list such a URL connected before, but a credential split there has its head dialled and printed as a host: name the URL's scheme, and write a comma in a credential percent-encoded (%2C)`
+	MixedReason            = `the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind`
 )
 
 var schemes = []string{"nats", "tls", "ws", "wss"}
@@ -66,16 +67,21 @@ func check(urls []string, tail bool) (dialled []string, position int, reason str
 		if why := refusal(server, pool); why != "" {
 			return dialled, index + 1, why
 		}
+		if named && websocket(poolScheme(server)) != websocket(pool) {
+			return dialled, index + 1, MixedReason
+		}
 	}
 	return dialled, 0, ""
 }
+
+func websocket(scheme string) bool { return scheme == "ws" || scheme == "wss" }
 
 func poolScheme(first string) string {
 	if !strings.Contains(first, "://") {
 		first = "nats://" + first
 	}
 	if parsed, err := url.Parse(first); err == nil {
-		if scheme := strings.ToLower(parsed.Scheme); scheme == "ws" || scheme == "wss" {
+		if scheme := strings.ToLower(parsed.Scheme); websocket(scheme) {
 			return scheme
 		}
 	}
