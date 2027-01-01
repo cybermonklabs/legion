@@ -952,7 +952,7 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
-		from: `from user_threads where login = $1`,
+		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
 	"ask": {

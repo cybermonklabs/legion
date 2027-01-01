@@ -31,6 +31,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestWorkflowPeopleLeaveOutAPersonWhoOnlySnoozed(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	storetest.LetThreadRowsLackAPart(t, tour.Database)
+	root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Which canary gets it?"}, "alice").ID
+	storetest.PlantSnoozeAlone(t, tour.Database, "bob", "comment", root)
+	session := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
+	apitest.WantStatus(t, "the session's reply", testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", session, map[string]any{
+		"body": "The first one.", "reply_to": root, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+	}), http.StatusCreated)
+	resp := apitest.WantStatus(t, "read the issue's workflow", testserver.PeopleRequest(t, tour, http.MethodGet,
+		"/api/v2/issues/"+issue.Key+"/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+	var owed []string
+	for _, notice := range apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, resp).People.Notices {
+		if notice.Kind == "thread" && notice.ID == root {
+			owed = append(owed, notice.Recipient)
+		}
+	}
+	if !slices.Equal(owed, []string{"user:alice"}) {
+		t.Errorf("the session's reply is owed to %v, want alice alone", owed)
+	}
+}
+
 func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
