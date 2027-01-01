@@ -112,12 +112,8 @@ func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepa
 		if attempt.RefusedWith(err) {
 			s.Log().Warn("dispatch: a write met another in the database", "issue", repair.key, "attempt", number, "error", docs.LoggedFault(err))
 		}
-		delay := s.Clock().NewTimer(parentStatusRepairPause)
-		select {
-		case <-delay.C():
-		case <-ctx.Done():
-			delay.Stop()
-			return written, ctx.Err()
+		if err := s.Clock().Sleep(ctx, parentStatusRepairPause); err != nil {
+			return written, err
 		}
 	}
 }

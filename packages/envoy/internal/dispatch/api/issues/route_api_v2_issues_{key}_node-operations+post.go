@@ -117,10 +117,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.NodeOperationsRecovery]) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.writeNodeOperations(w, r, recovery)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeOperations(w, r, recovery)
+	}) {
 		return
 	}
 	key := r.PathValue("key")

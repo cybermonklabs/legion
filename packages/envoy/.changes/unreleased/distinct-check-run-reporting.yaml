@@ -1,0 +1,78 @@
+kind: Fixed
+body: |-
+  Check settlements retain distinct current same-named runs, report run-level
+  counts and failed-run links, and wait for hidden running jobs and incomplete
+  newest attempts. Workflow replacement requires complete groups, a newest attempt
+  that started later, strictly later recorded starts of its jobs, and no sign of an
+  attempt that the record does not know. Dispatch's read of a head lists the
+  workflow runs where there is such a sign, where a workflow has started and has
+  neither a job nor an end, and where one workflow run's result replaces another's.
+  A record now keeps the end of each attempt of a workflow
+  run, and a rerun settles only once its own end is recorded, so the late end of an
+  earlier attempt no longer stands for it. A record without that end, as an earlier
+  build wrote it, asks for a read of GitHub that brings it. A job that a rerun kept
+  counts as its member once a read of the rerun's jobs has recorded its attempt,
+  since GitHub sends no message for it. A check run that a workflow posted belongs to no attempt, and no rerun
+  replaces it. Legacy name-level fields and required-check decisions keep their
+  existing policy.
+  A record whose run list an earlier writer left incomplete settles with each
+  surviving run unresolved and says the result is incomplete before any count, also
+  where that writer marked the list complete while it left out a run or a newer
+  result.
+  Webhook-owned heads request a full listing through the held-head backoff,
+  including after publication, and settle again once it restores the list, which
+  keeps a run that the listing leaves out. Recovery keeps canonical hashes and
+  unchanged legacy verification.
+  A settlement reports one record of its commit, as before: where a commit is
+  recorded under two names of its repository, one can lack a failure that the
+  other holds.
+  Settlements name the runs that others replaced in superseded_run_ids. A head whose
+  completed suite has no run count from GitHub waits for one, held as "suite's run
+  count unknown". A workflow that has started and has no job yet holds its head
+  until its end or the completion of its check suite is recorded, or until a run or a commit
+  status of the head has failed or a run was cancelled. A held head asks through the held-head backoff for that count, for
+  a suite's end and for a run that the suite counts, also where no webhook wrote its
+  record. The reconciler's listing now records that count. A record keeps the
+  name-level hash of its verified settlement beside its new run-level one, which
+  adds no deployment order of its own.
+  A check run that the record holds under two names counts under the last one. Where
+  GitHub's times do not show which that is, a run that an App or a workflow posted
+  replaces no run, and is replaced once a newer run of that App stands under each name
+  that can be the last, for a workflow's in the same check suite. A job is replaced by
+  a newer workflow run once the jobs of each such name are, and replaces none by itself.
+  Where the results of such a run differ at one time, it reads as unresolved, and also
+  where a result other than its newest has no completion time and differs from it, or
+  a copy under another name has no time at all and another result or none.
+  A posted run with no recorded suite replaces no run and is not replaced. A GitHub
+  Actions run with no recorded link or attempt can be a job or a posted run, so it
+  reads as unresolved, replaces no run and is not replaced. When it failed,
+  `failing_checks` does not name it and `check_run_details` lists its failure. The
+  run-level view takes a run's App, suite, link, attempt and start from all the names
+  that the record holds it under. A run with no recorded App is a job where the record
+  holds its attempt or its link is a job's.
+  A check whose newest run was replaced or renamed and has no end under its name
+  stands in the status group of a finished run of its name, a failure first, or in
+  skipped, where an earlier daemon would otherwise read it as a success. A suite that
+  GitHub counts at zero beside its jobs waits for the end of its attempt, and for a
+  job that started after that count or has no start.
+  A run of a rerun that still reads unfinished once the rerun's end, its suite's
+  completion and every member are recorded no longer holds its head. The settlement
+  lists it with its last status and counts it as running or queued, also in the
+  event's summary. No pass of its name stands for it in the name-level groups or in
+  `check_runs`, and where a webhook has written the record the listener keeps asking
+  for a read of its result.
+  An event past its size limit is refused whole and leaves the head's record open. The
+  record keeps each later result, and the event is tried again once the head's current
+  runs, suites or statuses change, its list of runs becomes whole, or the merge window's
+  result changes, so a workflow start that comes after its jobs costs a head with
+  thousands of runs no event. Where a start is missing, the listener asks for a read of
+  GitHub that brings it.
+  The line `checks held a head` names such a head with `event_refused`.
+  A listener that has just recorded a result of a head waits before it records more
+  of that head: three times as long as the winning try took, at most one second, and
+  it ends two seconds before the time of the result that leads the next write runs
+  out. So another listener, or Dispatch, whose write of a large record takes longer
+  gets a chance to write.
+  Dispatch itself does not wait. A listener records the repair answers for one
+  commit together.
+  Workflow-event folding preserves the workflow name for every listed pull request.

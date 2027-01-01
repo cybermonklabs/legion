@@ -65,10 +65,9 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request, recovery 
 }
 
 func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.postIssueMessage(w, r, actor, human, input, recovery)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.postIssueMessage(w, r, actor, human, input, recovery)
+	}) {
 		return
 	}
 	var err error
@@ -136,10 +135,9 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.sendAgentMessage(w, r, actor, input, recovery)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.sendAgentMessage(w, r, actor, input, recovery)
+	}) {
 		return
 	}
 	session := r.PathValue("session_id")
