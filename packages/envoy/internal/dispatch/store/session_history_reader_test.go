@@ -41,7 +41,7 @@ func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 		editStoredFunction(t, database, "-session-history-control="+*sessionHistoryControl, edit)
 	}
 	beginKeyFills(t, database)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}

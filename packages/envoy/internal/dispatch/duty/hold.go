@@ -175,8 +175,8 @@ type ReplacedHold struct {
 // lets go. It renews only a live row (renewHold), so it never revives a row that Lapse or the TTL
 // ended; a live row it extends only to its own send time plus the TTL, which delays a take-over and
 // never lets two processes hold the name. A renewal still waiting at the loss deadline, for a
-// connection or for its answer, ends there (renew), so none sends its statement after the hold is
-// lost.
+// connection or for its answer, ends there (renew), so none sends its statement after the loss
+// deadline.
 //
 // A take that TryHold gave up on can reach the database late too. While a later hold of the same
 // holder has the row, it writes over it (takeHold), and that hold's Release still frees it. While the

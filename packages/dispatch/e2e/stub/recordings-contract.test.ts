@@ -67,6 +67,7 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "DecisionEntry.selected",
   "DecisionEntry.text",
   "DecisionReading.text",
+  "EditedComment.body",
   "GraphExcerpt.text",
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
@@ -138,6 +139,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "ArtifactV2.markdown",
   "AskCreatedV2.question",
   "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AskEditV2.question",
   "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
@@ -162,6 +164,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageThreadV2.body",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
+  "ReferenceSummaryRowV2.name",
   "WorkflowAskRead.question",
   "WorkflowIssueAskRead.question",
 ];

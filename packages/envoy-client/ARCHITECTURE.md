@@ -96,6 +96,8 @@ This package has no `AGENTS.md`.
 
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
+  An issue read takes the links in texts from the server's short form, which bounds the mentions alone, and every link set on purpose to the issue from the graph read, so no number of mentions hides one.
+  Where the server has no short form, the read prints the whole list.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
@@ -272,11 +274,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
-  `createRemovals` asks it before it saves the request, so a restart or a second process ends the saved topics and no others.
+  The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
+  A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
+  That list lacks a topic whose subscription still runs in Oh My Pi, so there the removal leaves such a topic in the session itself (`takeOut` in `packages/pi-envoy/extensions/envoy.ts`).
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
-  An unsubscribe request names only topics that the session no longer follows, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
+  An unsubscribe request names only topics that the session no longer follows in either spelling, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
+  The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since each registration of `<topic>.>` lists both there.
+  The removal by a `task` subagent of Oh My Pi names only the topics that the subagent still followed.
 
 - `src/host/follow-answers.ts` builds the answers of `envoy_subscribe` and `envoy_unsubscribe`, and decides when a session refuses them, so an agent reads the same on each host.
   `test/follow-answers-conformance.ts` holds one table of cases for a session with its messages on, with them off, and while it stops.
@@ -284,6 +290,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Oh My Pi also writes the answer as text.
   Where the session's records do not hold the change yet, Oh My Pi adds `saved: false`, and Claude Code and Codex say it in `warnings`.
   Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
+  For the same reason its unsubscribe request leaves out a topic that it still follows in the other spelling, which the listener would end too.
 
 - A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
   Each completion also notes when the log stored the oldest own message that is still open (`oldestOpenStoredAt`) and when Envoy last confirmed the session's own list (`listConfirmedAt`), since nothing else can name them after a kill.
@@ -895,7 +902,7 @@ Once a page has settled the newest read and no try of it is out, any other answe
 An answer to a read from before the mailbox was left or the list was lost ends no pause of the reads that came after it.
 A read from before the host put a message off is no such one: the next read asks the same.
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
-A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+A new connection, an answer and the next regular heartbeat end a pause of the library's own, but not the one after a call that heard of another mailbox, and never a wait that the service named.
 The first heartbeat of a new connection can be the regular one, and then does what any other regular one does, also while the session's rights have ended.
 The session's own heartbeat goes once on each new connection at once, and only its next try waits out what the service named.
 A wait that the service named holds for the service.
@@ -930,7 +937,8 @@ Such a lower answer is progress of the receipts, and of nothing else: the silenc
 A receipt, a refusal or a read that names a mailbox and hears of another one starts a pause for that kind of call and that mailbox (`session-elsewhere.ts`), or two copies of the service that differ would send the library round as fast as they answer.
 That pause grows each time, and only an answer that says how such a call went ends it: for a read that is a page of the mailbox that it named.
 No other page ends such a pause, and no change of the mailbox.
-A new connection lets the next receipt and the next refusal go at once, one time, and their pauses go on growing.
+A new connection lets the next receipt and the next refusal go at once, one time.
+The pause that runs then holds those after it, and the next ones go on growing.
 The pause of a read runs on over it, and the first read of the connection goes at once without a name, since it would else keep back mail and receipts for the rest of that pause.
 A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
 A wish that has to wait for a save of the host is still left to send, and a list with nothing left to send takes the pause of those tries with it.
@@ -958,8 +966,10 @@ With three sign-ins out, the end can still name an older list, since a `no_list`
 From the host's word on a heartbeat owes no sign-in either, or the end would go out at once and leave behind the receipts that wait for the first page.
 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
+The end of the list waits for the roles of the program as well, so that the end of the presence follows it at once and no regular heartbeat goes between the two.
 An end for good goes after them, except on a connection without a page whose sign-in is owed: there none can go, so the end waits for the open calls alone.
 It waits for no receipt or refusal that can go only when the presence has to end, two seconds before the end of the host's time, unless that call is out or has something to say that none has said yet.
+Where only a further page can show the number of a refused message, the session reads on for it, also while the host has put off a copy or never gets one: once the session ends, neither holds a read.
 A receipt that is out holds it also where a copy below its place has come since, though the library would send no such receipt now.
 For the same reason it waits for none while the first page can no longer come before that: a pause of the library's own or the wait of a page holds the read, or the service has closed the lane, and the only read still out is from before a `no_list` or from a mailbox that was left, which makes its page worthless.
 While the lane is not closed so, such a read holds the end, because its answer lets the first read go.
@@ -983,13 +993,15 @@ Calls whose answers settle nothing are bounded, whatever the answers are (`call-
 `list`, `mail`, `receipt` and `refuse` have a bound each: with one for all, a list whose topic has to wait would take every place, and no read or receipt would go.
 The pauses above each hold for one kind of answer, and a wrong service can always find two that send the calls round between them.
 An answer settles something where a wish of the host, a message, a gap or a refusal is through for good, or where a page shows a message or a gap for the first time on this connection; each counts once for each connection.
-So does a page without a copy that says `more` and takes the reading of its mailbox further than every page before it on this connection, and a receipt whose answer names a further place, since the rights can hide thousands of copies in a row.
-A message that is known already does not count under a higher number, or a wrong service could go on with one for ever.
+So does a page that says `more` and takes the reading of its mailbox further than every page before it on this connection, and a receipt whose answer names a further place.
+The rights can hide thousands of copies in a row, and after a restore one message can stand in the mailbox many times.
+The size of the step does not matter, because the service can end a page after a single copy.
 A follow that the library makes for itself is no wish of the host, since a service can name such topics for ever.
 An `unavailable` sets the pace itself and costs nothing, while a wait in `later` holds its own topic alone and counts as nothing settled.
 A plain number of calls would not do, since a long list that goes out in single follows needs one for each.
 The refusals that leave in one step count as one call, a new connection begins with the full 64, and once the program ends nothing waits.
-So a right service slows only calls to which it names waits under 2.5 seconds again and again, and the log says once for each connection that calls go slower.
+So a right service slows only calls to which it names short waits again and again, and the log says once for each connection that calls go slower.
+The waits of all topics count together, since each topic that waits has a `list` of its own: one topic slows `list` where its waits are under 2.5 seconds, and three topics where theirs are under 7.5 seconds.
 
 The host hears of three silences, each after two minutes and with a pair of words of its own (`session-watch.ts`).
 `mail-silent` says that no mail can come, and `mail-answers` ends it once a page has come or a heartbeat has shown nothing new, since a new connection alone brings no mail.
@@ -1116,6 +1128,7 @@ A connection that is lost while its replacement is being dialled brings no dial 
 The session is present and claims its roles meanwhile, and its first list waits, so no message comes before the ids of those that the earlier session has handled.
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
+An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
 
 `end` counts at once, also while a stop runs, and it rejects where that stop has finished, since the list then goes on until it is too old.
 What it gives are the ids that the host has handled and no answered receipt covers.
@@ -1132,7 +1145,7 @@ From each new state all faults but one are healed, without a new connection wher
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
-The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`.
+The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session` and `bun_test_native_session_search`.
 No wildcard runs it, because all shares together take about 50 minutes of CPU time.
 `LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, about three and a half hours of CPU time.
 No target does that, so play it by hand after a change to the library's rules, the judge or the search.
@@ -1144,6 +1157,51 @@ The search here goes broad over both halves together: two events from 51 starts,
 A longer order that no start stands for and no walk met has not been played.
 `bun test/native/session-orders/run-controls.ts` plants one fault at a time in a copy of the library and shows by which order the search finds it.
 `native-session-steady.test.ts` gives one kind of answer, or two in turn, for ten minutes and looks whether a call goes on without its pause; `test/native/session-steady-wide.ts` does so for each pair of answers.
+
+### What a host relies on
+
+`SessionMailHost` (`host.ts`) is all that the library asks of a host, and `SessionMail` (`mail-options.ts`) is all that a host can ask of the library.
+
+| From | To | What crosses the boundary |
+| --- | --- | --- |
+| Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the end, and one answer for each item that it was given |
+| Library | Host | `give` with one message, one gap or one message that cannot be read, `save` with news of the list, `wholeList` with a question for its topics, and notices in `tell` and `tellSession` |
+| Library | Service | The calls `list`, `mail`, `receipt`, `refuse` and `heartbeat`, each under the context of the connection's rights |
+| Service | Library | Each answer on the inbox of that context, and each stored copy on the session's live name |
+
+The host saves three things, and each of them is one write:
+
+- A message that it has handled goes to disk by its `message_id`, with the newest `status().listConfirmedAt`, before the host answers `handled`.
+
+- The news of a `save` goes to disk whole, before its promise resolves.
+
+- A change of a topic goes to disk before `change` hears of it, and it stays there until the `answered` of a `save` names it.
+
+A start has one order:
+
+1. The host gives back what it has saved.
+
+2. The first list goes out with each change that has no answer yet, and `ready` resolves once that list is stored.
+
+3. The first page is read after that, from the place that the service has for the session.
+
+4. Receipts go out after that page.
+
+A connection that takes the place of a lost one begins with the page, and one under other rights begins with the list.
+
+This is what the library promises about one message:
+
+| When | What the host can count on |
+| --- | --- |
+| While the program runs | The message comes once and in the order of the mailbox, also over a lost server and a change of rights |
+| The host has answered `not-now` | It comes again, after five seconds at the earliest |
+| The program starts again | It comes again if the service has not taken its receipt, so the host looks for its `message_id` in the record and answers `handled-before` |
+| New rights bring a message that the old ones hid | It comes late, after newer ones |
+| The message cannot be read | It comes as `unreadable`, without its content |
+| Mail can be missing | A `gap` says so, and it comes again until the host has answered that it is handled |
+
+At most 16 messages of the session are open at the host, and the next one waits for an answer.
+`bun_test_native_session_hub` plays the start, the loss of a server, new rights, the topics and the end against three pinned NATS servers, with the rights of a session's own login.
 
 ## Session mail host
 

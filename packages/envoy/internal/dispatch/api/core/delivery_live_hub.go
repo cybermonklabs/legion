@@ -172,7 +172,7 @@ type DeliveryHub struct {
 	Clock    HubClock        `json:"-" dispatch:"private"`
 	Lifetime context.Context `json:"-" dispatch:"private"`
 
-	hubTestHooks
+	hooks hubTestHooks
 
 	running duty.Work
 	inbox   atomic.Pointer[hubInbox]
@@ -203,7 +203,7 @@ type hubGeneration struct {
 	known                bool
 	heard                int64
 
-	generationTestHooks
+	hooks generationTestHooks
 }
 
 type HubClock interface {
@@ -376,7 +376,7 @@ func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
 	if err != nil {
 		return err
 	}
-	h.note(deliveryHubNote{what: "readers read"})
+	h.hooks.note(deliveryHubNote{what: "readers read"})
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
