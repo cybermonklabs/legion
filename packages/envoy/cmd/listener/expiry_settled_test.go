@@ -580,10 +580,31 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, standIn, frame := newSilentRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			relay := expiryRelay(t)
+			var fake *clocktest.Fake
+			if row.ended {
+				fake = clocktest.New(time.Now())
+				relay.relays.clock = fake
+			}
+			rig, standIn, frame := silentRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				frame = rig.nextShown(t, standIn, frame)
 				rig.removeConsumer(t)
+				const unanswered = "session relay paused: the session answered no frame within the receipt wait"
+				const pullEnded = "session relay pull ended; restarting at the ack floor"
+				delay := testwait.Until(t, "the relay to pause on the unanswered frame or retry the deleted pull", func() (time.Duration, bool) {
+					output := relay.harness.logs.String()
+					if relayLineAmong(output, rig.sessionID, []string{pullEnded}) != "" {
+						return relayRetryFirst, true
+					}
+					return relayPauseFirst, relayLineAmong(output, rig.sessionID, []string{unanswered}) != ""
+				})
+				firstLookup := fake.Now().Add(delay)
+				fake.AwaitArmedAt(t, "the relay's first look after its consumer was removed", firstLookup)
+				fake.Set(firstLookup)
+				awaitLines(t, relay, relayFoundNoConsumer, rig.sessionID, 1)
+				outlastMissingConsumer(t, fake, firstLookup)
+				awaitLines(t, relay, relayPausedWithNoConsumer, rig.sessionID, 1)
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()
