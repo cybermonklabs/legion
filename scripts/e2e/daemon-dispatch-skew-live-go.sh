@@ -20,6 +20,10 @@ relay_script_output() {
   return "$status"
 }
 
+memory_events_clean() {
+  [[ $1 =~ ^memory\.events=low\ [0-9]+\;\ high\ [0-9]+\;\ max\ [0-9]+\;\ oom\ [0-9]+\;\ oom_kill\ 0\;\ oom_group_kill\ 0(\;\ [a-z_]+\ [0-9]+)*$ ]]
+}
+
 link_skew_repo() {
   local repo=$1 objects=$2 shallow=$3 record=$4 sources=$9 kind commit tree found
   local -a lines

@@ -414,8 +414,7 @@ check_final_evidence() {
   fi
   ((${#lines[@]} == 4)) || reasons+=("postgres-final.txt holds ${#lines[@]} lines, not 4")
   [[ ${lines[0]:-} =~ ^memory\.peak=[1-9][0-9]*$ ]] || reasons+=("${lines[0]:-no memory.peak line}")
-  [[ ${lines[1]:-} =~ ^memory\.events=low\ [0-9]+\;\ high\ [0-9]+\;\ max\ [0-9]+\;\ oom\ [0-9]+\;\ oom_kill\ 0\;\ oom_group_kill\ 0$ ]] ||
-    reasons+=("${lines[1]:-no memory.events line}")
+  memory_events_clean "${lines[1]:-}" || reasons+=("${lines[1]:-no memory.events line}")
   if [[ ${lines[2]:-} =~ ^pg_stat_database=[1-9][0-9]*\ rows\ in\ pg-stat-final\.tsv$ ]]; then
     rows=${lines[2]#pg_stat_database=}
     rows=${rows%% *}

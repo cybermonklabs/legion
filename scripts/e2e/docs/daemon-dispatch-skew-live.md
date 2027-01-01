@@ -55,6 +55,7 @@ with `timing.txt` a directory, it still prints each step line to the test log, n
 It checks that `check_build_record` accepts a fixture binary beside its record and refuses a changed binary by its sha256 and a record of another commit, as [the build script's page](daemon-dispatch-skew-build.md) describes.
 It checks that `census_settled`, which decides whether [the census at exit](#at-exit) lists once, says yes when no arm started, when both arms recorded as `container` the names they recorded as `intended-container`, and for a test process group that has ended;
 it says no, with the reason, for an arm that recorded no `container`, a `container` of another name, a signal, and a `setsid` process group that still runs.
+It checks that `memory_events_clean`, which reads the `memory.events` line of the final evidence, accepts `oom_kill 0` and `oom_group_kill 0` with or without further fields such as `sock_throttled`, and refuses an OOM kill, a field that is no count and a cut line.
 The launcher passes `keep_go_output` the script's `test-binary.exit`, `test-binary.json` and `test-binary.stderr.log`, and calls `failure_arm_rejected` with the name `test-binary`, so it reads the script's `test-binary.exit` and `test-binary.json`;
 `//scripts:daemon_dispatch_skew_test` runs `failure_arm_rejected` with that name on the skew script's own files.
 
@@ -183,7 +184,7 @@ It must hold exactly four lines:
 
 - `memory.peak=` with a positive whole number;
 
-- `memory.events=low <n>; high <n>; max <n>; oom <n>; oom_kill 0; oom_group_kill 0`;
+- `memory.events=low <n>; high <n>; max <n>; oom <n>; oom_kill 0; oom_group_kill 0`, then any further `; <field> <n>` that the kernel adds, such as `sock_throttled`;
 
 - `pg_stat_database=<n> rows in pg-stat-final.tsv` with `n` above 0, in both arms, where `pg-stat-final.tsv` holds a line `sample_utc` with a UTC time, the header, and exactly `n` rows, each a database name and four whole numbers;
 

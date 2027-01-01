@@ -674,6 +674,23 @@ wait "$held" 2>/dev/null || true
 settled "$held" ''
 census_is yes "$one_listing" 'the same process group after it ended'
 echo "census_settled: one listing only when no signal came, the test's process group has ended and each arm that named its container verified it; else the listings every second"
+events_clean() {
+  (
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$live_go"
+    memory_events_clean "$1"
+  ) && echo yes || echo no
+}
+events='memory.events=low 0; high 0; max 0; oom 0'
+for line in "$events; oom_kill 0; oom_group_kill 0" "$events; oom_kill 0; oom_group_kill 0; sock_throttled 0" \
+  'memory.events=low 3; high 1; max 2; oom 4; oom_kill 0; oom_group_kill 0; sock_throttled 7'; do
+  [[ $(events_clean "$line") == yes ]] || { printf 'memory_events_clean refused %s\n' "$line" >&2; exit 1; }
+done
+for line in "$events; oom_kill 1; oom_group_kill 0; sock_throttled 0" "$events; oom_kill 0; oom_group_kill 1" \
+  "$events; oom_kill 0; oom_group_kill 0; sock_throttled x" "$events; oom_kill 0; oom_group_kill 0;" "$events; oom_kill 0" ''; do
+  [[ $(events_clean "$line") == no ]] || { printf 'memory_events_clean accepted %s\n' "$line" >&2; exit 1; }
+done
+echo 'memory_events_clean: accepts oom_kill 0 and oom_group_kill 0 with or without further fields such as sock_throttled; refuses an OOM kill, a field that is no count and a cut line'
 
 # Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
 # fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.
