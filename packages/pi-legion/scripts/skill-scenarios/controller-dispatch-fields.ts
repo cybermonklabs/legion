@@ -379,10 +379,16 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/deploys"],
       ["POST", "/api/v2/deploys"],
     ]),
-    fields: exclusions([
-      "config_fingerprint image_digest",
-      "the deployed build's image and configuration identifiers",
-    ]),
+    fields: exclusions(
+      [
+        "config_fingerprint image_digest",
+        "the deployed build's image and configuration identifiers",
+      ],
+      [
+        "apply_receipt.adopts apply_receipt.archive_digest apply_receipt.origin_repository_id apply_receipt.record_key apply_receipt.run_attempt apply_receipt.run_id",
+        "the Apply receipt's workflow run identifiers, record key, archive digest and adopted deploy id, not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([["PATCH", "/api/v2/me/marks"]]),

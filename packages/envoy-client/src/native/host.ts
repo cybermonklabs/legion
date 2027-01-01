@@ -99,14 +99,16 @@ export interface SessionMailHost extends MailHost<RoleGiven | SessionGiven> {
 export interface MailStatus {
   readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
   readonly reach: bigint;
-  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
-  readonly movedAt?: number;
-  readonly oldestOpen?: number;
+  readonly answered?:
+    | { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string }
+    | undefined;
+  readonly movedAt?: number | undefined;
+  readonly oldestOpen?: number | undefined;
   readonly handledAbove: number;
   readonly live: number;
   readonly page: number;
   readonly dropped: number;
   readonly reads: Readonly<Record<string, number>>;
-  readonly listConfirmedAt?: number;
+  readonly listConfirmedAt?: number | undefined;
   readonly nothingMissingAt: ReadonlyMap<string, number>;
 }
