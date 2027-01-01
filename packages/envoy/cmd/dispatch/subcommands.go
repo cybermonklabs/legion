@@ -109,6 +109,9 @@ var subcommands = []subcommand{
 	{name: "delivery-audit", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{name: "deploy-pointer", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return deployPointerCommand(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
@@ -117,6 +120,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "row-security", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return rowSecurity(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "config", run: configCommand},
 	{name: "migrate", run: migrateCommand},

@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
 // base is the moment every fixture's hour is counted from, and `hour` is a whole number of hours
@@ -139,7 +137,7 @@ type window struct {
 	facts    map[string]IssueFacts
 	filed    []IssueFiling
 
-	workTimeParts, phaseTimeParts, reworkParts, splittingParts []measures.DayPart
+	workTimeParts, phaseTimeParts, reworkParts, splittingParts []dayPart
 }
 
 // windowOf is population's window in cut.
@@ -278,8 +276,8 @@ func (w window) weeks() []splitWeek {
 // always counted by: the parts grouped by the UTC Monday their day's week begins on (mondayOf),
 // each group folded (FoldSplitting), oldest first, a week kept where it holds a filing or a
 // finished issue.
-func splittingWeeks(parts []measures.DayPart, cut Scope) []splitWeek {
-	byWeek := map[time.Time][]measures.DayPart{}
+func splittingWeeks(parts []dayPart, cut Scope) []splitWeek {
+	byWeek := map[time.Time][]dayPart{}
 	for _, part := range parts {
 		byWeek[mondayOf(part.Day)] = append(byWeek[mondayOf(part.Day)], part)
 	}

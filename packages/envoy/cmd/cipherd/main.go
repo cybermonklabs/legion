@@ -515,7 +515,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -1634,6 +1634,29 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 		Source:  groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, IAMCredentialsURL: iamURL, Default: own}),
 		Log:     slog.Default(),
 	}
+}
+
+// groupSetStartReadFailed is the line followGroupSet logs at WARN when its first read of the
+// stored set fails.
+const groupSetStartReadFailed = "group members: the stored set could not be read at start; the listener reads it again"
+
+// followGroupSet is the set of group members a sync last told the broker (PUT /v1/groups), as this
+// process holds it: read from the store, kept following every process's write until serving ends
+// (groups.Directory.Listen), and its age exported as groups.AgeMetric, so the set's freshness can
+// be measured before any decision reads it. No admission decision reads it. Nothing here stops the
+// broker from starting, since no decision reads the set: a read that fails is logged at WARN, and
+// the listener reads the store again at each listen connection it makes, dialled again with a
+// backoff while it cannot connect, and at each notification; until one of those reads succeeds the
+// gauge reads NaN, as before any sync told a set. An empty store, before the first write, is a set
+// of no group, and the gauge reads NaN.
+func followGroupSet(serving context.Context, st *store.Store, registry *metrics.Registry) *groups.Directory {
+	set := &groups.Directory{Pool: st.Pool}
+	if err := set.Load(serving); err != nil {
+		slog.Warn(groupSetStartReadFailed, "error", err)
+	}
+	set.NewAgeGauge(registry)
+	go set.Listen(serving, st.Listener)
+	return set
 }
 
 // personPodCallTimeout bounds each call to a person's pods' cluster: a person's pod's login, its

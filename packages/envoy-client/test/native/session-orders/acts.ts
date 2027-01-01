@@ -7,7 +7,7 @@ import {
 } from "../../../src/native/session";
 import { SESSION } from "../session-judge/context";
 import { endsPresence } from "./ending";
-import { gives, namesList, onTimeWith, savesNews, tells } from "./host-side";
+import { gives, namesList, onTimeWith, savesNews, tells, turnsAway } from "./host-side";
 import type { World } from "./world";
 import { sendCall } from "./world-wire";
 
@@ -54,6 +54,8 @@ export function carriesOut(
     case "line":
       if (act.what === "unsafe-receipt")
         world.judge.fail("4: the library's own check stops a receipt");
+      if (act.what === "host_refused" && act.messageId !== undefined)
+        turnsAway(world, act.messageId);
       return undefined;
     case "end-presence":
       endsPresence(world);
