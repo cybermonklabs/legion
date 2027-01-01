@@ -304,6 +304,16 @@ func TestHistoryMustFinishIdleAtItsLastSeq(t *testing.T) {
 	if err := w.finished(written.head); err != nil {
 		t.Fatalf("a history of one closed turn was refused: %v", err)
 	}
+	w.state.Stops = []core.Stop{{Seq: written.head}}
+	if err := w.finished(written.head); err == nil {
+		t.Fatal("accepted a pending Stop")
+	}
+	w.state.Stops = nil
+	w.state.Held = []string{"call"}
+	if err := w.finished(written.head); err == nil {
+		t.Fatal("accepted a held call")
+	}
+	w.state.Held = nil
 	if err := w.finished(written.head + 1); err == nil {
 		t.Fatal("a history with an event the core did not see was accepted")
 	}

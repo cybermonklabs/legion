@@ -321,7 +321,7 @@ func (w *writer) write(evs ...event.Event) ([]int64, error) {
 }
 
 func (w *writer) finished(head int64) error {
-	if w.state.Seq != head || w.state.Phase != core.Idle || w.state.Session != core.SessionOpen ||
+	if w.state.Seq != head || w.state.Phase != core.Idle || len(w.state.Stops)+len(w.state.Held) != 0 ||
 		len(w.state.Started)+len(w.state.Taken)+len(w.state.Joined)+len(w.state.Waiting) != 0 || w.state.Compacting {
 		return fmt.Errorf("history ends at seq %d, and the core at seq %d did not finish idle with no pending input or compaction", head, w.state.Seq)
 	}
