@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -448,15 +447,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	if !listed["GET "+liveOpenAPIPath] {
 		t.Error("GET /api/v2 did not list the document's own route")
 	}
-	noSession := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}}) {
-		if route.Version == core.ApiV2ForTest && route.NoSession {
-			noSession[route.Method+" "+route.Pattern] = true
-		}
-	}
-	if len(noSession) == 0 {
-		t.Fatal("the route table declares no /api/v2 route that takes no session")
-	}
+	noSession := routesTakingNoSession(t)
 	for path, methods := range document.Paths {
 		for method, op := range methods {
 			name := strings.ToUpper(method) + " " + path

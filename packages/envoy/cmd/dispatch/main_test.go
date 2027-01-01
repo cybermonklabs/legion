@@ -41,8 +41,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -1358,18 +1356,23 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 			t.Fatalf("decode health response: %v", err)
 		}
 		if health["idempotency_keys"] != keyed {
-			t.Errorf("healthz with %s: idempotency_keys = %#v, want %t, whether a route of the server's table takes an Idempotency-Key", name, health["idempotency_keys"], keyed)
+			t.Errorf("healthz with %s: idempotency_keys = %#v, want %t, whether route-declarations lists a write that takes an Idempotency-Key", name, health["idempotency_keys"], keyed)
 		}
 	}
 }
 
 func writesTakeIdempotencyKeys(t *testing.T) bool {
 	t.Helper()
-	routes := api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})
+	routes := api.RouteDeclarations()
 	if len(routes) == 0 {
-		t.Fatal("the server's route table holds no route")
+		t.Fatal("route-declarations lists no route")
 	}
-	return slices.ContainsFunc(routes, usecases.KeyedMethodForTest)
+	for _, route := range routes {
+		if route.Method != http.MethodGet && !route.NoRequestKey {
+			return true
+		}
+	}
+	return false
 }
 
 func highestMigrationFile(t *testing.T) int {
