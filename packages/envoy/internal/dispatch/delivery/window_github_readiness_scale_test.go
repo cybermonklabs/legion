@@ -108,7 +108,7 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 		repo).Scan(&facts); err != nil || facts != pages*perPage {
 		t.Errorf("the census recorded %d/%d pull requests: %v", facts, pages*perPage, err)
 	}
-	read, err := ReadWindow(ctx, r.pool, repo)
+	read, err := readWindowOf(ctx, r.pool, repo)
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
 		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
 	}
@@ -271,7 +271,7 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 		repo).Scan(&nativeRules, &otherHasRules); err != nil || nativeRules == nil || *nativeRules != "main" || otherHasRules {
 		t.Fatalf("want main's rules for native layer #4 and no rules for non-default #3: %v, %t, %v", nativeRules, otherHasRules, err)
 	}
-	read, err := ReadWindow(ctx, r.pool, repo)
+	read, err := readWindowOf(ctx, r.pool, repo)
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt == nil {
 		t.Fatalf("complete sweep did not stamp readiness coverage: %+v, %v", read.Repository, err)
 	}

@@ -2428,6 +2428,47 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	})
 }
 
+// A repository that the window read but whose GitHub readiness facts no read has completed is
+// unread as a whole (BuildSnapshot). It gives way 15 minutes after the first pass that found it
+// so, not 15 minutes after merge_window_passes.watched_at, which the first pass of the window ever
+// stored. Here the window has watched the repository for 25 days and judged its two pull requests
+// once; then its completion is missing, as it was for every repository at the first pass of a
+// release that made that completion a condition. That pass and the pass 14 minutes later write
+// nothing, the second answers its next pass no later than the bound, and the pass past the bound
+// gives way on both heads, naming the time of the first pass that found the completion missing.
+// On 2027-01-01, a count from a watched_at of 2026-12-07 gave way at the first pass of Dispatch
+// 93.1.0 on every open head of cybermonklabs/legion and theorem-labs/agent-infra, and legion's
+// readiness read completed 10 minutes later. Negative control: counting from watched_at writes
+// both give-way runs at the first pass that finds the completion missing, and the test fails
+// there.
+func TestARepositoryWatchedLongAgoGivesWay15MinutesAfterItsReadinessCompletionIsFirstFoundMissing(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	x.h.Approve(2, x.q)
+	start := time.Now().UTC().Truncate(time.Second)
+	x.h.Clock = clocktest.New(start)
+	x.h.Evaluator.Clock = x.h.Clock
+	x.h.Pass()
+	x.w.require(t, "the pass of the read repository", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+	x.h.Exec(`update merge_window_passes set watched_at = $2 where repo = $1`, mergewindowtest.Repo, start.Add(-25*24*time.Hour))
+	x.h.Exec(`update merge_window_repositories set github_readiness_complete_at = null where repo = $1`, mergewindowtest.Repo)
+	gate := start.Add(time.Minute)
+	x.h.Clock.Set(gate)
+	x.h.Pass()
+	x.w.require(t, "the first pass that finds the readiness completion missing")
+	x.h.Clock.Set(gate.Add(14 * time.Minute))
+	next := x.h.Pass()
+	x.w.require(t, "14 minutes after that pass")
+	if bound := gate.Add(mergewindow.GitHubReadBound + time.Nanosecond); next.After(bound) {
+		t.Fatalf("the pass 14 minutes after the completion was found missing answers its next pass at %s, after the bound %s",
+			next.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
+	}
+	x.h.Clock.Set(gate.Add(mergewindow.GitHubReadBound + time.Second))
+	x.h.Pass()
+	requireReadGapWrites(t, x.w, "15 minutes after the completion was first found missing", http.MethodPost, gate, x.p, x.q)
+}
+
 func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 	t.Parallel()
 	const shared = "shared"

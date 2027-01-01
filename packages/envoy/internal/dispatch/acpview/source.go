@@ -28,6 +28,8 @@ import (
 )
 
 const (
+	dialTimeout    = 5 * time.Second
+	dialsMost      = 4
 	joinTimeout    = 10 * time.Second
 	readTimeout    = time.Minute
 	pictureCharsIn = (contracts.AgentStreamHistoryBytes - 1024) / 4 * 4
@@ -38,7 +40,10 @@ const (
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
 // Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
-// answers. It dials no session whose plugin does, so a fault on the way to an agent costs a terminal nothing.
+// answers. It dials a session only when the plugins' stream gave no answer for it, so a fault on
+// the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the plugins'
+// stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it answers no
+// ACP.
 type Source struct {
 	dial   Dial
 	others agentstream.Source
@@ -119,14 +124,16 @@ func (s *Source) view(sessionID string) *view {
 // subagents from live frames alone, so those two follow the answer as such, as the plugins send them.
 func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
 	v := s.view(sessionID)
+	var plugins error
 	if v == nil || v.joined() == nil {
 		answer, err := s.others.Replay(ctx, sessionID)
-		if v == nil || !errors.Is(err, agentstream.ErrNoResponder) {
+		if v == nil || !mayDial(err) {
 			return answer, err
 		}
+		plugins = err
 	}
 	if err := v.join(ctx); err != nil {
-		return nil, err
+		return nil, nobodyEither(plugins, err)
 	}
 	answer, lists := v.replay()
 	for _, frame := range lists {
@@ -161,24 +168,37 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	if v := s.view(sessionID); v != nil {
 		c = v.joined()
 	}
+	var plugins error
 	if known := ours || probe; c == nil || !known {
 		answer, err := s.others.History(ctx, sessionID, before)
-		if !known || !errors.Is(err, agentstream.ErrNoResponder) {
+		if !known || !mayDial(err) {
 			return answer, err
 		}
+		plugins = err
 	}
 	if !ours || at.picture != noPicture {
-		return s.history(ctx, c, sessionID, at, ours)
+		answer, err := s.history(ctx, c, sessionID, at, ours)
+		return answer, nobodyEither(plugins, err)
 	}
-	return s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	answer, err := s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	return answer, nobodyEither(plugins, err)
+}
+
+func mayDial(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+func nobodyEither(plugins, dialed error) error {
+	if plugins != nil && !errors.Is(plugins, agentstream.ErrNoResponder) && errors.Is(dialed, agentstream.ErrNoResponder) {
+		return plugins
+	}
+	return dialed
 }
 
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
 	if c == nil {
-		joining, cancel := s.clock.WithTimeout(ctx, joinTimeout)
-		defer cancel()
 		var err error
-		if c, err = s.join(joining, sessionID, func(line) {}); err != nil {
+		if c, err = s.join(ctx, sessionID, func(line) {}); err != nil {
 			return nil, err
 		}
 		defer func() { _ = c.conn.Close() }()
@@ -243,11 +263,24 @@ type client struct {
 	seen int64
 }
 
+func (s *Source) open(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+	for dials := 1; ; dials++ {
+		dialing, cancel := s.clock.WithTimeout(ctx, dialTimeout)
+		rw, err := s.dial(dialing, sessionID)
+		cancel()
+		if ctx.Err() != nil || dials == dialsMost || !errors.Is(err, context.DeadlineExceeded) {
+			return rw, err
+		}
+	}
+}
+
 func (s *Source) join(ctx context.Context, sessionID string, take func(line)) (*client, error) {
-	rw, err := s.dial(ctx, sessionID)
+	rw, err := s.open(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("open a connection to the agent: %w", err)
 	}
+	ctx, cancel := s.clock.WithTimeout(ctx, joinTimeout)
+	defer cancel()
 	c := &client{clock: s.clock, take: take}
 	c.conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
 		Client: acp.Implementation{Name: "dispatch", Version: "1"}, Handler: c, Log: slog.Default(),
@@ -414,9 +447,7 @@ func (v *view) connect() error {
 func (v *view) start(ctx context.Context) error {
 	var early []line
 	size, missed, joined := 0, false, false
-	joining, cancel := v.source.clock.WithTimeout(ctx, joinTimeout)
-	defer cancel()
-	c, err := v.source.join(joining, v.sessionID, func(l line) {
+	c, err := v.source.join(ctx, v.sessionID, func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if !joined {
