@@ -123,7 +123,7 @@ func TestRunReportAcceptsTheRecordedPullOnce(t *testing.T) {
 				first := f.Serve(f.Request(t, key))
 				apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-					!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "pull_request webhook") {
+					!strings.Contains(apitest.DecodeBody[apitest.RefusalAnswer](t, first).Error, "pull_request webhook") {
 					t.Fatalf("pending report returned %s with headers %v", first.Body, first.Header())
 				}
 				f.CheckEffects(t, "before the event", 0)
