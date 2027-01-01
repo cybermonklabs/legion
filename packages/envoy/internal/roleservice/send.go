@@ -55,7 +55,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	}
 	defer end()
 	public := e.public(ctx)
-	m, err := e.message(by, role, public, ask)
+	m, err := newMessage(by, role, public, ask, e.now())
 	if err != nil {
 		return SendAnswer{}, err
 	}

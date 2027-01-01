@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type Point struct {
@@ -187,7 +189,7 @@ func (j *checkJudge) state(c Check) CheckState {
 	if !j.holds[c.ID].holdsCurrent() {
 		return unknownCheck(ReasonNotBuilt, "")
 	}
-	if !hasWord(c.FailingExample) {
+	if !text.HasWordRune(c.FailingExample) {
 		return unknownCheck(reasonNoFailingExample, "")
 	}
 	if rule, refused := j.refused[c.ID]; refused {
@@ -283,9 +285,9 @@ func (j *checkJudge) candidates(c Check, job string) (runs, faults []Result, sta
 }
 
 func byAnotherAgent(fault Result) bool {
-	namesTestAuthor := slices.ContainsFunc(fault.TestAuthors, hasWord)
+	namesTestAuthor := slices.ContainsFunc(fault.TestAuthors, text.HasWordRune)
 	author := agentName(fault.FaultAuthor)
-	return hasWord(fault.FaultAuthor) && namesTestAuthor &&
+	return text.HasWordRune(fault.FaultAuthor) && namesTestAuthor &&
 		!slices.ContainsFunc(fault.TestAuthors, func(a string) bool { return strings.EqualFold(agentName(a), author) })
 }
 

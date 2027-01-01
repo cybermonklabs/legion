@@ -35,6 +35,10 @@ func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
 	return bustest.StartStreamInfoReplies(t, target)
 }
 
+func StorageMsgID(logical string) string {
+	return bustest.StorageMsgID(logical)
+}
+
 func ExactAbsenceCases() []ExactAbsenceCase {
 	return bustest.ExactAbsenceCases()
 }

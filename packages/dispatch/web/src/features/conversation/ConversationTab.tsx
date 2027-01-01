@@ -1,10 +1,5 @@
 import { Button } from "@legion/design/ui";
-import {
-  type MutationKey,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -18,6 +13,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -58,7 +54,7 @@ import {
   DrawnTurns,
   type TurnShared,
 } from "./ConversationTurns";
-import { type ReplyTarget, replyParentOf } from "./composer-model";
+import { issueComposerKey, type ReplyTarget, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -85,6 +81,7 @@ import { MentionComposer } from "./MentionComposer";
 import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
+import { useIssueDocumentQuote } from "./useQuoteIntake";
 
 interface ConversationTabProps {
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
@@ -112,7 +109,7 @@ export const ConversationTab = memo(function ConversationTab({
   visible,
 }: ConversationTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const sendKey = useMemo<MutationKey>(() => ["conversation-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, false), [issueKey]);
   const { sending: composerSending, sendingNow } = useSending(sendKey);
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
@@ -127,7 +124,9 @@ export const ConversationTab = memo(function ConversationTab({
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
-      void fetchNextPage({ cancelRefetch: false });
+      void continuingRead(queryClient, commentsQuery.queryKey, () =>
+        fetchNextPage({ cancelRefetch: false })
+      );
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
@@ -178,6 +177,11 @@ export const ConversationTab = memo(function ConversationTab({
     owner: { issueKey, kind: "issue" },
     sendKey,
     sendingNow,
+  });
+  const documentQuote = useIssueDocumentQuote(issueKey, false, () => {
+    if (!visible || loading) return false;
+    if (phone.id !== undefined) phone.hide();
+    return true;
   });
   const [openThreads, setOpenThreads] = useState<ReadonlySet<string>>(() => new Set());
   const setThreadOpen = useCallback((id: string, open: boolean) => {
@@ -293,8 +297,10 @@ export const ConversationTab = memo(function ConversationTab({
   }, threadComposerClosed);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
+  const footerReply = documentQuote.active ? null : replyTo;
   const beginReply = (target: ReplyTarget): boolean => {
     if (sendingNow()) return false;
+    documentQuote.end();
     const reply = redirectedReplyTarget(store, sendKey, target);
     setReplyTo(reply);
     return reply.id === target.id;
@@ -503,8 +509,8 @@ export const ConversationTab = memo(function ConversationTab({
       expanded: comment !== undefined && openThreads.has(comment.root.id),
       hideReplyComposer:
         comment !== undefined &&
-        replyTo?.parentKind === "comment" &&
-        replyTo.id === comment.root.id,
+        footerReply?.parentKind === "comment" &&
+        footerReply.id === comment.root.id,
       isPhoneViewport,
       issueKey,
       item,
@@ -538,20 +544,25 @@ export const ConversationTab = memo(function ConversationTab({
               box="conversation-composer"
               closed={isClosed}
               docked
-              intake={phone.dockedIntake}
+              intake={documentQuote.active ? undefined : phone.dockedIntake}
+              key={documentQuote.active ? "document-comment" : "issue-comment"}
               listed={listed}
-              mutationKey={sendKey}
+              mutationKey={documentQuote.active ? documentQuote.key : sendKey}
               notice={parkedNotice}
               onCancelReply={() => setReplyTo(null)}
-              onClose={() => setReplyTo(null)}
+              onClose={() => {
+                if (documentQuote.active) documentQuote.end();
+                else setReplyTo(null);
+              }}
               onSent={() => {
-                setReplyTo(null);
+                if (!documentQuote.active) setReplyTo(null);
                 setOwnSendCount((count) => count + 1);
               }}
               owner={{ issueKey, kind: "issue" }}
-              replyKept={replyKept}
-              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
-              replyTo={replyTo}
+              quoteVisible={visible && phoneThread === undefined}
+              replyKept={!documentQuote.active && replyKept}
+              replyParent={replyParentOf(footerReply, commentRows, messages.data ?? [])}
+              replyTo={footerReply}
             />
           </div>
           {}

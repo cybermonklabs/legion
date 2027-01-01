@@ -3,7 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
-import { artifactQueryOptions, inboxKey } from "../../api/queries";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -49,14 +49,15 @@ import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
-import { answerAskInput, keptAnswerText } from "./answer-ask";
+import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { useDrawnThroughOwnAnswer } from "./own-send-landing";
 import { ownerReadKeys } from "./owner-reads";
-import { useAskSubmitGuard } from "./second-press";
+import { readAfterRefusal, useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -90,17 +91,17 @@ export type RequestDocument =
     };
 
 export function useRequestDocuments(
-  approval: AskApproval | undefined,
+  ask: Pick<Ask, "approval" | "id">,
   enabled: boolean
 ): readonly RequestDocument[] {
-  const documents = approvalDocuments(approval);
+  const documents = approvalDocuments(ask.approval);
   const reads = useQueries({
     queries: documents.map((document) => ({
       ...artifactQueryOptions(document.artifact_id),
       enabled,
     })),
   });
-  return documents.map((document, index): RequestDocument => {
+  const drawn = documents.map((document, index): RequestDocument => {
     const read = reads[index];
     const approval = read?.data?.approval;
     const approved = approval?.state === "approved" && approval.version === document.version;
@@ -109,6 +110,7 @@ export function useRequestDocuments(
     }
     return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
+  return useDrawnThroughOwnAnswer(ask.id, drawn);
 }
 
 export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {
@@ -155,11 +157,11 @@ function askEdited(error: Error): boolean {
   return error instanceof ApiError && error.code === "ASK_EDITED";
 }
 
-function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
-  for (const { artifact_id } of approvalDocuments(approval)) {
+function readRequestAgain(queryClient: QueryClient, ask: Ask, sent: string | null): void {
+  for (const { artifact_id } of approvalDocuments(ask.approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
-  void queryClient.invalidateQueries({ queryKey: inboxKey });
+  readAfterRefusal(queryClient, ask.id, sent);
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -339,7 +341,7 @@ export function ApprovalRequestReview({
       if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at, shown)) return;
       if (!askEdited(error)) return;
       settlePress(at);
-      readRequestAgain(queryClient, pressed.approval);
+      readRequestAgain(queryClient, pressed, pressed.edited_at);
     },
     onKeptRefusal: (error, row) => {
       showKeptRefusal({
@@ -351,7 +353,7 @@ export function ApprovalRequestReview({
         versions,
       });
       if (askEdited(error) && writes.once(row, "for its refusal")) {
-        readRequestAgain(queryClient, ask.approval);
+        readRequestAgain(queryClient, ask, versionItNamed(writes.requestOf(row)?.body, ask));
       }
     },
     onKeptSuccess: (answered, write, { body }) => {
