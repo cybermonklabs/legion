@@ -145,7 +145,7 @@ async function ownCacheDir(path: string) {
   const uid = process.getuid?.();
   if (!info.isDirectory() || (uid !== undefined && info.uid !== uid) || (info.mode & 0o077) !== 0)
     throw new PlainReadError(
-      "The directory for the records of issue rows (ACTIVITY_ISSUE_ROWS_CACHE, else issue-rows-cache beside ACTIVITY_DB_PATH) must be a directory of the service's own account that no other account can use (mode 700)."
+      "The directory for the records of issue rows (ACTIVITY_ISSUE_ROWS_CACHE, else issue-rows-cache beside ACTIVITY_DB_PATH, or the --cache of rows-cli.ts) must be a directory of this account that no other account can use (mode 700)."
     );
 }
 

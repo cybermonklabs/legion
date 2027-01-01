@@ -196,7 +196,7 @@ export function issueRowsRoutes({
       schema: issueRowsSchema,
       failures: {
         404: "Activity has no records of the issue that it shows.",
-        502: "The read failed: the answer names the deadline or the unset commands, and says only that a read failed for any other cause.",
+        502: "The read failed: the answer names the deadline, the unset commands or a cache directory that Activity refuses, and says only that a read failed for any other cause.",
         503: `The tree is being read (code warming), or the reads of ${maxReads} other trees have not ended (code busy): Retry-After says when to ask again.`,
       },
       handle: async ({ url, signal }) => {
