@@ -116,10 +116,14 @@ func Presence() []string {
 // reads alone: the role service judges a role's holder by its record, so a user a host's sessions
 // share may write none, and a listener under either set registers no session. The direct Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
-// and last the listener's one call to the role service, the read of the successors of a role's holder
-// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
-// records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
-// not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
+// then the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling, and last the
+// controller grants: the deferred notice of a kept copy's expiry (topology.MarkedExpirySubject), the
+// controller feed receipts and their stream's message read (topology.ControllerFeedReceiptSubjects),
+// and the calls to the controller delivery service with the answers to an edge's claim and to a
+// feed's intake. The reads of the records of moves and the subscription to their own reply addresses
+// (bus.TransferReplyPrefix) are here and not in listenerGrant, since Host is built on that and a
+// host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
 // hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create and no call on the waiting items, and takes out the read of the names.
@@ -172,8 +176,13 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
+	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
+	grant.Publish = append(grant.Publish, bus.ControllerDeliveryServicePrefix+"*", bus.EdgeControllerClaimReplyPrefix+">", bus.ControllerFeedIntakeAnswerPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	grant.Subscribe = append(grant.Subscribe, bus.ControllerDeliveryReplyPrefix+"*", bus.EdgeControllerClaimPrefix+"*.* "+bus.EdgeControllerClaimQueue,
+		bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue)
 	return built(grant)
 }
 
@@ -418,10 +427,13 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+		publish = append(publish, bus.EdgeControllerClaimPrefix+project+"."+bus.ListenerSpelling(machineID),
+			bus.ControllerFeedIntakePrefix+project+"."+bus.ListenerSpelling(machineID))
 	}
 	for _, project := range projects {
 		publish = append(publish, bus.LegionReportSubject(project))
 	}
+	publish = append(publish, bus.EdgeControllerClaimPrefix+bus.EdgeControllerStateProject+"."+bus.ListenerSpelling(machineID))
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
 		bus.RelayReplyPrefix+">",
@@ -435,7 +447,11 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID, nil)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
+			entry == topology.MarkedExpirySubject, entry == topology.ControllerFeedReceiptSubjects,
+			entry == jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream,
+			entry == bus.ControllerDeliveryServicePrefix+"*", entry == bus.EdgeControllerClaimReplyPrefix+">",
+			entry == bus.ControllerFeedIntakeAnswerPrefix+">":
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
@@ -446,8 +462,11 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	publish = append(publish, bus.EdgeWaitingSubject(machineID))
 	return built(Permissions{
-		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},
+		Publish: publish,
+		Subscribe: []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>",
+			bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">",
+			bus.EdgeControllerClaimReplyPrefix + bus.ListenerSpelling(machineID) + ".*",
+			bus.ControllerFeedIntakeAnswerPrefix + bus.ListenerSpelling(machineID) + ".*"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -692,6 +711,15 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
+	publish = append(publish, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerDeliveryReplyPrefix+"*")
+	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+".*", jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket)
+	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
+	publish = append(publish, topology.MarkedExpirySubject,
+		jsAPI+"CONSUMER.INFO."+markedConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+markedConsumer,
+		jsAck+markedConsumer+".>",
+	)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -745,6 +773,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
+	subscribe = append(subscribe, bus.ControllerDeliveryServicePrefix+"* "+bus.ControllerDeliveryServiceQueue, bus.ControllerDeliveryReplyPrefix+"*")
 	publish = append(publish, dispatchEndpointSubjects(machineID)...)
 	served := dispatchEndpointsServed(machineID)
 	publish = append(publish, served.Publish...)
