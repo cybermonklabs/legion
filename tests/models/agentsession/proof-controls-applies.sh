@@ -38,8 +38,8 @@ export GIT_CEILING_DIRECTORIES=$scratch_root
 # edits must lie in one module, the one its header names if it has a header. A hunk in a file of
 # several modules, or one that git moved off its stated line, must have a header. git takes a hunk's
 # stated line whenever the hunk matches there, so a hunk whose text repeats elsewhere can land in the
-# wrong module with no offset at all. For each hunk it prints `<file> <hunk> <module>`, so the caller
-# can tell when a control moves a fault's edit.
+# wrong module with no offset at all. No added or removed line may start or end a module, so no
+# control can move a fault's edit into another module.
 in_scope() {
   LC_ALL=C awk -v root="$scratch" -v name="${1##*/}" '
     function refuse(why) {
@@ -54,7 +54,7 @@ in_scope() {
       while ((got = (getline line < (root "/" file))) > 0) {
         text[file, ++n] = line
         where[file, line] = where[file, line] " " n
-        if (line ~ /^module /) {
+        if (line ~ /^[ \t]*module[ \t]/) {
           modules[file]++
         }
       }
@@ -64,16 +64,21 @@ in_scope() {
         refuse("names " file ", which this check cannot read")
       }
     }
-    # The module of line at: the nearest unindented line above it.
+    # The module that holds the line above line at: the nearest module declaration above it, at any
+    # indentation, or "" when an unindented closing brace, the end of a module, comes first.
     function scope_at(file, at,   i, scope) {
       load(file)
       scope = ""
       for (i = at - 1; i >= 1; i--) {
-        if (text[file, i] ~ /^[A-Za-z_$]/) {
+        if (text[file, i] ~ /^[ \t]*module[ \t]/) {
           scope = text[file, i]
           break
         }
+        if (text[file, i] ~ /^}/) {
+          break
+        }
       }
+      sub(/^[ \t]+/, "", scope)
       sub(/[ \t\r]+$/, "", scope)
       return scope
     }
@@ -105,6 +110,9 @@ in_scope() {
         # starts at or above it, an added line in the module above the gap it fills.
         if (c == "+" || c == "-") {
           edit[k, ++edits[k]] = line + (c == "-")
+          if (substr($0, 2) ~ /^[ \t]*module[ \t]/ || substr($0, 2) ~ /^}/) {
+            refuse(sprintf("hunk #%d of %s moves where a module starts or ends: %s", hunks[sections], from_file, $0))
+          }
         }
         if (c != "+") {
           old--
@@ -113,13 +121,22 @@ in_scope() {
         }
         next
       }
-      if (substr($0, 1, 4) == "--- ") {
+      if ($0 ~ /^(old mode|new mode|deleted file mode|new file mode|rename from|rename to|copy from|copy to|similarity index) /) {
+        refuse("changes a file mode or name: " $0)
+      } else if (substr($0, 1, 4) == "--- ") {
         from_file = substr($0, 5)
         sub(/\t.*/, "", from_file)
+        sub(/\r$/, "", from_file)
         sub(/^a\//, "", from_file)
       } else if (substr($0, 1, 4) == "+++ ") {
         sections++
-        path[sections] = from_file == "/dev/null" ? "" : from_file
+        to_file = substr($0, 5)
+        sub(/\t.*/, "", to_file)
+        sub(/\r$/, "", to_file)
+        if (from_file == "/dev/null" || to_file == "/dev/null") {
+          refuse("creates or deletes a file: " (from_file == "/dev/null" ? to_file : from_file))
+        }
+        path[sections] = from_file == "/dev/null" || to_file == "/dev/null" ? "" : from_file
         hunks[sections] = 0
       } else if (match($0, /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/)) {
         split(substr($0, 4, RLENGTH - 6), ranges, " ")
@@ -132,6 +149,7 @@ in_scope() {
         # A hunk that removes no line names the line it follows.
         start[k] = from[1] + (old == 0)
         header[k] = substr($0, RLENGTH + 2)
+        sub(/^[ \t]+/, "", header[k])
         sub(/[ \t\r]+$/, "", header[k])
         line = 0
         total++
@@ -180,6 +198,9 @@ in_scope() {
             refuse(sprintf("hunk #%d of %s matches %d places in the file it patches, not exactly the one at line %d where git applies it", h, file, matches, at))
           }
           scope = scope_at(file, at + edit[k, 1])
+          if (scope == "") {
+            refuse(sprintf("hunk #%d of %s edits a line outside every module", h, file))
+          }
           for (e = 2; e <= edits[k]; e++) {
             if (scope_at(file, at + edit[k, e]) != scope) {
               refuse(sprintf("hunk #%d of %s edits both `%s` and `%s`", h, file, scope, scope_at(file, at + edit[k, e])))
@@ -193,7 +214,6 @@ in_scope() {
           } else if (header[k] != "" && header[k] != scope) {
             refuse(sprintf("hunk #%d of %s edits `%s` at line %d, %d lines from its stated line, outside `%s`, the scope its header names", h, file, scope, at, offset[k], header[k]))
           }
-          printf "%s %d %s\n", file, h, scope
           checked++
         }
       }
@@ -207,8 +227,7 @@ in_scope() {
 check() {
   git -C "$scratch" -c apply.ignoreWhitespace=no apply --check -v -- "$repo/$1" 2>&1
 }
-# The module each fault edits in the unpatched model, which no control may change.
-declare -A fault_scope
+# Every fault must also pass these checks on the unpatched model.
 scratch=$scratch_root/unpatched
 mkdir -p -- "$scratch/$model"
 cp -- "$model"/*.qnt "$scratch/$model/"
@@ -217,7 +236,7 @@ for fault in "${faults[@]}"; do
     printf 'proof-controls: registered fault %s does not apply to the unpatched model\n' "$fault" >&2
     exit 1
   fi
-  fault_scope[$fault]=$(in_scope "$fault" "$log") || exit 1
+  in_scope "$fault" "$log" || exit 1
 done
 for patch in "${patches[@]}"; do
   name=${patch##*/}
@@ -228,19 +247,14 @@ for patch in "${patches[@]}"; do
     printf 'proof-controls: %s does not apply\n' "$name" >&2
     exit 1
   fi
-  in_scope "$patch" "$log" >/dev/null || exit 1
+  in_scope "$patch" "$log" || exit 1
   git -C "$scratch" -c apply.ignoreWhitespace=no apply -- "$repo/$patch"
   for fault in "${faults[@]}"; do
     if ! log=$(check "$fault"); then
       printf 'proof-controls: %s invalidates registered fault %s\n' "$name" "$fault" >&2
       exit 1
     fi
-    scopes=$(in_scope "$fault" "$log") || exit 1
-    if [[ $scopes != "${fault_scope[$fault]}" ]]; then
-      printf 'proof-controls: %s moves an edit of registered fault %s to another module:\n%s\n' "$name" "$fault" \
-        "$(diff <(printf '%s\n' "${fault_scope[$fault]}") <(printf '%s\n' "$scopes"))" >&2
-      exit 1
-    fi
+    in_scope "$fault" "$log" || exit 1
   done
   printf 'proof-controls: %s applies and keeps all %s registered fault patches, each at one place and in its own module\n' "$name" "${#faults[@]}"
 done
