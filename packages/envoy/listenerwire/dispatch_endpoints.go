@@ -27,7 +27,7 @@ func DecodeSendsResolveForm(raw []byte) (SendsResolveForm, error) {
 	case ResolveReadSend:
 		read, err := DecodeSendsResolveReadRequest(raw)
 		return SendsResolveForm{Read: &read}, err
-	case ResolveReadLiveMove, ResolveReadStoppedMove:
+	case ResolveReadLiveMove, ResolveReadStoppedMove, ResolveReadStoppedMoveRegistration:
 		move, err := DecodeSendsResolveMoveRequest(raw)
 		return SendsResolveForm{Move: &move}, err
 	}

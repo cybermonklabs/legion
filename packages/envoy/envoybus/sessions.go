@@ -191,11 +191,11 @@ func (s *DispatchSessions) Read(ctx context.Context, request listenerwire.SendsR
 	switch request.ReadOnly {
 	case listenerwire.ResolveReadSend:
 		return s.resolve(ctx, request, request.RequestID, false)
-	case listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove:
+	case listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove, listenerwire.ResolveReadStoppedMoveRegistration:
 		move := listenerwire.SendsResolveMoveRequest{RequestID: request.RequestID, ReadOnly: request.ReadOnly, SessionID: request.SessionID}
 		return s.resolve(ctx, move, request.RequestID, false)
 	default:
-		return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read must name send, live_move or stopped_move"}
+		return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read must name send, live_move, stopped_move or stopped_move_registration"}
 	}
 }
 
@@ -216,12 +216,13 @@ func (s *DispatchSessions) Successors(ctx context.Context, session string) (list
 	return *answer.Successors, nil
 }
 
-func (s *DispatchSessions) Roles(ctx context.Context) ([]listenerwire.SessionRoles, error) {
+// Roles answers each session that holds a role, and each that runs with no registration. The latter have no
+// presence record, so EverySession leaves them out.
+func (s *DispatchSessions) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
 	request := listenerwire.SessionsRolesRequest{RequestID: rand.Text()}
-	answer, err := callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
+	return callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 	})
-	return answer.Sessions, err
 }
 
 func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefused bool, read func(context.Context, bus.PresenceReader) (T, error)) (result T, err error) {

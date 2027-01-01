@@ -149,14 +149,17 @@ func TestEachDispatchOperationRoundTripsItsVectors(t *testing.T) {
 			return
 		}
 		require.NoError(t, callErr)
-		field := map[string]string{"interests_list": "interests", "interests_unfollow": "removed", "sessions_successors": "successors", "sessions_roles": "sessions"}[request.Endpoint]
+		field := map[string]string{"interests_list": "interests", "interests_unfollow": "removed", "sessions_successors": "successors"}[request.Endpoint]
 		want := answer.Body
-		if field != "" {
+		switch whole := result.(type) {
+		case listenerwire.SendsResolveAnswer:
+			whole.RequestID = "req-1"
+			result = whole
+		case listenerwire.SessionsRolesAnswer:
+			whole.RequestID = "req-1"
+			result = whole
+		default:
 			want = expected[field]
-		} else {
-			resolved := result.(listenerwire.SendsResolveAnswer)
-			resolved.RequestID = "req-1"
-			result = resolved
 		}
 		got, err := json.Marshal(result)
 		require.NoError(t, err)

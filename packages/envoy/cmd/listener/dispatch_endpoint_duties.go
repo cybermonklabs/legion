@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -69,7 +70,7 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 		if err != nil {
 			return call.badRequest(err)
 		}
-		return call.settle(sessionRoles(d, request))
+		return call.settle(sessionRoles(ctx, d, request))
 	}
 	return call.unavailable(listenerwire.DispatchUnavailableFailed, fmt.Errorf("this listener has no duty for the endpoint %s", call.endpoint))
 }
@@ -213,7 +214,10 @@ func (d *listenerDeps) refusedSend(err error) error {
 }
 
 func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.SendsResolveReadRequest) (string, any, error) {
-	target, err := readDispatchTarget(ctx, d, request.SessionID, sendRequestBound(roleHolderReadTimeout), request.Project)
+	bound := sendRequestBound(roleHolderReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
+	defer cancel()
+	target, err := readDispatchTarget(readCtx, d, request.SessionID, bound, request.Project)
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	resolved := listenerwire.ResolvedSession{
 		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
@@ -230,7 +234,12 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	case target.hasEntry:
 		resolved.State = string(target.state)
 	case target.recorded:
-		resolved.State = listenerwire.ResolvedStopped
+		heard, probeErr := d.probeOf(request.SessionID)(readCtx)
+		verdict := judgeSession(sessionReading{heard: heard})
+		if verdict == sessionUnread {
+			return "", nil, &sessionUnreadError{sessionID: request.SessionID, err: probeErr}
+		}
+		resolved.State = verdict.viewState()
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
 		resolved.LastSeen = recordedLastSeen(target.entry, target.known)
 	default:
@@ -251,11 +260,16 @@ func readSessionMove(ctx context.Context, d *listenerDeps, request listenerwire.
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	var missing *moveReadMissing
 	var err error
-	if request.ReadOnly == listenerwire.ResolveReadLiveMove {
+	switch request.ReadOnly {
+	case listenerwire.ResolveReadLiveMove:
 		var registration listenerwire.LiveMoveRegistration
 		registration, missing, err = liveMoveRegistration(ctx, d, nil, request.SessionID)
 		answer.Outcome, answer.Registration = listenerwire.DispatchOutcomeRegistration, &registration
-	} else {
+	case listenerwire.ResolveReadStoppedMoveRegistration:
+		var registration listenerwire.StoppedMoveRegistration
+		registration, missing, err = stoppedMoveRegistration(ctx, d, request.SessionID)
+		answer.Outcome, answer.StoppedRegistration = listenerwire.DispatchOutcomeStoppedRegistration, &registration
+	default:
 		var owner listenerwire.StoppedMoveOwner
 		owner, missing, err = stoppedMoveOwner(ctx, d, request.SessionID)
 		answer.Outcome, answer.Owner = listenerwire.DispatchOutcomeOwner, &owner
@@ -279,13 +293,36 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 	return outcome, listenerwire.SessionsSuccessorsAnswer{RequestID: request.RequestID, Outcome: outcome, Successors: &successors}, err
 }
 
-func sessionRoles(d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
-	held, err := d.registry.RolesBySession()
-	sessions := make([]listenerwire.SessionRoles, 0, len(held))
-	for sessionID, roles := range held {
-		sessions = append(sessions, listenerwire.SessionRoles{SessionID: sessionID, Roles: roles})
+// sessionRoles answers beside the roles each session that runs and has no entry, as the session list does: its
+// presence record is gone, so nothing else tells Dispatch of it.
+func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
+	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
+	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)
+	if err != nil {
+		return "", nil, err
 	}
-	slices.SortFunc(sessions, func(a, b listenerwire.SessionRoles) int { return strings.Compare(a.SessionID, b.SessionID) })
-	const outcome = listenerwire.DispatchOutcomeRoles
-	return outcome, listenerwire.SessionsRolesAnswer{RequestID: request.RequestID, Outcome: outcome, Sessions: sessions}, err
+	held, err := d.registry.RolesBySession()
+	if err != nil {
+		return "", nil, err
+	}
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	running, err := listedWithoutEntry(readCtx, d, nil, held, d.sessions.GoneIDs(), query, entries, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	answer := listenerwire.SessionsRolesAnswer{
+		RequestID: request.RequestID, Outcome: listenerwire.DispatchOutcomeRoles,
+		Sessions: make([]listenerwire.SessionRoles, 0, len(held)), Unregistered: make([]listenerwire.UnregisteredSession, 0, len(running)),
+	}
+	for sessionID, roles := range held {
+		answer.Sessions = append(answer.Sessions, listenerwire.SessionRoles{SessionID: sessionID, Roles: roles})
+	}
+	slices.SortFunc(answer.Sessions, func(a, b listenerwire.SessionRoles) int { return strings.Compare(a.SessionID, b.SessionID) })
+	for _, row := range running {
+		answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{
+			SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
+		})
+	}
+	return answer.Outcome, answer, nil
 }
