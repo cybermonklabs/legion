@@ -4,7 +4,7 @@ body: |-
   read the whole text again while it held the document's lock. Each edit and each upload stores what
   it read beside the version it writes, in the new table `document_version_totals`, and the next edit
   starts from that. An edit still reads the whole text once after a person's typing and after a change
-  of the block schema, and always where the document has a footnote or is one block.
+  of the block schema.
 time: 2027-01-01T01:51:47Z
 custom:
   Issue: INFRA-7430
