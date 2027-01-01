@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func eventsWithOneTree(rows int, tree string) []model.Event {
@@ -60,7 +59,7 @@ func roomy(answer []byte) bool { return cap(answer) > len(answer)+len(answer)/4+
 func readForTrees(t *testing.T) *http.Request {
 	t.Helper()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	request.Header.Set(texttrees.Header, "1")
+	request.Header.Set("Dispatch-Trees", "1")
 	return request
 }
 
