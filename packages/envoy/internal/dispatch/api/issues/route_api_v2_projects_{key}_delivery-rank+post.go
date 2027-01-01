@@ -81,7 +81,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var named []string
-	if caller.Tied() && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
+	if caller.Tied() && access.WritesByItsListAlone(actor.Credential) && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
 		named = []string{key}
 	}
 	tx, err := pool.Snapshot(ctx)
