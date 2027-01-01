@@ -197,6 +197,7 @@ API_DOCUMENT_READERS = {
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
+# scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
 E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
 E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
