@@ -486,6 +486,11 @@
       "effect": "adds"
     },
     {
+      "name": "outbox_first_reading",
+      "sha256": "8c2c15ff4530b6d9420d1d6a1b8da0a1af5b173f48023682b956989075802cef",
+      "effect": "adds"
+    },
+    {
       "name": "task_launch_prepared_pod",
       "sha256": "da4913503023e6bca6464d1c4adccfdd5649de551c5f9a4d4a605a9ec68fbc6a",
       "effect": "adds"
