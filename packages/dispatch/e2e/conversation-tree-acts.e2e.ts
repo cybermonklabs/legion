@@ -562,23 +562,36 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
   await page.emulateMedia({ forcedColors: "active" });
   const button = await question
     .locator("[data-ask-action]")
-    .evaluate((element) => element.getBoundingClientRect().top);
+    .evaluate((element) => element.getBoundingClientRect().toJSON() as DOMRect);
   const frame = await field.evaluate((element) => {
     const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(element);
     const width = Number.parseFloat(outlineWidth);
-    const foot = element.getBoundingClientRect().bottom + Number.parseFloat(outlineOffset) + width;
+    const out = Number.parseFloat(outlineOffset) + width;
+    const box = element.getBoundingClientRect();
     const around = getComputedStyle(element.parentElement as Element).outlineStyle;
-    return { around, foot, style: outlineStyle, width };
+    return {
+      around,
+      box: {
+        bottom: box.bottom + out,
+        left: box.left - out,
+        right: box.right + out,
+        top: box.top - out,
+      },
+      style: outlineStyle,
+      width,
+    };
   });
   expect(frame, "in forced colours the field has a focus frame of one colour").toMatchObject({
     around: "none",
     style: "solid",
     width: 2,
   });
-  expect(
-    frame.foot,
-    "the frame goes no further than the edge of the button under it"
-  ).toBeLessThanOrEqual(button);
+  const overlaps =
+    frame.box.left < button.right &&
+    button.left < frame.box.right &&
+    frame.box.top < button.bottom &&
+    button.top < frame.box.bottom;
+  expect(overlaps, "the frame runs into no part of the Answer button").toBe(false);
   await page.emulateMedia({ forcedColors: null });
   await page.keyboard.press("Control+Enter");
   await expect
