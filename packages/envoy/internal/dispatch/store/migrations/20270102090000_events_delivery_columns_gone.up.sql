@@ -1,4 +1,4 @@
--- 20270101190000_events_delivery_columns_gone.up.sql: an event no longer holds how far its delivery is.
+-- 20270102090000_events_delivery_columns_gone.up.sql: an event no longer holds how far its delivery is.
 --
 -- legion-envoy-v0.0.0 may run beside this migration, and no older release may: each older one reads or writes the
 -- eight columns. With the columns go five indexes of events, two of them large: events_person_words_destinations and

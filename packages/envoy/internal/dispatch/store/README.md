@@ -1654,7 +1654,7 @@ The five trigger functions of the delivery state run as their owner, so a write 
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
 The outbox adds a late copy's session to an event that is published already, so it locks the state rows through `event_delivery_lock`, in the same order, and writes the destinations itself.
 
-A build from before `legion-envoy-v0.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101190000` dropped, and going back to one needs a backup from before that migration.
+A build from before `legion-envoy-v0.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270102090000` dropped, and going back to one needs a backup from before that migration.
 Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.

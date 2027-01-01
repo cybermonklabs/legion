@@ -181,5 +181,5 @@
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
 20270101165000_comment_block_refs_owner.up.sql
-20270101190000_events_delivery_columns_gone.up.sql
-20270101190001_drop_event_delivery_rollout.up.sql
+20270102090000_events_delivery_columns_gone.up.sql
+20270102090001_drop_event_delivery_rollout.up.sql

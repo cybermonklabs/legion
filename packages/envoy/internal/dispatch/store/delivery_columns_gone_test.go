@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const deliveryColumnsGoneVersion = 20270101190000
+const deliveryColumnsGoneVersion = 20270102090000
 
 const standingDeliveryColumns = `select attname::text from pg_attribute where attrelid = 'public.events'::regclass and not attisdropped
 	and attname in ('published_at', 'attempt_count', 'next_attempt_at', 'published_destinations', 'publish_error', 'refused_destinations', 'owed_keys', 'owed_seq')`
@@ -124,6 +124,6 @@ func TestTheColumnDropRefusesAHeldReaderWithoutPartialChange(t *testing.T) {
 	const triggers = "event_delivery_inserted,event_delivery_removed,event_delivery_source_changed,event_delivery_truncated"
 	requireEachRemovalWaitsForItsReader(t, database, state,
 		"8 event_delivery_emptied,event_delivery_insert,event_delivery_legacy,event_delivery_removed,event_delivery_truncated f t",
-		heldRemoval[string]{"events", "20270101190000_events_delivery_columns_gone", "0 " + triggers + " t t 20270101190000"},
-		heldRemoval[string]{"event_delivery_rollout", "20270101190001_drop_event_delivery_rollout", "0 " + triggers + " t f 20270101190000,20270101190001"})
+		heldRemoval[string]{"events", "20270102090000_events_delivery_columns_gone", "0 " + triggers + " t t 20270102090000"},
+		heldRemoval[string]{"event_delivery_rollout", "20270102090001_drop_event_delivery_rollout", "0 " + triggers + " t f 20270102090000,20270102090001"})
 }

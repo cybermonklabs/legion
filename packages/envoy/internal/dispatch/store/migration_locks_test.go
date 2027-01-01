@@ -99,10 +99,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101151037_events_issue_stopped": {
 			"events": {"ShareUpdateExclusiveLock"},
 		},
-		"20270101190000_events_delivery_columns_gone": {
+		"20270102090000_events_delivery_columns_gone": {
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
-		"20270101190001_drop_event_delivery_rollout": {},
+		"20270102090001_drop_event_delivery_rollout": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
