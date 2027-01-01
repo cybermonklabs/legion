@@ -43,7 +43,7 @@ Three tables hold only the state of Dispatch's own machinery, and no content:
   The stamp says whether the stored count is right for the version that it names (`docs.TaskProgressDrift`), and the shadows of `artifacts` and `artifact_versions` decide which version the cut holds.
   So a stamp of a later version never makes a cut trust that version's count.
 
-- `search_text_versions_fill` holds how far the fill of the keyword table reached, which decides whether a search at a cut is answered (`store.TextVersionsAt`), and the token that says which marks count.
+- `search_text_versions_fill` holds how far the fill of the keyword table reached, which decides whether a search at a cut is answered (`store.TextVersionsAt`), the token that says which marks count, and whether each stored version has its end (`ends_written`).
 
 - `session_projects_filled` records that the fill of `session_projects` finished, which decides whether `access.SessionClause` reads a session's project pairs.
 
