@@ -1,5 +1,14 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
 import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
@@ -512,9 +521,28 @@ describe("one refresh", () => {
           `SELECT number, id FROM pulls_event WHERE id IN (${ids.map(() => "?").join(", ")}) ORDER BY id`
         )
         .all(...ids);
+    // Each row reads the same published scenario and writes nothing, so they share one writer.
+    let heads: PullsWriter | undefined;
+    beforeAll(async () => {
+      const writer = pullsWriter(states);
+      try {
+        for (const step of storageSequences.heads) await writer.publish(step);
+      } catch (error) {
+        await writer.close();
+        throw error;
+      }
+      heads = writer;
+    });
+    afterAll(async () => {
+      await heads?.close();
+    });
+    const onHeads = (use: (db: Database) => void) => {
+      if (!heads) throw new Error("The heads scenario was not published.");
+      use(heads.db);
+    };
 
-    test("counts, with its jobs, for the one pull request whose head was its commit at the run's creation", async () => {
-      await only("heads", (db) => {
+    test("counts, with its jobs, for the one pull request whose head was its commit at the run's creation", () => {
+      onHeads((db) => {
         expect(events(db, 60)).toEqual([
           {
             id: "attempt:900:1",
@@ -540,20 +568,20 @@ describe("one refresh", () => {
       });
     });
 
-    test("counts for no pull request when its commit was the head of two", async () => {
-      await only("heads", (db) => {
+    test("counts for no pull request when its commit was the head of two", () => {
+      onHeads((db) => {
         expect(named(db, ["attempt:901:1", "job:9901"])).toEqual([]);
       });
     });
 
-    test("counts for no pull request when GitHub recorded its commit as a head only after the run's creation", async () => {
-      await only("heads", (db) => {
+    test("counts for no pull request when GitHub recorded its commit as a head only after the run's creation", () => {
+      onHeads((db) => {
         expect(named(db, ["attempt:903:1", "job:9903"])).toEqual([]);
       });
     });
 
-    test("counts from the receipt of the head record when that came after the attempt's own receipt", async () => {
-      await only("heads", (db) => {
+    test("counts from the receipt of the head record when that came after the attempt's own receipt", () => {
+      onHeads((db) => {
         expect(events(db, 64)).toEqual([
           {
             id: "attempt:904:1",
@@ -579,8 +607,8 @@ describe("one refresh", () => {
       });
     });
 
-    test("a push run on a pull request's head commit counts for no pull request", async () => {
-      await only("heads", (db) => {
+    test("a push run on a pull request's head commit counts for no pull request", () => {
+      onHeads((db) => {
         expect(named(db, ["attempt:902:1", "job:9902"])).toEqual([]);
       });
     });
@@ -658,8 +686,16 @@ describe("a filled window and the refreshes after it write the tables one fill w
 });
 
 describe("the surface step contract", () => {
-  const fresh = (name: keyof typeof storageSequences) =>
-    publishSteps(states, freshSteps(name), (writer) => pullsTables(writer.db));
+  // A fresh publish gives the same tables each time, so rows that compare with one share it.
+  const freshTables = new Map<string, Promise<ReturnType<typeof pullsTables>>>();
+  const fresh = (name: keyof typeof storageSequences) => {
+    let tables = freshTables.get(name);
+    if (!tables) {
+      tables = publishSteps(states, freshSteps(name), (writer) => pullsTables(writer.db));
+      freshTables.set(name, tables);
+    }
+    return tables;
+  };
 
   test("a refresh whose Pulls write was not kept loses nothing: the next reads from the last kept one", async () => {
     const name = "a failed refresh";
@@ -1170,8 +1206,15 @@ describe("the surface step contract", () => {
     }
   });
 
+  // Both rows below check the same fill: the first its refresh, the second the wait after it.
+  let behind: ReturnType<typeof historyFills.behind> | undefined;
+  const behindFill = () => {
+    behind ??= historyFills.behind(states);
+    return behind;
+  };
+
   test("a refresh that reads again only half of the changed pull requests loses no row, and records the others as behind", async () => {
-    const { credited, changedAt, halfway } = await historyFills.behind(states);
+    const { credited, changedAt, halfway } = await behindFill();
     expect(halfway.loaded).toEqual(credited);
     expect(halfway.reread.length).toBeGreaterThan(0);
     expect(halfway.unread.length).toBeGreaterThan(0);
@@ -1180,7 +1223,7 @@ describe("the surface step contract", () => {
   });
 
   test("the wait after it updates the pull requests behind first, and brings all of them up to date", async () => {
-    const { credited, after, fresh } = await historyFills.behind(states);
+    const { credited, after, fresh } = await behindFill();
     expect(after).toEqual({ behind: [], reread: credited, completeFrom: null, tables: fresh });
   });
 });
