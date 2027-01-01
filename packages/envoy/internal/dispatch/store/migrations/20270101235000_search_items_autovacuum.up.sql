@@ -1,0 +1,21 @@
+-- 20270101235000_search_items_autovacuum.up.sql
+--
+-- Autovacuum vacuums search_items once its dead rows pass 50 plus 2 % of its rows. The default is 20 %.
+--
+-- Why. Each change of an indexed text replaces its row and the row's entries in every index of the table.
+-- Their space is free for new entries only after a vacuum. A store of 1.46 million rows gets about 30,000
+-- dead ones a day. With the default a vacuum comes after about ten days, and until then the table and its
+-- indexes grow. With 2 % it comes about once a day.
+--
+-- The limit is a share of the table, unlike that of issues (20261221144802_issues_autovacuum), because
+-- every vacuum of this table reads its indexes whole, and they grow with the table.
+--
+-- autovacuum_vacuum_insert_scale_factor keeps its default. New rows leave no dead entries, and a small
+-- share there could start a vacuum several times a day.
+--
+-- Locks. Setting this parameter takes SHARE UPDATE EXCLUSIVE on the table. No read and no write of its
+-- rows waits for that lock. The lock waits for a VACUUM, an ANALYZE, an index build or other DDL on the
+-- table. The statement also locks the table's TOAST table, which the runner does not lock first. So this
+-- file sets no shorter limit than the runner's (pgmigrate.LockTimeout): after deadlock_timeout PostgreSQL
+-- ends a routine autovacuum that is in the way, there too.
+alter table public.search_items set (autovacuum_vacuum_scale_factor = 0.02);
