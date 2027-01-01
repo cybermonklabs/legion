@@ -181,6 +181,7 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/losses.py` has the edits after which a module no longer gives its importers something: a name, an instance, a notation, an attribute, or an import.
   Each is a small project of its own, and says which modules have to compile, and why, from what the language says.
 - `test/editor.py` opens files as an editor does, with `editor/lake` in the place of `lake`.
+- `test/named.py` builds modules by their names, among them one that no default target needs, and compares all files with those of `lake build`.
   Its control, with Lake itself, has to say that the imports are out of date.
 - `test/listing.py` compares what the plug-in knows of each module by the short reply of `lakeside` with Lake's own values, in a project with odd names.
 - `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
