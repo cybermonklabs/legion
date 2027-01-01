@@ -760,6 +760,21 @@ func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	}
 }
 
+func TestEachRowOfKeptAnswersIsAWriteThatIsServed(t *testing.T) {
+	t.Parallel()
+	served := map[string]bool{}
+	for _, route := range core.RoutesAndEntries(apptest.Table(true)) {
+		if row := route.RowAddress(); row.Method != http.MethodGet {
+			served[row.Method+" "+row.Pattern] = true
+		}
+	}
+	for _, row := range usecases.KeptAnswerRowsForTest() {
+		if !served[row] {
+			t.Errorf("keptAnswers says what the kept answer of %s names, and no route serves that write: take the row out", row)
+		}
+	}
+}
+
 func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	t.Parallel()
 	route := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
