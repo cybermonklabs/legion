@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
@@ -340,11 +341,14 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 		name                string
 		asked, refuseRanges bool
 		refuseAdmission     bool
+		fullCap, paused     bool
 	}{
 		{name: "without an earlier asker", refuseRanges: true},
 		{name: "ranged reads available", asked: true},
 		{name: "ranged reads refused", asked: true, refuseRanges: true},
 		{name: "a refused admission preserves the hold and receipts", asked: true, refuseRanges: true, refuseAdmission: true},
+		{name: "the new generation waits at a full cap", asked: true, refuseRanges: true, fullCap: true},
+		{name: "the new generation waits while paused", asked: true, refuseRanges: true, paused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -359,6 +363,33 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
 			if stopped.StoppedBy != backlogStopRoot || stopped.StopSeq != stop.Seq || !stopped.TaskRootNeedsHistory(stop.Seq+1) {
 				t.Fatalf("premise: root does not hold the stop of a begun generation: %+v", stopped)
+			}
+			if tc.fullCap || tc.paused {
+				seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.ReleaseSlot(ctx, tx, backlogStopRoot)
+				})
+			}
+			if tc.fullCap {
+				holdSlot(t, rig.w.pool, backlogStopWaiting)
+			}
+			if tc.paused {
+				if _, err := rig.w.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+					values ($1, now(), 'operator', 'test pause')`, rig.w.dispatchProject); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkSlots := func() {
+				t.Helper()
+				var held []string
+				if err := rig.w.pool.QueryRow(ctx, `select coalesce(array_agg(issue order by issue), '{}') from slots`).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				if (tc.fullCap && (len(held) != 1 || held[0] != backlogStopWaiting)) || (tc.paused && len(held) != 0) {
+					t.Fatalf("admission slots = %v with full cap %t and paused project %t", held, tc.fullCap, tc.paused)
+				}
+			}
+			if tc.fullCap || tc.paused {
+				checkSlots()
 			}
 			daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
 			approvalTodo := rig.client.move(t, backlogStopRoot, "status", daemon, backlogStopTo("todo"))
@@ -401,6 +432,12 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 					approvalTodo.Seq, todo.Seq, got.StoppedBy, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
 				if got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.ReadmittedSeq != todo.Seq {
 					t.Fatal("the later person's Todo did not exclusively cause readmission")
+				}
+				if tc.fullCap || tc.paused {
+					if got.Status != "todo" {
+						t.Fatalf("the readmitted root did not wait at Todo: %+v", got)
+					}
+					checkSlots()
 				}
 			}
 			_, _, before, _ := rig.client.reads()
