@@ -212,22 +212,22 @@ func TestListIssuesFiltersByRepeatedProject(t *testing.T) {
 		{"project=FIRST&project=SECOND&open=true", both},
 		{"project=SECOND&project=FIRST&open=true", both},
 	} {
-		got := listedKeys(t, handler, row.query)
+		got := issuestest.ListedKeys(t, handler, row.query)
 		slices.Sort(got)
 		if !slices.Equal(got, row.want) {
 			t.Errorf("?%s lists %v, want %v", row.query, got, row.want)
 		}
-		page, ok := readPage(t, handler, row.query+"&limit=1")
+		page, ok := issuestest.ReadPage(t, handler, row.query+"&limit=1")
 		if ok && (page.Total != len(row.want) || len(page.Issues) != 1 || !slices.Contains(row.want, page.Issues[0].Key)) {
 			t.Errorf("?%s&limit=1 lists %v with total %d, want one of %v and total %d",
-				row.query, summaryKeys(page.Issues), page.Total, row.want, len(row.want))
+				row.query, issuestest.SummaryKeys(page.Issues), page.Total, row.want, len(row.want))
 		}
 	}
 }
 
 func TestListIssuesRepeatedProjectsWithRankAndHistory(t *testing.T) {
 	t.Parallel()
-	handler, database, settle := newIssueAtCutServer(t)
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	first := apitest.CreateListedIssues(t, handler, "FIRST", 1)[0]
 	second := apitest.CreateListedIssues(t, handler, "SECOND", 1)[0]
 	apitest.CreateListedIssues(t, handler, "OTHER", 1)
@@ -255,14 +255,14 @@ func TestListIssuesRepeatedProjectsWithRankAndHistory(t *testing.T) {
 				{current, check.present},
 				{historical, check.history},
 			} {
-				found := listedKeys(t, handler, query.address)
+				found := issuestest.ListedKeys(t, handler, query.address)
 				slices.Sort(found)
 				if !slices.Equal(found, query.keys) {
 					t.Errorf("?%s lists %v, want %v", query.address, found, query.keys)
 				}
-				page, ok := readPage(t, handler, query.address+"&limit=1&offset=1")
+				page, ok := issuestest.ReadPage(t, handler, query.address+"&limit=1&offset=1")
 				if ok && (page.Total != len(query.keys) || len(page.Issues) != min(1, len(query.keys)-1)) {
-					t.Errorf("?%s page contains %v with total %d, want offset 1 of %v", query.address, summaryKeys(page.Issues), page.Total, query.keys)
+					t.Errorf("?%s page contains %v with total %d, want offset 1 of %v", query.address, issuestest.SummaryKeys(page.Issues), page.Total, query.keys)
 				}
 			}
 		}
