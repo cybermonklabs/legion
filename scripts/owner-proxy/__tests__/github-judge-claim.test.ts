@@ -39,14 +39,6 @@ test.each([review, waitingDeployment])("a $kind packet seals the claimed request
         report_to: "dispatch://EXAMPLE-1",
       })
     );
-    // Keep the real claim and packet checks while ending the worker before it asks a model.
-    const flock = Bun.which("flock");
-    if (!flock) throw new Error("flock is required for the judge claim test");
-    await writeFile(
-      join(directory, "flock"),
-      '#!/usr/bin/env bash\ncase "$3" in */process.lock) exit 0;; esac\nexec "$CLAIM_FIXTURE_FLOCK" "$@"\n',
-      { mode: 0o700 }
-    );
     const child = Bun.spawn(
       [
         process.execPath,
@@ -58,8 +50,6 @@ test.each([review, waitingDeployment])("a $kind packet seals the claimed request
         env: {
           ...process.env,
           XDG_STATE_HOME: directory,
-          PATH: `${directory}:${process.env.PATH}`,
-          CLAIM_FIXTURE_FLOCK: flock,
         },
         stdout: "pipe",
         stderr: "pipe",

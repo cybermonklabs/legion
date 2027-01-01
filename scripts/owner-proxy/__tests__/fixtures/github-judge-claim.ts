@@ -18,6 +18,18 @@ const ledger = openLedger(config.ledger);
 const session = "00000000-0000-0000-0000-000000000001";
 const found = await ledger.append(newEntry({ ...item, type: "found", actor: session, session }));
 const work = { ...item, entry_id: found.id };
+const judgeWorker = new URL(
+  "../../../../skills/owner-proxy/scripts/lib/judge-run.ts",
+  import.meta.url
+).pathname;
+const spawn = Bun.spawn;
+Bun.spawn = ((...args: unknown[]) => {
+  const [command, options] = args;
+  if (Array.isArray(command) && command[1] === judgeWorker) {
+    return Reflect.apply(spawn, Bun, [["/bin/true"], options]);
+  }
+  return Reflect.apply(spawn, Bun, args);
+}) as typeof Bun.spawn;
 let packet: string | undefined;
 try {
   const running = await startJudge(work, config, async () => {
@@ -31,5 +43,6 @@ try {
   const argument = await Bun.file(join(sealed, "argument.json")).json();
   console.log(JSON.stringify({ exitCode, claims, session: running.session, facts, argument }));
 } finally {
+  Bun.spawn = spawn;
   if (packet) await rm(packet, { recursive: true, force: true });
 }
