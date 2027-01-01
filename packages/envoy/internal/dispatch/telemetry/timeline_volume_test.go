@@ -322,6 +322,7 @@ func (v *readsOneIssue) refreshesFollowTheViews() {
 		t.Errorf("the send publishes %d events, want TL-1's event again and TL-2's new one", len(f.publish))
 	}
 	f.send(store)
+	refreshTimeline(t, store)
 	if stored, live := storedAndLive(t, store); stored == live {
 		t.Errorf("control: TL's stored visits and segments equal the live views' after a new visit of TL-2 no refresh stored")
 	}
