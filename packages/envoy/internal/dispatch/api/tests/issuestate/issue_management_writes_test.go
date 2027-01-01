@@ -163,6 +163,24 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 	})
 }
 
+// managementWritesPart deals writes to parts of one case: part p of parts takes each write whose
+// index leaves p-1 over parts. Each part calls requireManagementWrites with its writes alone, on rigs
+// of its own, so the parts run beside each other. It refuses a part past the count and a count that
+// leaves a part no write.
+func managementWritesPart(t *testing.T, writes []managementWrite, part, parts int) []managementWrite {
+	t.Helper()
+	if part < 1 || part > parts || len(writes) < parts {
+		t.Fatalf("part %d of %d parts of %d writes: want a part from 1 to the count, and a write for each part", part, parts, len(writes))
+	}
+	var dealt []managementWrite
+	for index, write := range writes {
+		if index%parts == part-1 {
+			dealt = append(dealt, write)
+		}
+	}
+	return dealt
+}
+
 // TestWithProvenSessionsOnlyAPersonOrTheControllerTakesALegionChildOffItsParent (R38, v-boundaries):
 // in a project whose proven sessions are on, listed under the parent-status rule or not, and whatever
 // the issue-create setting, an unproven session naming the managing architect on the shared token,
