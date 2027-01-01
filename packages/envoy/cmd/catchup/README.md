@@ -222,7 +222,10 @@ A session that gets no answer asks again, so a lost heartbeat costs a few second
 
 A session that takes its mail this way sends `mail` with its heartbeat: for each mailbox that it reads, the newest copy that its host has.
 That part stands in the process's presence, so every replica can read it.
-The answer then has a part `mail` too: whether the list of the session stands and fan-out has read it, the number of its newest copy, and whether a loss waits to be told.
+The answer then has a part `mail` too: whether the list of the session stands and fan-out has read it, the number of its newest copy, whether a loss waits to be told, and the flag `given_again`.
+That flag says that a copy given again, or one that came late, is not confirmed yet.
+In one heartbeat of the session about every 10 minutes it also says that a copy which the session was told is missing can still come, or that nobody has judged yet what a move lost.
+The session then asks for its mail.
 
 The presence is written first. Whatever is wrong with the mail, the answer says `stands` once the presence does:
 
@@ -366,7 +369,16 @@ One process with 8 processors held only the reader and its connection, with a se
 Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
 
 - **The calls and duties of the service come on top.** They were not measured together with old mail. The [calls of `list` that wait](#memory-of-the-pod) can take about 595 MiB, by the sum. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
-- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text. The reader asks for up to 1,000 copies at a time, as many as fit at that size. So it can go over the setting by what larger copies of that one request take more. Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
+- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text, those 512 among them.
+  The reader asks for up to 1,000 copies at a time, as many as fit at that size.
+  So it can go over the setting by what larger copies of that one request take more.
+  It can also go over it by the copies that it looks up one by one at the leader, since those ask for no room.
+  Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
+- **Copies that wait give their room back.** The reader keeps the newest copy that it has of a session until it has the next one too, unless that copy is the session's last.
+  Where such copies fill the setting, it can read nothing more.
+  So after 15 seconds without room it drops the copies of sessions that can get no page, and tells these sessions when to ask again.
+  It begins with the session that came last and ends once half of the setting is free.
+  It reads the dropped copies anew later.
 - **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
 
 ### Order of the rollout
