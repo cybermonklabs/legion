@@ -412,8 +412,9 @@ event (its `app_mentions:read` scope). The listener checks every delivery's sign
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
 `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
 `chat:write`, `files:read`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
-The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
-Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
+An installation that uses the standalone intake receiver sends Slack webhooks to the receiver's `/webhook/slack` route.
+The receiver checks the signature and stores the request in the cloud queue.
+The listener reads that queue and passes the delivery through the same Slack handler.
 
 A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.

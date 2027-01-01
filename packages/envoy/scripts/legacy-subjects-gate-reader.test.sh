@@ -28,6 +28,10 @@ rows=(
   authorization-first-hold.golden
   authorization-login-level-0.golden
   authorization-login-level-1.golden
+  authorization-login-level-2.golden
+  authorization-login-level-3.golden
+  authorization-login-level-4.golden
+  authorization-login-level-5.golden
   authorization-login-level-none.golden
   authorization-login-level-none-queued.golden
   authorization-no-callout-before-timeout.golden
@@ -169,7 +173,7 @@ check "authorization-login-level-none.golden reads its three users and a callout
 check "authorization-login-level-none-queued.golden names the publishers of authorization-login-level-none.golden" \
   "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
   "$(publishers <"${goldens[authorization-login-level-none-queued.golden]}")"
-for level in 0 1; do
+for level in 0 1 2 3 4 5; do
   check "authorization-login-level-$level.golden is authorization-login-level-none.golden with the marks of level $level" \
     "$(cat -- "${goldens[authorization-login-level-$level.golden]}")" \
     "$(leveled authorization-login-level-none.golden "$level")"
