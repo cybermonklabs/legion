@@ -220,9 +220,10 @@ func (p *oncePrograms) answerLostAndHolderGone(t *testing.T) {
 	}
 }
 
-// answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's
-// before the second send. The mention's delivery then does not name the session, which gets the comment
-// once more for another reason.
+// answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's, or
+// nobody's, before the second send. The mention's delivery then does not name the session, which gets the comment
+// once more for another reason. It sees that copy only where the mention is then kept: a copy under the key of a
+// mention that can still come could take the mention from the session that it comes to.
 func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 	d := p.openDatabase(t)
 	dispatch := startDispatch(t, d, true)
@@ -262,12 +263,15 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 				t.Fatalf("the mention's delivery reads %+v, want it to name the reader no more", delivery)
 			}
 			p.logHeld(t, issue.other, reader)
-			if again := contentsOf(t, p.shown(t, reader)); len(again) != 0 {
-				t.Errorf("the reader was shown %q again", again)
+			again := p.shown(t, reader)
+			if row.free {
+				requireShownOnce(t, again, comment)
+				return
 			}
-			if !row.free {
-				requireShownOnce(t, p.shown(t, next), comment)
+			if names := contentsOf(t, again); len(names) != 0 {
+				t.Errorf("the reader was shown %q again", names)
 			}
+			requireShownOnce(t, p.shown(t, next), comment)
 		})
 	}
 

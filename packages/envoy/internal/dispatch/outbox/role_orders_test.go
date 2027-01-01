@@ -220,6 +220,11 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
 	{reader: noCopies, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: stoppedNothing, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryVanished, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: tryVanished, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextRetry},
 }
 
 // everyOrder is every order of part, those of namedOrders last, and how many each row of impossibleOrders leaves
@@ -304,9 +309,7 @@ var orderLimits = []struct {
 		return o.answerLost() && o.read == readsNoAnswer && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
 	}},
 	{"after an answer that nobody knows and a next try that was kept, each copy goes under a key of its own, since a session that took one under the mention's key before the mention would lose the mention, so the session that has it already is shown the comment again", orderCounts{besideFollowerLost: 6, beforeFollowerLost: 6, endedFollowerLost: 16}, func(o order, wrong string) bool {
-		// The copy of the session that the attempt names, and that of the role's holder, wait for the next try.
-		waits := o.copies == copiesLast || o.read == readsHolder && o.try == tryLost
-		decidedOnceKept := o.then == thenLeaves && o.read != readsNobody && waits || o.then == thenAway && o.read == readsNoMode
+		decidedOnceKept := o.then == thenLeaves && o.read != readsNobody || o.then == thenAway && o.read == readsNoMode
 		return !o.fromListener && o.answerLost() && o.reader == aFollows && decidedOnceKept && wrong == "a is shown the comment again as a copy"
 	}},
 	{"where Dispatch's own read found nobody before a send whose answer nobody knows, the mention was most likely kept, so each copy goes under a key of its own, and a session that has the mention after all is shown the comment again", orderCounts{besideFollowerLost: 55, besideRouteLost: 16, beforeFollowerLost: 57, beforeRouteLost: 18, endedFollowerLost: 57, endedRouteLost: 18}, func(o order, wrong string) bool {
@@ -419,7 +422,7 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 	playEveryOrder(t, endedRouteLost)
 }
 
-var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 738, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 569, endedFollowerLost: 738, endedRoute: 568, endedRouteLost: 737}
+var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 569, endedFollowerLost: 738, endedRoute: 568, endedRouteLost: 737}
 
 // playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
 // ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them

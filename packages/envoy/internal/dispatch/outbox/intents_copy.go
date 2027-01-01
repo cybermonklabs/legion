@@ -42,8 +42,11 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //     hold, where it names nobody or goes through the role service - returns errIntentCopyWaits, so
 //     the copy waits for the mention's outcome rather than going under the event's own key;
 //   - if an attempt of a role's mention of this event (ofEventSQL) had a try whose answer was lost
-//     (mayHaveArrived), returns that mention's key, whichever session the attempt names now, and of
-//     several the key of the one that sessionID most likely has (settledMention.beats);
+//     (mayHaveArrived), and sessionID can have that mention (mayHaveReached), returns the mention's key
+//     once nothing of it can still come (mayStillCome), and of several the key of the one that
+//     sessionID most likely has (settledMention.beats). While its try is pending and goes out before
+//     this copy, the copy waits, and where it is kept or goes out later, the copy goes under the
+//     event's own key;
 //   - if, of the attempts it read that are of this event, the newest for one of those
 //     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
 //     that names no session - returns the key under which sessionID got that mention
@@ -71,8 +74,13 @@ func decidePostIntentCopy(
 	for _, read := range attempts {
 		comes, err := keptMentionComesTo(ctx, deps, read, sessionID)
 		taken, pending = taken || comes, pending || err != nil
-		if read.mayHaveArrived && read.ofEvent && !read.kept() && read.mayHaveReached(sessionID) {
-			settled = settled.orBetter(read.settledFor(sessionID, mentionLost))
+		if read.mayHaveArrived && read.ofEvent && read.mayHaveReached(sessionID) {
+			switch {
+			case !read.mayStillCome():
+				settled = settled.orBetter(read.settledFor(sessionID, mentionLost))
+			case read.state == model.DeliveryStatePending && read.goesBeforeTheCopy():
+				pending = true
+			}
 		}
 		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 			pending = true
@@ -216,11 +224,17 @@ type intentCopyAttempt struct {
 // kept is whether Envoy keeps the attempt's mention for the role's next holder.
 func (a intentCopyAttempt) kept() bool { return model.DeliveryTaken(a.state) && a.sessionID == nil }
 
+// mayStillCome is whether the attempt's mention can reach a session after this moment: Envoy keeps it, or its try
+// is pending. A copy under its key could reach that session first, whose host would then drop the mention. No send
+// is coming for a pending attempt that reads abandoned, unless a later one stands in its place: where that one
+// fails, this one is sent again.
+func (a intentCopyAttempt) mayStillCome() bool {
+	return a.kept() || a.state == model.DeliveryStatePending && !(a.stands && a.abandoned)
+}
+
 // mayHaveReached is whether sessionID can have the mention whose answer was lost, by a try before this moment: the
 // attempt names it, or it held the role at the send. Where the relay's read before the send had no answer, any
-// session can. Where that read found nobody, the role service most likely keeps the mention. The mention then
-// comes to the role's next holder, whose host would drop it after a copy under its key, so such a copy goes
-// under its own.
+// session can. Where that read found nobody, the role service most likely keeps the mention, for a next holder.
 func (a intentCopyAttempt) mayHaveReached(sessionID string) bool {
 	return sessionID != "" && slices.Contains(a.lostMentionSessions(sessionID), sessionID)
 }
@@ -412,10 +426,10 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     session, and else the lowest target wins (settledMention.beats). The session that claims the
 //     role next drops the copy when its host already holds that mention.
 //
-// A mention that is kept for another role does not hold the copy back. Its holder may never be back, so the copy
-// goes for role's next holder. And kept mail has an order within one role alone, so the copy does not go under
-// the key of a mention that is kept, not even after a lost answer: it could come first, and the host of the
-// session that takes both would drop the mention. A session that holds both roles is shown both.
+// A mention that is kept for another role does not hold the copy back: its holder may never be back, so the copy
+// goes for role's next holder. Kept mail has an order within one role alone, so the copy can come before a mention
+// that can still come, and goes without that mention's key (mayStillCome). A session that holds both roles is then
+// shown both.
 func decideRoleIntentCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets, lostIntents []string,
 ) (skip bool, settledKeys map[string]string, err error) {
@@ -434,7 +448,7 @@ func decideRoleIntentCopy(
 			return true, nil, nil
 		}
 		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
-		if read.mayHaveArrived && read.ofEvent && !read.kept() {
+		if read.mayHaveArrived && read.ofEvent && !read.mayStillCome() {
 			for _, session := range read.lostMentionSessions(holder) {
 				choose(session, read, mentionLost)
 			}
