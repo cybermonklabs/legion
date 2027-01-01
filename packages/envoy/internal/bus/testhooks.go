@@ -80,6 +80,14 @@ func afterDefiniteAskFlush(conn *nats.Conn) {
 
 var definiteAskFlushAnswered atomic.Pointer[func(conn *nats.Conn)]
 
+var definiteFlushStarting atomic.Pointer[func(conn *nats.Conn)]
+
+func beforeDefiniteFlush(conn *nats.Conn) {
+	if starting := definiteFlushStarting.Load(); starting != nil {
+		(*starting)(conn)
+	}
+}
+
 func afterDefiniteAskFlushAnswered(conn *nats.Conn) {
 	if answered := definiteAskFlushAnswered.Load(); answered != nil {
 		(*answered)(conn)
