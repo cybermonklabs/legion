@@ -145,11 +145,15 @@ func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) 
 	case done == nil || bus.ConsumerStay(info) != back.Stay:
 		return registered, nil
 	}
+	from, err := m.comesFrom(ctx, change)
+	if err != nil {
+		return false, err
+	}
 	var untold error
 	if !done.Ready {
-		untold = m.tellProjectOfReturn(ctx, sessionID, back.Stay, change)
+		untold = m.tellProjectOfReturn(ctx, sessionID, back.Stay, missingInReturn(change, from))
 	}
-	waits, err = m.tellSessionOfReturn(ctx, sessionID, change, *done)
+	waits, err = m.tellSessionOfReturn(ctx, sessionID, change, from, *done)
 	return waits, errors.Join(untold, err)
 }
 
@@ -172,7 +176,7 @@ func (m *sessionRelays) noteReturn(ctx context.Context, sessionID string, stay u
 	})
 }
 
-func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID string, stay uint64, change native.TransferChange) error {
+func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID string, stay uint64, missing time.Time) error {
 	var agents *legionAgentRegistry
 	if m.cfg.handoff != nil {
 		agents = m.cfg.handoff.agents
@@ -187,13 +191,9 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 	}
 	if subject := m.cfg.wakeStore.projectSubject(project); subject != "" {
 		report := listenerwire.DeliveryReady{Kind: listenerwire.DeliveryReadyKind, At: m.cfg.now().UnixMilli(), Path: listenerwire.DeliveryReadyPathOld, Session: sessionID}
-		since, err := m.missingInReturn(ctx, change.Start)
-		if err != nil {
-			return err
-		}
-		if !since.IsZero() {
-			millis := since.UnixMilli()
-			report.MissingSince = &millis
+		if !missing.IsZero() {
+			since := missing.UnixMilli()
+			report.MissingSince = &since
 		}
 		payload, err := json.Marshal(report)
 		if err != nil {
@@ -212,33 +212,36 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 	return m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Ready = true })
 }
 
-func (m *sessionRelays) missingInReturn(ctx context.Context, start *native.TransferStart) (since time.Time, err error) {
-	if start.Back != nil {
-		since = start.Back.UnreadSince
+func (m *sessionRelays) comesFrom(ctx context.Context, change native.TransferChange) (time.Time, error) {
+	if change.Start.Reason == "" {
+		return time.Time{}, nil
 	}
-	if start.Reason == "" {
-		return since, nil
-	}
-	first, err := m.cfg.client.NextStoredMessage(ctx, ">", start.Seq+1)
+	first, err := m.cfg.client.NextStoredMessage(ctx, ">", change.Start.Seq+1)
 	switch {
 	case errors.Is(err, natsgo.ErrMsgNotFound):
-		return since, nil
+		return change.At, nil
 	case err != nil:
-		return since, fmt.Errorf("read the first message that this path can bring: %w", err)
-	case since.IsZero() || first.Time.Before(since):
-		return first.Time, nil
+		return time.Time{}, fmt.Errorf("read the first message that this path can bring: %w", err)
 	}
-	return since, nil
+	return first.Time, nil
 }
 
-func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID string, change native.TransferChange, done session.KnownReturn) (waits bool, err error) {
+func missingInReturn(change native.TransferChange, from time.Time) time.Time {
+	back := change.Start.Back
+	if back == nil || back.UnreadSince.IsZero() || !from.IsZero() && from.Before(back.UnreadSince) {
+		return from
+	}
+	return back.UnreadSince
+}
+
+func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID string, change native.TransferChange, from time.Time, done session.KnownReturn) (waits bool, err error) {
 	if done.Told && !change.Start.TellsMore(done.LostSince, done.WentToSince) {
 		return false, nil
 	}
 	if back := change.Start.Back; back != nil && back.Places != nil && m.cfg.now().Before(back.Places.Until) {
 		return true, nil
 	}
-	letter, tells := letterOfReturn(sessionID, change, m.cfg.now())
+	letter, tells := letterOfReturn(sessionID, change, from, m.cfg.now())
 	stay := change.Stay()
 	if !tells {
 		return false, m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Told = true })
@@ -280,8 +283,8 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 	return false, m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Told = done.Letter != nil && *done.Letter == identity })
 }
 
-func letterOfReturn(sessionID string, change native.TransferChange, at time.Time) (letter contracts.Envelope, tells bool) {
-	lines := slices.Concat(linesOfLoss(change), linesOfLeft(change.Start.Back))
+func letterOfReturn(sessionID string, change native.TransferChange, from, at time.Time) (letter contracts.Envelope, tells bool) {
+	lines := slices.Concat(linesOfLoss(change, from), linesOfLeft(change.Start.Back))
 	if len(lines) == 0 {
 		return contracts.Envelope{}, false
 	}

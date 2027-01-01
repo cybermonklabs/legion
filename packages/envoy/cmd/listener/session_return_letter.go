@@ -17,7 +17,7 @@ func joinLines(first string, lines []string, last string) string {
 
 func shownTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
-func linesOfLoss(change native.TransferChange) (lines []string) {
+func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) {
 	start := change.Start
 	since, _ := start.MissingSince()
 	open := len(start.Lost) > 0 && start.Lost[0].OpenStart
@@ -28,7 +28,7 @@ func linesOfLoss(change native.TransferChange) (lines []string) {
 		lines = append(lines, "Messages from "+shownTime(since)+" on can be missing.")
 	}
 	if start.Reason != "" {
-		lines = append(lines, "Envoy does not know which message your session read last. So messages can be missing, and some can come again.")
+		lines = append(lines, "Envoy does not know which message your session read last. Messages from "+shownTime(from)+" on can come again, and older ones can be missing.")
 	}
 	if start.Back == nil {
 		return lines
