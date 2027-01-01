@@ -57,6 +57,7 @@ type fakeCalls struct {
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	stands  func(session string) (native.HeartbeatMail, error)
+	follows func()
 	asked   atomic.Int64
 }
 
@@ -87,10 +88,23 @@ func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Calle
 	return f.refuse(caller, request)
 }
 
-func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, error) {
+func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error) {
 	f.asked.Add(1)
-	return f.stands(session)
+	mail, err := f.stands(session)
+	if f.follows == nil {
+		return mail, nil, err
+	}
+	return mail, &calls.Followed{}, err
 }
+
+func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) error {
+	f.follows()
+	return nil
+}
+
+func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }
+
+func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }
 
 type waveClock struct{ *clocktest.Fake }
 
@@ -531,6 +545,8 @@ func TestEachCaseIsCountedAndWritesOneLineAMinute(t *testing.T) {
 	require.EqualValues(t, 4, counted(lists.StoreSettings))
 	require.EqualValues(t, 2, counted(lists.NumberWentBack))
 	require.EqualValues(t, 1, counted(lists.ListOld))
+	finds(lists.HandoverOld, "ses_a", line{Case: "handover_old", Session: "ses_a"})
+	require.EqualValues(t, 1, counted(lists.HandoverOld))
 }
 
 func TestARecordsStoreWithOtherSettingsIsNotReady(t *testing.T) {
@@ -574,11 +590,14 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 		})
 	}})
 	first, second := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)
-	require.ElementsMatch(t, []string{"renewal", "lists"}, []string{first.name, second.name})
+	third := testwait.Receive(t, "the third duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first.name, second.name, third.name})
 	require.Regexp(t, `^[0-9a-f]{32}$`, first.settings.Holder)
 	require.Equal(t, first.settings.Holder, second.settings.Holder)
+	require.Equal(t, first.settings.Holder, third.settings.Holder)
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
+	require.NotNil(t, third.work)
 
 	conns, release := first.settings.Hold()
 	require.Same(t, b.service.StorageLogin(), conns.Log)
@@ -595,10 +614,14 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.Zero(t, b.metric(t, "envoy_catchup_lists_uncompared"), "a replica that lost the duty still tells of open lists")
 	first.settings.Ran("renewal")
 	require.EqualValues(t, b.clock.Now().Unix(), b.metric(t, `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`))
+	first.settings.Holds("looks", true)
+	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_duty_held{duty="looks"}`))
+	require.Zero(t, b.metric(t, `envoy_catchup_lists_total{what="handed_over"}`))
 
 	require.NoError(t, b.stop())
 	require.Error(t, first.ctx.Err())
 	require.Error(t, second.ctx.Err())
+	require.Error(t, third.ctx.Err())
 	require.Empty(t, begun)
 }
 

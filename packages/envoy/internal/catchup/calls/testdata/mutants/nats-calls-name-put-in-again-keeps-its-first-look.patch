@@ -3,16 +3,16 @@
 # must fail: TestANameThatIsPutInAgainNeedsTwoNewLooks
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -225,7 +225,11 @@
+@@ -264,7 +264,11 @@
+ 		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
  			record.StatedRecordsID = at.RecordAt.StoreID
  		}
- 		if len(c.names) != 0 {
--			forms.PutUnfinished(record, c.names)
-+			for _, name := range c.names {
-+				if !slices.Contains(record.Unfinished, name) {
-+					record.Unfinished = append(slices.Clone(record.Unfinished), name)
-+				}
+-		forms.PutUnfinished(record, behind)
++		for _, name := range behind {
++			if !slices.Contains(record.Unfinished, name) {
++				record.Unfinished = append(slices.Clone(record.Unfinished), name)
 +			}
- 			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
- 				record.Unfinished, record.Leaving = left, nil
- 			}
++		}
+ 		return nil
+ 	}
+ 	if gap := c.owedGap(at, came, decision); gap != nil {

@@ -145,7 +145,7 @@ func TestEachWaitLiesInItsRange(t *testing.T) {
 			return time.Duration(resultOf(d, renewedList(t, nil), told{Scope: fullScope}).Later.RetryAfterMs), false
 		}, ms(RetryMin), ms(RetryMax), false},
 		{"a replaced session", func() (time.Duration, bool) {
-			return time.Duration(replacedOf([]string{"ses_b"})["ses_b"].RetryAfterMs), false
+			return time.Duration(wordOf(mailrules.ReplacementDecision{Status: native.SessionReplacedStatusTryAgain}).RetryAfterMs), false
 		}, ms(RetryMin), ms(RetryMax), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -170,8 +170,9 @@ func TestOnlyAnotherWriterMakesACallBeginAnew(t *testing.T) {
 	require.False(t, overtaken(&lists.TryAgain{Why: "the list did not come to rest", Err: lists.ErrChanged}))
 }
 
-func TestAReplacedSessionIsOnlyNamedWhereTheCallNamesOne(t *testing.T) {
-	require.Nil(t, replacedOf(nil))
-	require.Equal(t, map[string]native.SessionReplaced{}, replacedOf([]string{}))
-	require.Equal(t, native.SessionReplacedStatusTryAgain, replacedOf([]string{"ses_b"})["ses_b"].Status)
+func TestOnlyTheWordForAnotherTryNamesATime(t *testing.T) {
+	again := wordOf(mailrules.ReplacementDecision{Status: native.SessionReplacedStatusTryAgain})
+	require.NotZero(t, again.RetryAfterMs)
+	held := mailrules.ReplacementDecision{Status: native.SessionReplacedStatusHeld, By: "ses_b"}
+	require.Equal(t, native.SessionReplaced{Status: native.SessionReplacedStatusHeld, By: "ses_b"}, wordOf(held))
 }

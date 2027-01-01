@@ -11,6 +11,7 @@ go_library(
         "end.go",
         "inherited.go",
         "list.go",
+        "looks.go",
         "losses.go",
         "mail.go",
         "move.go",
@@ -21,6 +22,8 @@ go_library(
         "replaced.go",
         "request.go",
         "stands.go",
+        "takeover.go",
+        "waking.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup/calls",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -51,6 +54,44 @@ _WAY_A = [
     "TestTheRealListKeepsTheWayAModel",
 ]
 
+# keep
+HANDOVER_TESTS = [
+    "TestAChainIsTakenWhole",
+    "TestAClosedValueOpensOnlyOnTheSessionsOwnList",
+    "TestAClosedValueTakesNoNames",
+    "TestAFormerReaderGetsTheMailBack",
+    "TestAHandoverComesAfterAllThatKeepsIt",
+    "TestAHandoverThatBothStoresLost",
+    "TestAHandoverThatBothStoresLostIsFoundWithinADay",
+    "TestAHeartbeatOverAHandoverTakesNoNameOut",
+    "TestAHeartbeatThatReadBeforeTheHandover",
+    "TestALeftOutSessionEndsWithItsOwnRenewal",
+    "TestALeftOutSessionWhoseEndFailsIsStillRead",
+    "TestALookAtACopyFromBeforeTheHandoverTakesNothingOut",
+    "TestALookEndsOnlyOnceTheReaderHasTheNames",
+    "TestALookNeverNamesAnotherPersonsSession",
+    "TestALookStaysWhileItsNameLeadsNowhere",
+    "TestALookWaitsForWhoeverAsked",
+    "TestANameThatFellOutInALostRaceIsEnded",
+    "TestANameThatLeadsNowhereLeavesAtTheSecondLook",
+    "TestANameWithoutAnAnswerStaysUnfinished",
+    "TestAReplacedSessionWakes",
+    "TestARequestWithoutStartWritesNothingOverAHandover",
+    "TestASessionOfARestoredRecordNamesItsSessionsAgain",
+    "TestASessionThatWentBackIsToldOnce",
+    "TestASignInBringsEveryNameBack",
+    "TestASignInThatStopsBeforeItsList",
+    "TestAStoredNameIsNoProof",
+    "TestAnEndedSessionLooksAtNoName",
+    "TestAnEntryThatCameMeanwhileIsJudgedAnew",
+    "TestAnOpenedValueCountsTheNamesThatCameMeanwhile",
+    "TestAnUnreadSessionCountsAsLive",
+    "TestEachAnswerCountsTheNamesBehindATakenSession",
+    "TestEachNameGetsItsWord",
+    "TestTheAgentHearsHowManyWereLeftOut",
+    "TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands",
+]
+
 go_test(
     name = "calls_test",
     size = "small",
@@ -59,8 +100,11 @@ go_test(
         "answer_test.go",
         "end_live_test.go",
         "full_record_live_test.go",
+        "handover_end_live_test.go",
+        "handover_rig_test.go",
         "leaving_live_test.go",
         "list_live_test.go",
+        "looks_live_test.go",
         "losses_test.go",
         "mail_live_test.go",
         "mail_reads_live_test.go",
@@ -74,7 +118,9 @@ go_test(
         "replaced_live_test.go",
         "rig_test.go",
         "stands_live_test.go",
+        "takeover_live_test.go",
         "unseen_live_test.go",
+        "waking_live_test.go",
         "way_a_carriers_test.go",
         "way_a_replay_live_test.go",
         "way_live_test.go",
@@ -110,6 +156,7 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],
 )
@@ -122,10 +169,11 @@ go_tagged_test(
     args = [
         "-test.parallel=8",
         "-test.skip",
-        anchored(_WAY_A),
+        anchored(_WAY_A + HANDOVER_TESTS),
     ],
     deadline = 60,
     shards = 5,
+    shared_inner = True,
     tag = "natslive",
 )
 
@@ -148,4 +196,18 @@ go_test_part(
     deadline = 60,
     shared = True,
     tools = ["quint"],
+)
+
+# keep
+go_test_part(
+    name = "handover_natslive_test",
+    size = "small",
+    of = "calls_natslive_test",
+    args = [
+        "-test.parallel=4",
+        "-test.run",
+        anchored(HANDOVER_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
 )

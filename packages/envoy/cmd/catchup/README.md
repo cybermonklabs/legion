@@ -286,10 +286,15 @@ It writes `catch-up cannot tell who holds a duty` once, and goes on with the mai
 
 ## What one replica does for all sessions
 
-Two duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
+Three duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
 
 - **`renewal`** writes the list of each session again every 6 hours, since the stores keep it for 72, and once more after the session has left. A session counts as present as long as the [service's own record](#the-services-own-record) does not say that its absence is known. This duty goes on where the build of a NATS server is refused, since the lists would end without it.
   Once the log has refused or not answered 64 tries since the last entry that it took, the pass ends, the next one begins on time, and none of it counts as a run.
+- **`looks`** goes once a minute through the open requests for the mail of replaced sessions, 16 at a time.
+  A session that starts for another one gets that one's mail at once only where the other is known to be gone; else its request stands in the key `look.<session>` of `envoy_session_records`.
+  The duty gives the mail to the first session that has asked and is there, once the replaced one has sent no heartbeat for 5 minutes or has stopped.
+  A session whose presence cannot be read counts as there.
+  The duty does nothing while the build of a NATS server is refused, since a request decides who gets the mail.
 - **`lists`** compares all lists with the log, 16 at a time, after the log or `envoy_session_records` was made anew, and at most once an hour when a replica finds that the log has lost a list.
   The sessions whose list has no copy in `envoy_session_records` come first.
   Until they are through, a session without a copy can be one that a backup lacks: each of its calls is `unavailable`, and so are `mail`, `receipt` and `refuse` of a session that replaced it, whose own mail is `unknown`.
@@ -377,10 +382,10 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_calls_dropped_total` | Calls other than heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_copies_total` | Copies of mail, by `what`: `confirmed` (a receipt has moved a place past the copy), `refused` (its session's host can never take it), `repeated` (a page has given it again), `expired` (it had ended before the session read it), `read_later` (`mail` has read its text more than a minute after the log stored the message, each time, also where the text did not go out). `confirmed` and `refused` count in the replica whose write the store confirmed, so a copy counts once where two replicas take the same call, and not at all where that confirmation is lost |
 | `envoy_catchup_cases_total` | What an operator has to know, by `case`. The log has at most one line a minute for each case, with the session of the finding that wrote it. `build_refused` names no session, and has one line until the build is served again or the reason changes |
-| `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal` or `lists` |
+| `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal`, `lists` or `looks` |
 | `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did. A pass of `renewal` that ended early, since the log took nothing, is no run |
 | `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, although it has tried all lists; 0 while it does not hold the duty `lists` |
-| `envoy_catchup_lists_total` | Lists that the replica wrote or compared by itself, by `what`: `renewed`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
+| `envoy_catchup_lists_total` | Lists and handovers that the replica wrote or compared by itself, by `what`: `renewed`, `handed_over`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
 
 The cases are:
 
@@ -394,6 +399,8 @@ The cases are:
 | `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
+| `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
+| `handover_old` | The handover of a session was last written more than 48 hours ago, although the session that it leads to is there, or has a last entry that still stands. It ends after 72 |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
 | `list_old` | A pass could not renew a list that has to be renewed, and the log last took that list more than 48 hours ago |
 | `copy_beside_chain` | A copy of a session's mail stands beside the chain in which each copy names the one before it. The session is told of a loss |
@@ -414,7 +421,7 @@ The cases are:
 | `page` | `mail` | A page that is whole, or that says `more` |
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies, which does not exist yet, or for anything else that cannot be read or judged now |
-| `gaps_full` | `mail` | The record holds 32 losses or more that no receipt has named, and the page gives the first 32 of them alone |
+| `gaps_full` | `mail` | The record holds 32 gaps or more that no receipt has named, and the page gives the first 32 of them alone |
 | `no_place` | `list` | `unavailable` for a sign-in that got no place in time or none of the reads that sign-ins have at the stores, or came while as many were held as may be |
 | `no_group` | `list` | `unavailable` for a sign-in that waited too long for the group of its list |
 | `end_unavailable` | `list` | `unavailable` for the end of a list, for whatever reason. It is apart since one program sends its end several times |

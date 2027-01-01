@@ -3,17 +3,12 @@
 # must fail: TestANameTooLongForAKeyIsUnknown
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -224,12 +224,7 @@
+@@ -264,7 +264,7 @@
  		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
  			record.StatedRecordsID = at.RecordAt.StoreID
  		}
--		if len(c.names) != 0 {
--			forms.PutUnfinished(record, c.names)
--			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
--				record.Unfinished, record.Leaving = left, nil
--			}
--		}
-+		forms.PutUnfinished(record, c.request.Replaces)
+-		forms.PutUnfinished(record, behind)
++		forms.PutUnfinished(record, slices.Concat(behind, c.request.Replaces))
  		return nil
  	}
  	if gap := c.owedGap(at, came, decision); gap != nil {

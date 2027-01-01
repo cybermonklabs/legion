@@ -3,12 +3,16 @@
 # must fail: TestALossAlwaysFindsRoomAndAnotherGapNeedsIt
 --- a/packages/envoy/internal/catchup/lists/record.go
 +++ b/packages/envoy/internal/catchup/lists/record.go
-@@ -101,7 +101,7 @@
+@@ -131,11 +131,7 @@
+ 		case native.SessionMailGapKindWentBack:
+ 			numbers.Gaps = mailrules.AddWentBack(numbers.Gaps, next, joined)
+ 		default:
+-			added := mailrules.AddGap(numbers.Gaps, next, joined)
+-			if !added.Write {
+-				return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
+-			}
+-			numbers.Gaps = added.Gaps
++			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
  		}
- 		next, joined := *gap, newID()
- 		next.ID = newID()
--		if next.Kind == "lost" {
-+		if next.Kind != "" {
- 			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
- 		} else if added := mailrules.AddGap(numbers.Gaps, next, joined); added.Write {
- 			numbers.Gaps = added.Gaps
+ 		if err := forms.PutNumbers(&record, numbers); err != nil {
+ 			return k.failed(r.Session, "the session's record was not changed", err)

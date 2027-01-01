@@ -5,6 +5,7 @@ package lists
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -742,9 +743,9 @@ func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {
 	r.put(recordsSubject+"replaced.ses_a", names)
 
 	r.clock.Advance(7 * time.Hour)
-	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", Attendance{Present: true})
+	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", as(Attendance{Present: true}), true)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.Equal(t, Renewed, renewed.Did)
 	_, record, gaps := r.recordOf("ses_a")
 	require.Equal(t, []string{"ses_y", "ses_z"}, record.Unfinished)
 	require.Equal(t, []int{0, 1}, record.Leaving.At)
@@ -879,4 +880,71 @@ func TestALossAlwaysFindsRoomAndAnotherGapNeedsIt(t *testing.T) {
 		require.Equal(t, at.Gap.ID, gaps[32].ID)
 		require.Equal(t, int64(5-i), gaps[32].Since)
 	}
+}
+
+func TestASessionThatWentBackLeavesTheUnfinishedOnes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	at, err := r.Reopen(r.ctx(), r.store, r.stores("ses_a", "one"), []string{"ses_back", "ses_x"})
+	require.NoError(t, err)
+	full := make([]stores.StoredGap, 32)
+	for i := range full {
+		full[i] = stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentTo, Session: "ses_x", MailboxID: r.mailID(), Since: 1, To: "ses_y", Noted: true}
+	}
+	at, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) (err error) {
+		record.Gaps, err = stores.EncodeGaps(full)
+		return err
+	})
+	require.NoError(t, err)
+	goes := func(from State, since int64) (State, stores.StoredGap) {
+		t.Helper()
+		got, err := r.NoteWentBack(r.ctx(), r.store, from, "ses_back", since)
+		require.NoError(t, err)
+		_, record, gaps := r.recordOf("ses_a")
+		require.Equal(t, []string{"ses_x"}, record.Unfinished)
+		require.Len(t, gaps, 33)
+		return got, gaps[32]
+	}
+	at, first := goes(at, 500)
+	require.Equal(t, native.SessionMailGapKindWentBack, first.Kind)
+	require.Equal(t, "ses_back", first.Session)
+	require.Equal(t, r.mailID(), first.MailboxID)
+	require.EqualValues(t, 500, first.Since)
+
+	version := r.version("ses_a")
+	_, same := goes(at, 900)
+	require.Equal(t, first, same)
+	require.Equal(t, version, r.version("ses_a"), "a repeat writes nothing")
+
+	at, err = r.Reopen(r.ctx(), r.store, at, []string{"ses_back"})
+	require.NoError(t, err)
+	_, joined := goes(at, 900)
+	require.EqualValues(t, 500, joined.Since, "it has come and gone once more")
+	require.NotEqual(t, first.ID, joined.ID)
+}
+
+func TestAWayBackThatTheRecordCannotTakeIsToldToTheCaller(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	at, err := r.Reopen(r.ctx(), r.store, r.stores("ses_a", "one"), []string{"ses_back"})
+	require.NoError(t, err)
+	at, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
+		body, err := stores.EncodeSession(*record)
+		if record.Fields == nil {
+			record.Fields = map[string]json.RawMessage{}
+		}
+		record.Fields["later"] = json.RawMessage(`"` + strings.Repeat("x", 344_064-len(body)-64) + `"`)
+		return err
+	})
+	require.NoError(t, err)
+	r.heard.take()
+
+	_, err = r.NoteWentBack(r.ctx(), r.store, at, "ses_back", 500)
+	requireAgain(t, err)
+	require.ErrorIs(t, err, stores.ErrRecordTooLarge)
+	cases, _, _ := r.heard.take()
+	require.Equal(t, []Case{ValueTooLarge}, cases)
+	_, record, gaps := r.recordOf("ses_a")
+	require.Equal(t, []string{"ses_back"}, record.Unfinished)
+	require.Empty(t, gaps)
 }

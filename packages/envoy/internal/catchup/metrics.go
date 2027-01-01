@@ -72,7 +72,7 @@ func newSeries(s *Service) series {
 	s.registry.NewGaugeFunc("envoy_catchup_writes_under_way", "Writes of presences that the store has not confirmed yet.", func() int64 { return int64(len(s.places)) })
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_timestamp_seconds", "When the read service's record of itself was last stored, as this replica read or wrote it, and 0 until it has done either.", s.timestamp(&s.recordedAt))
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_since_timestamp_seconds", "From when presences are written without a break, as the read service's record of itself said when this replica last read it. 0 where it read none.", s.timestamp(&s.recordsSince))
-	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists}}
+	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists, dutyLooks}}
 	return series{
 		heartbeats: s.registry.NewFixedCounter("envoy_catchup_heartbeats_total", "Heartbeats by what became of them.", metrics.Label{Name: "outcome", Values: []string{
 			string(native.HeartbeatPresenceStands), string(native.HeartbeatPresenceEnded),
@@ -95,13 +95,13 @@ func newSeries(s *Service) series {
 		}}),
 		cases: s.registry.NewFixedCounter("envoy_catchup_cases_total", "What the replica has found that an operator has to know, by case.", metrics.Label{Name: "case", Values: []string{
 			string(lists.ListForeign), string(lists.ListPassedOver), string(lists.ListNumberTooHigh), string(lists.NumberWentBack),
-			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(lists.ValueTooLarge),
-			string(lists.ListOld),
+			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(calls.LeftOutStays), string(lists.ValueTooLarge),
+			string(lists.ListOld), string(lists.HandoverOld),
 			string(calls.CopyBesideChain), string(calls.CopyDamaged), string(calls.CopyTooYoung),
 			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong),
 		}}),
 		lists: s.registry.NewFixedCounter("envoy_catchup_lists_total", "Lists of sessions that the replica wrote or compared by itself.", metrics.Label{Name: "what", Values: []string{
-			string(lists.Renewed), string(lists.Repaired), string(lists.TakenOver), string(lists.Compared),
+			string(lists.Renewed), string(lists.HandedOver), string(lists.Repaired), string(lists.TakenOver), string(lists.Compared),
 		}}),
 		dutyHeld:    s.registry.NewFixedGauge("envoy_catchup_duty_held", "1 while this replica is the one that does the duty for all sessions.", duty),
 		dutyLastRun: s.registry.NewFixedGauge("envoy_catchup_duty_last_run_timestamp_seconds", "When this replica last ended a run of the duty, and 0 where it never did.", duty),

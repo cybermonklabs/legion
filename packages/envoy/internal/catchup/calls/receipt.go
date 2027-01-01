@@ -145,7 +145,7 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 	}
 	leaves := c.mayLeave(ctx, c.store, c.session, behind, look)
 	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
-		forms.LeaveUnfinished(record, leaves, now)
+		forms.LeaveUnfinished(record, says(own.Newest, behind, leaves), now)
 	})
 	if err != nil {
 		return native.SessionPlaces{}, err

@@ -4,12 +4,12 @@
 # must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -98,9 +98,6 @@
+@@ -105,9 +105,6 @@
  		for _, each := range found {
  			links[each.Session] = each
  		}
 -	}
--	if err := c.stoodTogether(ctx, store, links); err != nil {
+-	if err := c.settings.Keeper.StoodTogether(ctx, store, links); err != nil {
 -		return nil, err
  	}
  	for i := range out {

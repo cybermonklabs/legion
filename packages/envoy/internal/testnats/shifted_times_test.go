@@ -98,4 +98,13 @@ func TestARelayThatShiftsTimesShiftsEachTimeOfAStreamAndNoneOfABucket(t *testing
 		t.Fatalf("read the bucket: %v", err)
 	}
 	require("the entry's time", entry.Created(), false)
+	const read, last = "$JS.API.STREAM.MSG.GET.KV_shifted", `{"last_by_subj":"$KV.shifted.key"}`
+	require("the time of the bucket's value", ask(read, last).Message.Time, false)
+
+	var strides testnats.Strides
+	relay.ShiftAllTimes(strides.At)
+	require("the time of the bucket's value before the clock's first stride", ask(read, last).Message.Time, false)
+	strides.Take(before.Add(-time.Second), ahead)
+	strides.Take(time.Now().Add(time.Hour), 2*ahead)
+	require("the time of the bucket's value where buckets are shifted too", ask(read, last).Message.Time, true)
 }
