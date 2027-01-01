@@ -66,17 +66,27 @@ const RewriteByPerson = "person"
 // kept, absent for none. AgentAnswer is whether the rewrite read the asking session's answer to
 // Dispatch's side question, and QuestionMessage the message that keeps that question and its
 // answer, on the asking session's own conversation, absent where no side question was sent.
-// Original is set on a refine alone, the edit that writes a rewrite that read the answer over the
-// run's first rewrite: the wording before that first rewrite, the agent's own, since the refine's
-// previous wording is the first rewrite.
+// Original carries the words before the run's first write, including rich block wording. A
+// refine's previous wording is the first rewrite, while its Original stays the same.
 type AskRewriteEdit struct {
-	By              string       `json:"by"`
-	AskedBy         Actor        `json:"asked_by"`
-	Reason          string       `json:"reason"`
-	Kept            []string     `json:"kept,omitempty"`
-	AgentAnswer     bool         `json:"agent_answer"`
-	QuestionMessage string       `json:"question_message,omitempty"`
-	Original        *TextWording `json:"original,omitempty"`
+	By              string               `json:"by"`
+	AskedBy         Actor                `json:"asked_by"`
+	Reason          string               `json:"reason"`
+	Kept            []string             `json:"kept,omitempty"`
+	AgentAnswer     bool                 `json:"agent_answer"`
+	QuestionMessage string               `json:"question_message,omitempty"`
+	Original        *TextWording         `json:"original,omitempty"`
+	BlockReceipt    *BlockRewriteReceipt `json:"block_receipt,omitempty"`
+}
+
+// BlockRewriteReceipt binds the saved decision question to its accepted start. Snapshot is a
+// base64 Yjs V1 snapshot of item clocks and deletions at the write, with no item contents.
+type BlockRewriteReceipt struct {
+	BlockID   string    `json:"block_id"`
+	RunAt     time.Time `json:"run_at"`
+	Saved     string    `json:"saved"`
+	Snapshot  string    `json:"snapshot"`
+	Unchanged bool      `json:"unchanged,omitempty"`
 }
 
 // The states of a rewrite (TextRewrite.State).
@@ -100,12 +110,13 @@ const (
 // on reads, and on the payloads of ask.rewriting and ask.rewrite_failed, never on an ask.edited;
 // absent where no rewrite touched the text.
 type TextRewrite struct {
-	State        string      `json:"state"`
-	By           string      `json:"by"`
-	At           time.Time   `json:"at"`
-	Original     TextWording `json:"original"`
-	Reason       string      `json:"reason,omitempty"`
-	Instructions string      `json:"instructions,omitempty"`
+	State        string               `json:"state"`
+	By           string               `json:"by"`
+	At           time.Time            `json:"at"`
+	Original     TextWording          `json:"original"`
+	Reason       string               `json:"reason,omitempty"`
+	Instructions string               `json:"instructions,omitempty"`
+	BlockReceipt *BlockRewriteReceipt `json:"block_receipt,omitempty"`
 }
 
 // AskRewriteEventPayload is the payload of ask.rewriting and ask.rewrite_failed: the ask (ID)
