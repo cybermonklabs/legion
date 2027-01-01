@@ -510,8 +510,9 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
-		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
+		dropsAnswer: true,
+		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
+		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -541,6 +542,17 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
+	},
+	"DeclareTaskWaitBody": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			body, err := json.Marshal(map[string]any{"task_wait": sampled[report.TaskWaitDeclaration](d, "TaskWaitDeclaration")})
+			if err != nil {
+				return err
+			}
+			return errorOf(c.DeclareTaskWaitBody(ctx, callIssue, "wait", body))
+		},
+		dropsAnswer: true,
+		routes:      []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
 	},
 	"EndTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
