@@ -7,6 +7,7 @@ import { ApiError } from "./client";
 import { readState } from "./page-error";
 import {
   artifactQueryOptions,
+  artifactRowQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -51,6 +52,21 @@ const pairs = [
     "an issue's document by its address and by its id",
     { queryKey: ["artifacts", "CORE-1", "notes"] },
     artifactQueryOptions("artifact-1"),
+  ],
+  [
+    "a document with its versions and without them",
+    artifactQueryOptions("artifact-1"),
+    artifactRowQuery("artifact-1"),
+  ],
+  [
+    "a document by its address and by its id without its versions",
+    projectArtifactQuery({ kind: "document", ...document }),
+    artifactRowQuery("artifact-1"),
+  ],
+  [
+    "an issue's document by its address and by its id without its versions",
+    { queryKey: ["artifacts", "CORE-1", "notes"] },
+    artifactRowQuery("artifact-1"),
   ],
 ] as const;
 

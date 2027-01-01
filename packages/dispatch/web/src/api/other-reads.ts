@@ -40,9 +40,6 @@ function issueOf(query: Query): unknown {
 function otherKeyOf(query: Query): QueryKey | undefined {
   const [kind, first, form, ...more] = query.queryKey;
   switch (kind) {
-    case "artifact-ref":
-    case "artifacts":
-      return ["artifact", idOf(query)];
     case "ask":
       return ["ask-thread", first];
     case "ask-thread":
@@ -67,13 +64,25 @@ function otherKeyOf(query: Query): QueryKey | undefined {
   }
 }
 
+const DOCUMENT_ADDRESSES: readonly QueryKey[] = [["artifact-ref"], ["artifacts"]];
+
+function documentReadsBeside(cache: QueryCache, query: Query): readonly Query[] {
+  const byId = query.queryKey[0] === "artifact";
+  const id = byId ? query.queryKey[1] : idOf(query);
+  const copies = [["artifact", id], ["artifact", id, "row"]].map(hashKey);
+  const others = copies.flatMap((copy) =>
+    copy === query.queryHash ? [] : (cache.get(copy) ?? [])
+  );
+  if (!byId) return others;
+  if (!copies.includes(query.queryHash)) return [];
+  const addresses = DOCUMENT_ADDRESSES.flatMap((queryKey) => cache.findAll({ queryKey }));
+  return [...others, ...addresses.filter((address) => idOf(address) === id)];
+}
+
 export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] {
   const { queryKey } = query;
-  if (queryKey[0] === "artifact") {
-    if (queryKey.length !== 2) return [];
-    return [["artifact-ref"], ["artifacts"]]
-      .flatMap((addresses) => cache.findAll({ queryKey: addresses }))
-      .filter((address) => idOf(address) === queryKey[1]);
+  if (queryKey[0] === "artifact" || DOCUMENT_ADDRESSES.some(([kind]) => kind === queryKey[0])) {
+    return documentReadsBeside(cache, query);
   }
   if (queryKey[0] === "members") {
     return cache.findAll({ predicate: (page) => page !== query, queryKey: ["members"] });
