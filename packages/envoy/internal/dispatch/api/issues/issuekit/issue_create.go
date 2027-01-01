@@ -254,7 +254,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, external.reference)
+			_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, referenceRepo, referenceNumber)
 			switch {
 			case err == nil:
 				s.answerExternalCreateRace(w, r, tx, input, external, actor)
@@ -806,8 +806,8 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
 // project before its key can be returned to the caller.
-func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, reference string) (string, error) {
-	keys, err := IssueRefKeysOn(ctx, q, reference)
+func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, repo, number string) (string, error) {
+	keys, err := externalLinkHolders(ctx, q, repo, number)
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
