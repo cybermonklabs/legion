@@ -23,17 +23,20 @@ func (*AccountGateJob) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGateJob")
 }
 
-// AccountGateStoresJob is the Job that makes the hub's stores.
+// AccountGateStoresJob is the Job that makes the hub's stores. Check refuses one without an image. The schema calls
+// the image optional, since an earlier release wrote states without it, and one that cannot be read stops each
+// preview and each deploy.
 type AccountGateStoresJob struct {
 	Namespace string `pulumi:"namespace"`
 	Name      string `pulumi:"name"`
-	Image     string `pulumi:"image"`
+	Image     string `pulumi:"image,optional"`
 	Hash      string `pulumi:"hash"`
 }
 
 // Annotate describes the type in the schema.
-func (*AccountGateStoresJob) Annotate(annotation infer.Annotator) {
+func (j *AccountGateStoresJob) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGateStoresJob")
+	annotation.Describe(&j.Image, "The image that the Job runs, pinned by digest. A stack has to give it: it is optional only for a state of an earlier release, which has none.")
 }
 
 // AccountGateInputs is what a stack says of its hub.
