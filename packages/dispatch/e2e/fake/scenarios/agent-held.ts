@@ -3,7 +3,6 @@ import { answers, type Endpoint } from "../endpoint";
 import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
-import { myInbox } from "../endpoints/threads";
 import { agentSession, person, world } from "../world";
 import type { Scenario } from "./scenario";
 
@@ -55,7 +54,6 @@ export function agentHeldScenario(): Scenario {
     endpoints: [
       send,
       agentConversation(() => sent.map((message) => ({ message, replies: [] }))),
-      myInbox,
       ...shellEndpoints,
       ...agentEndpoints,
       agentStates,

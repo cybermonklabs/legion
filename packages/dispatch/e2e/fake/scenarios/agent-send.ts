@@ -7,6 +7,7 @@ import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
 import { tree } from "../endpoints/threads";
+import { replacing } from "../hidden";
 import { agentSession, person, world } from "../world";
 import type { Scenario } from "./scenario";
 
@@ -102,10 +103,8 @@ export function agentSendScenario(): Scenario {
   return {
     description: "a conversation with an agent in the Inbox, whose Sends met four fates",
     endpoints: [
-      inbox,
-      replies,
       agentConversation(() => reads),
-      ...shellEndpoints,
+      ...replacing(shellEndpoints, inbox, replies),
       ...agentEndpoints,
       agentStates,
     ],
