@@ -91,7 +91,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
 	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
-	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRankedWordsDescription()+searchRefusalDescription())
 
 type searchResultsV2Query struct {
 	core.PageQuery `dispatch:"private"`
