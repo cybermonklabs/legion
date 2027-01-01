@@ -19,8 +19,8 @@ const MANIFEST: (&str, &str) = ("lib/lean/compiler-digest.manifest", "lean-compi
 /// The list that Lean writes when it compared all files with the manifest, and its first line.
 const VERIFIED: (&str, &str) = ("lib/lean/compiler-digest.verified", "lean-compiler-digest-verified 2");
 
-/// The first line of the list that this keeps of the files that were written since.
-const OWN: &str = "leanplug toolchain 1";
+/// The first line of the list that this keeps of the files that were written since. The last one is the digest of all before it.
+const OWN: &str = "leanplug toolchain 2";
 
 /// The endings of the files in which Lean and this program look for what a module of the toolchain has.
 const PARTS: [&str; 6] = [".olean", ".olean.server", ".olean.private", ".ir", ".ir.sig", ".qcontrib"];
@@ -110,6 +110,12 @@ fn stamped<'t>(list: &'t str, first: &str) -> Option<Vec<(Stamp, Option<&'t str>
     of.collect()
 }
 
+/// The lines of a list that this kept, if its last one is the digest of them. One that was cut or changed has no such line.
+fn whole(list: &str) -> Option<&str> {
+    let (before, last) = list.split_at(list.strip_suffix('\n')?.rfind('\n')? + 1);
+    (last.trim_end() == sha256(before.as_bytes())).then_some(before)
+}
+
 /// The stamp of each file of the manifest, and which files are not as it says.
 #[allow(clippy::type_complexity)]
 fn compare(root: &Path, cache: &Path) -> Result<(Vec<(PathBuf, Stamp)>, Vec<(String, Option<String>)>)> {
@@ -133,7 +139,7 @@ fn compare(root: &Path, cache: &Path) -> Result<(Vec<(PathBuf, Stamp)>, Vec<(Str
     let real = root.canonicalize().on(root.display())?;
     let own_place = cache.join("toolchain").join(sha256(real.as_os_str().as_encoded_bytes()));
     let own = std::fs::read_to_string(&own_place).unwrap_or_default();
-    let own = stamped(&own, OWN).unwrap_or_default().into_iter();
+    let own = whole(&own).and_then(|own| stamped(own, OWN)).unwrap_or_default().into_iter();
     let own: HashMap<_, _> = own.filter_map(|(stamp, digest, path)| Some(((path, stamp), digest?))).collect();
     known.extend(&own);
 
@@ -163,6 +169,8 @@ fn compare(root: &Path, cache: &Path) -> Result<(Vec<(PathBuf, Stamp)>, Vec<(Str
                 );
             }
         }
+        let digest = sha256(text.as_bytes());
+        let _ = writeln!(text, "{digest}");
         let half = own_place.with_extension(std::process::id().to_string());
         std::fs::create_dir_all(cache.join("toolchain")).on(cache.display())?;
         std::fs::write(&half, text).on(half.display())?;
@@ -219,12 +227,19 @@ mod tests {
         settled();
         let as_listed = find();
         assert_eq!((as_listed.changes(), as_listed.name("a".to_owned())), (None, "a".to_owned()));
-        // The second time it believes the stamps. A file with another one is read.
+        // The second time it believes the stamps of a whole list, and reads each file where the list is not whole.
         let own = cache.join("toolchain").join(sha256(root.canonicalize().unwrap().as_os_str().as_encoded_bytes()));
         let list = std::fs::read_to_string(&own).unwrap();
-        assert_eq!(list.lines().count(), 3, "{list}");
-        std::fs::write(&own, list.replace(&sha256(b"lean"), "another")).unwrap();
+        assert_eq!(list.lines().count(), 4, "{list}");
+        let other = list.replace(&sha256(b"lean"), "another");
+        let lines = other.rsplitn(3, '\n').last().unwrap().to_owned() + "\n";
+        std::fs::write(&own, format!("{lines}{}\n", sha256(lines.as_bytes()))).unwrap();
         assert_eq!(find().changes().unwrap(), "lean\tanother\n");
+        for damaged in (0..list.len()).map(|end| &list[..end]).chain([&*other, &*lines, &*"\0".repeat(list.len())]) {
+            std::fs::write(&own, damaged).unwrap();
+            assert_eq!(find().changes(), None, "{damaged}");
+            assert_eq!(std::fs::read_to_string(&own).unwrap(), list, "{damaged}");
+        }
         std::fs::write(root.join("lean"), "Lean").unwrap();
         assert_eq!(as_listed.written(), Some(&*root.join("lean")));
         let changed = find();

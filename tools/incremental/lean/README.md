@@ -239,6 +239,7 @@ A file or directory that a compile makes for itself under a random name is no in
   Its control, with Lake itself, has to say that the imports are out of date.
 - `test/service.py` builds a project on the build service that `LAKE_REMOTE_EXEC` names, with `leanplug` and with `lake build`, and with `leanplug` on your machine, and compares all files.
   It also shows that the service has each result that `lake build` left there, and it fails if an option that no build had before finds one.
+  With `--blobs`, files of the service get other bytes or are cut: none of them comes to your machine, and a later build makes them again.
 - `test/listing.py` compares what the plug-in knows of each module by the short reply of `lakeside` with Lake's own values, in a project with odd names.
 - `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
@@ -267,3 +268,6 @@ A file or directory that a compile makes for itself under a random name is no in
   It also replaces all files of a module by those of another project while a third module compiles, from outside and from that module's own code.
   The build in which the write came has to end well or name what failed, the next one has to leave what a build from nothing leaves, and the one after that compiles nothing. Cases that the engine does not meet yet are marked open (`OPEN`), as in `test/links.py`.
   One case has no write, and no write may be seen: two modules whose files the store keeps as one file, one of them put back while a module that imports both compiles.
+- `test/damage.py` damages files of the store, of the build directory and of what both keep for the next build, stops a build with SIGKILL or with a full disk at a chosen write or rename (`test/reads/halt.c`), and brings files back with old times or from another place.
+  The next build has to end well or to name what failed, and then to leave every file and every message of a `lake build` from nothing; the one after it compiles nothing, and without the build directory all comes from the store.
+  A damage that no build came to is UNKNOWN. In the case `control`, the comparison has to find another byte in each kind of file.

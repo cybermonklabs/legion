@@ -5,7 +5,8 @@
 
 The variables `LAKE_REMOTE_EXEC...` of this script name the service, as for Lake. Without them it ends with 3, since nothing was looked
 at. `lakeside` and `farside` have to lie where `build.sh` puts them. --with gives each build on the service another variable.
---blobs is the directory in which the service keeps its files, each by its SHA-256: with it one that is gone is a case too.
+--blobs is the directory in which the service keeps its files, each by its SHA-256: with it one that is gone is a case too, and one
+that has other bytes or is cut.
 
 After each build on the service every file of the compiler has to be the one that `lake build` on the same service leaves at the same
 path, and the one that `leanplug` leaves here. So have those to be that `--files` brings after a build that left them on the service.
@@ -235,15 +236,18 @@ def main():
     done = build("ours", more={"LAKE_REMOTE_EXEC": "grpc://127.0.0.1:1", "LAKE_REMOTE_EXEC_RECLIENT_DIR": "/nowhere", "LAKE_REMOTE_EXEC_FALLBACK": "fail"})
     case("a service that can not be reached is told, and nothing is done", done.returncode == 2 and "build service" in done.stderr, said(done))
 
-    def lose(*names):
-        """Takes these files of the lazy side from the service, and says how many it had."""
+    def lose(*names, spoils=None):
+        """Takes these files of the lazy side from the service, or gives them the bytes that `spoils` makes, and says how many it had."""
         root, count = options.work / "lazy/.lake/build", 0
         for name in names:
             file = root / f"{name}.there" if name.endswith((".so", ".export")) else root / f"lib/lean/{name}.there"
             there = dict(line.split("\t") for line in file.read_text().splitlines())
             for digest in there.values():
                 for file in options.blobs.rglob(f"*{digest.split('/')[0]}*"):
+                    data = file.read_bytes()
                     file.unlink()
+                    if spoils:
+                        file.write_bytes(spoils(data))
                     count += 1
         return count
 
@@ -346,6 +350,19 @@ def main():
         def begins():
             """How many runs the last build of this side had: each writes a first line of its own."""
             return sum("program" in json.loads(line) for line in (options.work / "lazy-decisions").read_text().splitlines())
+
+        for number, (what, spoils) in enumerate({"other bytes": lambda data: bytes([data[0] ^ 1]) + data[1:], "half of its bytes": lambda data: data[: len(data) // 2]}.items()):
+            changed("N", number + 30)
+            build("lake"), build("lazy")
+            spoilt = lose("Look/N", spoils=spoils)
+            done = build("lazy", brings=True)
+            lake, here = files("lake"), files("lazy")
+            wrong = [name for name in here if name in lake and here[name] != lake[name]]
+            is_named = done.returncode != 0 and "Look" in done.stdout + done.stderr
+            case(f"files of the service have {what}: none of them comes here", spoilt and wrong == [] and (is_named or differs("lake") == []), (spoilt, wrong, said(done)))
+            lose("Look/N")
+            done = build("lazy", brings=True)
+            case("and once it has lost them they are made again", done.returncode == 0 and differs("lake") == [], (said(done), differs("lake")))
 
         done = build("lazy", "Look.Last")
         lost = lose("Look/Moment", "Look/Later")
