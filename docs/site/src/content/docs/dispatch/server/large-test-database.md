@@ -51,6 +51,13 @@ The seed prints subjects that a measurement can bind (`reportSubjects`), such as
 Measure with durability on and memory pinned, and record these settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
+Take no row count and no size from a database on which you timed writes, because their rows are still there.
+Restore the database first, or compare the count with one that shares no code with the first.
+
+Give a time from disk as the number of pages that came from the disk and the time for each, because the total alone says nothing of another disk or another size.
+Empty the machine's file cache before the reading as well as PostgreSQL's shared buffers: PostgreSQL counts a page from that cache as read.
+Where a statement needs tens of thousands of scattered rows, read in its plan whether it fetches them by one index lookup after another or by a bitmap, because `= any(array(...))` in the SQL does not decide that.
+
 **What the seeded documents do not carry.**
 A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for it.
 For write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.

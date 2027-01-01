@@ -114,6 +114,10 @@ Make the trigger or the column in one file and fill in a later one, so that the 
 
 A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARNING under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 
+**Time the commit at 100, 1,000 and 10,000 rows in one transaction before you choose a deferred `for each row` trigger.**
+PostgreSQL runs it once for each row, also when its first run does the work of the whole transaction.
+Where each later run still reads past the rows that the first one deleted, the time of the commit grows faster than the number of rows.
+
 **A rollback run by hand is one transaction.**
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
@@ -319,6 +323,11 @@ The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHo
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+
+**Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
+Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
+That is false for almost every reader as soon as one project is private, also for that project's members.
+So keep the read from the sources for them, with its tests and its time limits.
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.

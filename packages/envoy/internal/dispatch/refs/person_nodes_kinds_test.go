@@ -1,4 +1,4 @@
-package refs
+package refs_test
 
 import (
 	"slices"
@@ -6,17 +6,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The kinds of a person's list stand twice: in Go, and in person_nodes_lists, by which a row of
-// person_nodes says whether the list shows it. A standing kind that only Go knows would be missing
+// person_nodes says whether the list shows it. A kind that only Go knows would be missing
 // from every person's list, with no error.
 func TestPersonNodesListEveryKindThatAPersonsListShows(t *testing.T) {
 	t.Parallel()
-	listed := append([]string{graphstore.KindComment, graphstore.KindInteraction}, StandingKinds()...)
-	asked := append([]string{BlockNodeKind, graphstore.KindIssue, graphstore.KindAsk, graphstore.KindArtifact, graphstore.KindSession, graphstore.KindPerson}, listed...)
+	listed := append([]string{graphstore.KindComment}, core.PersonNodeKindsBesideComments...)
+	asked := append([]string{refs.BlockNodeKind, graphstore.KindIssue, graphstore.KindAsk, graphstore.KindArtifact, graphstore.KindSession, graphstore.KindPerson}, listed...)
 	rows, err := storetest.Open(t).Pool.Query(t.Context(), `
 		select address, bool_or(lists), bool_and(lists) from (
 			select `+graphstore.AddressKindSQL("kind", "id")+` as address, person_nodes_lists(kind, id) as lists

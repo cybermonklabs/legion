@@ -3,6 +3,7 @@
 1. **Put the change in the right record.** Put changes to an outcome, its limits, the scope, what a check shows, cost, risk or a person's decision in one version.
    After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
    If a procedure changes what an approved check shows, follow the approval rule for a changed check.
+   A change to a check's text, or to an attribute other than `branches`, ends the pass that the check has: change a passed check only where it has to run again anyway.
    Put other fixes in the plan or a comment.
 
 2. **Restore or renew approval.** Restoring the approved text exactly can restore approval.
