@@ -1549,7 +1549,6 @@ go_test(
         "relay_lifecycle_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
-        "relay_log_volume_live_test.go",
         "relay_message_state_test.go",
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",

@@ -14,9 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -162,6 +164,20 @@ func (s *Hub) Put(t testing.TB, bucket string, value any) uint64 {
 		t.Fatal(err)
 	}
 	return revision
+}
+
+// FollowsToo has the session follow topic beside Follows. stands is its consumer.
+func (s *Hub) FollowsToo(t testing.TB, stands *nats.ConsumerInfo, topic string) {
+	t.Helper()
+	if stands == nil {
+		t.Fatalf("%s has no consumer that can follow %s", s.ID, topic)
+	}
+	config := stands.Config
+	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.ID), append(contracts.GithubSessionTopics(topic), s.Follows))
+	if _, err := s.JS.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatal(err)
+	}
+	s.Put(t, bus.InterestBucket, store.Interest{SessionID: s.ID, MachineID: "moves-a", UpdatedAt: 1, Topics: []string{s.Follows, topic}})
 }
 
 // PutInPieces stores value as the listener stores one that is longer than a message, and gives the

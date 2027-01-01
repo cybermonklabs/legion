@@ -683,7 +683,8 @@ func TestAStartsGapIsHeldUntilAFrameCarriesIt(t *testing.T) {
 				end()
 				testwait.Receive(t, "the relay to end", ended)
 			}
-			if again := linesIn(r.harness.logs.String(), volumeRestartsAgain, nil); row.late && len(again) == 0 {
+			const again = "session relay restarts again: not all of the unconfirmed messages its restart had the server put back came"
+			if row.late && len(linesIn(r.harness.logs.String(), again, nil)) == 0 {
 				t.Error("the plant did not take: no start of the relay missed the message that the server put back late")
 			}
 		})
