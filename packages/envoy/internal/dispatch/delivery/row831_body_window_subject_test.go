@@ -181,10 +181,11 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 	issue := seedGadgetsIssue(t, ctx, pool, 25)
 	head := strings.Repeat("d", 40)
 	providerAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	previous := providerAt.Add(-time.Minute)
 	repoID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, number)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: gadgetsRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		PullRepositoryID: repoID, PullRequestID: pullID, EventAt: &providerAt, CheckedAt: &providerAt,
+		Repo: gadgetsRepo, Number: number, HeadSHA: strings.Repeat("c", 40), HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		PullRepositoryID: repoID, PullRequestID: pullID, EventAt: &previous, CheckedAt: &previous,
 		IssueKey: &issue, AttributionComplete: true, AttributionSource: string(sourceBranch),
 	}); err != nil {
 		t.Fatal(err)
@@ -194,6 +195,13 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 	const (
 		confirmedRepository = iota + 1
 		deletedRepository
+		staleWithoutRepository
+		missingRevision
+		missingPullID
+		missingUpdateTime
+		reportedClosed
+		missingURL
+		missingTitle
 	)
 	var providerResponse atomic.Int32
 	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
@@ -202,15 +210,30 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 		source := pull["head"].(map[string]any)
 		source["ref"] = "legion/" + issue
 		delete(source, "repo")
+		id, updatedAt := pullID, &providerAt
 		switch providerResponse.Load() {
 		case confirmedRepository:
 			source["repo"] = repository
 		case deletedRepository:
 			source["repo"] = nil
 			repository["full_name"] = "acme/renamed-gadgets"
+		case staleWithoutRepository:
+			updatedAt = &previous
+		case missingRevision:
+			source["sha"] = ""
+		case missingPullID:
+			id = 0
+		case missingUpdateTime:
+			updatedAt = nil
+		case reportedClosed:
+			pull["state"] = "closed"
+		case missingURL:
+			delete(pull, "html_url")
+		case missingTitle:
+			delete(pull, "title")
 		}
 		pull["base"].(map[string]any)["repo"] = repository
-		pull["id"], pull["updated_at"] = pullID, providerAt
+		pull["id"], pull["updated_at"] = id, updatedAt
 		mustEncode(t, w, pull)
 	})
 	fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -225,8 +248,43 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 		unknown.InRepository != nil || unknown.Issue != issue {
 		t.Fatalf("omitting the head repository changed the attribution or decided repository proof: %+v, %v", unknown, err)
 	}
+	for response, description := range map[int32]string{
+		missingRevision:   "without the revision",
+		missingPullID:     "without the pull request ID",
+		missingUpdateTime: "without an update time",
+		reportedClosed:    "reporting a close with the repository unanswered",
+		missingURL:        "without the pull request URL",
+		missingTitle:      "without the pull request title",
+	} {
+		providerResponse.Store(response)
+		if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, providerAt.Add(time.Minute)); err == nil {
+			t.Errorf("a response %s counted as a head read", description)
+		}
+	}
+	requirePullProviderIDs(t, ctx, pool, gadgetsRepo, number, repoID, pullID)
+	providerResponse.Store(0)
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, providerAt.Add(time.Minute)); err != nil {
+		t.Fatalf("refresh the reported head while repository evidence is missing: %v", err)
+	}
+	if current, err := workflowstore.ReadTaskPullHead(ctx, pool, gadgetsRepo, number); err != nil ||
+		current.Head != head || current.Issue != issue || current.AttributionComplete || current.InRepository != nil {
+		t.Fatalf("head refresh must keep the reported revision without deciding its attribution or repository: %+v, %v", current, err)
+	}
+	reconcile := NewReconcile(pool, client, nil, attributor)
+	retryAt := providerAt.Add(2 * time.Hour)
+	providerResponse.Store(staleWithoutRepository)
+	if err := reconcile.reconcilePullRequestHeads(ctx, retryAt); err != nil {
+		t.Fatal(err)
+	}
+	var owed bool
+	if err := pool.QueryRow(ctx, `
+		select h.checked_at is null and c.number is null
+		from pull_request_heads h left join merge_bot_pull_request_claims c using (repo, number)
+		where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&owed); err != nil || !owed {
+		t.Fatalf("the older response must leave the head due without a merge-bot claim: due=%t, err=%v", owed, err)
+	}
 	providerResponse.Store(confirmedRepository)
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, providerAt.Add(2*time.Minute)); err != nil {
+	if err := reconcile.reconcilePullRequestHeads(ctx, retryAt); err != nil {
 		t.Fatal(err)
 	}
 	if confirmed, err := workflowstore.ReadTaskPullHead(ctx, pool, gadgetsRepo, number); err != nil ||

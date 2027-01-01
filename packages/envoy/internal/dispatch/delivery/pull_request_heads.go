@@ -3044,6 +3044,9 @@ func (a *Attributor) freshPullRequestHead(
 	if err != nil {
 		return headRefresh{}, err
 	}
+	if read.refusal != nil && !written.applied {
+		return headRefresh{refusal: read.refusal}, nil
+	}
 	return headRefresh{
 		head: FreshHead{
 			PullRequestHead:       *head,
@@ -3128,7 +3131,18 @@ func (a *Attributor) readPullRequestHead(
 		}
 	}
 	if headRepositoryOf(payload, repoFull) == "" && !payload.headRepositoryDeleted {
-		return headRead{}, false, fmt.Errorf("GitHub did not name the head repository of %s#%d", repoFull, number)
+		refusal := fmt.Errorf("GitHub did not name the head repository of %s#%d", repoFull, number)
+		if forClose || taskBase != nil || readVia != "" || payload.State != "open" || payload.Merged || payload.MergedAt != nil {
+			return headRead{}, false, refusal
+		}
+		if payload.Number != number || payload.ID <= 0 || payload.UpdatedAt == nil ||
+			payload.Head.SHA == "" || payload.Head.Ref == "" || payload.Base.Ref == "" ||
+			payload.HTMLURL == "" || payload.Title == "" {
+			return headRead{}, false, fmt.Errorf("GitHub returned incomplete head facts for %s#%d", repoFull, number)
+		}
+		head := headRow(repoFull, "", payload, headAttributionResult{source: string(sourceNone)}, nil)
+		head.unreadMarks = marks
+		return headRead{head: head, refusal: refusal}, false, nil
 	}
 	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, heldTo, repoFull, commitsRepo, payload)
 	if err != nil {
