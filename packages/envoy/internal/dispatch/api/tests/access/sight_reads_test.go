@@ -72,9 +72,6 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
 	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
-	if bearer {
-		readers = readers[:2]
-	}
 	for _, reader := range readers {
 		noteSight(w.judge.asked, name, reader.who)
 	}
@@ -212,6 +209,7 @@ func (w *sightWalk) besideSilent(route core.ApiRouteForTest) {
 			return w.send(w.outsider, sightWrite{step: "a read beside a hidden answer", method: route.Method, path: target})
 		}
 		answered := ask(target)
+		w.judge.answer(route, w.outsider.who, apitest.SightCall{Target: target}, answered)
 		like := answered
 		if other := strings.ReplaceAll(target, sightAnswersInSeen, sightAnswersAlone); other != target {
 			like = ask(other)

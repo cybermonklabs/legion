@@ -430,7 +430,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 						holds(roleHolder, "steer")(w, r)
 					case refuses.Load():
 						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` (Holder) does not advertise steer"}`))
+						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` does not advertise steer"}`))
 					default:
 						_, _ = io.Copy(io.Discard, r.Body)
 						<-r.Context().Done()

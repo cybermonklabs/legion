@@ -1413,7 +1413,7 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	if readsEveryComment == touchedQuery {
 		t.Fatal("the walk names no read of a touched thread's comments by an array to replace")
 	}
-	walk := []any{after, newest, &floor, answersReader}
+	walk := []any{after, newest, &floor, answersReader, serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any

@@ -10,6 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func (f *answersFixture) messageNode(message *writtenMessage) {
+	f.exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+		select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:alice', target] from messages where id = $1::uuid`, message.ID)
+}
+
 // TestADirectMessageIsListedOnlyToWhoMayReadIt: an agent of the private project HID writes to the reader as the person it
 // works for. At a cut the list asks who may see that agent now.
 func TestADirectMessageIsListedOnlyToWhoMayReadIt(t *testing.T) {
@@ -22,8 +27,7 @@ func TestADirectMessageIsListedOnlyToWhoMayReadIt(t *testing.T) {
 	at := f.now.Add(-time.Hour)
 	write := func(author model.Actor, body string) string {
 		message := f.message(fixtureMessage{author: author, body: body, target: new("session:" + answersReader), at: at})
-		f.exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-			select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:alice', target] from messages where id = $1::uuid`, message.ID)
+		f.messageNode(message)
 		f.messageCreated(message)
 		f.messageDelivery(message, answersReader, "btw", "sent", at)
 		f.event(message.owner, "message.delivery", author, model.MessageDeliveryEventPayload{

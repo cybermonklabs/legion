@@ -170,7 +170,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		if hidden {
 			return f.HiddenSession, true
 		}
-		return "session-of-nobody-0001", true
+		return "session-beside-the-walk", true
 	case "person":
 		return "alice", true
 	case "phase":

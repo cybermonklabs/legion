@@ -42,22 +42,28 @@ func (f *answersFixture) positionFor(t *testing.T, viewer model.Viewer) Position
 
 // A cursor tells its reader nothing of a person's event it may not read (positionQuery's event
 // arms, readableEvent): after a comment.created event on a private project's issue, or on a file of
-// a session that works in the project (OutOfSight), that the outbox has not published, one
+// a session that works in the project (OutOfSight), or a direct message to that session, that the outbox has not published, one
 // published past the catch-up cursor, and one published with no catch-up cursor, a reader who does
 // not see the project gets the event in the cursor's first two numbers alone, and a reader who sees
 // it gets the event's created_at as the cursor's Unsettled too.
 func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []string{"unpublished", "published past the catch-up cursor", "published with no catch-up cursor"} {
-		for _, on := range []string{"an issue", "a session's file"} {
+		for _, on := range []string{"an issue", "a session's file", "a direct message"} {
 			t.Run(arm+" on "+on, func(t *testing.T) {
 				t.Parallel()
 				f := privateProjectFixture(t)
-				owner := issueOwner("AN-1")
-				if on == "a session's file" {
-					owner = f.hiddenSessionFile()
-				}
 				at := f.now.Add(-10 * time.Minute)
+				owner, eventType, post := issueOwner("AN-1"), "comment.created", uuid.NewString()
+				switch on {
+				case "a session's file":
+					owner = f.hiddenSessionFile()
+				case "a direct message":
+					f.hiddenSessionFile()
+					message := f.message(fixtureMessage{author: alice, body: "For the session in AN", target: new("session:session-placed-in-an"), at: at})
+					f.messageNode(message)
+					owner, eventType, post = message.owner, "message.created", message.ID
+				}
 				var publishedAt *time.Time
 				if arm != "unpublished" {
 					publishedAt = new(at.Add(time.Second))
@@ -65,8 +71,8 @@ func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 				if arm == "published past the catch-up cursor" {
 					f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, at.Add(-time.Hour))
 				}
-				f.writeEvent(recipientsEvent{owner: owner, eventType: "comment.created", actor: alice,
-					payload: map[string]any{"id": uuid.NewString()}, at: at, publishedAt: publishedAt})
+				f.writeEvent(recipientsEvent{owner: owner, eventType: eventType, actor: alice,
+					payload: map[string]any{"id": post}, at: at, publishedAt: publishedAt})
 				f.send()
 				outside, inside := f.positionFor(t, privateProjectNonmember), f.positionFor(t, privateProjectMember)
 				if outside.ID == 0 || outside.ID != inside.ID || !outside.CreatedAt.Equal(inside.CreatedAt) {

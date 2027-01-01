@@ -255,6 +255,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"MessageClause":              MessageClause("m", "$1"),
 		"ConversationClause":         ConversationClause("m", "$1"),
 		"AttemptClause":              AttemptClause("m", "$1"),
+		"DirectEventClause":          DirectEventClause("e.type", "e.payload->>'id'", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),

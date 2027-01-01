@@ -517,7 +517,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
 // every party is a session, and every session party passes both SessionClause and
 // SessionContentClause. A party "reader:session:<id>" excuses that session from seeing the others
-// (MessagePartiesSQL); it is no party itself, and the session's person is not excused.
+// (DirectMessageClause); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over

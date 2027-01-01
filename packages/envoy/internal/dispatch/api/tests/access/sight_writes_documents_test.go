@@ -148,7 +148,8 @@ func (w *sightWalk) documents(writer sightCaller) {
 			}
 			ask("a remark on the "+what+"'s document", post, v+"/artifacts/{id}/comments", at+"/comments", map[string]any{"body": "A remark." + cite})
 			ask("a question on the "+what+"'s document", post, v+"/artifacts/{id}/asks", at+"/asks", map[string]any{"question": "Which way, given dispatch://" + cited + "?"})
-			ask("the "+what+"'s document renamed", patch, v+"/artifacts/{id}", at, map[string]any{"name": slug + ", renamed.md"})
+			w.try(writer, "", sightWrite{step: "the " + what + "'s document renamed", method: patch, pattern: v + "/artifacts/{id}", path: at,
+				body: map[string]any{"name": slug + ", renamed.md"}, headers: trees, sent: []string{cited}, again: true})
 			settled(document)
 			w.tour.Listener.Mu.Lock()
 			w.tour.Listener.Interests[sightVisibleDocumentFollower] = []string{contracts.DispatchDocumentSubject(apitest.SightSeen, slug, ">")}
@@ -194,7 +195,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 				ask("a decision kept", post, v+"/artifacts/{id}/blocks/{block_id}/keep", v+"/artifacts/"+choices+"/blocks/keep-"+short+"/keep", map[string]any{"text_sha256": sum})
 			} else {
 				ask("a decision kept", put, v+"/issues/{key}/decisions/{block_id}/state", on+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
-				ask("a document's decision kept", put, v+"/artifacts/{id}/decisions/{block_id}/state", v+"/artifacts/"+choices+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
 			}
 		} else {
 			w.t.Errorf("seed a decision of the visible issue: %d %.400s", chosen.Code, chosen.Body.String())

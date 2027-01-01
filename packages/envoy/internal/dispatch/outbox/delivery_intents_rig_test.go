@@ -865,7 +865,7 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		taken.answered = sendModeRefused
 		record(taken)
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"session ` + send.TargetSession + ` (` + send.TargetSession + `) does not advertise steer"}`))
+		_, _ = w.Write([]byte(`{"error":"session ` + send.TargetSession + ` does not advertise steer"}`))
 		return
 	case answer == answersOutage:
 		taken.answered = sendOutage
