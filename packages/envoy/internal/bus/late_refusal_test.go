@@ -150,24 +150,31 @@ func TestAnEarlierRefusalReportedBeforeASendsPublishDoesNotStopIt(t *testing.T) 
 }
 
 // TestALaterSendDoesNotTakeAnEarlierRefusalReportedWhileItIsOpen gives the client the report of an
-// earlier refusal of a request's subject after the request's publish went out and before its reply.
-// The grant permits the request, so the earlier refusal is not its own. A request that is safe to send
-// twice sends again on a connection of its own and gets the server's reply; any other request is
-// uncertain. Neither is denied.
+// earlier refusal of a send's subject after the send's publish went out and before its reply. The
+// grant permits the send, so the earlier refusal is not its own. A JetStream read through nats.go,
+// whose publish the bus does not see, hears the refusal and reads again on a connection of its own,
+// which gets the server's answer. A request with no message id whose flush showed that the server took
+// its publish gets its reply, or at most an uncertain outcome. Neither is denied.
 func TestALaterSendDoesNotTakeAnEarlierRefusalReportedWhileItIsOpen(t *testing.T) {
 	t.Parallel()
 	t.Run("a read that is safe to send twice", func(t *testing.T) {
 		t.Parallel()
-		r := newLateRefusalRig(t, jsAPI("STREAM.INFO", "ENVOY_LATE_REFUSAL"))
+		const stream = "ENVOY_LATE_REFUSAL"
+		r := newLateRefusalRig(t, jsAPI("STREAM.INFO", stream))
 		r.permit(t)
 		held := r.hold.Hold(r.subject)
-		answered := r.request(t)
-		testwait.Receive(t, "the hold to withhold the server's reply to the request", held.Withheld())
+		answered := make(chan error, 1)
+		ctx := testwait.Context(t)
+		go func() {
+			_, err := r.client.JS().StreamInfo(stream, nats.Context(ctx))
+			answered <- err
+		}()
+		testwait.Receive(t, "the hold to withhold the server's reply to the read", held.Withheld())
 		r.hold.Release()
 		r.deliver(t)
-		got := testwait.Receive(t, "the request's answer", answered)
-		if got.err != nil || got.reply == nil || !strings.Contains(string(got.reply.Data), "stream_info_response") {
-			t.Fatalf("the permitted request answered %v, %v, want the server's reply from its second send: the earlier refusal is not its own", got.reply, got.err)
+		err := testwait.Receive(t, "the read's answer", answered)
+		if !errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+			t.Fatalf("the permitted read answered %v, want the server's answer that %s does not exist, from its second send: the earlier refusal is not its own", err, stream)
 		}
 	})
 	t.Run("a request with no message id", func(t *testing.T) {
