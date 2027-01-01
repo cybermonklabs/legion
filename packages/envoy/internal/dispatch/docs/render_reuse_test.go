@@ -919,7 +919,9 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			name = "F consumed first"
 		}
 		t.Run(name, func(t *testing.T) {
+			started := time.Now()
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			warmed := time.Now()
 			m := sh.measure()
 			var write *liveWrite
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -937,10 +939,14 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 				t.Fatalf("commit the write: %v", err)
 			}
 			service.beforeObserveUpdate = nil
+			committed := time.Now()
 			waitForLandedAppends(t, service, artifactID)
+			settled := time.Now()
 			sh.check(t)
 			m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteIncremental: 3})
 			sh.versions(t, write)
+			t.Logf("foreign commit phases: warm=%s joined=%s settle=%s oracle=%s",
+				warmed.Sub(started), committed.Sub(warmed), settled.Sub(committed), time.Since(settled))
 		})
 	}
 }
