@@ -40,7 +40,7 @@ func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) 
 		t.Fatalf("connect %s to the room bus: %v", role, err)
 	}
 	t.Cleanup(func() { _ = rooms.Close() })
-	testwait.Eventually(t, role+"'s connection to the room bus", rooms.Connected)
+	testwait.Eventually(t, role+"'s connection to the room bus", func() bool { return rooms.Connection() == envoybus.RoomConnected })
 	return rooms
 }
 
@@ -378,13 +378,14 @@ func roomProofHTTPAppend(t *testing.T, process *dispatchProcess, artifactID, mar
 }
 
 type processRoomFaults struct {
-	DropSent     []string `json:"drop_sent,omitempty"`
-	DropReceived []string `json:"drop_received,omitempty"`
-	Hold         []string `json:"hold,omitempty"`
-	DropLegacy   []string `json:"drop_legacy,omitempty"`
-	RereadOff    bool     `json:"reread_off,omitempty"`
-	OwnerClosed  bool     `json:"owner_closed,omitempty"`
-	Held         int      `json:"held,omitempty"`
+	DropSent       []string `json:"drop_sent,omitempty"`
+	DropReceived   []string `json:"drop_received,omitempty"`
+	Hold           []string `json:"hold,omitempty"`
+	DropLegacy     []string `json:"drop_legacy,omitempty"`
+	RereadOff      bool     `json:"reread_off,omitempty"`
+	RereadTicksOff bool     `json:"reread_ticks_off,omitempty"`
+	OwnerClosed    bool     `json:"owner_closed,omitempty"`
+	Held           int      `json:"held,omitempty"`
 }
 
 func setProcessRoomFaults(t *testing.T, process *dispatchProcess, faults processRoomFaults) {
