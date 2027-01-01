@@ -18,7 +18,6 @@ import { asSession } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
 import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses, TOUCH_PRESS } from "./press-areas";
@@ -442,11 +441,13 @@ for (const [width, height] of CHOICE_HEIGHTS) {
     try {
       await withIssuePage(context, "alice");
       const page = await context.newPage();
-      await page.goto(threadsPath(key));
+      await page.goto(`/issues/${key}/threads`);
       await expect(issuePage(page)).toHaveCount(1);
-      const choices = threadsView(page).locator(SELECTORS.choices).getByRole("button");
+      const choices = page.getByLabel("Threads section", { exact: true }).getByRole("button");
       await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
-      await expect(threadsView(page).locator(SELECTORS.row)).toHaveCount(1);
+      await expect(
+        page.getByRole("list", { exact: true, name: "Threads" }).locator("[data-inbox-row]")
+      ).toHaveCount(1);
       await expectRow(choices, 4, height, `the choices at ${width} px`);
       expect(await linesOf(choices), `the lines of the choices at ${width} px`).toBe(1);
     } finally {

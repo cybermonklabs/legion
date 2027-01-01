@@ -123,7 +123,8 @@ test("Details keeps the keyboard's focus where the window crosses 1280 px, open 
     await openOnTouch(page, key, "conversation");
     const details = detailsControl(page);
     const cross = (width: number) => page.setViewportSize({ height: 900, width });
-    if (await marginShell(page).isVisible()) await closeDetails(page);
+    await expect(marginShell(page), "Details does not open beside a wide page").toBeVisible();
+    await closeDetails(page);
     await details.focus();
     for (const width of [1279, 1280]) {
       await cross(width);
@@ -231,6 +232,10 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
       [390, 0],
     ] as const) {
       await page.setViewportSize({ height: 900, width });
+      await expect(
+        page.getByRole("button", { exact: true, name: "Open navigation" }),
+        `the navigation of a page ${width} px wide`
+      ).toHaveCount(width < 768 ? 1 : 0);
       await expectRoomOfLateLine(stop, room, `Stop trying under a comment at ${width} px`);
     }
   });
