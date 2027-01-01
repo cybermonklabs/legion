@@ -12,7 +12,7 @@ import {
   resolveAsk,
   withOpenedAsk,
 } from "./api";
-import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { answerCard, askCard, inboxPane, inboxRow, openAnswered, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
   expectReadsReferences,
@@ -208,6 +208,32 @@ test("earlier-chosen-option: the option an ask card's earlier answer chose draws
   await record.getByText("Show 1 earlier answer").click();
   const history = record.locator("details").filter({ hasText: "Show 1 earlier answer" });
   await expectReadsReferences(history.locator(RENDERED_BODY), world, "link");
+});
+
+// SLOW(>=2s): a database reset, the reading world, an ask answered with one option, and Done
+// opened on its card.
+test("ask-option-text: an answered card draws the chosen label once, in its headline, with every form of a stored reference through the renderer", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const label = readingText(world);
+  const ask = await createAsk(
+    world.host.key,
+    { options: [{ label }, { label: "Later" }], question: PLAIN_QUESTION },
+    asker
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+
+  await openAnswered(page, ask.id);
+  const result = answerCard(page, ask.id).locator('[data-ask-result="answered"]');
+  const headline = result.locator("[data-ask-result-headline]");
+  await expectReadsReferences(headline, world, "link");
+  const drawn = await headline.locator("[data-dispatch-ref]").count();
+  expect(drawn, "the headline draws the label's references").toBeGreaterThan(0);
+  await expect(result.locator("[data-dispatch-ref]")).toHaveCount(drawn);
+  await expect(result.getByRole("list", { name: "Not chosen" })).toHaveText(
+    /^Not chosen\s*Later$|^Later$/
+  );
 });
 
 // SLOW(>=2s): a database reset, the reading world, an ask replied under and resolved, and the

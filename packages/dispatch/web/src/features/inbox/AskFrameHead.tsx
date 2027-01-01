@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
 import { askUrgency } from "../../components/list/urgency-words";
-import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { issuePriority } from "../issue/issue-priority";
 import { askResolutionBadge } from "../refs/actor";
@@ -13,7 +12,6 @@ import {
   type DocumentOwner,
 } from "../refs/routes";
 import type { AssignFacts } from "./AssignToMe";
-import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";

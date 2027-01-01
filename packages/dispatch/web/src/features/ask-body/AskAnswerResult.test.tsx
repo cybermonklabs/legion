@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { askAnswerBand, textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { askSettledState } from "../inbox/AskFrameHead";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCompletionCard } from "./AskCompletionCard";
@@ -113,15 +112,28 @@ function band(): HTMLElement {
   return part("headline").closest(".rounded-lg") as HTMLElement;
 }
 
-function choices(): { chosen: boolean; description: string | null; label: string }[] {
-  const list = within(result()).getByRole("list", { name: "Options" });
+function gridParts(): Element[] {
+  return [...(part("headline").parentElement as HTMLElement).children];
+}
+
+function instruction(): HTMLElement {
+  const found = gridParts().find((node) => node.hasAttribute("data-ask-option-description"));
+  if (!(found instanceof HTMLElement)) throw new Error("the band draws no chosen instruction");
+  return found;
+}
+
+function listed(name: string): { description: string | null; label: string }[] {
+  const list = within(result()).getByRole("list", { name });
   return within(list)
     .getAllByRole("listitem")
     .map((row) => ({
-      chosen: within(row).queryByRole("img", { name: "Selected" }) !== null,
       description: row.querySelector("[data-ask-option-description]")?.textContent?.trim() ?? null,
       label: row.querySelector("[data-ask-option-label]")?.textContent?.trim() ?? "",
     }));
+}
+
+function bareRows(node: Element): string[] {
+  return node.className.split(" ").filter((name) => name.startsWith("row-start-"));
 }
 
 const APPROVAL_CHOICES = [
@@ -129,16 +141,16 @@ const APPROVAL_CHOICES = [
   { description: "Say what must change before it can be approved.", label: "Request changes" },
 ];
 
-test("an approval of two documents leads with who approved which versions, then both choices with their instructions", async () => {
+test("an approval of two documents leads with who approved which versions and the chosen instruction; the other choice stands under Not chosen", async () => {
   const view = draw(approvalAsk("Approve", [SPEC, CHECKS]));
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("You approved"));
-    expect(words(band())).toMatch(/^You approved spec\.md v2 and verification\.md v1 \S.*$/);
+    expect(words(band())).toMatch(
+      /^You approved spec\.md v2 and verification\.md v1 Approve this version of the document\. \S.*$/
+    );
     expect(band().className).toContain(askAnswerBand.main.approved.band);
-    expect(choices()).toEqual([
-      { ...APPROVAL_CHOICES[0], chosen: true },
-      { ...APPROVAL_CHOICES[1], chosen: false },
-    ]);
+    expect(listed("Not chosen")).toEqual([APPROVAL_CHOICES[1]]);
+    expect(within(result()).queryByRole("list", { name: "Options" })).toBeNull();
     const card = view.container;
     expect(card.textContent).not.toContain("Answered by");
     const link = within(band()).getByRole("link", { name: /^spec\.md\sv2$/ });
@@ -166,16 +178,15 @@ test("an approval whose document cannot be read keeps no empty row for its links
   const view = draw(ask, "bob");
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("alice approved"));
-    const grid = part("headline").parentElement as HTMLElement;
-    expect([...grid.children]).toEqual([part("headline"), part("note"), part("when")]);
-    expect(part("note").className.split(" ")).toContain("row-start-2");
+    expect(gridParts()).toEqual([part("headline"), instruction(), part("note"), part("when")]);
+    for (const node of gridParts().slice(1)) expect(bareRows(node)).toEqual([]);
     expect(within(band()).queryByRole("link")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("a request for changes says so over both documents, keeps the note in the band and both choices under it", async () => {
+test("a request for changes says so over both documents, keeps its instruction and the note in the band, and the other choice under it", async () => {
   const view = draw(
     approvalAsk("Request changes", [SPEC, CHECKS], "Name the rollback path.\n\nSay who signs off.")
   );
@@ -189,29 +200,29 @@ test("a request for changes says so over both documents, keeps the note in the b
     expect(words(part("note"))).toBe("Name the rollback path. Say who signs off.");
     expect(band().contains(part("note"))).toBe(true);
     expect(words(band())).toMatch(
-      /^You requested changes spec\.md v2 and verification\.md v1 Name the rollback path\. Say who signs off\. \S.*$/
+      /^You requested changes spec\.md v2 and verification\.md v1 Say what must change before it can be approved\. Name the rollback path\. Say who signs off\. \S.*$/
     );
-    expect(choices()).toEqual([
-      { ...APPROVAL_CHOICES[0], chosen: false },
-      { ...APPROVAL_CHOICES[1], chosen: true },
-    ]);
+    expect(listed("Not chosen")).toEqual([APPROVAL_CHOICES[0]]);
   } finally {
     view.unmount();
   }
 });
 
-test("one choice names the chosen label in the band, then every choice stands with its instruction", async () => {
+test("one choice names the chosen label in the headline and its instruction under it; the others stand under Not chosen", async () => {
   const view = draw(optionsAsk("Mirror first, for one more day."));
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("You chose Mirror first"));
     expect(result().dataset.askResult).toBe("answered");
     expect(band().className).toContain(askAnswerBand.main.neutral.band);
+    expect(words(instruction())).toBe("The ledger follows a day later.");
     expect(words(part("note"))).toBe("Mirror first, for one more day.");
-    expect(choices()).toEqual([
-      { chosen: false, description: "Move the ledger first.", label: "Ledger first" },
-      { chosen: true, description: "The ledger follows a day later.", label: "Mirror first" },
-      { chosen: false, description: "Both in one window.", label: "Both at once" },
+    expect(part("note").className.split(" ")).toContain("mt-2");
+    expect(listed("Not chosen")).toEqual([
+      { description: "Move the ledger first.", label: "Ledger first" },
+      { description: "Both in one window.", label: "Both at once" },
     ]);
+    expect(within(result()).getAllByRole("list")).toHaveLength(1);
+    expect(screen.queryByRole("img", { name: "Selected" })).toBeNull();
     expect(screen.queryByRole("button", { name: /other option/ })).toBeNull();
     expect(view.container.querySelector("[hidden]")).toBeNull();
   } finally {
@@ -219,30 +230,28 @@ test("one choice names the chosen label in the band, then every choice stands wi
   }
 });
 
-test("only the chosen label has the full ink; the others take the muted ink of their instructions", async () => {
+test("the chosen instruction takes the band's quiet ink; the options not chosen take the muted ink, labels and instructions", async () => {
   const view = draw(optionsAsk(null));
   try {
-    const rows = await within(await screen.findByRole("list", { name: "Options" })).findAllByRole(
-      "listitem"
-    );
-    const inks = rows.map((row) => ({
-      description: row.querySelector("[data-ask-option-description]")?.className.split(" ") ?? [],
-      label: row.querySelector("[data-ask-option-label]")?.className.split(" ") ?? [],
-    }));
-    expect(inks.map(({ label }) => label.includes(textPrimaryOnSurface))).toEqual([
-      false,
-      true,
-      false,
-    ]);
-    expect(inks.map(({ label }) => label.includes(textMutedOnSurface))).toEqual([
-      true,
-      false,
-      true,
-    ]);
-    for (const { description, label } of inks) {
+    const list = await screen.findByRole("list", { name: "Not chosen" });
+    for (const row of within(list).getAllByRole("listitem")) {
+      const label = row.querySelector("[data-ask-option-label]")?.className.split(" ") ?? [];
+      const description =
+        row.querySelector("[data-ask-option-description]")?.className.split(" ") ?? [];
+      expect(label).toEqual(expect.arrayContaining([textMutedOnSurface, "font-medium"]));
+      expect(label).not.toContain(textPrimaryOnSurface);
       expect(description).toContain(textMutedOnSurface);
-      expect(label).toContain("font-medium");
     }
+    expect(instruction().className.split(" ")).toContain(askAnswerBand.main.quiet);
+    expect(part("headline").className.split(" ")).toContain(askAnswerBand.main.ink);
+    expect(screen.getByText("Not chosen").className.split(" ")).toEqual(
+      expect.arrayContaining(["text-xs", textMutedOnSurface])
+    );
+    const row = list.closest(".mx-px");
+    expect(row?.className.split(" ")).toEqual(expect.arrayContaining(["flex", "gap-2", "px-3"]));
+    expect(row?.firstElementChild?.className.split(" ")).toEqual(
+      expect.arrayContaining(["size-5", "shrink-0"])
+    );
   } finally {
     view.unmount();
   }
@@ -251,9 +260,9 @@ test("only the chosen label has the full ink; the others take the muted ink of t
 test("a label and its instruction are separate cells of one shared grid", async () => {
   const view = draw(optionsAsk(null));
   try {
-    const list = await within(await screen.findByRole("list", { name: "Options" })).findAllByRole(
-      "listitem"
-    );
+    const list = await within(
+      await screen.findByRole("list", { name: "Not chosen" })
+    ).findAllByRole("listitem");
     for (const row of list) {
       expect(row.className.split(" ")).toEqual(
         expect.arrayContaining(["col-span-full", "grid-cols-subgrid"])
@@ -265,9 +274,9 @@ test("a label and its instruction are separate cells of one shared grid", async 
       expect(label?.contains(description ?? null)).toBe(false);
     }
     const grid = list[0]?.parentElement as HTMLElement;
-    expect(grid.className).toContain("grid-cols-[1rem_minmax(0,1fr)]");
+    expect(grid.className.split(" ")).toContain("grid-cols-[minmax(0,1fr)]");
     expect(grid.className).toContain(
-      "@min-[30rem]/ask-options:grid-cols-[1rem_fit-content(40%)_minmax(0,1fr)]"
+      "@min-[30rem]/ask-options:grid-cols-[fit-content(40%)_minmax(0,1fr)]"
     );
     expect(grid.parentElement?.className).toContain("@container/ask-options");
   } finally {
@@ -275,24 +284,26 @@ test("a label and its instruction are separate cells of one shared grid", async 
   }
 });
 
-test("a choice with no instruction is its label alone, across both columns", async () => {
+test("a choice with no instruction is its label alone: nothing under the headline, and across both columns under Not chosen", async () => {
   const view = draw(
     answeredAsk({ answer: { at: AT, selected: ["Ship"], text: null, user: "alice" } })
   );
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("You chose Ship"));
-    expect(choices()).toEqual([
-      { chosen: true, description: null, label: "Ship" },
-      { chosen: false, description: null, label: "Hold" },
-    ]);
-    const label = result().querySelector("[data-ask-option-label]");
+    expect(listed("Not chosen")).toEqual([{ description: null, label: "Hold" }]);
+    expect(gridParts().some((node) => node.hasAttribute("data-ask-option-description"))).toBe(
+      false
+    );
+    const label = within(result())
+      .getByRole("list", { name: "Not chosen" })
+      .querySelector("[data-ask-option-label]");
     expect(label?.className.split(" ")).toContain("-col-end-1");
   } finally {
     view.unmount();
   }
 });
 
-test("a chosen label with a link reads as words in the headline; only the list keeps the link", async () => {
+test("a chosen label with a link stands once, in the headline, with its link and its marks", async () => {
   const label = "[Read rollout plan](https://example.com/rollout-plan) with `flags` and *care*";
   const view = draw(
     answeredAsk({
@@ -310,20 +321,20 @@ test("a chosen label with a link reads as words in the headline; only the list k
     await waitFor(() =>
       expect(words(part("headline"))).toBe("You chose Read rollout plan with flags and care")
     );
-    expect(within(part("headline")).queryByRole("link")).toBeNull();
-    const list = within(result()).getByRole("list", { name: "Options" });
-    await waitFor(() =>
-      expect(within(list).getAllByRole("link", { name: "Read rollout plan" })).toHaveLength(1)
-    );
+    const link = within(part("headline")).getByRole("link", { name: "Read rollout plan" });
+    expect(link.getAttribute("href")).toBe("https://example.com/rollout-plan");
     expect(within(view.container).getAllByRole("link", { name: "Read rollout plan" })).toHaveLength(
       1
     );
+    expect(part("headline").querySelector("code")?.textContent).toBe("flags");
+    expect(words(instruction())).toBe("Follow the plan.");
+    expect(listed("Not chosen")).toEqual([{ description: "Wait a day.", label: "Hold" }]);
   } finally {
     view.unmount();
   }
 });
 
-test("a chosen label that is only a picture leaves no words to name, so the headline says who answered", async () => {
+test("a chosen label that is only a picture stands once, in the headline, named by its words", async () => {
   const label = "![Deploy the canary](https://example.com/canary.png)";
   const view = draw(
     answeredAsk({
@@ -334,17 +345,21 @@ test("a chosen label that is only a picture leaves no words to name, so the head
     "alice"
   );
   try {
-    const list = within(result()).getByRole("list", { name: "Options" });
-    await waitFor(() =>
-      expect(within(list).getByRole("img", { name: "Deploy the canary" })).toBeTruthy()
+    await within(part("headline")).findByRole("img", { name: "Deploy the canary" });
+    expect(within(view.container).getAllByRole("img", { name: "Deploy the canary" })).toHaveLength(
+      1
     );
-    expect(words(part("headline"))).toBe("You answered");
+    expect(words(part("headline"))).toBe("You chose");
+    expect(part("headline").className.split(" ")).toEqual(
+      expect.arrayContaining(["[&_img]:h-10", "[&_img]:w-auto"])
+    );
+    expect(listed("Not chosen")).toEqual([{ description: null, label: "Wait" }]);
   } finally {
     view.unmount();
   }
 });
 
-test("several choices count what was chosen of all, and tick each one", async () => {
+test("several choices count what was chosen of all, list the chosen in the band and the others under Not chosen, with no ticks", async () => {
   const view = draw(
     answeredAsk({
       answer: { at: AT, selected: ["Ledger first", "Both at once"], text: null, user: "alice" },
@@ -359,7 +374,16 @@ test("several choices count what was chosen of all, and tick each one", async ()
   );
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("You chose 2 of 4"));
-    expect(choices().map(({ chosen }) => chosen)).toEqual([true, false, true, false]);
+    expect(band().contains(within(result()).getByRole("list", { name: "Chosen" }))).toBe(true);
+    expect(listed("Chosen")).toEqual([
+      { description: "Move the ledger first.", label: "Ledger first" },
+      { description: "Both in one window.", label: "Both at once" },
+    ]);
+    expect(listed("Not chosen")).toEqual([
+      { description: "The ledger follows a day later.", label: "Mirror first" },
+      { description: "Wait for the next window.", label: "Neither yet" },
+    ]);
+    expect(screen.queryByRole("img", { name: "Selected" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -376,7 +400,34 @@ test("a free answer says who answered and keeps the words in the band", async ()
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("alice answered"));
     expect(words(part("note"))).toBe("Move the mirror on Sunday.");
-    expect(within(result()).queryByRole("list", { name: "Options" })).toBeNull();
+    expect(within(result()).queryByRole("list")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a free answer beside options says who answered, keeps the words in the band and every option under Not chosen", async () => {
+  const view = draw(
+    answeredAsk({
+      answer: { at: AT, selected: [], text: "After the freeze ends.", user: "alice" },
+      options: [
+        { description: "Move the ledger first.", label: "Ledger first" },
+        { description: "Both in one window.", label: "Both at once" },
+      ],
+    }),
+    "bob"
+  );
+  try {
+    await waitFor(() => expect(words(part("headline"))).toBe("alice answered"));
+    expect(words(part("note"))).toBe("After the freeze ends.");
+    expect(part("note").className.split(" ")).not.toContain("mt-2");
+    expect(gridParts().some((node) => node.hasAttribute("data-ask-option-description"))).toBe(
+      false
+    );
+    expect(listed("Not chosen")).toEqual([
+      { description: "Move the ledger first.", label: "Ledger first" },
+      { description: "Both in one window.", label: "Both at once" },
+    ]);
   } finally {
     view.unmount();
   }
@@ -397,10 +448,10 @@ test("Change answer comes last in the band, after the note and the time, underli
       expect.arrayContaining(["text-xs", askAnswerBand.main.quiet])
     );
     expect(words(line)).toMatch(/^\S.* · Change answer$/);
-    const grid = part("headline").parentElement as HTMLElement;
-    expect([...grid.children]).toEqual([part("headline"), part("note"), line]);
+    expect(gridParts()).toEqual([part("headline"), instruction(), part("note"), line]);
+    for (const node of gridParts().slice(1)) expect(bareRows(node)).toEqual([]);
     const narrow = line.className.split(" ");
-    expect(narrow).toEqual(expect.arrayContaining(["col-start-1", "row-start-3"]));
+    expect(narrow).toContain("col-start-1");
     expect(narrow).not.toContain("whitespace-nowrap");
     expect(narrow).toEqual(
       expect.arrayContaining([
@@ -408,6 +459,7 @@ test("Change answer comes last in the band, after the note and the time, underli
         "@min-[30rem]/ask-result:col-start-2",
       ])
     );
+    const grid = part("headline").parentElement as HTMLElement;
     expect(grid.className.split(" ")).toEqual(
       expect.arrayContaining(["grid-cols-[minmax(0,1fr)]", "any-pointer-coarse:gap-y-4"])
     );
@@ -430,7 +482,6 @@ test("without Change answer the time stands at the right end of the headline's l
     expect(line.className.split(" ")).toEqual(
       expect.arrayContaining([
         "col-start-1",
-        "row-start-4",
         "whitespace-nowrap",
         "@min-[16rem]/ask-result:col-start-2",
         "@min-[16rem]/ask-result:row-start-1",
@@ -446,7 +497,7 @@ test("without Change answer the time stands at the right end of the headline's l
       ])
     );
     expect(grid.lastElementChild).toBe(line);
-    expect(part("note").className.split(" ")).toContain("row-start-3");
+    for (const node of gridParts().slice(1)) expect(bareRows(node)).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -501,11 +552,3 @@ for (const frame of ["card", "block", "inset"] as const) {
     }
   });
 }
-
-test("the bar names the version of a one-document approval and none for two", () => {
-  expect(askSettledState(approvalAsk("Approve", [SPEC]))).toEqual({ version: 2, word: "Approved" });
-  expect(askSettledState(approvalAsk("Approve", [SPEC, CHECKS]))).toEqual({
-    version: undefined,
-    word: "Approved",
-  });
-});

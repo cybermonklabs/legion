@@ -194,7 +194,7 @@ test("the card's own Change answer puts the focus on the form it opens, by key a
 
 for (const width of [1280, 390]) {
   // SLOW(>=2s): Seed an answered ask, then walk its card by Tab.
-  test(`at ${width} px a link in the chosen label is one link and one Tab stop, in the list of choices`, async ({
+  test(`at ${width} px a link in the chosen label is one link and one Tab stop, in the headline`, async ({
     page,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -213,22 +213,25 @@ for (const width of [1280, 390]) {
 
     await openAnswered(page, ask.id);
     const card = answerCard(page, ask.id);
-    await expect(card.locator("[data-ask-result-headline]")).toHaveText(
-      "You chose Read rollout plan"
-    );
+    const headline = card.locator("[data-ask-result-headline]");
+    await expect(headline).toHaveText("You chose Read rollout plan");
     const link = card.getByRole("link", { name: "Read rollout plan", exact: true });
     await expect(link).toHaveCount(1);
+    await expect(
+      headline.getByRole("link", { name: "Read rollout plan", exact: true })
+    ).toHaveCount(1);
+    await expect(link).toHaveAttribute("href", "https://example.com/rollout-plan");
 
-    await card.locator("[data-ask-result] [data-ask-change-answer]").focus();
+    await link.focus();
     await page.keyboard.press("Tab");
-    await expect(link).toBeFocused();
+    await expect(card.locator("[data-ask-result] [data-ask-change-answer]")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(card.getByRole("button", { name: "Agree", exact: true })).toBeFocused();
   });
 }
 
 // SLOW(>=2s): Seed an answered ask, then open its card in Done.
-test("a chosen label that is only a picture: the headline says You answered, the list names the picture", async ({
+test("a chosen label that is only a picture stands once, in the headline, which reads You chose and the picture's words", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -243,8 +246,22 @@ test("a chosen label that is only a picture: the headline says You answered, the
 
   await openAnswered(page, ask.id);
   const card = answerCard(page, ask.id);
+  const headline = card.locator("[data-ask-result-headline]");
+  await expect(headline.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(
+    1
+  );
   await expect(card.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(1);
-  await expect(card.locator("[data-ask-result-headline]")).toHaveText("You answered");
+  const read = await headline.evaluate((root) => {
+    const parts: string[] = [];
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
+      else if (node instanceof HTMLImageElement) parts.push(` ${node.alt} `);
+      else for (const child of node.childNodes) walk(child);
+    };
+    walk(root);
+    return parts.join("").replace(/\s+/g, " ").trim();
+  });
+  expect(read, "the headline's words with its picture named").toBe("You chose Deploy the canary");
 });
 
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself

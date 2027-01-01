@@ -74,6 +74,7 @@ export function AskAnswerResult({
   const picked = options.filter((option) => chosen.includes(option.label));
   const others = options.filter((option) => !chosen.includes(option.label));
   const only = picked.length === 1 ? picked[0] : undefined;
+  const instruction = only?.description === "" ? undefined : only?.description;
   const tone =
     approval === "approved" ? band.approved : approval === undefined ? band.neutral : band.changes;
   const act =
@@ -117,7 +118,7 @@ export function AskAnswerResult({
           className={`grid min-w-0 grow items-baseline gap-x-3 gap-y-1 grid-cols-[minmax(0,1fr)] ${changing ? "any-pointer-coarse:gap-y-4" : "@min-[16rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]"} ${links === null ? "@min-[30rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]" : "@min-[30rem]/ask-result:grid-cols-[fit-content(60%)_minmax(0,1fr)_auto]"}`}
         >
           <p
-            className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
+            className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink} [&_img]:h-10 [&_img]:w-auto [&_img]:align-middle`}
             data-ask-result-headline=""
           >
             <Answerer answer={answer} askId={ask.id} /> {act}
@@ -130,12 +131,12 @@ export function AskAnswerResult({
               {links}
             </p>
           )}
-          {only?.description === undefined || only.description === "" ? null : (
+          {only === undefined || instruction === undefined ? null : (
             <p
               className={`col-span-full min-w-0 text-sm wrap-break-word ${band.quiet}`}
               data-ask-option-description=""
             >
-              {optionText(only.description, only.description_tree)}
+              {optionText(instruction, only.description_tree)}
             </p>
           )}
           {picked.length < 2 ? null : (
@@ -153,7 +154,10 @@ export function AskAnswerResult({
             </div>
           )}
           {note === null ? null : (
-            <div className={`col-span-full min-w-0 text-sm ${band.ink}`} data-ask-result-note="">
+            <div
+              className={`col-span-full min-w-0 text-sm ${band.ink}${instruction !== undefined || picked.length > 1 ? " mt-2" : ""}`}
+              data-ask-result-note=""
+            >
               {note}
             </div>
           )}
@@ -178,17 +182,20 @@ export function AskAnswerResult({
         </div>
       </div>
       {others.length === 0 ? null : (
-        <div className="mt-3 pr-3 pl-10">
-          <AskOptionList
-            bare
-            heading={ASK_RECORD_WORDS.not_chosen}
-            options={others}
-            palette={palette}
-            renderText={renderText}
-            selected={[]}
-            source={source}
-            spaced={false}
-          />
+        <div className="mx-px mt-3 flex gap-2 px-3">
+          <span aria-hidden className="size-5 shrink-0" />
+          <div className="min-w-0 grow">
+            <AskOptionList
+              bare
+              heading={ASK_RECORD_WORDS.not_chosen}
+              options={others}
+              palette={palette}
+              renderText={renderText}
+              selected={[]}
+              source={source}
+              spaced={false}
+            />
+          </div>
         </div>
       )}
     </div>
