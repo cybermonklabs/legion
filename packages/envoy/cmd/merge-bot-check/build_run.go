@@ -641,7 +641,8 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 	if reads.exitAndBase {
 		names = []string{"group.exit", "part.json", runner.BazelBEPFile}
 	}
-	for _, name := range names {
+	for i := 0; i < len(names); i++ {
+		name := names[i]
 		o, ok := objects[name]
 		if !ok {
 			return fmt.Errorf("part %s lists no object %s", job.Name, name)
@@ -672,8 +673,12 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 		case runner.BazelBEPFile:
 			if len(b) == 0 {
 				// A part that ran no Bazel stores a bep.json of 0 bytes. The check decides from
-				// the part's share and exit whether it tested nothing (testedNothing).
+				// the part's share and exit whether it tested nothing (testedNothing), so a read
+				// that leaves out group.exit and part.json takes them for this part.
 				read.BEP = &bepRead{Empty: true, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
+				if !reads.exitAndBase {
+					names = append(names, "group.exit", "part.json")
+				}
 				continue
 			}
 			bep, err := readBEP(bytes.NewReader(b))
