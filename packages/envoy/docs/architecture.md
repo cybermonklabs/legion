@@ -89,14 +89,21 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A restart keeps the consumer and has the server put back every message that awaits an acknowledgement, whichever process it was delivered to: it sets the consumer's `AckWait` to `requeueAckWait`, waits `requeueWait`, and sets `AckWait` back (`bus.SessionConsumers.RestartAtFloor`), and nats-server then delivers those messages before any new one, in the order they reached its queue.
   Before the relay hands on the first of them, its pull waits for the count that the restart's second update answered and puts those that came in stream order (`bus.SessionPull.AwaitRequeued`), since the server's queue holds a message that an ending relay returned before one that it could not return.
   One that comes later than `requeuedNextWait` after the one before it keeps the server's order.
-  Where none comes within `requeuedFirstWait`, since the server's timer fired after `AckWait` was set back or the consumer's leader changed, the relay restarts again, at most `relayRequeueRepeats` times; after that they come once their ack wait has passed.
-  The second update goes out also where the restart was cancelled meanwhile, and it waits 5 seconds for its answer (`bus.SessionConsumerCallTimeout`).
+  Where none of them comes, the relay asks nothing and counts each as missing, since an ending listener can pull one after the server has put it back.
+  Where some come and others do not, the relay asks the server how many can still be missing (`bus.SessionConsumers.NotReturned`): one that was delivered since and is still on its way is not.
+  The server counts what awaits an acknowledgement and does not say which messages those are, so a late acknowledgement of an earlier delivery can leave open whether a missing message or one that came was confirmed; a message that can be missing counts as missing, since the relay has handed on none yet.
+  The first such message, which the server does name, does not settle it: the leader of a replicated consumer counts an acknowledgement at once, and names the first message by what its replicas have stored.
+  Where the server does not answer that question either, the relay logs it at WARN and counts each message that did not come, and it ends where its own context has ended.
+  Where one can be missing, since the server's timer fired after `AckWait` was set back or the consumer's leader changed, the relay restarts again before it hands on any message, at most `relayRequeueRepeats` times; after that a missing message comes once its ack wait has passed.
+  The second update goes out also where the restart was cancelled meanwhile; another listener can have the session by then and can have changed its filter, so that update takes the consumer's plan as the server holds it and changes `AckWait` alone.
+  Where the read of that plan finds no consumer, the restart counts it as gone, as where an update says so.
+  The second update waits 5 seconds for its answer (`bus.SessionConsumerCallTimeout`), and the read before it takes its time from the same 5 seconds, since the listener's stop has 10 seconds for all that it waits for.
   nats-server compares every two filters of a consumer at each update, whichever setting the update changes, and takes about 3.1 seconds for the longest list that the tests hold, 4,806 filters.
   With a wait of 2 seconds, each restart of such a session that has a message awaiting an acknowledgement would fail on its second update, and the session would receive nothing.
   The same still happens while nats-server takes longer than about 5 seconds for one update: each restart fails, and the relay tries again until an update is answered in its time.
   The session's messages wait in the stream meanwhile, unacknowledged, so this holds them back and loses none that the stream still keeps.
-  The short `AckWait` can stay on the consumer in three ways: the listener crashes between the two updates, the second update fails or gets no answer in its time, or nats-server makes an unanswered first update after it answered the second.
-  The next restart, filter write or full registration that finds the short `AckWait` on the consumer sets it back, a restart before its pull.
+  The short `AckWait` can stay on the consumer in three ways: the listener crashes between the two updates, the second update or the read before it fails or gets no answer in its time, or nats-server makes an unanswered first update after it answered the second.
+  The next restart, filter write or full registration that finds the short `AckWait` on the consumer sets it back, a restart before its pull, also where nothing awaits an acknowledgement.
   A restart whose update got no answer in its time fails, since the server can still make that update once the relay pulls.
   nats-server can still make a filter update that got no answer, so the listener remembers that update's list for the consumer (`bus.SessionConsumers`), and until it forgets the list the next registration, filter write or restart that keeps the consumer sends its own update, even where the consumer already shows its plan.
   The listener forgets the list once it reads the consumer with it, once a later update of the consumer is answered, once the consumer is deleted, or once a call that holds the session's lock finds no consumer.
@@ -185,6 +192,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The memory is the process's own: a listener that stops first judges anew, and a stream that lost messages and grew past the position within those five seconds, or before the next listener asks, is not told from a sound one.
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
+  A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
+  The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
+  A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
+  A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
   That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
@@ -375,7 +386,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A broker of a build before the table sends its own wakes at once and reads no row, so during a roll each request's wake is sent by the broker that ended it, or by a later one of the new build.
 
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a random token (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one each `relayRefusedReplyLogEvery`, each line counting in `held` the replies held back before it. The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
-- Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
+- Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`, or `natsgrant.NativeSession` on the mail path `native`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
   It creates the stream at that count and limit, and the buckets it manages at that count, including `envoy_merge_state` on a listener with the GitHub route.
@@ -900,13 +911,11 @@ that carries none), so every role read and role forward takes it from one resolu
 optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `holder_epochs`
 (`HolderEpochs`) to `SubscribeRequest` and `UnsubscribeRequest`, and `role_refusals`
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
-`SubscribeResponse` and `UnsubscribeResponse`. `modelreplay/roleepoch` checks the Quint
-one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses,
-and that each of its three planted faults (`destination-skips-check.patch`,
-`destination-keeps-stale-epoch.patch`, `restore-without-raise.patch`) breaks it
-(`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and replays its traces against
-`internal/store` on an in-process NATS server (`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the
-Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
+`SubscribeResponse` and `UnsubscribeResponse`.
+`modelreplay/roleepoch` checks the one-holder model's properties, step rule, read rule and witnesses in `TestTheOneHolderModelHolds`.
+`TestEachPlantedFaultBreaksTheOneHolderModel` checks that a trace of each patched model violates the patch's named property.
+`TestTheRoleEpochCodeFollowsTheOneHolderModel` replays its traces against `internal/store` on an in-process NATS server.
+The `role-epoch` entry in `tests/models/manifest.json` names all three Go tests and the three fault patches that `models run` applies separately.
 
 ## Send and publish answers
 
@@ -1636,6 +1645,11 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Before a consumer's delete, the listener judges the session's record by that consumer's position, and saves its floor for the mail that the walk has still to pass (`sessionDelivery.keepSettledPosition`).
   It reads the stream's identity before the position and again after it, and saves nothing where the two differ.
   The saved floor covers no mail before the first message that the position proves (`ExpiryProof.From`), or before the consumer's start where the position proves nothing, so a consumer that was made again settles no mail from before it (`sessionRelays.judgeStop`).
+  Each attempt at the save reads the session's entry at the bucket's leader once more, since the session can have registered again through another listener after the delete's first read.
+  Where an entry is there, or the leader does not answer, the listener saves nothing of the consumer's position and keeps the consumer; after a read with no answer it tries the delete again at the next interval.
+  With an entry there it records only the stop, and only where a loss is on the record that no notice covers (`KnownExpiry.Untold`): the session is told of that loss at its next registration, and not only after its next answer.
+  An answer that this listener heard from the session still comes off the record ("What a stop judges by", below).
+  A registration writes its entry before the record, so a save that finds no entry lands before the registration's write, or loses to it and reads again.
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 
 - **What other writes of the record do:** once no listener of an earlier build runs, each keeps this evidence, read from the bucket's leader and not from the listener's copy.
@@ -1831,6 +1845,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
+  A registration that tells that gap alone has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once ("Gap notices", below, says when it has another key).
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
   A notice that is ready only after the session's one waiting message went out is told by its next registration.
 
@@ -1954,8 +1969,14 @@ A new consumer starts at the place that the listener gives it, which can lie pas
 Such a registration still writes the session's record once, and that write ends the notice that `delivery.confirmed_gap` names.
 For a client that confirms, it also keeps a gap of the stream's front, which the answer leaves out and a later notice tells under its key.
 
-Its key is `report` and the revision of the record that the notice was written over: `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
-One write lands over a revision, so no two notices of a session share a key, which matters since a client shows nothing for a key it has confirmed.
+Its key is `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
+A gap of the stream's front has the front's own key, `front:` and the stream's identity with the last sequence that had left the stream, where that gap tells of each loss in the notice as well.
+Every other notice has `report` and the revision of the record that it was written over.
+One write lands over a revision, so no two notices share such a key, which matters since a client shows nothing for a key it has confirmed.
+A front's key can come to a session a second time, where the record missed its confirmation.
+So a front gap with a loss that came after it goes out under `report`, and on a record that was replaced unread so does each front gap that a registration tells, until the session confirms a front there.
+A frame's front gap on such a record stands for no loss and no other notice, and those are told after it.
+A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
 A client compares keys for equality and never for order.
 The record holds what each notice covers: a lost message by its stream identity and sequence, a loss known from the front under `after:`, the front's own gap under `front:` with the last sequence that had left the stream at the telling, a start that the relay chose after a loss under `front:start:` with the microsecond at which its consumer was made, and a record that was replaced unread under `damaged` with the revision that was replaced.
 The listener logs one INFO line for each new notice, `listener tells a session of missing messages`, whose `known_by` is `message` where the record names a lost message, and `front` where only the front says that something left.
@@ -1963,7 +1984,10 @@ The line also names the lowest number of a lost message (`stream_seq`, 0 for `fr
 A `stream_seq` below `consumer_start` is a message that this consumer never sent, and one at or above `stream_first_seq` was deleted from the middle of the stream.
 
 - A client that sends `delivery.confirms_gap` is told the same key at each registration, across restarts of either side, until it sends that key back as `delivery.confirmed_gap`.
-  The confirmation clears exactly what the notice covered, so a loss that came later, or was permitted later, has a notice of its own.
+  The confirmation clears exactly what the notice covered, so a loss that came later has a notice of its own.
+  So has a loss that was permitted later, with one exception.
+  Where the client showed the front's gap while the session could not read a message lost before it, the report of that loss can have the front's key, and the client shows nothing for it.
+  That is no untold loss: the notice names no message, and the client showed it after that message had gone.
   The key of a confirmed front gap also counts as the session's position, from the registration that confirms it on, in the comparison with the stream's front alone: it settles no recorded loss, not even one before it.
   The key of such a start is only a sign that the session was told, and moves no position.
   A front gap has a notice of its own beside one that is silent.
@@ -2006,7 +2030,7 @@ The frame's floor comparison can still tell the gap.
 
 A registration can run several passes, the unchanged path's and then each of the full path's, and each may compute a gap; the answer's gap counts once, where its 200 is written (`answerRegistration`, or the unchanged path's own 200 in `subscribeHandler`).
 The client reads an answer's gap and the next frame's gap as one notice when the answer arrives first: `answered` sets `gapTold` (`packages/envoy-client/src/consumer-delivery.ts`), and the next frame clears it.
-Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again: two notices on the client for what the listener counts as one.
+Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again, unless both have one key and the client confirms: two notices on the client for what the listener counts as one.
 The listener counts the pair once, through a mark it keeps by session, set before the entry's write, since the run can send its first frame before the answer is written:
 
 | Mark | Event | Count | Mark after |
@@ -2038,7 +2062,7 @@ A pass cancelled with `relayCancelTermEnded` retires nothing, and pending and fr
 Across a binding hand-over, an answered mark follows the same bind rule as a move mark.
 It remains valid unless an acquisition read after the answer found another process holding the binding; an earlier holder read cannot invalidate it when the bind completes later.
 Where the binding passes between processes of the machine between the answer and the next frame, this process-local pairing can be off by one: the pair can count as two notices, or the pairing can join notices the session shows apart.
-The session shows one notice when the answer comes first, and two when a gapped frame arrives before the answer.
+The session shows one notice when the answer comes first, or where both have one key and the client confirms, and two when a gapped frame arrives before an answer under another key.
 
 A gap does not see two removals.
 One is an unframed message deleted inside the stream, which moves neither the stream's first sequence nor a consumer's floor.
@@ -3352,8 +3376,8 @@ old, names the role whose lane holds it at WARN (`listener kept role sweep's wal
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to
 its end, whose messages the start rests on the stream still held after the lane heads, and whose
-context did not end, so copies walked with no pass counted are passes that failed or were cut off. A walk that
-finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
+context did not end, so copies walked with no pass counted are passes that failed or were cut off. A walk
+that finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
 claims: a walk reads the record before each copy and goes on only while it names the holder the walk
@@ -3604,7 +3628,7 @@ A distinct keep key and every clear-mode header remain present.
 A holder's claim drains each of the role's lanes, the default lane and each keep-time lane the stream's subject list names for the role (`keptRoleLanes`; when the stream does not give that list - no answer within `roleKeepDrainWindow` (a lookup lost with its connection is sent again within that window) or a stream error - a claim's handover drains only the default lane, and a sweep's handover the lanes on which the sweep found copies left, and the default lane), under the role's guard, each past its own cursor under its own claims, in turns (`handOverKeptLanes`).
 Each pass of a lane runs in turn, and a lane whose next pass must wait - a read or a walk that failed, or the default lane under another walk's claim, each on the lane's own widening pauses (`roleKeepDrainBackoff`), which outlast that claim - waits while the role's other lanes are walked, so no lane holds another back.
 A walk reads its lane's head again and starts after the cursor.
-It takes the next copy that the listener's last sweep walk found on the lane (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds that copy and the message the walk ended at, each with its stored time, and searches for it where there is none (below).
+It takes the next copy that the listener's walk found on the lane (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds that copy and the message the walk runs to, each with its stored time, and searches for it, or waits for a walk that does, where there is none (below).
 A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.
 A walk's end that it cannot read costs only the walk: the drain searches, since every role's drain rests on that one message.
 A copy that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's part, the second left to that walk and the sweep.
@@ -3624,22 +3648,120 @@ behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry 
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
-The search sends one request for each kept message it crosses, so a drain takes up the listener's
-last sweep walk that came to its end (`keptCopyWalk`): by lane, each copy the walk read, and the
-message it ended at, past which the drain looks for a later copy while the stream holds that message.
-Drains read that walk with no lock, so nothing changes it once the sweep has stored it. A sweep that
-read nothing, or whose walk failed, leaves the walk before it in place.
+The search sends one request for each kept message it crosses. A walk of the listener's passes the kept
+messages of every role in order, so one walk finds the next copy of each lane. `keptWalks` holds what the
+walks found: by lane, each copy that they read, and for each walk the stretch that it passed, the kept
+message that it runs to and the leader that it reads from. A drain takes the first copy on its lane past
+its cursor from there, at any moment of a walk (`nextKeptCopyOn`). Where none is listed, it looks for a
+later copy from where the walks that join its cursor got to, while the stream holds the message that they
+run to. Some walks join the cursor only through a stretch that the drain searched for itself. Such a walk
+counts only while the stream also holds the message that this search rests on: after the stream lost its
+newest messages, others can stand in that stretch.
+
+After the listener's start and after each change of the stream's leader no walk stands, and each claimed
+or returning role that has more than one copy left on its lane has the same stretch before it. So a drain
+searches only a short stretch for itself. Where its lane's newest copy lies `keptSearchReach` messages or
+more past where its search would begin, it sends no search. Else it ends its search after
+`keptSearchMessages` kept messages and keeps its place. It then asks the loop of the walks for a walk
+from its cursor, or waits for the walk that is already in its stretch. The lane is set aside until a walk
+finds a copy of its role or ends. The role's other lanes are walked meanwhile, and the wait counts in none
+of the drain's own sixty seconds. It ends with the handover's window, at ERROR, and the sweep hands over
+what is left.
+
+A send that Dispatch hands over waits behind the kept messages of its role, so it looks for the lane's
+next one too. Where that one lies far, the send asks for the walk itself, whether or not another
+listener's claim on the lane stands (`roleSend.readOlderKept`). That claim can be one of a listener that
+stopped while it handed over the same message. It stands for `bus.KeptRoleClaimWindow`, and the send has
+four seconds. With the walk's answer the send sees that the next kept message is its own, and goes on.
+Only the hand-over of an older message waits for the claim: the send starts a drain once none stands
+(`roleSend.behindKept`), and that drain gets the same walk.
+
+One loop of the process makes every walk (`startKeptRoleWalks`), so a listener never has two searches of
+its walks out at once. It starts before the listener serves claims and runs as long as the process, since a
+listener serves claims also while it stands by for the lease. The sweep joins it for each term of the lease
+(`startKeptRoleSweep`). What follows a pass belongs to the sweep: it alone hands copies over for roles that
+no claim asked about, raises their wakes and moves the next pass's start. While no sweep has joined, the
+loop makes a walk only for a drain that asks, for such a send of Dispatch's, or for a daemon's hand-over
+that looks for a kept match far past the cursor (`roleSend.keptByAnEarlierTry`), and only reads.
+
+A walk for the drains (`walkForClaims`) begins at the lowest cursor that a waiting drain asked from and
+runs to the newest kept message. It leaves out each stretch that a walk under the same leader has passed
+already. A drain that asks from further on waits for the same walk. For one that asks from further back,
+the loop reads the missing stretch before it goes on. It does so between two searches of the walk under
+way, the sweep's own walk too, so a drain never waits until the sweep has read its backlog. The sweep's
+walk then goes on from its own place and reads each message of its stretch itself, since its next start
+rests on every copy there. A walk that fails keeps what it has passed. One of the sweep's, failed or not,
+takes the place of each former walk that got no further, so walks that fail again and again do not pile up.
+The message that a walk runs to can leave at the end of its keep. So each later walk for the drains reads
+back the ends of the former ones: a walk whose end stands rests on the new end from then on, and the
+stretch of any other one is read again.
+
+The sweep works beside the loop, one pass at a time, and the loop never waits for it. A pass waits where
+`roleKeepSweepHandovers` of its handovers are under way, and one of them can take minutes, while a drain can
+ask for a walk whose messages are kept for one minute. A walk for the drains leaves the pass and the
+sweep's start alone. A pass that comes due while one is under way begins after it. The end of a sweep ends
+its pass, and waits for each handover that its passes started. It neither ends nor waits for a walk under
+way, which goes on for the drains.
+
+A drain searches for itself, for `keptSearchMessages` kept messages at a time, in these cases:
+
+- The stretch is shorter than `keptSearchReach`, and no walk under way is in it. The bound is about one
+  second of a disk that reads 110 MiB/s, where one search passed 68,451 messages in 3.2 seconds. On a slower
+  disk that search takes longer.
+- The last walk failed under a leader that still leads, or two in a row could not begin. The drains go on
+  from where the walk stopped, however far the next copy lies, and ask for another walk after each search.
+- The leader was slow twice to say that it leads, so no walk counts for the drain (below).
+- A walk has passed the lane's newest copy and did not see it. Another walk would not see it either, so the
+  drain's next search goes on from its own place and not from the end of a walk (`bus.KeptSearch.Alone`).
+
+A handover of the sweep's own waits for no walk, since it would hold its place from the roles behind it.
+It leaves a lane with a long stretch to the next pass. The later read of a lane that it could not read
+(`retryUnreadLanes`) holds no such place and waits for a walk as any drain does. The role's wake does not
+wait for the next pass, which comes five minutes later (`roleWakeInterval`). Where the stream's leader
+changed after the sweep's walk, that walk counts for no drain. A copy that it listed still wakes its role
+if the stream holds it at the same place (`walkedCopyWakesItsRole`): the new leader can hold a message
+that the walk passed over, but none that makes this wake wrong.
+
+A walk asks who leads the stream at a find, at most once a second. Where another server leads, or the
+same one again, what it found counts for no drain (below), so it ends there. The drains stay set aside, and
+one new walk serves all of them. It starts at once where the walk before it had made a find. Where that one
+had made none, it starts a second later, and so does each walk that is woken right after one, so a hub
+restart with several changes of the leader starts no walk for each of them. A leader that is slow to answer
+is asked again and does not count as another one: a question to the stream can wait behind a search.
+
+Each of these searches is one `bus.Client.NextKeptOfAnyRole`. Each listener, a host's too, sends one at a
+time (`bus.WithKeptSearchesInTurn`), and a publish waits behind one of them, not behind several. That does
+not make one search shorter: a publish still waits for the longest one. A drain waits for the search that
+is out, then for those that asked before it, and never for the whole of a walk. The turn covers one request
+and its answer. It is not held while a search waits for its connection. A wait for the turn ends with the
+caller's context, and with the connection that the search would go out on: a drain that holds a lock then
+fails at once (`bus.WithLockHeld`), and any other one waits for a connection and then for its turn again. A
+search gets the client's ten seconds from the moment it has its turn. Such a search is sent once, since
+nats-server runs each one that it gets. It keeps its turn until its answer or the end of those ten seconds.
+It does so also where its caller has left or its connection was lost, since the server can still be at work
+on it. So after a lost connection the next search can wait that long. A search that takes the server longer
+can still run beside the next one.
+
+Dispatch's outbox searches with no turns. The handovers behind the keeps of one role in a batch share five
+seconds of reading (`keptHandoverBound`), and the read of the next expiry notice has two seconds
+(`probeTimeout`), so a wait for each other would use that time up.
 
 A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
 there (`bus.StreamLeader`). So after a drain has read a copy that the walk names, and before it takes
 that copy, it asks who leads the stream, with one `STREAM.INFO` that names no subject. Where another
-leader answers, or none, it searches from its lane's cursor. So does each drain until the next sweep has
-walked the kept messages under the new leader. A search asks the same before it takes a copy past a
-message that it crossed, and starts again after the cursor where the leader changed under it.
+leader answers, or none, the copy counts as not found: the drain searches a short stretch itself, and has
+the loop walk a long one under the new leader. A search asks the same before it takes a copy past a
+message that it crossed, and starts again after the cursor where the leader changed under it. A stream that
+was recovered can hold a message again that had left it, so a new identity of the stream counts as a new
+leader, also where one server holds its only copy and gives no time for its term.
 
-Who leads and how many messages the lane holds are questions that a drain can go without, so each ends
-after one second. A search with no answer goes on from the cursor and keeps no progress, and a change of
-leader inside it goes unseen.
+Who leads and how many messages the lane holds are questions that a short search can go without, so each
+ends after one second. A search with no answer goes on from the cursor and keeps no progress, and a
+change of leader inside it goes unseen. A drain with a long stretch before it asks a second time. After a
+second slow answer it searches for itself, however far the next copy lies. Where that search learns the
+leader's name, it still ends after `keptSearchMessages` kept messages and keeps its place, and the drain
+looks at the walk's copy again. That limit holds for no search without the leader's name. Such a search
+keeps no progress, so one that ended at a limit would begin at the same place again.
 
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
@@ -3649,9 +3771,9 @@ gone (`bus.Client.KeptMessageAt`), so the search fails. Its next try goes on fro
 that message reads again. Else it begins past the cursor, so one damaged message cannot stop every
 later try.
 
-A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
-on from there, or from the end of a sweep's walk that lies further on and still stands.
-`roleKeepDrainWindow` ends a drain's search, and two seconds end
+A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass of the
+same handover goes on from there, or from where a walk got to that lies further on and still stands.
+`keptSearchMessages` kept messages or `roleKeepDrainWindow` end a drain's search, and two seconds end
 each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
 crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
 messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
@@ -3680,7 +3802,7 @@ A stored-message read whose request goes unanswered is sent again while its call
 server that lost its leader never answers. The first answer to any of its requests ends it, one that
 came while a later request failed included. The server can take seconds over a search, by subject or to
 the next kept message, and it runs each request it gets. So a search is first sent again after five
-seconds, every other read after one.
+seconds, one that takes its turn never, and every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
@@ -4453,10 +4575,17 @@ An actor or an author past that size stays, with each of its long texts cut the 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
 (`model.DeliveryIntent.RetryDeadline`), an expiry notice of the copy that was kept for it, and a
-refusal of the role service. A refusal of the listener stays on the delivery line alone. The comment gives the time of the post's first try
+refusal of the role service. A refusal of the listener stays on the delivery line alone, except where an
+earlier answer of the role service was lost (`rolesend.UnconfirmedCause`): the session that is refused now, or another
+one, may have the post, so the comment says that Dispatch does not know. The comment gives the time of the post's first try
 (`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
-Dispatch does not know, whatever the last answer was. No comment is written where the post, its
+Dispatch does not know, whatever the last answer was.
+So the intent of a role's post
+that Envoy took still holds the cause of a lost answer, whether a session has the post or Envoy keeps it,
+and a first try with no
+recorded outcome, which a stopped process leaves, counts as one that may have arrived.
+No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
 arrived, nor about an event's copy while a later release still sends the role the comment or the
 message that the event tells of. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
@@ -4478,15 +4607,35 @@ A send that never leaves clears only the first-try time it wrote, and only while
 A process that lost the hold leaves the time, since the next holder may have sent under it.
 An untried post that crosses its first day keeps its 72-hour window, except a message meant only for a running session, which ends at 24 hours.
 While the publisher hold remains valid, a send stopped by its earlier limit waits only its lane.
+The role sender asks for that limit once the send has its place, and again right before the request leaves.
 The listener client asks the relay whether that limit has passed after obtaining its identity token before every HTTP try, including a retry after an identity refusal or an `identity_unchecked` wait.
 The relay judges the limit on its process clock; the client's own clock governs only its request window and retry waits.
 It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
 
-Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
-messages and event copies for a role go to Envoy's role service, except a message with a check tied to its resolved session.
-That message keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
+At `DISPATCH_ROLE_DELIVERY=service`, comments, messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
+Each process knows it by the setting (`RolesAtService` in the API's `Deps`), and the one that relays alone has the sender (`RoleSender`).
+A message with a check tied to its resolved session is the exception.
+It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
+The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
+An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
+The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `too_large`.
+So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
+Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
+A call that records nothing names nobody, since a session that an attempt names may answer it for good.
+After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
+The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
+The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
+A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one of the listener's, and a try that sent nothing puts the listener's back.
+Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
+A tried row without a cause means that a send began and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
+So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
+Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
+That holds for a mention of the copy's own event alone, since an edit's copy has another text.
+At `service` the copy for the session that holds the role waits while an attempt of the role is pending, whomever that attempt names, since the role service takes the next try to that session (`copyWaitsForIntentAttempt`).
+While the role service keeps a mention, the session that holds the role and takes its mode gets no copy of its own, since the mention comes to it (`keptMentionComesTo`).
+The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
-No production start sets a role sender. Each try of one attempt has the
+Each try of one attempt has the
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
 intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
 publication id of its own (`bus.KeptAttemptMsgID`).
@@ -4500,11 +4649,16 @@ The answer decides:
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
 
-Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
-back. Dispatch measures no send that it hands to the role sender: the answer `too_large` alone says
-that one is too large. An event's copy then goes once more with its payload left out, under the same id,
-and only a refusal of that copy ends it; a post ends. An event of the controller feed goes to a
-running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so
+the comment on an event with a failed try says that Dispatch does not know whether it arrived. An
+event that is released at once counts a try all the same where the role service's answer was lost, as
+when Dispatch stops while the copy is on its way.
+
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
+The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.
+Nothing of that send was stored.
+So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
+An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
@@ -4839,10 +4993,12 @@ A repeat reads no stored copy for its wake key; `requestRecord.held` identifies 
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`id.Keyed`).
 
-Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
+Every wake subject that the listener reports on is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
+The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service alone publishes: it stores the wake of a private project's role there, and on no other subject.
+No session follows it, since a registration stores no topic outside `notifications.` (`sessionFilter`), and the durable acknowledges a message on it unread, without a delivery or a wake (`durableEndsUnread`).
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
-A daemon that reads `notifications.legion.wake` alone gets every wake too.
+A daemon that reads `notifications.legion.wake` alone gets every wake that a listener reports too.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
 ### Followed-topic wakes

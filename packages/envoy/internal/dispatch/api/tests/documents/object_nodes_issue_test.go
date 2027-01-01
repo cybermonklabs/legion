@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -102,7 +103,7 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	if document.Code != http.StatusCreated {
 		t.Fatalf("upload an issue document: status=%d body=%s", document.Code, document.Body.String())
 	}
-	issueDocument := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact
+	issueDocument := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact
 	requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(issueDocument.ID), graphstore.SupertagDocument,
 		"UPL", nil, createdEvent(issueDocument.ID))
 
@@ -111,7 +112,7 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload an issue file: status=%d body=%s", file.Code, file.Body.String())
 	}
-	issueFile := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, file).Artifact
+	issueFile := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, file).Artifact
 	requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(issueFile.ID), graphstore.SupertagDocument,
 		"UPL", nil, createdEvent(issueFile.ID))
 
@@ -129,7 +130,7 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 		if sent.Code != http.StatusCreated {
 			t.Fatalf("upload %s to a conversation: status=%d body=%s", upload.name, sent.Code, sent.Body.String())
 		}
-		conversationFile := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, sent).Artifact
+		conversationFile := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, sent).Artifact
 		requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(conversationFile.ID), graphstore.SupertagDocument,
 			"", []string{graphstore.PartySession(session)}, graphstore.NoEvent)
 	}
