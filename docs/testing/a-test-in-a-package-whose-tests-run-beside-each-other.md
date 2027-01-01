@@ -27,5 +27,5 @@ A parallel test in the same test process clones such a copy instead of building 
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
 It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.
 
-In Bazel, `dispatch_memory_test` and its history, decode-cap and shape-split parts carry `cpu:16` and `exclusive-if-local`, so each runs alone on its runner.
-The six small full-margin targets and `dispatch_memory_write_limits_asks_test` carry `cpu:4` and `resources:memory:4000` and share the runner.
+In Bazel, `dispatch_memory_test`, `dispatch_memory_history_test`, and the write-growth, stored-document and cold-edit parts carry `cpu:16` and `exclusive-if-local`, so each runs alone on its runner.
+The full-margin parts, `dispatch_memory_decode_cap_test` and `dispatch_memory_write_limits_asks_test` carry `cpu:4` and `resources:memory:4000` and share the runner.

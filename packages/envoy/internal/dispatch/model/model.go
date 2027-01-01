@@ -30,9 +30,9 @@ const (
 	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
 	// that priority is already 0. A move under another parent or a clear of the issue's own
 	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
-	// (api's decidePatchP0). A detach never makes an issue P0.
+	// (api's DecidePatchP0). A detach never makes an issue P0.
 	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
-	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// unless the writer's session is that parent's architect (api's RefuseNewChildP0WithoutScope).
 	// A broker credential that proves the controller session of the written issue's project can
 	// make these P0 writes without the scope, subject to the credential's project restriction.
 	// A person's own sign-in holds it. A personal token holds it only where its maker
@@ -122,9 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. LostProjects are the projects that a broker token listed beside Projects and may not
+// reach any more. A pointer, so Actor stays comparable with ==, which this package's callers and
+// its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -143,7 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
+	LostProjects         []string
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -155,6 +155,12 @@ type Credential struct {
 // caller that resolved to no credential at all is refused by the same test.
 func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
+}
+
+// LostEveryProject reports whether the credential listed projects and may reach none of them any
+// more. One that never listed any did not.
+func (c *Credential) LostEveryProject() bool {
+	return c != nil && len(c.Projects) == 0 && len(c.LostProjects) > 0
 }
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
@@ -179,7 +185,7 @@ func (c *Credential) IsPerson() bool {
 // names a project writes every project's objects that a credential naming none
 // may write, except a private project that it does not name or that the person
 // it acts for does not see. A target that resolves to no project or to nothing
-// is refused it (api/project_scope.go).
+// is refused it (api/usecases/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -252,6 +258,8 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// Issued is every project that a broker token was issued for, where it may not reach each of them any
+// more, and nil otherwise: Lists leaves out what the token lost.
 // AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
 // made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
 // is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
@@ -264,6 +272,7 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	Issued          []string
 }
 
 // Reads says that the viewer reads the project with the key.
@@ -353,6 +362,9 @@ type ActorOrigin struct {
 //carry:part identity_model.go
 
 // Anchor identifies a document mark at a particular named version.
+// TornParts is the JSON of the blocks that held the marked words once they were torn apart, with the words of each, or ""
+// where Quote holds all of them. pmdoc writes and reads it (pmdoc.TornPart). It is stored as torn_parts, which DecodeAnchor
+// reads, and no answer and no event carries it.
 type Anchor struct {
 	ArtifactID string  `json:"artifact_id"`
 	BlockID    *string `json:"block_id"`
@@ -360,6 +372,8 @@ type Anchor struct {
 	Version    int     `json:"version"`
 	Quote      string  `json:"quote"`
 	Orphaned   bool    `json:"orphaned"`
+
+	TornParts string `json:"-"`
 }
 
 // NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
@@ -393,24 +407,32 @@ func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
 // must answer the ask or comment it belongs to rather than 500 for the whole route, which
 // decoding a number into ArtifactID's string field would. Any other JSON value - a number, null,
 // an object, a bool - leaves ArtifactID empty, which names no document, the same answer the SQL
-// read gives for a value that casts to no uuid. Every other field decodes as its struct tag says,
-// errors included, and encoding is unchanged.
+// read gives for a value that casts to no uuid. TornParts takes the JSON of torn_parts as it is stored,
+// which no struct tag says, so that no encoding of an Anchor holds it. Every other field decodes as its
+// struct tag says, errors included, and encoding is unchanged.
 //
 // This is a function and not an UnmarshalJSON method on Anchor: a method makes encoding/json scan
 // every anchor an extra time before calling it, which costs every well-formed anchor a read
-// decodes. Here the plain decode runs first, so a well-formed anchor costs exactly a plain
-// json.Unmarshal. Only the type error artifact_id itself raises takes the second decode, which
-// reads that one field as raw JSON; any other error is the decode's answer.
+// decodes. Here the plain decode runs first, so a well-formed anchor costs one decode. Only the type
+// error artifact_id itself raises takes the second decode, which reads that one field as raw JSON;
+// any other error is the decode's answer.
 func DecodeAnchor(data []byte, anchor *Anchor) error {
-	err := json.Unmarshal(data, anchor)
+	type anchorFields Anchor
+	stored := struct {
+		*anchorFields
+		TornParts json.RawMessage `json:"torn_parts"`
+	}{anchorFields: (*anchorFields)(anchor)}
+	err := json.Unmarshal(data, &stored)
+	if anchor.TornParts = string(stored.TornParts); anchor.TornParts == "null" {
+		anchor.TornParts = ""
+	}
 	if err == nil {
 		return nil
 	}
 	var wrongType *json.UnmarshalTypeError
-	if !errors.As(err, &wrongType) || wrongType.Field != "artifact_id" {
+	if !errors.As(err, &wrongType) || !strings.HasSuffix(wrongType.Field, "artifact_id") {
 		return err
 	}
-	type anchorFields Anchor
 	decoded := struct {
 		*anchorFields
 		ArtifactID json.RawMessage `json:"artifact_id"`
@@ -459,6 +481,8 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
 type AnchorInput = posts.AnchorInput
+
+type AnchorBlockRange = posts.AnchorBlockRange
 
 //carry:part projects_model.go
 
@@ -585,6 +609,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see that session, RouteStatus is RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -633,7 +658,7 @@ type Artifact struct {
 // ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
 // other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
-// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
+// An upload's slug (api's NextArtifactSlug) and a priority's id taken from its title
 // (priorityIDFromTitle) are spelled by it.
 func ArtifactSlug(name string) string {
 	var slug strings.Builder
@@ -660,7 +685,7 @@ func ArtifactSlug(name string) string {
 // the one place the two spellings are written. Everything that asks what part a document plays is
 // built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
 // hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+// read, and DocumentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
 	ArtifactRoleVerification: "verification-md",
 	ArtifactRolePlan:         "plan-md",
@@ -693,6 +718,7 @@ type ArtifactReview struct {
 
 // ReferencesPublishedEventPayload records a late index's publication position separately from
 // the event that recorded its document version. It has no event owner and never notifies.
+// The pass that completes an index that a write left appends one even where it publishes no link.
 type ReferencesPublishedEventPayload struct {
 	ArtifactID     string `json:"artifact_id"`
 	Version        int    `json:"version"`
@@ -1862,7 +1888,9 @@ var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:
 // run's start and its end are two events and a write sent again is none. Its attempt is the
 // run's place among the issue's runs of its task, step and kind as this write left them (the
 // read computes it, no write stores it), so a later write of another run of the same step can
-// move it with no event of this run's own.
+// move it with no event of this run's own. While a project is private, a reader who does not see
+// every project gets in its place the run's place at the read among the runs the reader sees, and
+// a listener, which cannot count them, leaves it out.
 type StepRecordedEventPayload struct {
 	StepRecord
 	Changed []string `json:"changed"`
@@ -2036,35 +2064,16 @@ type Route struct {
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
 // work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
 // who owns the status only there), and one spelling is better than two.
-const IssueStatusTriage = "triage"
+const IssueStatusTriage = contracts.IssueStatusTriage
 
 // IssueStatuses is the canonical Legion issue lifecycle.
-var IssueStatuses = []string{
-	IssueStatusTriage,
-	"icebox",
-	"backlog",
-	"todo",
-	"in_progress",
-	"testing",
-	"needs_review",
-	"retro",
-	"done",
-}
+var IssueStatuses = contracts.IssueStatuses()
 
 //carry:part priorities_model.go
 
-var issueStatusSet = func() map[string]struct{} {
-	statuses := make(map[string]struct{}, len(IssueStatuses))
-	for _, status := range IssueStatuses {
-		statuses[status] = struct{}{}
-	}
-	return statuses
-}()
-
 // IsIssueStatus reports whether status belongs to the Legion lifecycle.
 func IsIssueStatus(status string) bool {
-	_, ok := issueStatusSet[status]
-	return ok
+	return contracts.IsIssueStatus(status)
 }
 
 // RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each

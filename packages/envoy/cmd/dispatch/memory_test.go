@@ -501,41 +501,6 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode(t 
 	requireWriteLimits(t)
 }
 
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginEmptyFootnotes, 1)
-}
-
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginEmptyListItems, 1)
-}
-
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginParenUnderscores, 1)
-}
-
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginTwoColumnTables, 1)
-}
-
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHTMLSpans, 1)
-}
-
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHardBreaks, 1)
-}
-
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginImages, 2)
-}
-
 type shapePart struct {
 	test   func(*testing.T)
 	shapes []string
@@ -993,14 +958,12 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 type fullMarginPart string
 
 const (
-	fullMarginHeaviest           fullMarginPart = "heaviest"
-	fullMarginEmptyFootnotes     fullMarginPart = "empty footnote definitions"
-	fullMarginEmptyListItems     fullMarginPart = "empty list items"
-	fullMarginParenUnderscores   fullMarginPart = ")_"
-	fullMarginTwoColumnTables    fullMarginPart = "two-column tables"
-	fullMarginHTMLSpans          fullMarginPart = "HTML spans"
-	fullMarginHardBreaks         fullMarginPart = "hard breaks"
+	fullMarginParensAndTable     fullMarginPart = "closing parentheses and two-column table"
+	fullMarginHeadings           fullMarginPart = "headings"
+	fullMarginBreaksAndSpans     fullMarginPart = "breaks of two spaces and HTML spans"
 	fullMarginImages             fullMarginPart = "images"
+	fullMarginEmptyListItems     fullMarginPart = "empty list items"
+	fullMarginEmptyFootnotes     fullMarginPart = "empty footnote definitions"
 	fullMarginOther              fullMarginPart = "other"
 	fullMarginLast               fullMarginPart = "last"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
@@ -1009,24 +972,14 @@ const (
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
-var fullMarginDocumentIndexSlot = sync.OnceValue(func() chan struct{} {
-	slot := make(chan struct{}, 2)
-	for range cap(slot) {
-		slot <- struct{}{}
-	}
-	return slot
-})
-
 func fullMarginParts() []shapePart {
 	return []shapePart{
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"headings"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions, []string{"empty footnote definitions"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores, []string{")_"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
-		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images", "linked images"}},
+		{TestClosingParenthesesAndTwoColumnTablesWithAFullMarginStayWithinTheMemoryBound, []string{")_", "a two-column table"}},
+		{TestHeadingsWithAFullMarginStayWithinTheMemoryBound, []string{"headings"}},
+		{TestHardBreaksOfTwoSpacesAndHTMLSpansWithAFullMarginStayWithinTheMemoryBound, []string{"hard breaks of two spaces", "HTML spans"}},
+		{TestImagesWithAFullMarginStayWithinTheMemoryBound, []string{"images", "linked images"}},
+		{TestEmptyListItemsWithAFullMarginStayWithinTheMemoryBound, []string{"empty list items"}},
+		{TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound, []string{"empty footnote definitions"}},
 		{TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
 		{TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
 		{TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},
@@ -1036,9 +989,34 @@ func fullMarginParts() []shapePart {
 	}
 }
 
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+func TestClosingParenthesesAndTwoColumnTablesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 1)
+	requireFullMarginMemoryBound(t, fullMarginParensAndTable, 2)
+}
+
+func TestHeadingsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginHeadings, 1)
+}
+
+func TestHardBreaksOfTwoSpacesAndHTMLSpansWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginBreaksAndSpans, 2)
+}
+
+func TestImagesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginImages, 2)
+}
+
+func TestEmptyListItemsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginEmptyListItems, 1)
+}
+
+func TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginEmptyFootnotes, 1)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -1088,12 +1066,6 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	if len(selected) != want {
 		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
 	}
-	var documentIndexSlot chan struct{}
-	switch part {
-	case fullMarginHeaviest, fullMarginEmptyFootnotes, fullMarginEmptyListItems, fullMarginParenUnderscores,
-		fullMarginTwoColumnTables, fullMarginHTMLSpans, fullMarginHardBreaks, fullMarginImages:
-		documentIndexSlot = fullMarginDocumentIndexSlot()
-	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
 	for _, build := range selected {
@@ -1110,11 +1082,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
+			stored := fullMarginStoredCopy(t, shape)
 			noMarginDB, artifactID := stored.open(t)
-			if documentIndexSlot == nil {
-				dispatchSlots.reserve(t, 2)
-			}
+			dispatchSlots.reserve(t, 2)
 
 			group := atOnce(t)
 			var noMarginAnswer, fullMarginAnswer response
@@ -1131,7 +1101,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
 				taken := 0
-				h.buildSnapshotFixture(t, documentIndexSlot, func(ctx context.Context, handler http.Handler) error {
+				h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
 					for {
 						body, err := json.Marshal(map[string]any{
 							"body":       "a suggestion",
@@ -1165,9 +1135,6 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			})
 			textDB, taken := margin.open(t)
 			group.waitFor(noMargin)
-			if documentIndexSlot != nil {
-				dispatchSlots.reserve(t, 2)
-			}
 			name := shape.name + " with a full margin"
 			fullMargin := &memoryWindow{
 				name: "full-margin edit", kind: liveHeapWindow, kill: true,

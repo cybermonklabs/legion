@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The auth service gives a session on the mail path `native` its rights at the hub,
+  `natsgrant.NativeSession`: the role calls, the session's own heartbeat and its calls `list`, `mail`,
+  `receipt` and `refuse` to the read service, and the live view in Dispatch, all under its own id. The
+  calls and the heartbeat also name the context id of its token's `authority`. So a broker of this release starts with
+  `BROKER_NATS_SESSION_PROFILES=legacy,native` and the line of `BROKER_NATS_NATIVE_INSTALL`, where the
+  release before refused to.
+  A session on `native` is refused as `path_try_again` where the broker's answer names no `authority`
+  or one that cannot be read, and on a hub with a layout step, which places sessions in `CLIENTS`. The
+  log names the cause. Sessions on `legacy` keep their rights.
+  A session whose id holds another character than letters, digits, `-`, `_`, `=` and `/` stays on
+  `legacy`, since `native` cannot name it, and `BROKER_NATS_NATIVE_SESSIONS` must not name one.
+  Once a stack offers `native`, do not roll its broker back below this release.
+time: 2026-12-29T10:00:00Z
+custom:
+    Issue: INFRA-9351

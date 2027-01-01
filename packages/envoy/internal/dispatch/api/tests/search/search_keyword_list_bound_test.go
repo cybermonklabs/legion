@@ -14,19 +14,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type keywordListReadsAhead struct {
 	*storetest.StatementRecorder
-	by, ahead atomic.Int64
+	clockAhead
+	by atomic.Int64
 }
 
 func readsKeywordList(statement string) bool {
@@ -50,13 +50,14 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	ahead := &keywordListReadsAhead{StatementRecorder: &storetest.StatementRecorder{}}
 	options := serverOnLists(oneList)
 	options.Tracer = ahead
-	options.Clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) })
+	options.Clock = ahead.clock()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
+	withoutListsAndThreads(t, database)
 	apitest.SeedExec(t, database, "comments of one score", `
 		insert into comments (issue_key, author, body, created_at)
 		select 'HOME-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $1::timestamptz + n * interval '1 minute' from generate_series(1, $2::int) n`,
-		keywordRowsEpoch, core.SearchKeywordListScanForTest+100)
+		keywordRowsEpoch, searchkit.SearchKeywordListScanForTest+100)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
 	bound := api.ServerStatementBoundForTest(served)
@@ -69,8 +70,8 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	}{
 		{"a second scan in what is left of the bound", "aurora", bound / 4,
 			[]time.Duration{bound, bound - bound/4}, http.StatusOK, false},
-		{"a second scan of a broadened read in what is left of the bound", `"zenith quarry" aurora`, bound / 4,
-			[]time.Duration{bound, bound - bound/4, bound - 2*(bound/4)}, http.StatusOK, true},
+		{"a second scan of a broadened read in what is left of the bound", `"zenith quarry" aurora`, bound / 8,
+			[]time.Duration{bound, bound - bound/8, bound - 2*(bound/8)}, http.StatusOK, true},
 		{"a first scan that takes the whole bound", "aurora", bound,
 			[]time.Duration{bound}, http.StatusServiceUnavailable, false},
 		{"a first scan of a broadened read that takes all that is left", `"zenith quarry" aurora`, bound / 2,

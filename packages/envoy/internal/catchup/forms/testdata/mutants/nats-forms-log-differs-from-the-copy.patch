@@ -1,0 +1,13 @@
+# nats-forms-log-differs-from-the-copy: an entry from the log names the one before it, so the rules take it for another one than the copy's.
+# package: ./internal/catchup/forms/
+# must fail: TestAnEntryIsTheSameFromTheLogAndFromTheCopy
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -53,6 +53,7 @@
+ 	entry := stated(held.List)
+ 	entry.LogID, entry.Number, entry.WriteID, entry.Count = logID, value.Seq, held.Write, held.Count
+ 	entry.FirstNumber = orZero(held.List.FirstSeq)
++	entry.Before, entry.BeforeID = held.Before, held.WriteBefore
+ 	return &entry, held, nil
+ }
+ 

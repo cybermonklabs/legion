@@ -55,6 +55,7 @@ const (
 	situationPage   = "page"
 	situationWrite  = "write"
 	situationSilent = "silent"
+	situationReused = "reused"
 )
 
 const (
@@ -78,7 +79,7 @@ const (
 	silentHoldGoal     = holdGoal + 0.5
 	silentRequestGoal  = requestGoal + 1.5
 	repeats            = 4
-	editsBeforeACell   = 6
+	editsBeforeReuse   = 6
 	bareShapeSuffix    = "-no-statistics"
 	specShapeSuffix    = "-spec"
 	repeatNeeds        = 5 * time.Minute
@@ -203,24 +204,43 @@ func (s editShape) oftenEdited() editShape {
 	return s
 }
 
+const storedRowForm = "<document>.<n>.bin or <document>.<n>.v<version>.bin"
+
+var storedRowName = regexp.MustCompile(`^([^.]+)\.(\d+)(?:\.v\d+)?\.bin$`)
+
+func storedRowsOf(paths []string) (map[string][]string, error) {
+	numbers, rows := make(map[string]int, len(paths)), make(map[string][]string)
+	for _, path := range paths {
+		parts := storedRowName.FindStringSubmatch(filepath.Base(path))
+		if parts == nil {
+			return nil, fmt.Errorf("a file is not named %s", storedRowForm)
+		}
+		number, err := strconv.Atoi(parts[2])
+		if err != nil {
+			return nil, fmt.Errorf("the number of a stored row: %w", err)
+		}
+		numbers[path] = number
+		rows[parts[1]] = append(rows[parts[1]], path)
+	}
+	for _, files := range rows {
+		slices.SortFunc(files, func(a, b string) int { return cmp.Or(cmp.Compare(numbers[a], numbers[b]), strings.Compare(a, b)) })
+	}
+	return rows, nil
+}
+
 func storedShapes(t *testing.T, name, directory string) []editShape {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(directory, "*.bin"))
 	if err != nil || len(paths) == 0 {
-		t.Fatalf("the shape %s holds no stored state (%v), want <document>.<n>.bin files", name, err)
+		t.Fatalf("the shape %s holds no stored state (%v), want %s files", name, err, storedRowForm)
 	}
-	rows := make(map[string][]string)
-	for _, path := range paths {
-		document, number, found := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".bin"), ".")
-		if _, err := strconv.Atoi(number); !found || err != nil {
-			t.Fatalf("the shape %s holds a file that is not named <document>.<n>.bin", name)
-		}
-		rows[document] = append(rows[document], path)
+	rows, err := storedRowsOf(paths)
+	if err != nil {
+		t.Fatalf("the shape %s: %v", name, err)
 	}
 	var shapes []editShape
 	for ordinal, document := range slices.Sorted(maps.Keys(rows)) {
 		files := rows[document]
-		slices.SortFunc(files, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) })
 		folded := func(t *testing.T) *crdt.Doc {
 			t.Helper()
 			doc := crdt.New(crdt.WithFormatCleanup(false))
@@ -454,7 +474,7 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
 			})
 		}
 		if phrase := uniquePhrase(markdown, longest); phrase != "" {
-			encoded, err := paragraph.TokenJSON()
+			encoded, err := pmdoc.EncodeTokenJSON(paragraph, nil)
 			if err != nil {
 				t.Fatalf("encode the paragraph of a cell: %v", err)
 			}
@@ -717,7 +737,7 @@ func (r *editRig) reuseItsPlans(t *testing.T, document editedDocument, places ed
 	t.Helper()
 	place := places.change[len(places.change)-1]
 	changed := place.phrase + " again"
-	for number := range editsBeforeACell {
+	for number := range editsBeforeReuse {
 		op := model.EditOp{Op: "replace", Find: place.phrase, With: changed}
 		if number%2 == 1 {
 			op.Find, op.With = changed, place.phrase
@@ -747,7 +767,9 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if owner != nil {
 		owner.owns(t, rig.database, document)
 	}
-	rig.reuseItsPlans(t, document, places)
+	if cell.situation == situationReused {
+		rig.reuseItsPlans(t, document, places)
+	}
 	last := editsInACell
 	if cell.operation == editOften {
 		last = 1
@@ -810,6 +832,9 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	rig.linkIssues(t)
 	small := rig.uploadWarmUp(t)
 	rig.index(t)
+	if shape.bare {
+		dropStatistics(t, rig.database)
+	}
 	warmUp(t, rig, small)
 	control := m.controls[cell.shape].session(t, rig.database)
 	document := rig.uploadMeasured(t, shape)
@@ -868,7 +893,7 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 		}
 		situations := []string{situationNone, situationPage, situationWrite}
 		if operation == editChange {
-			situations = append(situations, situationSilent)
+			situations = append(situations, situationSilent, situationReused)
 		}
 		for _, situation := range situations {
 			cell.situation = situation

@@ -30,10 +30,12 @@ import {
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
+import { composerNameOf } from "../conversation/composer-names";
 import type { SentRequest } from "../conversation/send-request";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { DetailsDrawerShell } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot, useMarginDrawer } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -85,6 +87,13 @@ const ANOTHER_ANCHOR = {
   quote: "quick brown",
 };
 
+const CELLS_ANCHOR = {
+  apart: true,
+  artifact: specArtifact.id,
+  mark_id: "m-11",
+  quote: MARK_ANCHOR.quote,
+} as const;
+
 const QUOTE_ANCHOR = { artifact: specArtifact.id, occurrence: 0, quote: MARK_ANCHOR.quote };
 
 const closedIssue: IssueDetails = { ...issue, closed_at: "2026-09-21T00:00:00Z" };
@@ -106,14 +115,26 @@ const ROUTE_DOCUMENTS = {
 };
 
 function ComposeOnMark(): ReactNode {
-  const { composeForMark } = useMargin();
+  const { composeForDocument, composeForMark } = useMargin();
   const composeOn = (anchor: ComposerAnchor, kind: ComposerKind = "comment") => {
     void composeForMark({ anchor, kind }).catch(() => {});
   };
+  const quoteSaved = (words: string) => {
+    void composeForDocument(specArtifact.id, [words]).catch(() => {});
+  };
   return (
     <>
+      <button onClick={() => quoteSaved("Passage A")} type="button">
+        Quote passage A of a saved version
+      </button>
+      <button onClick={() => quoteSaved("Passage B")} type="button">
+        Quote passage B of a saved version
+      </button>
       <button onClick={() => composeOn(MARK_ANCHOR)} type="button">
         Compose on the selection
+      </button>
+      <button onClick={() => composeOn(CELLS_ANCHOR)} type="button">
+        Compose on several cells
       </button>
       <button onClick={() => composeOn(QUOTE_ANCHOR)} type="button">
         Compose on the quote
@@ -435,9 +456,13 @@ const stoppedCompose = (held: Held) =>
     ? { key: marginComposeSendKey(specArtifact.id), request: request("compose") }
     : undefined;
 
-async function holdInCompose(page: Page, held: Held): Promise<HTMLElement> {
+async function holdInCompose(
+  page: Page,
+  held: Held,
+  press = "Compose on the selection"
+): Promise<HTMLElement> {
   if (held !== "stopped") {
-    await page.user.click(screen.getByRole("button", { name: "Compose on the selection" }));
+    await page.user.click(screen.getByRole("button", { name: press }));
     const field = await screen.findByRole("textbox", { name: "Comment" });
     await page.user.click(field);
     await page.user.paste(BODY);
@@ -583,6 +608,74 @@ for (const held of HELD) {
     }
   });
 }
+
+for (const { comesBack, held, name, send } of [
+  {
+    comesBack: async (page: Page) => {
+      await page.user.click(screen.getByRole("button", { name: "Open second issue" }));
+      await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
+      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+    },
+    held: "typed",
+    name: "document left, then back",
+    send: "Send",
+  },
+  {
+    comesBack: (page: Page) => page.reload(),
+    held: "refused",
+    name: "the page reloaded, then back",
+    send: "Retry",
+  },
+] as const) {
+  test(`${HOST} · ${name} (the margin's compose on several cells) · ${held}`, async () => {
+    const remarkMark = spyOn(ROUTE_DOCUMENTS.first, "remarkMark").mockReturnValue({
+      refused: "unplaceable",
+    });
+    const page = await openMargin(false, undefined, "route", true);
+    try {
+      await holdInCompose(page, held, "Compose on several cells");
+      await comesBack(page);
+      await screen.findByTestId(`margin-comment-${threadA.id}`);
+      await waitFor(() => expect(composeShown()).toEqual(backAtItsWords(held)));
+
+      page.createComment.mockRejectedValue(
+        new ApiError(409, { code: "ANCHOR_MISSING", error: "anchor mark is not in the document" })
+      );
+      const form = composeForm();
+      if (form === null) throw new Error("expected the compose form");
+      await page.user.click(within(form).getByRole("button", { name: send }));
+      await waitFor(() =>
+        expect(remarkMark.mock.calls).toEqual([
+          [CELLS_ANCHOR.mark_id, "comment", CELLS_ANCHOR.quote, "apart"],
+        ])
+      );
+      expect(page.createComment.mock.lastCall?.[1].anchor).toEqual({
+        artifact: CELLS_ANCHOR.artifact,
+        mark_id: CELLS_ANCHOR.mark_id,
+      });
+      expect(composeShown().text).toBe(BODY);
+    } finally {
+      page.restore();
+      remarkMark.mockRestore();
+    }
+  });
+}
+
+test(`${HOST} · another selection commented on after a refused send on several cells (the margin's compose) · refused`, async () => {
+  const page = await openMargin(false);
+  try {
+    await holdInCompose(page, "refused", "Compose on several cells");
+    await page.user.click(screen.getByRole("button", { name: "Compose on another selection" }));
+    await screen.findByText(ANOTHER_ANCHOR.quote);
+    await waitFor(() => expect(offeredOnScreen()).toBe(true));
+    const name = composerNameOf(marginComposeSendKey(specArtifact.id));
+    expect(unsentDraftsOf(page.queryClient).readAway(name, null, CELLS_ANCHOR)?.anchor).toEqual(
+      CELLS_ANCHOR
+    );
+  } finally {
+    page.restore();
+  }
+});
 
 function offeredOnScreen(): boolean {
   return screen.queryAllByRole("status").some((line) => {
@@ -860,3 +953,87 @@ test(`unsent work: ${HOST} · a newer compose at the same words closed empty, th
     page.restore();
   }
 });
+
+const commentField = () => screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+
+async function answerPassageA(page: Page): Promise<string> {
+  await page.user.click(screen.getByRole("button", { name: "Quote passage A of a saved version" }));
+  const field = await commentField();
+  await waitFor(() => expect(field.value).toBe("> Passage A\n\n"));
+  await page.user.click(field);
+  await page.user.paste(BODY);
+  expect(field.value).toBe(`> Passage A\n\n${BODY}`);
+  return field.value;
+}
+
+test(`${HOST} · a second passage quoted from a saved version, then the page reloaded (the margin's compose) · typed`, async () => {
+  const page = await openMargin(false, undefined, "spec", true);
+  try {
+    const answered = await answerPassageA(page);
+    await page.user.click(
+      screen.getByRole("button", { name: "Quote passage B of a saved version" })
+    );
+    const both = `${answered}\n\n> Passage B\n\n`;
+    await waitFor(async () => expect((await commentField()).value).toBe(both));
+
+    await page.reload();
+    await screen.findByTestId(`margin-comment-${threadA.id}`);
+    const kept = await screen.findByText(/^You wrote this draft on a saved version\./);
+    expect(kept.closest('[role="status"]')?.querySelector("blockquote")?.textContent).toBe(both);
+
+    await page.user.click(
+      screen.getByRole("button", { name: "Quote passage A of a saved version" })
+    );
+    await waitFor(async () =>
+      expect((await commentField()).value).toBe(`${both.trimEnd()}\n\n> Passage A\n\n`)
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test(`${HOST} · an answer to a saved version, then a compose on live words (the margin's compose) · typed`, async () => {
+  const page = await openMargin(false);
+  try {
+    const answered = await answerPassageA(page);
+    await page.user.click(screen.getByRole("button", { name: "Compose on the selection" }));
+    await screen.findByText(MARK_ANCHOR.quote);
+    await page.user.click(await screen.findByRole("button", { name: "Use my draft" }));
+    expect((await commentField()).value).toBe(answered);
+  } finally {
+    page.restore();
+  }
+});
+
+for (const { anchor, what } of [
+  { anchor: MARK_ANCHOR, what: "a stopped comment on live words" },
+  { anchor: undefined, what: "a stopped comment on a saved version" },
+]) {
+  test(`${HOST} · ${what}, then a passage quoted from a saved version takes it (the margin's compose) · stopped`, async () => {
+    const page = await openMargin(false, {
+      key: marginComposeSendKey(specArtifact.id),
+      request: sentRequest(BODY, null, { anchor }),
+    });
+    try {
+      await holdInCompose(page, "stopped");
+      await page.user.click(
+        screen.getByRole("button", { name: "Quote passage A of a saved version" })
+      );
+      const take = await screen.findByRole("button", { name: "Use my draft" });
+      const field = await commentField();
+      await waitFor(() => expect(field.value).toBe("> Passage A\n\n"));
+      expect(field.readOnly).toBe(true);
+
+      await page.user.click(take);
+      await waitFor(() =>
+        expect({
+          offered: screen.queryByRole("button", { name: "Use my draft" }) !== null,
+          readOnly: field.readOnly,
+          text: field.value,
+        }).toEqual({ offered: false, readOnly: false, text: `${BODY}\n\n> Passage A\n\n` })
+      );
+    } finally {
+      page.restore();
+    }
+  });
+}

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
+from http.client import HTTPException, IncompleteRead
 import json
 import os
 from pathlib import Path
 import re
+from socket import EAI_AGAIN, gaierror
+from ssl import SSLEOFError
 import subprocess
 import sys
 import tarfile
@@ -15,21 +17,23 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.append(str(SCRIPT_DIR))
+from mirror_digest import DigestMismatch, sha256 as sha, verify_digest
+
 LOCK = SCRIPT_DIR.parent.parent / 'bazel/tools/alpine-tools.lock.json'
 MIRROR_INPUTS = (
     'bazel/tools/alpine-tools.lock.json',
     'bazel/tools/alpine_tools.bzl',
-    'bazel/tools/prepush_strace.bzl',
     '.github/ci-tools.yaml',
     '.github/scripts/ci-tools.sh',
     'bazel/ci_tools.bzl',
     '.github/scripts/alpine-tools-mirror.py',
+    '.github/scripts/mirror_digest.py',
     '.github/workflows/alpine-tools-mirror.yaml',
 )
 MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
 CONFIG = 'application/vnd.oci.image.config.v1+json'
 LAYER = 'application/vnd.oci.image.layer.v1.tar+gzip'
-ABSENT = '0' * 64
 APK_SOURCE = re.compile(
     rb'https?://(?:dl[-.a-z0-9]*\.alpinelinux\.org\b|[^/\s"\']+(?:/[^/\s"\']+)*/alpine(?:linux)?(?:/|(?=$|[\s"\'])))'
     rb'|/alpine/[^\s"\']+/(?:main|community)/',
@@ -54,15 +58,17 @@ class BlobRedirect(HTTPRedirectHandler):
         return None
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
 def registry_helper(command):
-    return subprocess.check_output(
-        ['bash', '-c', 'set -e; source "$1"; ' + command, 'bash', str(SCRIPT_DIR / 'ci-tools.sh')],
-        text=True,
-    ).strip()
+    try:
+        return subprocess.check_output(
+            ['bash', '-c', 'set -e; source "$1"; ' + command, 'bash', str(SCRIPT_DIR / 'ci-tools.sh')],
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError as error:
+        detail = (error.stdout or '').strip()
+        if not detail:
+            detail = f'exit {error.returncode}'
+        raise ValueError(f'registry helper failed: {detail}') from None
 
 
 def read_lock(path):
@@ -73,17 +79,12 @@ def read_lock(path):
     unknown = lock.keys() - {'comment', 'release', 'packages', 'strace_packages'}
     if unknown:
         raise ValueError(f'unknown top-level lock field: {", ".join(sorted(unknown))}')
-    digest_lines = {}
-    for line_number, line in enumerate(raw.decode().splitlines(), 1):
-        match = re.fullmatch(r'\s*"(?:x86_64|aarch64)":\s*"([0-9a-f]{64})",?\s*', line)
-        if match:
-            digest_lines[match[1]] = line_number
     release = lock['release']
     packages = lock['packages']
     if not packages:
         raise ValueError('UNKNOWN: lock contains zero package digests')
-    strace_packages = lock.get('strace_packages', {})
-    if 'strace_packages' in lock and not strace_packages:
+    strace_packages = lock.get('strace_packages')
+    if not strace_packages:
         raise ValueError('UNKNOWN: strace_packages contains zero package digests')
     if packages.keys() & strace_packages.keys():
         raise ValueError('an Alpine package appears in both package sets')
@@ -97,7 +98,7 @@ def read_lock(path):
                 raise ValueError(f'invalid sha256 for {name} {arch}')
             apk = f'{name}-{entry["version"]}.apk'
             pins.append((f'{arch}/{apk}', f'/alpine/{release}/main/{arch}/{apk}',
-                         digest, digest_lines.get(digest, 1)))
+                         digest))
     return f'alpine-tools-{sha(raw)}', pins
 
 
@@ -111,6 +112,34 @@ def request(url, *, token='', method='GET', data=None, media=''):
     except HTTPError as error:
         with error:
             return error.code, error.headers, b''
+
+
+class RegistryReadError(ValueError):
+    pass
+
+
+def read_registry(url, *, token, media=''):
+    for attempt in range(2):
+        try:
+            response = request(url, token=token, media=media)
+        except (OSError, HTTPException) as error:
+            detail = str(error)
+            cause = error.reason if isinstance(error, URLError) else error
+            if not (
+                isinstance(cause, (ConnectionError, IncompleteRead, SSLEOFError, TimeoutError))
+                or (isinstance(cause, gaierror) and cause.errno == EAI_AGAIN)
+            ):
+                break
+        else:
+            status = response[0]
+            if status in (200, 404):
+                return response
+            detail = f'HTTP {status}'
+            if status not in (408, 429, 500, 502, 503, 504):
+                break
+        if attempt == 0:
+            time.sleep(5)
+    raise RegistryReadError(f'could not read {url}: {detail}')
 
 
 def require(actual, expected, context):
@@ -136,10 +165,13 @@ def get_apk(cdn, path, digest, archive):
     for attempt in range(3):
         try:
             status, _, data = request(cdn + path)
-        except (OSError, URLError):
+            if status == 200:
+                verify_digest(data, digest)
+                return data
+        except (OSError, HTTPException):
             status = 0
-        if status == 200 and sha(data) == digest:
-            return data
+        except DigestMismatch:
+            pass
         if attempt < 2:
             time.sleep(attempt + 1)
     if archive is not None:
@@ -151,9 +183,11 @@ def get_apk(cdn, path, digest, archive):
             if member is not None and member.isfile():
                 with bundle.extractfile(member) as apk:
                     data = apk.read()
-                if sha(data) == digest:
-                    return data
-                raise ValueError(f'{path}: archive has invalid bytes for sha256:{digest}')
+                try:
+                    verify_digest(data, digest)
+                except DigestMismatch:
+                    raise ValueError(f'{path}: archive has invalid bytes for sha256:{digest}') from None
+                return data
         raise ValueError(f'{path}: CDN returned HTTP {status:03d} and archive has no file for sha256:{digest}')
     raise ValueError(f'{path}: Alpine CDN did not serve sha256:{digest} (HTTP {status:03d})')
 
@@ -165,7 +199,7 @@ def descriptor(media, digest, size):
 def publish(registry, tag, pins, pull_token, cdn, archive):
     push_token = registry_helper('ci_tools_ghcr_token 20 pull,push "${GITHUB_ACTOR:?}:${GITHUB_TOKEN:?}"')
     layers = []
-    for title, path, digest, _ in pins:
+    for title, path, digest in pins:
         status, headers, _ = request(f'{registry}/blobs/sha256:{digest}', token=pull_token, method='HEAD')
         if status == 404:
             data = get_apk(cdn, path, digest, archive)
@@ -191,19 +225,18 @@ def publish(registry, tag, pins, pull_token, cdn, archive):
 
 
 def check(registry, token, tag, pins):
-    if any(digest == ABSENT for _, _, digest, _ in pins):
-        raise ValueError('control digest is present in the lock')
-    control, _, _ = request(f'{registry}/blobs/sha256:{ABSENT}', token=token)
-    print(f'control sha256:{ABSENT} HTTP {control} (expected 404)', flush=True)
-    require(control, 404, 'absent blob control')
-
     def check_blob(pin):
-        title, _, digest, line = pin
-        status, _, data = request(f'{registry}/blobs/sha256:{digest}', token=token)
+        title, _, digest = pin
+        try:
+            status, _, data = read_registry(f'{registry}/blobs/sha256:{digest}', token=token)
+        except RegistryReadError as error:
+            print(f'::error file=bazel/tools/alpine-tools.lock.json::{title}: {error}', file=sys.stderr)
+            return False
         match = status == 200 and sha(data) == digest
         if not match:
-            print(f'::error file=bazel/tools/alpine-tools.lock.json,line={line}::'
-                  f'missing or invalid mirror copy for {title} sha256:{digest}', file=sys.stderr)
+            print('::error file=bazel/tools/alpine-tools.lock.json::'
+                  f'missing or invalid mirror copy for {title} sha256:{digest}. '
+                  'Run Publish Alpine tools mirror with the commit that contains this lock.', file=sys.stderr)
         print(f'{title} sha256:{digest} HTTP {status} SHA-256 {"match" if match else "unverified"}', flush=True)
         return match
 
@@ -212,11 +245,13 @@ def check(registry, token, tag, pins):
     print(f'{matched}/{len(pins)} blobs returned 200 and matched SHA-256', flush=True)
     if matched != len(pins):
         return 1
-    status, _, data = request(f'{registry}/manifests/{tag}', token=token, media=MANIFEST)
-    require(status, 200, tag)
+    status, _, data = read_registry(f'{registry}/manifests/{tag}', token=token, media=MANIFEST)
+    if status == 404:
+        raise ValueError(f'{tag} is missing. Run Publish Alpine tools mirror with the commit that contains this lock.')
     actual = {layer['digest'] for layer in json.loads(data)['layers']}
-    if actual != {'sha256:' + digest for _, _, digest, _ in pins}:
-        raise ValueError(f'{tag} does not reference all pinned APKs')
+    if actual != {'sha256:' + digest for _, _, digest in pins}:
+        raise ValueError(f'{tag} does not reference all pinned APKs. '
+                         'Run Publish Alpine tools mirror with the commit that contains this lock.')
     print(f'{tag} retains all {matched} APKs')
     return 0
 
@@ -271,7 +306,7 @@ def main():
             publish(registry, tag, pins, token, cdn, args.archive)
             return 0
         return check(registry, token, tag, pins)
-    except (ValueError, OSError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, HTTPException, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f'::error file=bazel/tools/alpine-tools.lock.json::{error}', file=sys.stderr)
         return 1
 

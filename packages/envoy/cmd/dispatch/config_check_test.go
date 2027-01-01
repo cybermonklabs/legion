@@ -25,25 +25,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func releaseCommand(t *testing.T, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
-	ctx := testwait.Context(t)
-	home := t.TempDir()
 	values := map[string]string{
-		"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"DISPATCH_WEB_DIST": home,
+		"DISPATCH_WEB_DIST": t.TempDir(),
 	}
 	maps.Copy(values, env)
-	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch", serverTag), args...)
-	cmd.Dir = home
-	for name, value := range values {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	return cmd
+	return dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), values, args...)
 }
 
 func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int, string, string) {
@@ -52,16 +43,22 @@ func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
+	return exitCode(t, cmd, err, out.String()+errOut.String()), out.String(), errOut.String()
+}
+
+// exitCode ends the test for a command that a signal ended, whose ExitCode is -1: read as a code,
+// that is a refusal to a test that wants any code but 0.
+func exitCode(t testing.TB, cmd *exec.Cmd, err error, output string) int {
+	t.Helper()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0, out.String(), errOut.String()
+		return 0
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
-		return exit.ExitCode(), out.String(), errOut.String()
-	default:
-		t.Fatalf("%v: %v\n%s%s", args, err, &out, &errOut)
-		return -1, "", ""
+		return exit.ExitCode()
 	}
+	t.Fatalf("%v ended without an exit code: %v\n%s", cmd.Args, err, output)
+	return -1
 }
 
 func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...string) (string, string) {
@@ -175,6 +172,7 @@ var configCheckCases = map[string]configCheckCase{
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
 	"ENVOY_MACHINE_ID":                           {`host"1`, nil},
 	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
+	"DISPATCH_ROLE_DELIVERY":                     {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
@@ -202,6 +200,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":       {"invalid-secret", nil},
 	"DISPATCH_MIGRATE_STEP":                      {"invalid-secret", nil},
+	"DISPATCH_RECIPIENTS_AT_COMMIT":              {"invalid-secret", nil},
 	"DISPATCH_APP_PEM_B64":                       {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_VERDICT_APP_ID":                    {"invalid-secret", nil},
@@ -228,6 +227,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_RERANKER":                          {"invalid-secret", nil},
+	"DISPATCH_AZURE_RERANK_ENDPOINT":             {"invalid-secret", nil},
+	"DISPATCH_AZURE_RERANK_DEPLOYMENT":           {"invalid-secret", nil},
+	"DISPATCH_RERANK_TIMEOUT":                    {"invalid-secret", nil},
+	"DISPATCH_RERANK_EVERY_SEARCH":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
@@ -1495,6 +1499,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a pool size below its floor for the roles, with no connection budget", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, []string{"DISPATCH_POOL_SIZE_COMPACTION"}},
 		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"the role service with NATS off", map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: "dispatch", "DISPATCH_NATS_DISABLED": "1"}, []string{roleDeliverySetting}},
+		{"the role service with a dot in the id", map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: "example.dispatch"}, []string{machineIDSetting}},
 		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
 		{"more meaning slots than the default shared pool serves", map[string]string{"DISPATCH_MEANING_SLOTS": "1000"}, []string{"DISPATCH_MEANING_SLOTS"}},
 		{"more meaning slots than the shared pool's size serves", map[string]string{"DISPATCH_MEANING_SLOTS": "4", "DISPATCH_POOL_SIZE_SHARED": "19"}, []string{"DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED"}},
@@ -1622,6 +1628,44 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	}
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
+	}
+}
+
+func requireDatabaseURLRefusals(t *testing.T, args ...string) {
+	t.Helper()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	address := "postgres://dispatch:hidden-password@" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
+	for _, row := range []struct{ parameter, value, want string }{
+		{"default_query_exec_mode", "cache_describe", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "describe_exec", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "exec", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "simple_protocol", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "hidden-mode", "DATABASE_URL: invalid\n"},
+		{"connect_timeout", "hidden-timeout", "DATABASE_URL: invalid\n"},
+	} {
+		t.Run(row.parameter+"="+row.value, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": releaseDSN(t, address, row.parameter, row.value)}
+			code, out, errOut := runReleaseCommand(t, env, args...)
+			if code != 1 || out != "" || errOut != row.want {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", args, code, out, errOut, row.want)
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("%v with a refused DATABASE_URL made %d connections, want none", args, n)
+	}
+}
+
+func TestConfigCheckNamesTheQueryModeToRemoveFromTheDatabaseURL(t *testing.T) {
+	t.Parallel()
+	requireDatabaseURLRefusals(t, "config", "check")
+	address := "postgres://dispatch:hidden-password@127.0.0.1:5432/dispatch"
+	for _, accepted := range []string{address, releaseDSN(t, address, "default_query_exec_mode", "cache_statement")} {
+		code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": accepted}, "config", "check")
+		if code != 0 || out != "config check: OK\n" || errOut != "" {
+			t.Errorf("config check of %s: exit %d, stdout %q, stderr %q; want OK alone", accepted, code, out, errOut)
+		}
 	}
 }
 

@@ -14,10 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,6 +27,10 @@ func missingTokenCode(version string) apicode.Code {
 		return apicode.AgentTokenNotFound
 	}
 	return apicode.NotFound
+}
+
+var tokenRevokeAddresses = []struct{ version, revokes string }{
+	{"/api/v1", "/api/v1/me/agent-tokens"}, {"/api/v2", "/api/v2/me/agent-tokens"}, {"/api/v2", "/api/v2/tokens"},
 }
 
 func mintTokenListing(t *testing.T, handler http.Handler, path, name string, projects ...string) apitest.AgentTokenResponse {
@@ -126,7 +131,7 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 				continue
 			}
 			apitest.RequireTaken(t, what, response, http.StatusCreated)
-			if got := apitest.DecodeBody[core.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
+			if got := apitest.DecodeBody[apiaccess.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
 				t.Errorf("%s: it lists %v", what, got)
 			}
 		}
@@ -135,9 +140,10 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 
 func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 	t.Parallel()
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
+	for _, at := range tokenRevokeAddresses {
+		t.Run(at.version+", revoked at "+at.revokes, func(t *testing.T) {
 			t.Parallel()
+			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
 			for _, project := range []string{"OPEN", "PRIV", "GONE"} {
 				rig.Project(t, project)
@@ -154,6 +160,9 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 			call := func(token, method, id string) *httptest.ResponseRecorder {
 				var body any
 				target := path
+				if method == http.MethodDelete {
+					target = at.revokes
+				}
 				if id != "" {
 					target += "/" + id
 				}
@@ -223,9 +232,10 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 
 func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 	t.Parallel()
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
+	for _, at := range tokenRevokeAddresses {
+		t.Run(at.version+", revoked at "+at.revokes, func(t *testing.T) {
 			t.Parallel()
+			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
 			rig.Project(t, "PRIV")
 			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
@@ -244,7 +254,11 @@ func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 				if scopes != nil {
 					body = map[string]any{"scopes": scopes}
 				}
-				request := apitest.NewDispatchRequest(t, method, path+"/"+spare.ID, body, login)
+				target := path
+				if method == http.MethodDelete {
+					target = at.revokes
+				}
+				request := apitest.NewDispatchRequest(t, method, target+"/"+spare.ID, body, login)
 				if token != "" {
 					request.Header.Set("Authorization", "Bearer "+token)
 				}

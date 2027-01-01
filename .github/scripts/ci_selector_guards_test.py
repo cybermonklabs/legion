@@ -11,6 +11,84 @@ import unittest
 
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+QUERY_BAZEL = '#!' + sys.executable + r'''
+import json
+import re
+import sys
+from pathlib import Path
+
+rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
+Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
+pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
+for package in re.findall(r'//([^\s:]*):\*', pool):
+    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+    for kind, name, tags in rules.get(package, []):
+        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
+                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
+                           ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
+                            'attr(size,')):
+    found = Path(__file__).with_name(name)
+    if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
+        print(found.read_text().strip())
+'''
+
+RULE_BAZEL = '#!' + sys.executable + r'''
+import json
+import re
+import sys
+from pathlib import Path
+
+rules = json.loads(Path(__file__).with_name('rules.json').read_text())
+tokens = re.findall(r'"[^"]*"|[^\s(),"]+|[(),]', sys.argv[-1])
+sets = {}
+
+
+def expression():
+    found = term()
+    while tokens and tokens[0] in ('union', 'except'):
+        found = found | term() if tokens.pop(0) == 'union' else found - term()
+    return found
+
+
+def term():
+    word = tokens.pop(0)
+    if word in sets:
+        return sets[word]
+    following = tokens.pop(0)
+    if word == 'let':
+        tokens.pop(0)
+        sets['$' + following] = expression()
+        tokens.pop(0)
+        return expression()
+    if word == 'set':
+        patterns = tokens[:tokens.index(')')]
+        del tokens[:len(patterns) + 1]
+        return {label for label in rules if label.partition(':')[0] + ':*' in patterns}
+    words = []
+    while tokens[1] == ',':
+        words.append(tokens.pop(0).strip('"'))
+        tokens.pop(0)
+    found = expression()
+    tokens.pop(0)
+    if word == 'attr':
+        return {label for label in found if re.search(words[1], shown(rules[label].get(words[0], [])))}
+    if word == 'kind':
+        return {label for label in found if re.search(words[0], rules[label]['kind'] + ' rule')}
+    if word == 'same_pkg_direct_rdeps':
+        return {label for label, rule in rules.items() for held in found
+                if label.partition(':')[0] == held.partition(':')[0]
+                and any(held in value for value in rule.values() if isinstance(value, list))}
+    sys.exit(f'This Bazel does not know {word}')
+
+
+def shown(value):
+    return f'[{", ".join(value)}]' if isinstance(value, list) else value
+
+
+for label in expression():
+    print(json.dumps({'type': 'RULE', 'rule': {'name': label}}))
+'''
 
 
 def assigned(text, name, value):
@@ -51,6 +129,7 @@ emit() {
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
+    *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
         emit results
         case "$*" in
@@ -182,7 +261,8 @@ class RequiredTest(RequiredFixture):
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
         broker = '//scripts:dispatch_broker_role_test'
-        self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule //scripts:other',
+        proof = '//scripts:proof_selection_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule {proof}\nsh_test rule //scripts:other',
                      path='script_tests')
         client = 'packages/daemon/internal/dispatch'
         daemon = 'packages/daemon/internal/daemon'
@@ -215,9 +295,9 @@ class RequiredTest(RequiredFixture):
             (changed, dispatch_rows, [broker]),
             (deleted, dispatch_rows, [broker]),
             (added, dispatch_rows, [broker]),
-            (fixture, daemon_rows, [broker]),
-            (both, daemon_rows, [broker]),
-            (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', []),
+            (fixture, daemon_rows, [broker, proof]),
+            (both, daemon_rows, [broker, proof]),
+            (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', [proof]),
         ):
             with self.subTest(head=head):
                 self.git('checkout', '-q', '--detach', head)
@@ -317,6 +397,47 @@ class RequiredTest(RequiredFixture):
             self.assertFalse(changed(self.base, with_gitlink))
             self.assertTrue(changed(with_go, with_gitlink))
 
+    def test_a_new_import_in_a_go_file_selects_the_check_of_the_module_files_and_an_edit_below_does_not(self):
+        package = 'packages/envoy/infra/sub'
+        path = package + '/rerank_test.go'
+        source = ('package sub\n\nimport (\n\t"testing"\n\n\t"github.com/pulumi/pulumi/sdk/v3/go/pulumi"\n)\n\n'
+                  'func TestBound(t *testing.T) {\n\tt.Log(\n\t\t"bound",\n\t)\n}\n')
+        self.write(path, source)
+        self.base = self.commit()
+        self.write(path, source.replace('"bound"', '"example.com/bound"'))
+        below = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        searchkit = '\t"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"\n'
+        self.write(path, source.replace(')\n\nfunc', searchkit + ')\n\nfunc'))
+        imported = self.commit()
+        rows = f'source file //{package}:BUILD.bazel\n'
+        self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+        for head, check in ((below, []), (imported, ['//bazel/go:check_go_work_sum'])):
+            with self.subTest(check=check):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(['//:gazelle_test', *check, '//packages/envoy/infra:go_vet_darwin',
+                                  '//packages/envoy/infra:go_vet_live'], self.select(head, rows).stdout.splitlines())
+
+    def test_go_imports_change_with_a_file_or_a_package_from_outside_the_standard_library(self):
+        changed = runpy.run_path(str(SCRIPT))['go_imports_changed']
+        path, before = 'pkg/x.go', self.base
+        for name, text, expected in (
+            ('file added', 'package pkg\n', True),
+            ('standard import added', 'package pkg\n\nimport "time"\n', False),
+            ('import added', 'package pkg\n\nimport "time"\nimport clock "example.com/clock"\n', True),
+            ('name of the import changed', 'package pkg\n\nimport (\n\t"time"\n\n\t"example.com/clock"\n)\n', False),
+            ('file removed', None, True),
+        ):
+            with self.subTest(name), contextlib.chdir(self.root):
+                if text is None:
+                    Path(path).unlink()
+                else:
+                    self.write(path, text)
+                after = self.commit()
+                self.assertEqual(expected, changed(before, after))
+                before = after
+
     def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
         packages = ['tests/models', fence]
@@ -386,7 +507,7 @@ class RequiredTest(RequiredFixture):
             ('packages/daemon/internal/agentsession/driver', set()),
         ):
             with self.subTest(package=package):
-                self.assertEqual(expected, related({package}, {lean: '100644'}, set()))
+                self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
@@ -418,7 +539,7 @@ class RequiredTest(RequiredFixture):
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
         ):
             with self.subTest(changed=changed):
-                self.assertEqual(expected, selector['related_targets']({changed}, definitions, set()))
+                self.assertEqual(expected, selector['related_targets']({changed}, definitions, set(), False))
                 self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
@@ -428,11 +549,185 @@ class RequiredTest(RequiredFixture):
         for package in ('packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord',
                         'packages/envoy/dispatchwire/report', 'packages/daemon', 'packages/daemon/internal/daemon', client):
             with self.subTest(package=package):
-                self.assertLessEqual(check, related({package}, {client: '100644'}, set()))
-                self.assertEqual(set(), related({package}, {}, set()))
+                self.assertLessEqual(check, related({package}, {client: '100644'}, set(), False))
+                self.assertEqual(set(), related({package}, {}, set(), False))
         for package in ('packages/contracts-old', 'packages/daemonx', 'packages/envoy/dispatchbody', 'packages', ''):
             with self.subTest(package=package):
-                self.assertEqual(set(), related({package}, {client: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {client: '100644'}, set(), False))
+
+    def test_a_change_of_an_api_handler_alone_selects_no_test_that_holds_the_documents(self):
+        handlers = 'packages/envoy/internal/dispatch/api/checks'
+        census = 'packages/envoy/internal/dispatch/api/tests/issues'
+        for package in (handlers, census, 'packages/envoy/cmd/dispatch', 'packages/envoy/cmd/merge-bot-check',
+                        'packages/pi-legion', 'scripts/search-measure'):
+            self.write(package + '/BUILD.bazel')
+        self.write(handlers + '/route.go')
+        self.base = self.commit()
+        self.write(handlers + '/route.go', 'changed')
+        head = self.commit()
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (handlers, census))
+        rows += f'go_test rule //{census}:issue_key_census_test\n'
+        self.comparison(rows)
+        self.assertEqual(['//:gazelle_test', f'//{census}:issue_key_census_test', '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'],
+                         self.select(head, rows).stdout.splitlines())
+
+    def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        api = 'packages/envoy/internal/dispatch/api'
+        routes = api + '/tests/routes'
+        for package, expected in (
+            (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
+            ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', True),
+            ('packages/envoy/internal/dispatch/app', True), ('packages/envoy/internal/dispatch/platform/routing', True),
+            ('packages/envoy/internal/dispatch/platform', False),
+            ('packages/envoy/cmd/dispatch-seed', False),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
+                                 related({package}, {routes: '100644'}, set(), False))
+
+
+class ApiDocumentTest(RequiredFixture):
+    contracts = 'packages/contracts'
+    route = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json'
+    readers = [
+        '//packages/envoy/cmd/dispatch:openapi_check',
+        '//packages/envoy/cmd/dispatch:openapi_hooks_check',
+        '//packages/envoy/cmd/merge-bot-check:merge-bot-check_test',
+        '//packages/pi-legion:bun_test_controller_p0_api_fields',
+        '//scripts/search-measure:unittest_measure_test',
+    ]
+    schemas = '//packages/pi-legion:bun_test_schemas_at_import'
+    checkout = '//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test'
+    holders = ['//packages/envoy-client:data_test', '//packages/envoy-client:generated_test',
+               '//packages/envoy-client:one_rule_away_test', '//packages/envoy-client:srcs_test']
+
+    def setUp(self):
+        super().setUp()
+        self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
+        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
+        self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
+        for package in (self.contracts, *self.packages):
+            self.write(package + '/BUILD.bazel')
+        self.write('packages/envoy-client/BUILD.bazel', 'sh_test(data = ["//packages/contracts:api_generated"])')
+        self.write(self.route, '{"get": {"summary": "old"}, "post": {}}')
+        self.write('rule-bazel', RULE_BAZEL)
+        (self.root / 'rule-bazel').chmod(0o755)
+        client = '//packages/envoy-client:'
+        documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
+        self.write('rules.json', json.dumps({client + name: {'kind': 'sh_test', 'size': 'small', **rule} for name, rule in {
+            'data_test': {'data': ['//:other', documents], 'tags': ['cpu:2']},
+            'generated_test': {'generated': [generated]},
+            'srcs_test': {'srcs': [documents, '//:other']},
+            'library': {'kind': 'sh_library', 'srcs': [generated]},
+            'one_rule_away_test': {'deps': [client + 'library']},
+            'binary': {'kind': 'sh_binary', 'deps': [client + 'library']},
+            'two_rules_away_test': {'data': [client + 'binary']},
+            'medium_test': {'size': 'medium', 'data': [generated]},
+            'manual_test': {'data': [generated], 'tags': ['cpu:2', 'manual']},
+            'other_target_test': {'data': [generated + '_page']},
+        }.items()}))
+        self.base = self.commit()
+        self.workspace = self.comparison('')
+
+    def rows(self, packages, without=''):
+        return ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages) + ''.join(
+            f'sh_test rule {label}\n' for label in self.tests
+            if label != without and label[2:].partition(':')[0] in packages)
+
+    def change(self, path, text):
+        self.git('checkout', '-q', '--detach', self.base)
+        if text is None:
+            (self.root / path).unlink()
+        else:
+            self.write(path, text)
+        return self.commit()
+
+    def selected(self, path, text, packages):
+        rows = self.rows([self.contracts, *packages])
+        self.results(rows, path=self.workspace / 'results')
+        return self.select(self.change(path, text), rows).stdout.splitlines()
+
+    def test_each_file_of_the_api_documents_selects_the_tests_that_read_them_whole(self):
+        for path in ('schemas/dispatch-openapi/paths/new.json', 'schemas/dispatch-openapi-v2/components/new.json',
+                     'schemas/dispatch-openapi-test-hooks/paths/new.json',
+                     'schemas/dispatch-openapi-internal/paths/new.json', 'scripts/gen-api.ts',
+                     'scripts/openapi-files.ts'):
+            with self.subTest(path=path):
+                self.assertEqual(sorted([*self.readers, self.schemas]),
+                                 self.selected(f'{self.contracts}/{path}', '{}', self.packages))
+
+    def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
+        self.assertEqual([self.schemas],
+                         self.selected(self.contracts + '/fixtures/new.json', '{}', ['packages/pi-legion']))
+
+    def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):
+        whole = sorted([*self.readers, self.schemas])
+        every = sorted([*whole, self.checkout, *self.holders])
+        for change, text, tests in (
+            ('the path file is deleted', None, every),
+            ('an operation is gone', '{"get": {"summary": "old"}}', every),
+            ('an operation is added', '{"get": {"summary": "old"}, "post": {}, "put": {}}', whole),
+            ('an operation is edited', '{"get": {"summary": "new"}, "post": {}}', whole),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(tests, self.selected(self.route, text, self.packages))
+
+    def test_a_removed_route_that_no_test_would_notice_fails_selection(self):
+        self.write('rules.json', '{}')
+        rows = self.rows([self.contracts, *self.packages])
+        self.results(rows, path=self.workspace / 'results')
+        self.assertIn('No small test holds the API documents',
+                      self.select(self.change(self.route, None), rows, fails=True).stderr)
+
+    def test_a_package_that_names_the_documents_through_a_bzl_file_is_found(self):
+        self.write('macros/BUILD.bazel')
+        self.write('macros/documents.bzl', 'DOCUMENTS = "//packages/contracts:api_generated"\n'
+                   'def reading_test(name):\n    native.sh_test(name = name, data = [DOCUMENTS])\n'
+                   'def other_test(name):\n    native.sh_test(name = name)\n'
+                   'APPENDED = []\nAPPENDED.append(DOCUMENTS)\n'
+                   'ADDED = []\nADDED += [DOCUMENTS]\n'
+                   'FILLED = []\nfill(FILLED, **{"documents": DOCUMENTS})\n')
+        lists = ('APPENDED', 'ADDED', 'FILLED')
+        for name in lists:
+            self.write(name + '/BUILD.bazel',
+                       f'load("//macros:documents.bzl", "{name}")\nsh_test(name = "a", data = {name})\n')
+        self.write('wrapper/BUILD.bazel')
+        self.write('wrapper/wrapped.bzl', 'load("//macros:documents.bzl", _reading_test = "reading_test")\n'
+                   'def wrapped_test(name):\n    _reading_test(name = name)\n')
+        self.write('reader/BUILD.bazel', 'load("//wrapper:wrapped.bzl", "wrapped_test")\nwrapped_test(name = "a")\n')
+        self.write('other/BUILD.bazel', 'load("//macros:documents.bzl", "other_test")\nother_test(name = "a")\n')
+        selector, head = runpy.run_path(str(SCRIPT)), self.commit()
+        with contextlib.chdir(self.root):
+            self.assertEqual({'macros', 'packages/envoy-client', 'reader', 'wrapper', *lists},
+                             selector['document_packages'](head, selector['tree_files'](head)[0]))
+
+    def test_only_an_edit_of_the_documents_rule_in_the_build_file_changes_the_documents(self):
+        selector = runpy.run_path(str(SCRIPT))
+        inputs = selector['changed_inputs']
+        build = 'filegroup(name = "api_documents", srcs = ["{}"])\nfilegroup(name = "other", srcs = ["{}"])\n'
+        self.base = self.change(self.contracts + '/BUILD.bazel', build.format('a', 'a'))
+        for documents, other, changed in (('b', 'a', {selector['API_DOCUMENT']}), ('a', 'b', set())):
+            with self.subTest(documents=documents, other=other), contextlib.chdir(self.root):
+                head = self.change(self.contracts + '/BUILD.bazel', build.format(documents, other))
+                self.assertEqual(changed, inputs(self.base, head)[-3])
+
+    def test_a_rename_of_a_test_that_the_document_rules_name_is_refused(self):
+        for label in (*self.readers, self.checkout):
+            with self.subTest(label=label):
+                package = label[2:].partition(':')[0]
+                self.results(self.rows([package]), path=self.workspace / 'results')
+                rows = self.rows([package], without=label)
+                self.results(rows, path='present')
+                refused = self.select(self.change(package + '/edited', 'edited'), rows, fails=True)
+                self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', refused.stderr)
+
+    def test_a_label_that_related_tests_does_not_name_is_refused(self):
+        labels_in = runpy.run_path(str(SCRIPT))['labels_in']
+        with self.assertRaisesRegex(SystemExit, '//pkg:unnamed_test'):
+            labels_in({'pkg': {'unnamed_test'}}, {'pkg': '100644'})
 
 
 class SelectionGuardTest(RequiredFixture):
@@ -521,6 +816,245 @@ go_test rule //pkg:userns_test
                 rejected = self.select(head, survivors, fails=True)
                 self.assertIn(f'No test rule in the merge for a check that every pull request runs: {check}\n',
                               rejected.stderr)
+
+
+class DroppedRequiredTest(RequiredFixture):
+    def test_census_inputs_select_only_the_census_part_from_its_package(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        census = api + '/tests/issues'
+        target = f'//{census}:issue_key_census_test'
+        listed = {
+            'packages/envoy/internal/dispatch/workflowstore/task_import.go',
+            'packages/envoy/dispatchwire/report/task_workflow.go',
+            'packages/envoy/internal/cipher/wire/wire.go',
+            'packages/envoy/internal/dispatch/model/actor.go',
+        }
+        probes = {
+            f'{api}/route_api_v2_issues_{{key}}_tasks_{{task}}_release_open+post.go': True,
+            f'{api}/testdata/issue_key_census.txt': True,
+            f'{api}/core/issue_patch.go': True,
+            f'{api}/apitest/testserver/routes_v2_tour_fixtures.go': True,
+            **dict.fromkeys(sorted(listed), True),
+            f'{census}/issue_key_census_test.go': True,
+            f'{api}/tests/parts.bzl': True,
+            f'{api}/tests/rest/actor_wire_test.go': False,
+            'packages/envoy/internal/dispatch/processes/run.go': False,
+            'packages/envoy/cmd/listener/main.go': False,
+        }
+        packages = {path: path.rpartition('/')[0].removesuffix('/testdata') for path in probes}
+        rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
+        rules[census] = [['go_test', 'own_test', []], ['go_test', 'issue_key_census_test', []],
+                         ['sh_test', 'other_small_test', []]]
+        rules['scripts'] = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'dispatch_broker_role_test', []]]
+        for path, package in packages.items():
+            self.write(package + '/BUILD.bazel')
+            self.write(path)
+        self.write(census + '/BUILD.bazel')
+        self.write(api + '/testdata/issue_key_census_inputs.txt',
+                   '# The packages\n\n' + ''.join(path.rpartition('/')[0] + '\n' for path in sorted(listed)))
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = {}
+        for path in probes:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed\n')
+            heads[path] = self.commit()
+        for path, selected in probes.items():
+            with self.subTest(path=path):
+                package = packages[path]
+                self.git('checkout', '-q', '--detach', heads[path])
+                workspace = self.comparison('')
+                try:
+                    labels = self.select(heads[path]).stdout.splitlines()
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+                self.assertIn(f'//{package}:own_test', labels)
+                self.assertEqual(selected, target in labels)
+                if package != census:
+                    self.assertNotIn(f'//{census}:other_small_test', labels)
+
+    def test_a_change_below_the_stores_migrations_selects_the_test_of_the_previous_release_on_the_schema(self):
+        store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
+        schema = f'//{server}:dispatch_previous_schema_test'
+        rules = {store: [['go_test', 'own_test', []]],
+                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]]}
+        merged = f'{store}/migrations/0001_first.up.sql'
+        cases = (
+            ('A', f'{store}/migrations/0002_second.up.sql', [schema]),
+            ('A', f'{store}/migrations/0002_second.down.sql', [schema]),
+            ('M', merged, [schema]),
+            ('D', merged, [schema]),
+            ('M', f'{store}/store.go', []),
+            ('M', f'{store}/migrations_written_once_test.go', []),
+            ('M', f'{store}/testdata/older_migrations.txt', []),
+        )
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        for path in {path for status, path, _ in cases if status != 'A'}:
+            self.write(path)
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for status, path, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            if status == 'D':
+                (self.root / path).unlink()
+            else:
+                self.write(path, 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (status, path, expected), head in zip(cases, heads):
+            with self.subTest(status=status, path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{server}:')])
+                self.assertIn(f'//{store}:own_test', labels)
+
+    def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
+        server = 'packages/envoy/cmd/dispatch'
+        scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]
+        self.write(server + '/BUILD.bazel')
+        self.query_bazel({'scripts': scripts, server: [['sh_test', 'dispatch_previous_schema_test', []]]})
+        self.base = self.commit()
+        self.write(server + '/BUILD.bazel', 'changed')
+        self.query_bazel({'scripts': scripts, server: [['sh_test', 'renamed_test', []]]})
+        head = self.commit()
+        self.comparison('')
+        self.assertIn('Removed or renamed a required test that the selector names: '
+                      f'//{server}:dispatch_previous_schema_test\n', self.select(head, fails=True).stderr)
+
+    def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        census = api + '/tests/issues'
+        target = f'//{census}:issue_key_census_test'
+        for package in (api, api + '/tests', census):
+            self.write(package + '/BUILD.bazel')
+        start = self.commit()
+        listed = [['go_test', 'issue_key_census_test', []], ['go_test', 'own_test', []]]
+        cases = {
+            'listed': (listed, listed, api + '/route.go', False, True),
+            'manual': (listed, [['go_test', 'issue_key_census_test', ['manual']]], api + '/route.go', False, False),
+            'renamed': (listed, [['go_test', 'issue_key_census_renamed_test', []]], api + '/route.go', False, False),
+            'never listed': ([], [['go_test', 'own_test', []]], api + '/route.go', False, False),
+            'package removed': (listed, listed, api + '/route.go', True, False),
+            'package removed alone': (listed, listed, None, True, False),
+            'part dropped in its package': (listed, [['go_test', 'own_test', []]], census + '/BUILD.bazel',
+                                            False, False),
+        }
+        commits = {}
+        for name, (before, after, change, remove, _) in cases.items():
+            self.git('checkout', '-q', '--detach', start)
+            self.query_bazel({census: before})
+            base = self.commit()
+            self.query_bazel({census: after})
+            if change:
+                self.write(change, name)
+            if remove:
+                (self.root / census / 'BUILD.bazel').unlink()
+            commits[name] = base, self.commit()
+        for name, (*_, passes) in cases.items():
+            with self.subTest(case=name):
+                self.base, head = commits[name]
+                self.git('checkout', '-q', '--detach', head)
+                workspace = self.comparison('')
+                try:
+                    result = self.select(head, fails=not passes)
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+                if passes:
+                    self.assertIn(target, result.stdout.splitlines())
+                else:
+                    self.assertIn(census, result.stderr)
+
+    def test_an_approved_demotion_of_the_census_part_passes_without_it(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        census = api + '/tests/issues'
+        target = f'//{census}:issue_key_census_test'
+        for package in (api, census):
+            self.write(package + '/BUILD.bazel')
+        self.write('.github/scripts/ci-required.py',
+                   selector_text().replace('DEMOTION_EXCEPTIONS = ', f'DEMOTION_EXCEPTIONS = {{{target!r}}} | '))
+        self.query_bazel({census: [['go_test', 'issue_key_census_test', []]]})
+        self.base = self.commit()
+        self.query_bazel({census: [['go_test', 'issue_key_census_test', ['manual']]]})
+        self.write(api + '/route.go')
+        head = self.commit()
+        self.comparison('')
+        self.assertNotIn(target, self.select(head).stdout.splitlines())
+
+    def test_a_change_that_selects_the_census_fails_without_its_package(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        self.write(api + '/BUILD.bazel')
+        self.query_bazel({api: [['go_test', 'own_test', []]]})
+        self.base = self.commit()
+        self.write(api + '/route.go', 'changed')
+        head = self.commit()
+        self.comparison('')
+        result = self.select(head, fails=True)
+        self.assertIn(f"No BUILD file for test package '{api}/tests/issues'", result.stderr)
+
+    def test_a_fence_model_that_bazel_does_not_list_fails_the_selection(self):
+        fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        target = f'//{fence}:formal_model_dispatch_fence'
+        for package in (fence, 'tests/models'):
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel({fence: [['sh_test', 'other_test', []]], 'tests/models': [['sh_test', 'model_test', []]]})
+        self.base = self.commit()
+        self.write('tests/models/manifest.json', 'changed')
+        head = self.commit()
+        self.comparison('')
+        result = self.select(head, fails=True)
+        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+
+    def remove_the_broker_package(self, excepted):
+        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        exceptions = '{' + ', '.join(repr(label) for label in excepted) + '} | '
+        self.write('.github/scripts/ci-required.py',
+                   selector_text().replace('DEMOTION_EXCEPTIONS = ', 'DEMOTION_EXCEPTIONS = ' + exceptions))
+        for package in (site, config):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(config + '/config.go')
+        (self.root / site / 'BUILD.bazel').unlink()
+        head = self.commit()
+        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
+        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
+        self.comparison(builds + f'source file //{site}:BUILD.bazel\n' + tests)
+        return checks, self.select(head, builds, fails=len(excepted) < len(checks))
+
+    def test_an_exception_on_the_base_lets_a_change_remove_the_package_of_that_selected_test(self):
+        checks, rejected = self.remove_the_broker_package(['//docs/site:broker_reference_test'])
+        self.assertIn(f'The change removes the package of {checks[1]}\n', rejected.stderr)
+        self.assertNotIn(f'removes the package of {checks[0]}', rejected.stderr)
+
+    def test_exceptions_on_the_base_let_a_change_remove_the_package_of_all_its_selected_tests(self):
+        checks, result = self.remove_the_broker_package(['//docs/site:broker_reference_test',
+                                                         '//docs/site:broker_refusals_test'])
+        for label in checks:
+            self.assertIn(f'Approved change to required test: {label}\n', result.stderr)
+        self.assertNotIn('removes the package of', result.stderr)
+
+    def query_bazel(self, rules):
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+        self.write('bazel-rules.json', json.dumps(rules))
+
+    def test_a_guide_change_that_removes_the_scripts_package_fails(self):
+        target = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {target}\nbun_test rule //scripts:other',
+                     path='script_tests')
+        self.write('CONTRIBUTING.md')
+        self.base = self.commit()
+        for path in ('script_tests', 'present'):
+            self.results('source file //scripts:BUILD\nbun_test rule //scripts:other', path=path)
+        self.write('CONTRIBUTING.md', 'changed')
+        (self.root / 'scripts/BUILD').unlink()
+        removed = self.commit()
+        root = 'source file //:BUILD.bazel\nsh_test rule //:unit'
+        self.comparison(root)
+        removes = f'The change removes the package of //scripts:broker_role_inputs_test, {target}\n'
+        self.assertIn(removes, self.select(removed, root, fails=True).stderr)
 
 
 class NativeVetTest(RequiredFixture):

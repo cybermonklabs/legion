@@ -425,14 +425,15 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 		err = applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
 	}
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, err: err}
+		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
 	}
 	return err
 }
 
 type windowBaseMoveOwed struct {
-	ref string
-	err error
+	ref       string
+	uncertain bool
+	err       error
 }
 
 func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
@@ -515,16 +516,7 @@ func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, er
 	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
 		return false, nil
 	}
-	err = tx.QueryRow(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
-		returning true`,
-		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return holdWindowFacts(ctx, tx, e.repo, number, e.p["sha"], false)
 }
 
 func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
@@ -600,7 +592,7 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, move *windowBaseMoveOwed) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -617,10 +609,11 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	if err != nil {
 		return false, err
 	}
-	if baseRef != "" {
+	if move != nil {
 		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
-			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+			insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain) values ($1, $2, clock_timestamp(), $3)
+			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain`,
+			repo, move.ref, move.uncertain); err != nil {
 			return false, err
 		}
 	}
@@ -643,12 +636,9 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	} else {
 		_, source.number, _ = windowSubjectOf(in.windowRepos, subject)
 	}
-	baseRef := ""
 	var owed *windowBaseMoveOwed
-	if errors.As(window.err, &owed) {
-		baseRef = owed.ref
-	}
-	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, window.err, baseRef)
+	errors.As(window.err, &owed)
+	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, window.err, owed)
 	return err == nil && !alreadyRecorded, err
 }
 

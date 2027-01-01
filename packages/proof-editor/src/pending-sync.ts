@@ -916,17 +916,29 @@ export function startPendingSync({
         restoring = false;
       }
       if (parked.length > 0 && !destroyed) {
-        try {
-          await edits.park(parked.map((row) => row.key));
-        } catch (error) {
-          console.error("Could not keep document edits of another history apart", error);
-          await keepInMemory(artifactId, parked, deleteCount, writer);
-        }
+        await parkOrKeepInTab(
+          edits,
+          parked,
+          "Could not keep apart document edits that no longer fit"
+        );
       }
       await report();
     } catch (error) {
       console.error("Could not restore the browser's pending document edits", error);
       await report();
+    }
+  };
+
+  const parkOrKeepInTab = async (
+    edits: PendingEdits,
+    rows: Parameters<typeof keepInMemory>[1],
+    message: string
+  ): Promise<void> => {
+    try {
+      await edits.park(rows.map((row) => row.key));
+    } catch (error) {
+      console.error(message, error);
+      await keepInMemory(artifactId, rows, deleteCount, writer);
     }
   };
 
@@ -1261,12 +1273,17 @@ export function startPendingSync({
       }
       restoredRows = restoredRows.filter((restored) => restored !== row);
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
-      try {
-        const edits = await ready;
-        await edits.park([row.key]);
-      } catch (error) {
-        console.error("Could not keep a pending document edit saved before a rebuild", error);
-      }
+      await parkOrKeepInTab(
+        await ready,
+        [
+          {
+            key: row.key,
+            update: row.sent,
+            ...(row.recovery ? { kind: "recovery" as const } : {}),
+          },
+        ],
+        "Could not keep apart a document edit saved before a rebuild"
+      );
       await report();
     },
     destroy() {

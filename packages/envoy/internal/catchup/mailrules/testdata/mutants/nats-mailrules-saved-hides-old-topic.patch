@@ -5,12 +5,12 @@
 # must fail: TestALaterListNamesTheOldTopicsAndTakesNone/saved_and_missing
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -212,7 +212,7 @@
+@@ -205,7 +205,7 @@
+ 	requests := distinct(r.Add)
  	var old []string
  	if r.Start {
- 		for _, topic := range f.OldTopics {
--			if !slices.Contains(r.Add, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(old, topic) {
-+			if !slices.Contains(r.Add, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(r.Saved, topic) && !slices.Contains(old, topic) {
- 				old = append(old, topic)
- 			}
- 		}
+-		old = distinct(f.OldTopics, setOf(r.Add), removed)
++		old = distinct(f.OldTopics, setOf(r.Add), removed, saved)
+ 	}
+ 	named := len(requests)
+ 	if f.FirstAfterMove {

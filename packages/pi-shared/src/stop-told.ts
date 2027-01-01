@@ -1,4 +1,4 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
@@ -19,7 +19,6 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
@@ -271,11 +270,14 @@ export async function tellUnmarkedWithdrawn(
   );
 }
 
+/** Tells each open withdrawal once per call; `untold()` says whether one is still owed. */
+export type UntoldWithdrawals = (() => Promise<void>) & { readonly untold: () => boolean };
+
 export function untoldWithdrawals(
   view: RecordView,
   now: number,
   host: UntoldWithdrawalsHost
-): () => Promise<void> {
+): UntoldWithdrawals {
   const { sessionId } = host;
   const open = new Set(
     view.completions.flatMap((saved) => {
@@ -329,7 +331,7 @@ export function untoldWithdrawals(
   };
 
   let running: Promise<void> | undefined;
-  return () => {
+  const tell = () => {
     running ??= (async () => {
       for (const withdrawal of open) {
         try {
@@ -347,4 +349,5 @@ export function untoldWithdrawals(
     });
     return running;
   };
+  return Object.assign(tell, { untold: () => open.size > 0 });
 }

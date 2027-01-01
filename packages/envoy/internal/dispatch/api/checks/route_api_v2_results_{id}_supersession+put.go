@@ -27,9 +27,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"while the later result still counts. Recording the explanation appends result.superseded so Legion can refresh " +
 			"a waiting close check. An identical request by the same reviewer returns the existing explanation.",
 		Handler: (&Server{Server: s}).putResultSupersessionV2, Resource: "supersession", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultSupersessionInput{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.CheckResultSupersession{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathResultForAPI,
+		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredSupersession,
+		Body:                   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultSupersessionInput{}},
+		Shape:                  core.RouteShape{Status: http.StatusOK, Response: displaymodel.CheckResultSupersession{}},
+		Scope:                  core.ScopeProjectForAPI, ProjectOf: core.ProjectPathResultForAPI,
 		IDs: &core.IdRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, resultMissingRefusal,

@@ -4,6 +4,9 @@ the files it adds to the test's data for them.
 Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
 bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
 their test in a rules_itest service_test.
+
+clickhouse_migrated_in_memory uses //bazel/clickhouse:state_change_base: despite its name, its
+store always lacks at least one migration.
 """
 
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
@@ -300,6 +303,11 @@ SERVICES = {
             "//bazel/seaweedfs:weed",
             "//packages/envoy/internal/tests3/cmd/masterget",
         ],
+    ),
+    "moto": struct(
+        label = "//bazel/moto:server",
+        env = {"AGENT_SECRETS_MOTO_URL": "http://127.0.0.1:$${@@//bazel/moto:server}"},
+        data = [],
     ),
 }
 

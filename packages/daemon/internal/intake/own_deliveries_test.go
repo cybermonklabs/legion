@@ -344,10 +344,9 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 	server.Stop(t)
 	server.Start(t)
 	for _, conn := range []*nats.Conn{conn, r.js.Conn()} {
-		testwait.Eventually(t, "the connection to be back after the restart", conn.IsConnected)
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("flush after the restart: %v", err)
-		}
+		testwait.Eventually(t, "a flush over the connection after the restart", func() bool {
+			return conn.FlushTimeout(time.Second) == nil
+		})
 	}
 	r.store(t, intakeReader, 2, nil)
 	requireReading("the message after the restart", func() bool { return len(read) == 1 })
@@ -441,7 +440,7 @@ func TestAStoppedReaderWaitsForItsLastHandler(t *testing.T) {
 type stoppedInLookup struct {
 	jetstream.JetStream
 	entered, stopped chan struct{}
-	after            func(context.Context) context.Context
+	lookupContext    func(context.Context) context.Context
 }
 
 func (s stoppedInLookup) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
@@ -450,12 +449,12 @@ func (s stoppedInLookup) Consumer(ctx context.Context, stream, name string) (jet
 	default:
 	}
 	<-s.stopped
-	return s.JetStream.Consumer(s.after(ctx), stream, name)
+	return s.JetStream.Consumer(s.lookupContext(ctx), stream, name)
 }
 
 func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 	t.Parallel()
-	for name, after := range map[string]func(context.Context) context.Context{
+	for name, lookupContext := range map[string]func(context.Context) context.Context{
 		"when the lookup still gets its answer": context.WithoutCancel,
 		"when the stop ends the lookup":         func(ctx context.Context) context.Context { return ctx },
 	} {
@@ -483,7 +482,7 @@ func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 				return sent
 			}
 			r.store(t, intakeReader, 1, nats.Header{"Nats-Pin-Id": {"x"}})
-			names := stoppedInLookup{JetStream: r.js, entered: make(chan struct{}, 1), stopped: make(chan struct{}), after: after}
+			names := stoppedInLookup{JetStream: r.js, entered: make(chan struct{}, 1), stopped: make(chan struct{}), lookupContext: lookupContext}
 			reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
 			if err != nil {
 				t.Fatalf("read: %v", err)
@@ -502,10 +501,15 @@ func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 
 type answersToLookups struct {
 	jetstream.JetStream
+	t    *testing.T
 	left []error
 }
 
 func (s *answersToLookups) Consumer(context.Context, string, string) (jetstream.Consumer, error) {
+	s.t.Helper()
+	if len(s.left) == 0 {
+		s.t.Fatal("the reader asked for its consumer once more after the last scripted answer")
+	}
 	next := s.left[0]
 	s.left = s.left[1:]
 	return nil, next
@@ -514,13 +518,13 @@ func (s *answersToLookups) Consumer(context.Context, string, string) (jetstream.
 func TestALookupWithNoAnswerIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, last := range map[string]error{
-		"until the server answers":       jetstream.ErrConsumerNotFound,
+		"until its consumer is gone":     jetstream.ErrConsumerNotFound,
 		"until its stream is gone":       jetstream.ErrStreamNotFound,
 		"until its connection is closed": nats.ErrConnectionClosed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			stream := &answersToLookups{left: []error{nats.ErrTimeout, nats.ErrNoResponders, last}}
+			stream := &answersToLookups{t: t, left: []error{nats.ErrTimeout, nats.ErrNoResponders, last}}
 			if _, err := lookUpAgain(testwait.Context(t), stream, "reader", slog.New(slog.DiscardHandler)); !errors.Is(err, last) || len(stream.left) != 0 {
 				t.Fatalf("a lookup that got no answer twice ended with %v, %d answers unread; want %v", err, len(stream.left), last)
 			}

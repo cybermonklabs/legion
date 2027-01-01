@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
@@ -39,9 +40,6 @@ const (
 	clusteredHubReloaderMemory = "64Mi"
 	clusteredHubExporterCPU    = "50m"
 	clusteredHubExporterMemory = "128Mi"
-
-	clusteredHubWaitingMetricsCPU    = "25m"
-	clusteredHubWaitingMetricsMemory = "64Mi"
 )
 
 var (
@@ -106,7 +104,10 @@ func clusteredHubSelector(release string) map[string]string {
 // other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
 // name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
 // and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
-// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod.
+// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
+// Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
+// before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
+// deploy"). Websocket needs neither.
 // AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
 // step's delivery exports name; refused without AccountLayout.
 //
@@ -124,7 +125,7 @@ func clusteredHubSelector(release string) map[string]string {
 // offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
 // record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
-// to 0, never to unset.
+// to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
 //
 // DropSharedAuthConf takes auth.conf out of the chart's own ConfigMap on a hub with an AccountLayout.
 // The servers read it there before the roll that brings the first step, so the component leaves it there
@@ -141,7 +142,6 @@ type ClusteredNatsHubArgs struct {
 	NatsImage                 string                              `pulumi:"natsImage"`
 	ReloaderImage             string                              `pulumi:"reloaderImage"`
 	ExporterImage             string                              `pulumi:"exporterImage"`
-	WaitingItemsMetricsImage  string                              `pulumi:"waitingItemsMetricsImage,optional"`
 	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
 	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
@@ -221,6 +221,8 @@ type ClusteredHubListenerArgs struct {
 	ConsumerNames           string   `pulumi:"consumerNames,optional"`
 	SourceCheck             bool     `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
+
+	Alarms *ListenerAlarmsArgs `pulumi:"alarms,optional"`
 }
 
 func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
@@ -272,8 +274,6 @@ type clusteredHubSettings struct {
 	clientNamespaces             []string
 	monitorNamespaces            []string
 	metricsNamespaces            []string
-	waitingItemsMetricsImage     string
-	waitingItemsAccount          string
 	authConf                     string
 	fileConfigMap                string
 	dropSharedAuthConf           bool
@@ -283,6 +283,7 @@ type clusteredHubSettings struct {
 	route                        *clusteredHubRoute
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
+	listenerAlarms               *ListenerAlarmsArgs
 	bucketProvisioning           *BucketProvisioningArgs
 }
 
@@ -306,11 +307,20 @@ type clusteredHubTailnet struct {
 }
 
 func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
+	if args.Listener != nil {
+		if input, ok := args.Listener.Alarms.seededInput("listener.alarms"); ok {
+			return input, true
+		}
+	}
+	if args.Tailnet != nil && args.Tailnet.Listener != nil {
+		if input, ok := args.Tailnet.Listener.Alarms.seededInput("tailnet.listener.alarms"); ok {
+			return input, true
+		}
+	}
 	type field struct{ path, value string }
 	fields := []field{
 		{"namespace", args.Namespace}, {"name", args.Name}, {"serviceName", args.ServiceName},
 		{"natsImage", args.NatsImage}, {"reloaderImage", args.ReloaderImage}, {"exporterImage", args.ExporterImage},
-		{"waitingItemsMetricsImage", args.WaitingItemsMetricsImage},
 	}
 	opt := func(path string, value *string) {
 		if value != nil {
@@ -335,9 +345,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
-		for _, kind := range userKinds(u) {
-			if kind.id != nil {
-				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
+		for _, id := range userMachineIDs(u) {
+			if id.value != nil {
+				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, id.name), *id.value})
 			}
 		}
 	}
@@ -435,9 +445,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf(image.input, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.input, image.ref)
 		}
 	}
-	if args.WaitingItemsMetricsImage != "" && !imageRule.MatchString(args.WaitingItemsMetricsImage) {
-		return clusteredHubSettings{}, core.InputErrorf("waitingItemsMetricsImage", "waitingItemsMetricsImage must name an Envoy image pinned by digest")
-	}
 	s := clusteredHubSettings{
 		name:        args.Name,
 		namespace:   args.Namespace,
@@ -445,7 +452,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
-	s.waitingItemsMetricsImage = args.WaitingItemsMetricsImage
 	if w := args.Websocket; w != nil {
 		if !dnsSubdomain(w.Hostname) || !strings.Contains(w.Hostname, ".") || net.ParseIP(w.Hostname) != nil {
 			return clusteredHubSettings{}, core.InputErrorf("websocket.hostname", "websocket.hostname must be a DNS hostname, without a scheme or port")
@@ -526,6 +532,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if listenerArgs != nil {
+		if err := listenerArgs.Alarms.check(listenerPath + ".alarms"); err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.listenerAlarms = listenerArgs.Alarms
+	}
 	if s.tailnet, err = newClusteredHubTailnet(args); err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -548,6 +560,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
+		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
+	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.LoginLevel = args.LoginLevel
@@ -556,15 +571,13 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	holder := hubfile.SharedConfigMapName(s.name)
 	if auth.Layout != natslayout.StepNone {
 		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
 			return clusteredHubSettings{}, err
 		}
-		holder = s.fileConfigMap
 	}
 	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
-		named, err := natslayout.WithFileEntry(holder, []byte(s.authConf))
+		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
 		if err != nil {
 			return clusteredHubSettings{}, err
 		}
@@ -577,7 +590,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	s.waitingItemsAccount = natslayout.HolderAt(auth.Layout, "KV_"+bus.WaitingItemsBucket)
 	return s, nil
 }
 
@@ -591,6 +603,11 @@ func openListenerBesidePrivateProjects() error {
 	return core.InputErrorf("tailnet.listener", "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), "+
 		"answering the sessions and messages of every project, a private project's among them, to every caller the tailnet hosts forward; "+
 		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
+}
+
+func listenerBesideAccounts(path string) error {
+	return core.InputErrorf(path, "%s and accountLayout: the hub's own session listener starts with the servers, makes the stream of all messages or waits for it, and so comes before the deploy can compare the accounts of the servers (AccountGate); "+
+		"a hub with accounts runs without listener and tailnet", path)
 }
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
@@ -708,21 +725,17 @@ func tenNinths(n int) (int, bool) {
 }
 
 func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, memory string, err error) {
-	sidecars := []autopilotSidecar{
-		{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
-		{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
-	}
-	if args.WaitingItemsMetricsImage != "" {
-		sidecars = append(sidecars, autopilotSidecar{name: "the waiting-items metadata collector", cpu: clusteredHubWaitingMetricsCPU, memory: clusteredHubWaitingMetricsMemory})
-	}
 	return autopilotPodSize(autopilotPod{
 		name:     "the hub pod",
 		cpuInput: "natsCpu", memoryInput: "natsMemory",
 		cpu: args.NatsCpu, memory: args.NatsMemory,
 		defaultCPU: defaultClusteredHubNatsCPU, defaultMemory: defaultMemory,
 		memoryExamples: "2Gi or 4096Mi",
-		sidecars:       sidecars,
-		namedMachines:  args.NatsComputeClassName != nil,
+		sidecars: []autopilotSidecar{
+			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
+			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
+		},
+		namedMachines: args.NatsComputeClassName != nil,
 	})
 }
 
@@ -804,6 +817,11 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
+	}
+	if s.listenerAlarms != nil {
+		if err := providers.Require(ctx.Context(), clusteredHubType, "gcp", opts...); err != nil {
+			return nil, err
+		}
 	}
 
 	accounts, err := accountgate.AccountsOf([]byte(s.authConf))

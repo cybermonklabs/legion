@@ -559,6 +559,16 @@ type serverTemplateAsk struct {
 // connection and a sweep dropped it. A template that the first call could not make is not tried
 // again. prefix begins the names of this kind of template and of no other, and form names each step
 // of migrate that the embedded migrations do not show.
+//
+// The store package's template of the newest version is named dispatch_store_v1_<16 hex>_<12 hex>,
+// and each test process of that login copies the same one, also where each test runs in a process
+// of its own. Its name covers the migration files, form and the text recorded as applied for each
+// version, but follows neither the Go code of Store.Migrate and BuildSearchIndexes nor whether the
+// server loads pg_textsearch. After a change to those that leaves the migration files, form and
+// recorded texts as they are, a run on a server that outlives runs finds the template that an older
+// runner built, and uses it. On such a server, drop that template by hand
+// when no run is going: drop database <name> with (force), with the name in the binary's found
+// line. The next run then makes it again with the new runner.
 func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string {
 	t.Helper()
 	kept, _ := onServer.LoadOrStore(prefix, &serverTemplateAsk{digest: sync.OnceValues(func() (string, error) {

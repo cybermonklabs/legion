@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -247,7 +250,7 @@ func callerWrites() map[string]callerRequest {
 			Address string `json:"address"`
 		}](t, constrained).Address
 		return callerSend{target: "/api/v1/issues/" + made.Key + apitest.NodePath(requirement, "pointers"), body: map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint,
+			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint,
 		}}
 	})
 
@@ -326,6 +329,7 @@ func callerWrites() map[string]callerRequest {
 	})
 	passingResult := func(t *testing.T, tour *testserver.RouteTour, key string) any {
 		testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
+		cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
 		return apitest.PassOf(apitest.ProbeCheck)
 	}
 	add("POST /api/v1/projects/{key}/results", project("/results", passingResult))
@@ -463,11 +467,7 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
 	plain("POST /api/v1/database/_test/forget", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		if _, err := tour.Database.Pool.Exec(t.Context(), `
-			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
-			values ('acme/widgets', 3130, 'PUBLIC', 1, now()) on conflict (repository) do nothing`); err != nil {
-			t.Fatalf("record acme/widgets's visibility: %v", err)
-		}
+		githubtest.EnsurePublic(t, tour.Database.Pool, "acme/widgets", 3130, 1)
 		return callerSend{target: pattern, body: map[string]any{"kind": "visibility", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1000}}
 	})
 	plain("POST /api/v1/live/_test/disconnect", nil)

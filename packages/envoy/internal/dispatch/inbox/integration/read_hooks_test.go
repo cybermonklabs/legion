@@ -18,10 +18,10 @@ import (
 
 // TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, the list sends two
 // statements of the Inbox over one snapshot, with and without trees, in each of its two shapes,
-// each forced: where the importer holds its connection first (inbox.WithImportFirst), two
-// repeatable-read transactions, the second importing the snapshot the first exports, eight
-// statements in all; on a pool of one connection, which the exporter holds, the exporter's own
-// transaction reads both, five statements in all. The counts alone send the two counting
+// each forced: where the importer begins first (inbox.WithImportFirst), two repeatable-read
+// transactions, the second beginning with the snapshot the first exports, seven statements in all;
+// on a pool of one connection, which the exporter holds, the exporter's own transaction
+// reads both, five statements in all. The counts alone send the two counting
 // statements side by side and no transaction at all.
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
@@ -63,7 +63,7 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		exports, imports, begins, statements int
 	}
 	for _, want := range []shape{
-		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 8},
+		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 7},
 		{"one connection", single, t.Context(), false, 1, 0, 1, 5},
 		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
 	} {
@@ -83,10 +83,11 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 					reads++
 				case statement == "select pg_export_snapshot()":
 					exports++
-				case strings.HasPrefix(statement, "set transaction snapshot '"):
-					imports++
 				case strings.HasPrefix(statement, "begin isolation level repeatable read read only"):
 					begins++
+					if strings.Contains(statement, "; set transaction snapshot '") {
+						imports++
+					}
 				}
 			}
 			if reads != 2 || exports != want.exports || imports != want.imports || begins != want.begins || len(sent) != want.statements {

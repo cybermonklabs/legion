@@ -275,7 +275,7 @@ func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windo
 		if err := writeWindowMergeableRead(ctx, tx, target.repo, target.number, target.head, target.base, answer, started); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, mergewindow.MergeWindowChannel); err != nil {
 			return err
 		}
 	}

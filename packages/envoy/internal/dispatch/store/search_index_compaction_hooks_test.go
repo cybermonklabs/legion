@@ -43,7 +43,7 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 		if err := s.Pool.QueryRow(ctx, `
 			select count(*), count(*) filter (where classid = $2::int::oid and objid = hashtext($3)::oid and objsubid = 2)
 			  from pg_locks where locktype = 'advisory' and granted and pid = $1`,
-			int64(tx.Conn().PgConn().PID()), advisorystore.LeaseNamespace, searchIndexCompactionLease).Scan(&locks, &leases); err != nil || locks != 1 || leases != 1 {
+			int64(BackendPID(tx)), advisorystore.LeaseNamespace, searchIndexCompactionLease).Scan(&locks, &leases); err != nil || locks != 1 || leases != 1 {
 			t.Errorf("the step holds %d advisory locks, the lease of the steps %d times (%v), want that lease alone", locks, leases, err)
 			return
 		}

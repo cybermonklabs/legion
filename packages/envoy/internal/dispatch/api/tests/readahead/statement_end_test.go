@@ -45,17 +45,6 @@ var preparedOrNot = []struct {
 	{"on a connection that has prepared it", true},
 }
 
-type askedLifetime struct {
-	context.Context
-	once  sync.Once
-	asked chan struct{}
-}
-
-func (l *askedLifetime) Done() <-chan struct{} {
-	l.once.Do(func() { close(l.asked) })
-	return l.Context.Done()
-}
-
 func lockEvents(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	holder, err := database.Pool.Begin(context.Background())
@@ -102,7 +91,8 @@ func startTimedOutRead(t *testing.T, prepared bool) timedOutRead {
 	testcleanup.Add(t, cancel)
 	relayLifetime, stop := context.WithCancel(t.Context())
 	testcleanup.Add(t, stop)
-	lifetime := &askedLifetime{Context: relayLifetime, asked: make(chan struct{})}
+	asked := make(chan struct{})
+	lifetime := testwait.WaitedOn(relayLifetime, func() { close(asked) })
 	go func() {
 		_, _, err := core.ServerReadEventsAheadForTest(server, ctx, lifetime, 0, nil, 10)
 		read.answered <- err
@@ -112,7 +102,7 @@ func startTimedOutRead(t *testing.T, prepared bool) timedOutRead {
 	read.held = testwait.Receive(t, "the cancel of the late read ahead at the proxy", proxy.Held)
 	testwait.UntilBeforeAnswer(t, "it waits for its statement to end", "the late read ahead", read.answered, func() (bool, bool) {
 		select {
-		case <-lifetime.asked:
+		case <-asked:
 			return true, true
 		default:
 			return false, false
@@ -182,6 +172,7 @@ func (r *lateRelay) until(t *testing.T, what string, holds func() bool) {
 func (r *lateRelay) commit(t *testing.T) int64 {
 	t.Helper()
 	apitest.SeedExec(t, r.database, "an event", `insert into events (seq, type, actor, payload, notify) values (0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false)`)
+	r.Wake()
 	return apitest.EventHead(t, r.database)
 }
 

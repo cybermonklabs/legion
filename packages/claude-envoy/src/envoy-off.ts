@@ -19,7 +19,7 @@ export function inboundOffChannelSession(options: {
 }): ChannelSession {
   const { identity, stateDirectory, why } = options
   let shutDown = false
-  let heldRole: string | undefined
+  let held: { readonly role: string; readonly sessionID: string } | undefined
   const stopping = (): boolean => shutDown || options.stopping()
   const refusal = (tool: FollowTool): string | undefined =>
     followRefusal(tool, { stopping: stopping(), off: why })
@@ -38,7 +38,7 @@ export function inboundOffChannelSession(options: {
         named: topics === undefined ? undefined : expandSubscriptionTopics(topics),
         removed: [],
         inbox: legacyAgentSubject(identity.id),
-        role: heldRole,
+        role: held?.sessionID === identity.id ? held.role : undefined,
       })
     },
     onRoleRegained: () => undefined,
@@ -47,7 +47,7 @@ export function inboundOffChannelSession(options: {
     messageOf: () => undefined,
     async rememberRole(role) {
       if (stopping()) return
-      heldRole = role
+      held = { role, sessionID: identity.id }
       await writePersistedRole(roleStateFile(stateDirectory, identity.id), {
         session_id: identity.id,
         role,

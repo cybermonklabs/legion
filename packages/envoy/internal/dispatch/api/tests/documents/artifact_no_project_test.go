@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -105,8 +108,8 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	wantNoProject("loadArtifact of the conversation's file", read, err, photoID)
 	read, err = api.ServerLoadArtifactAtSlugForTest(s, ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo-png")
 	wantNoProject("loadArtifactAtSlug of the conversation's file", read, err, photoID)
-	read, err = api.ServerFindArtifactByNameOrSlugForTest(s, ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo.png")
-	wantNoProject("findArtifactByNameOrSlug in the conversation", read, err, photoID)
+	read, err = documentkit.LookupArtifactByNameOrSlug(ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo.png")
+	wantNoProject("LookupArtifactByNameOrSlug in the conversation", read, err, photoID)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -126,7 +129,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	} else if ask.AnchorArtifact.Project != "" {
 		t.Errorf("asks.Open with an anchor on the file = project %q, want none", ask.AnchorArtifact.Project)
 	}
-	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, nil, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
+	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, nil, &model.Comment{ArtifactID: &photoID}, "", conversationkit.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
 		t.Errorf("commentEventPayload on the file: %v", err)
 	} else if payload.ProjectKey != "" || payload.ArtifactSlug != "photo-png" {
 		t.Errorf("commentEventPayload on the file = project %q slug %q, want no project and the slug", payload.ProjectKey, payload.ArtifactSlug)
@@ -134,7 +137,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if project, err := api.ServerResolveSuggestionProjectForTest(s, ctx, *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", ArtifactID: photoID})); err != nil || project != "" {
+	if project, err := api.ServerResolveSuggestionProjectForTest(s, ctx, *searchkit.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", ArtifactID: photoID})); err != nil || project != "" {
 		t.Errorf("resolveSuggestionProject = %q, %v; want no project and no error", project, err)
 	}
 	func() {
@@ -144,7 +147,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 			}
 		}()
 		apitest.DrainSearchItems(t, ctx, database)
-		found, err := api.ServerRunKeywordSearchForTest(s, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "zebraquill", Limit: 10, Viewer: apitest.EveryProjectViewer}), core.SearchStatementBoundForTest)
+		found, err := api.ServerRunKeywordSearchForTest(s, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "zebraquill", Limit: 10, Viewer: apitest.EveryProjectViewer}), searchkit.SearchStatementBoundForTest)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return
