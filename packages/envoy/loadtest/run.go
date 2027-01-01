@@ -247,6 +247,9 @@ Delivery latency:
 
 Files under -out:
   meta.json records the window, build and arguments with credentials redacted.
+  Its start is zero until the load begins, and is written at that moment. With
+  -source mix its lists_s gives the seconds from the command's start until then,
+  which the run spends on the lists it makes from the copy.
   summary.json records counts, latencies, resources, pacing and recovery.
   samples.json records %s resource samples. run.log records progress and failures.
   If the step cannot capture a file, it leaves the file out and logs the reason in run.log.
@@ -1091,6 +1094,7 @@ type metaFile struct {
 	Step                 string            `json:"step"`
 	Args                 []string          `json:"args"`
 	Start                time.Time         `json:"start"`
+	ListsS               *float64          `json:"lists_s,omitempty"`
 	WindowStart          time.Time         `json:"window_start"`
 	WindowEnd            time.Time         `json:"window_end"`
 	End                  time.Time         `json:"end,omitzero"`
@@ -1131,6 +1135,7 @@ type metaFile struct {
 }
 
 func execute(cfg runConfig, sf seedFile) error {
+	launched := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	logf, err := os.Create(filepath.Join(cfg.out, "run.log"))
@@ -1293,7 +1298,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 
 	ed := st.startEditors(ctx)
-	st.openWindow(time.Now())
+	st.beginLoad(&meta, launched)
 	go st.warm.watch(ctx)
 	go st.windowEnd.watch(ctx)
 	if cfg.warmupEndFile != "" {
@@ -1754,6 +1759,19 @@ func (p *population) topics(s session) []string {
 }
 
 func issueTopicOf(key string) string { return "notifications.dispatch.issue." + key + ".>" }
+
+// beginLoad starts the warm-up and writes the load's start to meta.json at once, since the command
+// that launched the run counts its own times from it.
+func (st *step) beginLoad(meta *metaFile, launched time.Time) {
+	st.openWindow(time.Now())
+	meta.Start = st.start
+	if st.cfg.mixReplay != nil {
+		took := st.start.Sub(launched).Round(time.Millisecond).Seconds()
+		meta.ListsS = &took
+		st.lg.Printf("lists: made from the copy in %.0f s from the command's start; the load begins", took)
+	}
+	writeJSONFile(filepath.Join(st.cfg.out, "meta.json"), *meta, metaMode, st.lg)
+}
 
 func (st *step) openWindow(start time.Time) {
 	st.start = start
