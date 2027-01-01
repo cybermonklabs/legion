@@ -14,6 +14,7 @@ func TestRequestViewerObserverReadsActualDatabaseState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
+	turnRowSecurityOnForTest(t, system)
 	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)

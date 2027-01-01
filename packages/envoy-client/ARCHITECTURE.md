@@ -591,14 +591,14 @@ The lease imports nothing of the hand-over: `step` tells it in `Beside` whether 
 An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
-`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 70 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
+`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every event after each of 70 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
 The first file has the 23 early starts and the 13 after the 12 minutes of looks, and the second has the 14 later ones and the 20 with a late answer or an old lease.
 Their judge goes by the calls, the answers, the host's words, the clock and that service.
 Of the state of the library it sees one thing: whether the mail of the role goes on (`mail.held` and `isStaying`), which has to be so where the host last heard `held`.
 Clients that break one rule each (`broken-clients.ts` beside it) show that the judge finds what it is for.
 Where the rules leave a choice, as with 5 or 10 seconds for a claim without an answer, a client that chooses otherwise than the library shows that the judge takes both.
 They end the program with the same `endTimes` and `hasEnded` as `NativeMail`.
-`LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
+`LEGION_TEST_ROLE_DEPTH=2` plays every order of two events after each start, which takes about a minute, and `3` those of three, which take minutes.
 After each event the judge asks what the host has been promised (`checks.ts` beside it): a claim for each role that it wants, a `read` after each loss, the name of a new holder, and one word where a role stands still.
 At the end of each order it compares the role service with the host: a session holds a role only where its host last heard `held`, and where another session keeps the role or another process of this session has it, a host that asked for it last heard `lost` or `pending`.
 `native-role-steady.test.ts` counts calls instead (`steady.ts` beside the judge): it holds one kind of answer to each call for ten minutes, or two kinds of one call in turn, and no kind of call may go on faster than its longest pause.
@@ -1011,6 +1011,7 @@ Each has one beginning and one end, and none is worked out from another: one rec
 | --- | --- | --- |
 | A sign-in as at a start | A start, `replaces_wanted`, each `no_list`, and another log, whether the heartbeat, a live copy or a `changed` names it | `stored` to a call with `start` |
 | A list under the program's own rights | New rights, or a list from elsewhere that stands under other rights | `stored` to a call that went out for this debt; where only a list from elsewhere began it, also a `changed` whose list stands under the program's own rights |
+| A list under a token from after the save of a removal word (`fresh`) | The sign-in for the saved words stands, or a start finds open words in the record | `stored` to a call that went out for this debt |
 | The whole list: the remembered one, the host's, or an empty one | `no_list` | The next list that is taken in |
 | One question about another list number that a heartbeat names | The first such number, also with `replaces_wanted`, whose sign-in asks it; a later number takes its place and keeps its moment | The answer to a call that went out after that heartbeat, a list that has reached the newest number or belongs to another log, any list where the heartbeat named no number, or `no_list` |
 | The question to the host for its topics, with the list that waits for its answer | `no_list` to a call without a `base`, or one that names another stay than the list that the host has saved or has just given; or a `changed` that may lack a topic which only the host knows, unless the host gave the list that was just sent, in the stay of that `changed` | The host's answer, or the end of the mark where only the mark asked for it |
@@ -1146,6 +1147,7 @@ In the row that pause belongs to the copy: what stands before it goes to the hos
 Each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
 It then comes again once nothing behind it is open, so the host never has an earlier message start beside a later one that it still has.
 A copy that was put off under a mailbox that is left keeps no place in the row: the numbers of two mailboxes can't be compared, so it comes again where the new mailbox has it.
+Where the reading of its own mailbox begins anew on the same connection, the copy keeps its place and holds the receipt, but comes from memory only once a page has gone over it: until then the reading can still bring an earlier message (`readAgain`, `leaveOut`).
 A gap stands before each copy that is not at the host: the page that brought the gap can have brought that copy, and a copy that the library no longer holds may never come again.
 A lane that nothing asks for any more rests: its running wait goes on, and no silence is counted from it, so a lost answer to a needless repeat never looks like mail that stands still.
 A page ends a standstill of the reads only where it goes further or brings mail that the host was not asked about, because each new connection can bring back what the host put off, and nothing has moved then.
@@ -1153,7 +1155,7 @@ The modes of delivery that count are those of the presence last written, which t
 They count only for a message that has come live and by no page.
 One that a page has brought goes to the host in any mode, each time, because the host's record can have it from an earlier program, and only the host can say so (`ingestPage`).
 A message that the host puts off is judged by them once more, since a mode can go while the host has the message.
-A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would have to drop the copies that the host put off.
+A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would hold up the copies that the host put off until its page comes.
 A log that has begun a sign-in begins no other by a live copy until a list stands under it (`askedLogs`): copies of a log that was left can come late, and a heartbeat names a log that is back.
 A place that no receipt has named yet goes out at once, also in the pause before an older place is repeated.
 A place whose receipt an earlier connection has lost counts as such a place on the next one (`cut`), and only a wait that the service named or the pause after another mailbox holds it.
@@ -1292,14 +1294,41 @@ A change that a waiting `save` answers or ends is none any more, so it ends neit
 Nor does a saved word of the service while a newer one about its topic waits for the `save`, since the list could not name it.
 A program that stops states its rights no more, and the end of a session names its list without a new token.
 
-What a list from elsewhere left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
-A loss ends with the first list under the program's own rights, and one of a project that those rights lack stays open.
+A project that the session has lost is heard of in three ways: by the service's own word (`project_removed`), by a sign-in whose rights lack a project of the last rights, and by the `lacks` of a list (`lost-projects.ts`).
+The `lacks` only records a loss of the past, and the mail of a project that the rights name goes on.
+After a word or such a sign-in the library drops what it holds of the project and gives nothing of it, and the host puts off each copy that it has not shown (`project-gone`).
+A word acts from its copy alone only above the first list stored under the present rights, since an older one can speak of a right that has come back since.
+It acts also where the copy itself is dropped, because 16 messages are open or a page waits for its turn.
+A word in a page that counts for nothing acts for the moment only: the first page brings it again, and one that does not come again counts once that page is read to its end.
+
+Each word is saved open in `projectRecord`, and a sign-in of its own then asks whether the project is still gone.
+Only a list under a token that was asked for after that save settles the word (the debt `fresh` in `follows.ts`): an older token can be from before the removal.
+A word waits beside a newer one of its project that has no such token yet, also one that only a page that counts for nothing has brought.
+The receipt passes the word only once the record with it is saved, so a crash leaves it in the mailbox or in the record.
+A settled word stays in the record as closed for 72 hours, so a start that reads it again does nothing for it.
+
+What an event takes away leaves the row without an end, so the receipt stops below the first copy that the host has not handled.
+Mail given again leaves in the same way, also where a page brings it while its project is lost, and it holds the receipt of its stretch.
+Once the words are settled, a page from the confirmed place brings what the present rights still name, and the receipt goes on from there (`readLeftOut`).
+
+Without a `projectRecord` from the host nothing tells a start which projects the session had.
+Then a word and a sign-in take the project away all the same, for as long as the program runs.
+A loss that a word told of comes back as `project-back` with its times, and one that only a sign-in showed as `mail-may-be-missing`, without them.
+Nothing is saved there, so the word is confirmed at once.
+
+The service refuses a token while another connection of the session holds another list of projects.
+The dial ends at the first such refusal, the host hears `sign-in-refused` once until a sign-in stands, and the next tries wait 5, 10, 20 and then every 30 seconds (`mail-dial.ts`).
+A standing connection whose own redial is refused like that says nothing of it, and the host hears `mail-silent`.
+
+Each loss stands in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
+The record also holds the projects of the last rights and the words of the service, and each change of it goes into the write of the list or the page that told of it.
+A loss ends with the first list under the program's own rights, and one of a project that those rights lack, or about which a word is still open, stays open.
 The rights at the time of the service's answer decide that, also where that list waits for the host's topics and the rights change meanwhile.
 The rights of a person or of the public name no projects, so there such a list ends every loss, because `lacks` names only projects that the caller may see.
 A record of more than 64 KiB gives up the names of its open losses, and the host then hears of one loss without a name.
-The record holds only what a `lacks` told: a project that the service takes away by its own word (`project_removed`) never comes into it, so no list ends that.
 A loss goes into the same `save` as the list that told of it, and its end into the same `save` as its notice, so a stop in between loses neither and tells nothing twice.
-A loss begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
+A loss begins at the time of the word, or at the first list whose rights lack the project.
+One that a `lacks` told begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
 That start is fixed when the loss is first heard, and no later confirmation narrows it.
 A host without a confirmation gives the time at which it found its record lost, or at which it first opened this mail, and mail can be missing from before that time too.
 The library hands such a time back unchanged and says nothing of the doubt, so the host saves the doubt in the write that saves the time, and knows the time again by its value.
@@ -1395,12 +1424,16 @@ Such a word counts only if its call went out after the last one that counted, si
 A page that names no mailbox, or that leaves some out (`more_mailboxes`), takes none away.
 A mailbox that is no longer named is dropped with what waits of it: its session has its mail itself again, or nothing of it is left.
 What the host has open of it stays open, and a message of it that the host puts off then is gone.
-Where a page of another mailbox has gone over the same message, nobody holds it any more, though that mailbox counts it as read.
+One that is named again begins at the place that the service has for it.
+A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
+
+A message that lies in two mailboxes can lose the copy that waits for the host when its mailbox goes.
+Then nobody holds the message any more, though the other mailbox counts it as read.
 So before each read the library looks for such messages in all mailboxes, and where it finds one it reads all mail again from the places (`readLeftOut`).
 One such reading is enough, since each copy of its page goes into the row or is finished or refused.
 A session that ends does not, since it leaves its waiting mail to the next program.
-A mailbox that is named again begins at the place that the service has for it.
-A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
+Nor does one in which the loss of a project is open, since a sign-in is still to say which of that mail comes.
+A word that a project is taken away counts as held, since it waits for the host's save and not for a page.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
 One receipt goes for all places.
@@ -1532,7 +1565,7 @@ From each new state all faults but one are healed, without a new connection wher
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
-The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session` and `bun_test_native_session_search`.
+The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.
 No wildcard runs it, because all shares together take about 50 minutes of CPU time.
 `LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, about three and a half hours of CPU time.
 No target does that, so play it by hand after a change to the library's rules, the judge or the search.
