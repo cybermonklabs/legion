@@ -475,7 +475,12 @@ func TestQueueCapReplaysAnUnreadContendingStack(t *testing.T) {
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for the stack of #2")
 	s.PullRequests[2].StackKnown = true
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
+	// In no GitHub stack, #2 on #3's head branch is a layer of a chain made by hand on #3, which the
+	// merge bot makes a GitHub stack before it merges it, so it contends as the stack did.
 	s.PullRequests[2].Stack = nil
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
+	// On a branch no open pull request heads, #2 lands there and takes no place in main's queue.
+	s.PullRequests[2].BaseRef, s.PullRequests[2].GitHubReadiness.BaseRef = "feature", "feature"
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.Free, freeTitle(1))
 
 	s.PullRequests = s.PullRequests[:2]

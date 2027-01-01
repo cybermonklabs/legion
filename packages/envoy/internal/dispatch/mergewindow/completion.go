@@ -380,7 +380,6 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	}
 	var copiedQueue, copiedOffers, copiedAnswers bool
 	var byHeadRef map[string]int
-	var stacked []int
 	for k, fact := range facts {
 		if fact.key.kind != replayQueue {
 			continue
@@ -474,26 +473,22 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadStack })
 				if w.readinessNeedsStack(i) && !v.queued(i) {
 					v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
-					stacked = append(stacked, i)
 				}
 			}
 		}
 	}
 	if byHeadRef != nil {
 		// A stack read in this world can move where a chain made by hand above it lands
-		// (setHandTrunks), so each pull request's trunk and chain are read again, and a pull
-		// request judged above on its stack is judged again where its chain's trunk moved.
-		before := make([]string, len(stacked))
-		for k, i := range stacked {
-			before[k] = v.prs[i].HandTrunk
-		}
+		// (setHandTrunks), so each pull request's trunk and chain are read again, and each one whose
+		// chain's trunk moved, whether its own stack was read here or one below it, is judged again
+		// under the rules of the trunk it lands on now, as a fresh read of this world's facts
+		// judges it.
 		setHandTrunks(v.prs, v.s.DefaultBranch)
 		for i := range v.prs {
-			v.trunk[i], v.trunkKnown[i] = trunkOf(v.prs[i], v.s.DefaultBranch)
+			p := &v.prs[i]
+			v.trunk[i], v.trunkKnown[i] = trunkOf(*p, v.s.DefaultBranch)
 			v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
-		}
-		for k, i := range stacked {
-			if p := &v.prs[i]; p.HandTrunk != before[k] {
+			if p.HandTrunk != w.prs[i].HandTrunk && !v.queued(i) {
 				v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
 			}
 		}

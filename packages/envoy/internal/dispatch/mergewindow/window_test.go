@@ -1275,15 +1275,20 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		}
 		return s
 	}
+	// #1 on its own trunk is based on release, #4's head branch, in no GitHub stack. #8, based on
+	// release too, forks the chain there, so #1 is no layer of a chain made by hand on #4
+	// (mergewindow.HandChains) and lands on release, while #2's chain still steps through #1 and #4.
+	ownTrunk := func(p *mergewindow.PullRequest) {
+		p.BaseRef, p.GitHubReadiness.BaseRef, p.GitHubReadiness.Rules.Ref = "release", "release", "release"
+		p.GitHubReadiness.Base = ""
+	}
 	trunksOfOne := []struct {
-		name  string
-		layer func(*mergewindow.PullRequest)
+		name   string
+		layer  func(*mergewindow.PullRequest)
+		beside []mergewindow.PullRequest
 	}{
-		{"#1 on its own trunk release", func(p *mergewindow.PullRequest) {
-			p.BaseRef, p.GitHubReadiness.BaseRef, p.GitHubReadiness.Rules.Ref = "release", "release", "release"
-			p.GitHubReadiness.Base = ""
-		}},
-		{"#1 a layer of the stack", layerOf(5, "release")},
+		{"#1 on its own trunk release", ownTrunk, []mergewindow.PullRequest{pull(8, issueAt("ACME", 90), ownTrunk)}},
+		{"#1 a layer of the stack", layerOf(5, "release"), nil},
 	}
 	inStack := trunksOfOne[1].layer
 	read := func(*mergewindow.PullRequest) {}
@@ -1316,12 +1321,12 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 				for _, fourReady := range []bool{false, true} {
 					for _, places := range orders {
 						kind := func(state func(*mergewindow.PullRequest)) mergewindow.VerdictKind {
-							s := window(
+							s := window(append([]mergewindow.PullRequest{
 								pull(1, issueAt("ACME", places[0]), trunk.layer, state, branch("one")),
 								pull(2, issueAt("ACME", places[1]), layerOf(5, "one"), readyIf(twoReady), branch("two")),
 								pull(3, issueAt("ACME", places[2])),
 								pull(4, issueAt("ACME", 40), readyIf(fourReady), branch("release")),
-							)
+							}, trunk.beside...)...)
 							_, v := verdictOf(t, inConflictWithThree(s), 2)
 							return v.Kind
 						}
@@ -1367,7 +1372,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 				}, true},
 			} {
 				t.Run(trunk.name+", "+row.name, func(t *testing.T) {
-					s := stackOnOne(trunk.layer, row.state, notReady)
+					s := stackOnOne(trunk.layer, row.state, notReady, trunk.beside...)
 					if row.headChecks {
 						s.Admission = mergewindow.RequireHeadCIOK
 					}
@@ -1434,7 +1439,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 				}, false},
 			} {
 				t.Run(trunk.name+", "+row.name, func(t *testing.T) {
-					v := inConflictWithThree(stackOnOne(trunk.layer, row.state, notReady))
+					v := inConflictWithThree(stackOnOne(trunk.layer, row.state, notReady, trunk.beside...))
 					for _, n := range []int{2, 6} {
 						if row.held {
 							requireKind(t, v, n, mergewindow.Held, "Held by #3", 3)

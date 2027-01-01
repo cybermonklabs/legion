@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"iter"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Snapshot is one repository's window as Dispatch read it: its default branch and that branch's
@@ -553,24 +555,41 @@ func HandChains(s Snapshot) Snapshot {
 // stack, based on a branch that is not defaultBranch and that another of prs heads
 // (layersByHeadRef), is a layer of a chain made by hand. Its trunk is where the chain's layers
 // below it reach: defaultBranch, where a layer is based on it, or the trunk of the GitHub stack a
-// layer is in. A chain that reaches a branch no pull request heads, a layer whose stack is not read
-// now and that is not based on defaultBranch, a loop or more than maxChain layers leaves it empty.
+// layer is in. A chain made by hand is one line of layers: a branch it steps onto that another of
+// prs is based on too forks it, whatever that other one is (a layer of a GitHub stack, one whose
+// stack is not read, a second chain made by hand), so a fork leaves the HandTrunk of every layer
+// above it empty, a GitHub stack keeps the continuation GitHub shows, and no two chains claim one
+// lower layer. A chain that reaches a branch no pull request heads, a layer whose stack is not read
+// now and that is not based on defaultBranch, a loop or more than maxChain layers leaves it empty
+// too.
 func setHandTrunks(prs []PullRequest, defaultBranch string) {
-	byHeadRef := layersByHeadRef(prs)
+	byHeadRef, based := layersByHeadRef(prs), basedOn(prs)
 	for i := range prs {
-		prs[i].HandTrunk = handTrunk(prs, i, byHeadRef, defaultBranch)
+		prs[i].HandTrunk = handTrunk(prs, i, byHeadRef, based, defaultBranch)
 	}
 }
 
-func handTrunk(prs []PullRequest, i int, byHeadRef map[string]int, defaultBranch string) string {
+// basedOn counts, by branch, the pull requests of prs based on it.
+func basedOn(prs []PullRequest) map[string]int {
+	based := make(map[string]int, len(prs))
+	for _, p := range prs {
+		if p.BaseRef != "" {
+			based[p.BaseRef]++
+		}
+	}
+	return based
+}
+
+func handTrunk(prs []PullRequest, i int, byHeadRef, based map[string]int, defaultBranch string) string {
 	p := &prs[i]
 	if !stackReadNow(p) || p.Stack != nil || p.BaseRef == "" || p.BaseRef == defaultBranch {
 		return ""
 	}
 	seen := map[int]bool{i: true}
 	for at := i; len(seen) < maxChain; {
-		below, ok := byHeadRef[prs[at].BaseRef]
-		if !ok || seen[below] {
+		branch := prs[at].BaseRef
+		below, ok := byHeadRef[branch]
+		if !ok || seen[below] || based[branch] > 1 {
 			return ""
 		}
 		seen[below] = true
@@ -586,6 +605,128 @@ func handTrunk(prs []PullRequest, i int, byHeadRef map[string]int, defaultBranch
 		}
 	}
 	return ""
+}
+
+// HandTopology is a repository's open pull requests as the window reads their chains made by hand
+// (setHandTrunks), for a reader outside the window that must resolve them as the window does:
+// delivery's readiness read, which reads the rules of a layer's trunk, and the readers that check
+// those rules are the ones the layer is judged by (ReadHandTopology).
+type HandTopology struct {
+	prs           []PullRequest
+	byNumber      map[int]int
+	defaultBranch string
+}
+
+// NewHandTopology is the topology of prs, whose repository's default branch is defaultBranch.
+func NewHandTopology(prs []PullRequest, defaultBranch string) HandTopology {
+	t := HandTopology{prs: slices.Clone(prs), byNumber: make(map[int]int, len(prs)), defaultBranch: defaultBranch}
+	setHandTrunks(t.prs, defaultBranch)
+	for i, p := range t.prs {
+		t.byNumber[p.Number] = i
+	}
+	return t
+}
+
+// TrunkOf is the HandTrunk the window gives pull request p beside the other pull requests of t:
+// the branch the chain made by hand that p is a layer of lands on, read with p's base branch and
+// stack in place of those t holds for p's number, and empty where p is no such layer. p's head
+// branch is the one t holds, since the facts a reader has of p may not name it.
+func (t HandTopology) TrunkOf(p PullRequest) string {
+	k, held := t.byNumber[p.Number]
+	if held {
+		own := &t.prs[k]
+		if own.BaseRef == p.BaseRef && stackReadNow(own) == stackReadNow(&p) && (own.Stack == nil) == (p.Stack == nil) {
+			return own.HandTrunk
+		}
+	}
+	prs, at := slices.Clone(t.prs), len(t.prs)
+	if held {
+		p.HeadRef, at = prs[k].HeadRef, k
+		prs[k] = p
+	} else {
+		p.HeadRef = ""
+		prs = append(prs, p)
+	}
+	return handTrunk(prs, at, layersByHeadRef(prs), basedOn(prs), t.defaultBranch)
+}
+
+// ReadHandTopology reads repo's HandTopology from the facts delivery's LoadEveryWindowSnapshot
+// gives the window of a repository whose merge bot is on: each open pull request whose close is not
+// read (closed_head), its base branch, its stack where it was read at its head and base, the head
+// branch of the one pull request delivery takes as the layer of that branch (windowLayers: from the
+// repository itself, the lowest-numbered one known to be from it before one not known), and the
+// default branch of the repository's row. The window of a repository whose merge bot is off holds
+// fewer pull requests, so it can see no fork where this sees one: it may give a layer a HandTrunk
+// this does not give, and then judges the layer by rules of a branch delivery did not read, which
+// leaves the layer Not judged.
+func ReadHandTopology(ctx context.Context, q store.Queryer, repo string) (HandTopology, error) {
+	repo = strings.ToLower(repo)
+	var defaultBranch string
+	if err := q.QueryRow(ctx, `select coalesce((select default_branch from merge_window_repositories where repo = $1), '')`,
+		repo).Scan(&defaultBranch); err != nil {
+		return HandTopology{}, err
+	}
+	rows, err := q.Query(ctx, `
+		select h.number, h.head_ref, h.base_ref, f.head_sha is not null,
+			coalesce(f.stack_head, '') = h.head_sha and coalesce(f.stack_base, '') = h.base_ref
+				and (f.stack_number is null) = (f.stack_base_ref is null),
+			f.stack_number, f.stack_base_ref, coalesce(f.unread, '{}'), f.cross_repository
+		from pull_request_heads h
+		left join lateral (
+			select * from pull_request_window_facts where repo = $1 and number = h.number limit 1
+		) f on true
+		where lower(h.repo) = $1 and h.state = 'open' and not coalesce(f.closed_head = f.head_sha, false)
+		order by h.number`, repo)
+	if err != nil {
+		return HandTopology{}, err
+	}
+	defer rows.Close()
+	type open struct {
+		pr      PullRequest
+		headRef string
+		cross   *bool
+	}
+	var all []open
+	for rows.Next() {
+		var o open
+		var facts, known bool
+		var number *int
+		var trunk *string
+		if err := rows.Scan(&o.pr.Number, &o.headRef, &o.pr.BaseRef, &facts, &known, &number, &trunk, &o.pr.Unread, &o.cross); err != nil {
+			return HandTopology{}, err
+		}
+		switch {
+		case !facts:
+			o.pr.Unread = []string{UnreadState}
+		case known:
+			o.pr.StackKnown = true
+			if number != nil {
+				o.pr.Stack = &StackPlace{Number: *number, Trunk: *trunk}
+			}
+		}
+		all = append(all, o)
+	}
+	if err := rows.Err(); err != nil {
+		return HandTopology{}, err
+	}
+	layers := make(map[string]int, len(all))
+	for i, o := range all {
+		if o.cross != nil && *o.cross {
+			continue
+		}
+		if taken, ok := layers[o.headRef]; ok && (all[taken].cross != nil || o.cross == nil) {
+			continue
+		}
+		layers[o.headRef] = i
+	}
+	prs := make([]PullRequest, len(all))
+	for i, o := range all {
+		if layer, ok := layers[o.headRef]; ok && layer == i {
+			o.pr.HeadRef = o.headRef
+		}
+		prs[i] = o.pr
+	}
+	return NewHandTopology(prs, defaultBranch), nil
 }
 
 // Trunk is where a pull request lands as the window reads its stack now: Known is whether its

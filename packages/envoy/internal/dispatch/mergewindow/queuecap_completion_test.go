@@ -545,8 +545,12 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 				pull(12, issueAt("ACME", rank+10), layerOf(9, "main")),
 				pull(11, issueAt("ACME", rank-1), layerOf(9, "b12"), edit))
 		}
+		// In no GitHub stack, #11 on #12's head branch is a layer of a chain made by hand on #12 and
+		// lands on main as in #12's stack; as the lowest layer of a GitHub stack of its own, whose
+		// trunk is #12's head branch, it lands there and takes no place in main's queue.
 		return snapshot(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), []mergewindow.Snapshot{
 			snapshot(capReady.apply), snapshot(func(p *mergewindow.PullRequest) { p.Stack = nil }),
+			snapshot(func(p *mergewindow.PullRequest) { p.Stack = &mergewindow.StackPlace{Number: 8, Trunk: "b12"} }),
 		}
 	case "unread places of others":
 		limit := 1 + c.intN(3)
