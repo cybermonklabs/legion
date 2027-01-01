@@ -1101,12 +1101,15 @@ type Config struct {
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
 	SessionHandovers []oauthstore.SessionHandover
-	// BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes service-account subject whose live
+	// BROKER_LEGACY_SESSION_MOVE_ACCOUNT: the bare Kubernetes service-account subject whose live
 	// session-name binding an attested person's pod may take for the session its Sandbox records.
-	// Fixed and reserved names cannot move. Introspection carries keyed prior registration evidence
-	// only from that Sandbox, for the exact Envoy principal service:<subject>. Requires the
-	// destination's attestation cutoff and watch-only admission of the move annotation to take effect.
-	// Unset, no legacy session-name takeover or prior registration evidence is enabled.
+	// The take ends every token that account holds under the name. Fixed and reserved names cannot
+	// move. Introspection carries keyed prior registration evidence only from that Sandbox, for the
+	// exact Envoy principal service:<subject>. Requires the destination's attestation cutoff and
+	// watch-only admission of the move annotation to take effect. Unset, no legacy session-name
+	// takeover or prior registration evidence is enabled. Releases before the take ended those
+	// tokens read BROKER_SESSION_MOVE_LEGACY_ACCOUNT, which this one ignores (ignoredVars), so a
+	// broker rolled back to one of them moves nothing.
 	SessionMoveLegacyAccount string
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
@@ -1228,7 +1231,7 @@ type Config struct {
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
-	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
+	// and updates only the declared streams and their declared consumers, and updates the log (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
@@ -1275,9 +1278,10 @@ type Config struct {
 	// while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which also calls
 	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
-	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
-	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
-	// account can write any session's record, so only an administrator may be able to start it;
+	// records of moves, reads the stores that a move is decided on, asks the read service to end a
+	// session's list and subscribes its own inbox (natsgrant.SessionMove): its entry takes no machine id
+	// and requires *, and what runs under its account can write any session's record, so only an
+	// administrator may be able to start it;
 	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
 	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
 	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
@@ -1359,7 +1363,7 @@ type Config struct {
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
 	// sends; true, only the operator and the topology Job, which keeps the create and update of the
-	// topology table's streams by name (natsgrant.Topology), make or change a stream, and only the
+	// topology table's streams by name and the update of the log (natsgrant.Topology), make or change a stream, and only the
 	// operator removes one, for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
 	// them does and the hub holds every store they need: the operator's grant holds those calls only
@@ -1402,7 +1406,7 @@ type Config struct {
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
-	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
 	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
 	// paths are set again after a restore of the login's database: no session is admitted, no token
@@ -1415,7 +1419,7 @@ type Config struct {
 	// an older one. The broker refuses to start where native is offered and it has no install line,
 	// where new sessions get native and it is not offered to every session, and where session ids are
 	// named and native is not offered; with restore, only a value that is wrong on its own is refused.
-	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
+	// A broker without BROKER_NATS_URLS takes the first four too, for the tokens that it gives out: each copy
 	// that gives out tokens needs the same four values, since a new session's token names a path before
 	// the hub has stored one.
 	//
@@ -1640,6 +1644,7 @@ var removedVars = []struct{ name, reason string }{
 
 var ignoredVars = []struct{ name, reason string }{
 	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
+	{"BROKER_SESSION_MOVE_LEGACY_ACCOUNT", "replaced by BROKER_LEGACY_SESSION_MOVE_ACCOUNT, whose take of a legacy session name also ends the legacy account's tokens under it; a release that reads the old name moves the name and leaves those tokens live, so no release reads both. Until the new name is set, no legacy session name moves"},
 }
 
 type NATSCallout struct {
@@ -3460,7 +3465,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	const moveLegacySetting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
+	const moveLegacySetting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
 	if account := getenv(moveLegacySetting); account != "" {
 		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
 			return Config{}, err
