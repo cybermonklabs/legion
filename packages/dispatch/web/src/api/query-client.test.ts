@@ -13,8 +13,8 @@ import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { keepItemRefusals } from "./item-refusals";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { keepItemRefusals } from "./item-refusals";
 import { askThreadQuery } from "./queries";
 import {
   APP_QUERY_DEFAULTS,

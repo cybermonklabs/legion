@@ -31,7 +31,6 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-import { ASK_THREAD_KEY } from "./item-refusals";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -51,6 +50,7 @@ import {
   withoutAsks,
 } from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
+import { ASK_THREAD_KEY } from "./item-refusals";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";

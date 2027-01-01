@@ -234,7 +234,10 @@ test("an item that leaves the held rows stays withdrawn until a read that starts
     await settle();
     expect(page.withdrawn(ROW.id)).toBe(true);
     await act(async () => {
-      await page.client.fetchQuery({ queryFn: async () => "Words read again", queryKey: keyOf(ROW) });
+      await page.client.fetchQuery({
+        queryFn: async () => "Words read again",
+        queryKey: keyOf(ROW),
+      });
     });
     expect(page.withdrawn(ROW.id)).toBe(false);
   } finally {

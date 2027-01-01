@@ -25,7 +25,6 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { keepItemRefusals } from "./item-refusals";
 import {
   ApiError,
   isEventHeadUnavailable,
@@ -36,6 +35,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { keepItemRefusals } from "./item-refusals";
 import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,

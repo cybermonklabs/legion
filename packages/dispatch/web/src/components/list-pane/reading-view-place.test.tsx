@@ -179,7 +179,10 @@ test("a Jump to latest control that appears after the keeper has ended does not 
     placeAt(row, () => 900, 40);
     drawn.rerender(<Page footShown={false} open="b" />);
     drawn.rerender(<Page footShown={false} open={undefined} />);
-    expect(scroller.scrollTop, "queue a Back correction until Jump to latest appears").toBeGreaterThan(20);
+    expect(
+      scroller.scrollTop,
+      "queue a Back correction until Jump to latest appears"
+    ).toBeGreaterThan(20);
     await act(async () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 1_100);
