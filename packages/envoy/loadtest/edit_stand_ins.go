@@ -180,8 +180,8 @@ func newEditOrder(groups []*editSequence, shares []float64) *editOrder {
 
 func (o *editOrder) next() *editStandIn {
 	pick := 0
-	for g, share := range o.shares {
-		o.owed[g] += share
+	for g := range o.shares {
+		o.owed[g] += 1 / float64(len(o.shares))
 		if o.owed[g] > o.owed[pick] {
 			pick = g
 		}
