@@ -1989,6 +1989,50 @@ dispatch_build_test(
 
 # keep
 dispatch_build_test(
+    name = "dispatch_one_answer_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_previous_release",
+    data = [":dispatch_test_basebuild_head"],
+    deadline = 60,
+    env = _BASEBUILD_ENV,
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestAnAnswerIsHeldOnceOnTheAskNode",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_store_census_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_previous_release",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode(_PLAIN_BINARY),
+    },
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestTheStoreCensusReadsZeroDifferences",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
     name = "dispatch_previous_schema_test",
     size = "small",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
