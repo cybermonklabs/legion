@@ -1,0 +1,350 @@
+"""bazel/casecap/prune_stale.py, run as its stale Go row error prints it, in a repository of fixtures."""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+# The Bazel target names the built Go census by its runfiles path; the tool runs it from the
+# fixture's directory, so the path is made absolute. Without it, the tool runs `go run` on its source.
+if os.environ.get("LEGION_CASECAP_CENSUS") and not os.path.isabs(os.environ["LEGION_CASECAP_CENSUS"]):
+    os.environ["LEGION_CASECAP_CENSUS"] = str(HERE.parents[1] / os.environ["LEGION_CASECAP_CENSUS"])
+TABLE = "bazel/test-case-exceptions.tsv"
+HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom\n"
+ROWS = (
+    '//a:test\tgo\t["TestGone"]\t300\t-\n'
+    '//a:test\tgo\t["TestKept"]\t300\t-\n'
+    '//a:web\tbun\t["a/x.test.ts","TestGone"]\t300\t-\n'
+    '//b:test\tgo\t["TestB"]\t900\t-\n'
+    '//b:test\tgo\t["TestBGone"]\t900\t["//c:test","go",["TestC"]]\n'
+)
+FRAGMENTS = {
+    "bazel/casecap/fragments/a/test.tsv": '["TestGone"]\t300\n["TestKept"]\t300\n',
+    "bazel/casecap/fragments/a/web.tsv": '["a/x.test.ts","TestGone"]\t300\n',
+    "bazel/casecap/fragments/b/test.tsv": '["TestB"]\t900\n["TestBGone"]\t900\n',
+}
+
+
+def go_file(package, names, extra=""):
+    return (
+        f'package {package}\n\nimport "testing"\n\n'
+        + "".join(f"func {name}(t *testing.T) {{}}\n" for name in names)
+        + extra
+    )
+
+
+def repository(root, files):
+    """A repository at root that commits files and holds the tool, the inventory's parser that it
+    imports, and the census, where they run."""
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", root], check=True)
+    subprocess.run(["git", "-C", root, "add", "--", *files], check=True)
+    subprocess.run(
+        ["git", "-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-qm", "fixture"],
+        check=True,
+    )
+    for source in (
+        "casecap/prune_stale.py", "casecap/graph.py", "casecap/census/main.go",
+        "bazel_patterns.py", "ratchet_moves.py",
+    ):
+        (root / "bazel" / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(HERE.parent / source, root / "bazel" / source)
+
+
+def snapshot(root):
+    return {path: (root / path).read_bytes() for path in (TABLE, *FRAGMENTS)}
+
+
+def prune(root, cwd=None):
+    """The printed command at the root, or the script by its path from another directory."""
+    argv = ["python3", "bazel/casecap/prune_stale.py"] if cwd is None else [
+        "python3", str(root / "bazel/casecap/prune_stale.py"),
+    ]
+    return subprocess.run(argv, cwd=cwd or root, capture_output=True, text=True, check=False)
+
+
+def fixture(root, tests=None, rows=ROWS, fragments=None):
+    files = {
+        "a/a_test.go": go_file("a", ["TestKept"]),
+        "b/b_test.go": go_file("b", ["TestB"]),
+        TABLE: HEADER + rows,
+        **FRAGMENTS,
+    }
+    files.update(tests or {})
+    files.update(fragments or {})
+    repository(root, files)
+
+
+class PruneStaleTests(unittest.TestCase):
+    def assert_refused(self, root, before, *needles):
+        result = prune(root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for needle in (*needles, "changed nothing"):
+            self.assertIn(needle, result.stderr)
+        self.assertEqual(snapshot(root), before)
+
+    def test_removes_each_go_row_whose_case_no_tracked_test_file_declares_and_its_fragment_line(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root)
+            result = prune(root, cwd=root / "a")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (root / TABLE).read_text(),
+                HEADER
+                + '//a:test\tgo\t["TestKept"]\t300\t-\n'
+                + '//a:web\tbun\t["a/x.test.ts","TestGone"]\t300\t-\n'
+                + '//b:test\tgo\t["TestB"]\t900\t-\n',
+            )
+            self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), '["TestKept"]\t300\n')
+            self.assertEqual(
+                (root / "bazel/casecap/fragments/a/web.tsv").read_text(),
+                FRAGMENTS["bazel/casecap/fragments/a/web.tsv"],
+            )
+            self.assertEqual((root / "bazel/casecap/fragments/b/test.tsv").read_text(), '["TestB"]\t900\n')
+            self.assertEqual(
+                result.stdout,
+                'removed //a:test go ["TestGone"]\nremoved //b:test go ["TestBGone"]\n'
+                "removed 2 stale Go rows of 2 targets\n",
+            )
+
+    def test_a_case_is_a_declaration_the_go_parser_reads_not_a_line_of_a_string(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            # TestGone appears only in a raw string. A comment stands between func and TestKept, and
+            # the file imports testing by a raw string under another name.
+            source = (
+                "package a\n\nimport tt `testing`\n\nfunc /* note */ TestKept(t *tt.T) {}\n\n"
+                "const text = `\nfunc TestGone(t *testing.T) {}\n`\n"
+            )
+            fixture(root, tests={
+                "a/a_test.go": source,
+                "b/b_test.go": go_file("b", ["TestB", "TestBGone"]),
+            })
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, 'removed //a:test go ["TestGone"]\nremoved 1 stale Go rows of 1 targets\n')
+            self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), '["TestKept"]\t300\n')
+
+    def test_a_case_of_a_file_behind_a_build_constraint_is_declared(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, tests={"b/tagged_test.go": "//go:build never\n\n" + go_file("b", ["TestBGone"])}, rows=(
+                '//a:test\tgo\t["TestKept"]\t300\t-\n//b:test\tgo\t["TestB"]\t900\t-\n'
+                '//b:test\tgo\t["TestBGone"]\t900\t-\n'
+            ))
+            before = snapshot(root)
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, "no stale Go rows\n")
+            self.assertEqual(snapshot(root), before)
+
+    def test_a_case_that_go_test_runs_is_declared(self):
+        # go test runs a func with an empty result list, though the pinned rules_go test main does
+        # not, and some capped targets build their binary with go test -c. A func that returns a
+        # value is a case of neither.
+        for signature, removed in (("() {}", []), ("int { return 0 }", ['//a:test go ["TestGone"]'])):
+            with self.subTest(signature=signature), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, tests={
+                    "a/a_test.go": go_file("a", ["TestKept"], f"\nfunc TestGone(t *testing.T) {signature}\n"),
+                })
+                result = prune(root)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                removed_lines = [*removed, '//b:test go ["TestBGone"]']
+                self.assertEqual(
+                    result.stdout,
+                    "".join(f"removed {line}\n" for line in removed_lines)
+                    + f"removed {len(removed_lines)} stale Go rows of {len(removed_lines)} targets\n",
+                )
+
+    def test_keeps_a_bun_row_whose_title_holds_a_line_break_other_than_a_line_feed(self):
+        # The inventory splits the table at line feeds alone, and its JSON leaves U+0085 as it is.
+        title = '["a/x.test.ts","Gone\u0085next"]'
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(
+                root,
+                rows=ROWS.replace('["a/x.test.ts","TestGone"]', title),
+                fragments={"bazel/casecap/fragments/a/web.tsv": f"{title}\t300\n"},
+            )
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (root / TABLE).read_bytes().decode(),
+                HEADER
+                + '//a:test\tgo\t["TestKept"]\t300\t-\n'
+                + f"//a:web\tbun\t{title}\t300\t-\n"
+                + '//b:test\tgo\t["TestB"]\t900\t-\n',
+            )
+            self.assertEqual(
+                (root / "bazel/casecap/fragments/a/web.tsv").read_bytes().decode(), f"{title}\t300\n",
+            )
+
+    def test_refuses_a_table_that_the_inventorys_parser_rejects(self):
+        # Each table and its fragments agree, so only the inventory's rules for a row refuse them.
+        head = '//a:test\tgo\t["TestGone"]\t300\t-\n'
+        tail = ROWS.removeprefix(head + '//a:test\tgo\t["TestKept"]\t300\t-\n')
+        for name, cases, needle in (
+            ("an empty Go identity", ['["TestKept"]', "[]"], "Go identity must name one top-level case"),
+            ("a Go subtest", ['["TestKept","sub"]', '["TestKept"]'], "Go identity must name one top-level case"),
+            ("unsorted rows", ['["TestKept"]', '["TestA"]'], "duplicate or unsorted exception"),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(
+                    root,
+                    rows=head + "".join(f"//a:test\tgo\t{case}\t300\t-\n" for case in cases) + tail,
+                    fragments={"bazel/casecap/fragments/a/test.tsv": "".join(
+                        f"{case}\t300\n" for case in sorted(['["TestGone"]', *cases])
+                    )},
+                )
+                self.assert_refused(root, snapshot(root), f"{TABLE}:", needle)
+
+    def test_reads_the_working_tree_so_an_uncommitted_deletion_is_stale(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(
+                root,
+                rows='//b:test\tgo\t["TestB"]\t900\t-\n//b:test\tgo\t["TestKeep"]\t900\t-\n',
+                fragments={"bazel/casecap/fragments/b/test.tsv": '["TestB"]\t900\n["TestKeep"]\t900\n'},
+                tests={"b/b_test.go": go_file("b", ["TestB", "TestKeep"])},
+            )
+            # The change deletes TestB and has not committed yet.
+            (root / "b/b_test.go").write_text(go_file("b", ["TestKeep"]))
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('removed //b:test go ["TestB"]', result.stdout)
+            self.assertEqual((root / TABLE).read_text(), HEADER + '//b:test\tgo\t["TestKeep"]\t900\t-\n')
+            self.assertEqual((root / "bazel/casecap/fragments/b/test.tsv").read_text(), '["TestKeep"]\t900\n')
+
+    def test_refuses_when_a_fragment_lacks_a_kept_rows_line(self):
+        # A fragment that lacks only the stale rows' lines is the one a stopped run leaves: see
+        # test_a_run_after_one_that_stopped_before_the_table_finishes.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, fragments={"bazel/casecap/fragments/b/test.tsv": '["TestBGone"]\t900\n'})
+            self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv: not the 2 lines")
+
+    def test_refuses_when_a_fragment_holds_a_case_twice_in_place_of_another(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, fragments={
+                "bazel/casecap/fragments/b/test.tsv": '["TestB"]\t900\n["TestB"]\t900\n',
+            })
+            self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv: not the 2 lines")
+
+    def test_refuses_when_a_fragment_holds_a_line_that_is_no_row(self):
+        for text in ('["TestGone"]\t300\n\n["TestKept"]\t300\n', '["TestGone"]\t300\n[TestKept]\t300\n'):
+            with self.subTest(text=text), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, fragments={"bazel/casecap/fragments/a/test.tsv": text})
+                self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/a/test.tsv: not the 2 lines")
+
+    def test_refuses_when_a_fragment_would_be_empty(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, tests={"b/b_test.go": go_file("b", ["TestOther"])})
+            self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv", "would empty")
+
+    def test_changes_nothing_when_a_later_file_cannot_be_written(self):
+        # //a:test's fragment comes first, so a write in place would change it before the next fails.
+        with self.subTest("a fragment that is not writable"), TemporaryDirectory() as temp:
+            if os.geteuid() == 0:
+                self.skipTest("root writes a file that is not writable")
+            root = Path(temp)
+            fixture(root)
+            (root / "bazel/casecap/fragments/b/test.tsv").chmod(0o444)
+            self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv: not writable")
+            self.assertEqual(sorted(path.name for path in (root / "bazel/casecap/fragments/a").iterdir()),
+                             ["test.tsv", "web.tsv"])
+        name = "t" * 246
+        fragment = f"bazel/casecap/fragments/b/{name}.tsv"
+        with self.subTest("a fragment whose new text cannot be written beside it"), TemporaryDirectory() as temp:
+            root = Path(temp)
+            # The name of a new file beside this fragment is longer than a file name may be.
+            fixture(root, rows=ROWS.replace("//b:test", f"//b:{name}"),
+                    fragments={fragment: FRAGMENTS["bazel/casecap/fragments/b/test.tsv"]})
+            self.assert_refused(root, snapshot(root), f"{fragment}: cannot write it")
+            self.assertEqual((root / fragment).read_text(), FRAGMENTS["bazel/casecap/fragments/b/test.tsv"])
+            self.assertEqual(sorted(path.name for path in (root / "bazel/casecap/fragments/a").iterdir()),
+                             ["test.tsv", "web.tsv"])
+
+    def test_a_run_after_one_that_stopped_before_the_table_finishes(self):
+        # A run replaced //a:test's fragment and stopped before it replaced the table.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, fragments={"bazel/casecap/fragments/a/test.tsv": '["TestKept"]\t300\n'})
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (root / TABLE).read_text(),
+                HEADER
+                + '//a:test\tgo\t["TestKept"]\t300\t-\n'
+                + '//a:web\tbun\t["a/x.test.ts","TestGone"]\t300\t-\n'
+                + '//b:test\tgo\t["TestB"]\t900\t-\n',
+            )
+            self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), '["TestKept"]\t300\n')
+            self.assertEqual((root / "bazel/casecap/fragments/b/test.tsv").read_text(), '["TestB"]\t900\n')
+
+    def test_refuses_a_fragment_that_is_a_symbolic_link(self):
+        with TemporaryDirectory() as temp, tempfile.NamedTemporaryFile("w", suffix=".tsv") as outside:
+            root = Path(temp)
+            fixture(root)
+            outside.write(FRAGMENTS["bazel/casecap/fragments/b/test.tsv"])
+            outside.flush()
+            link = root / "bazel/casecap/fragments/b/test.tsv"
+            link.unlink()
+            link.symlink_to(outside.name)
+            self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv", "symbolic link")
+            self.assertEqual(Path(outside.name).read_text(), FRAGMENTS["bazel/casecap/fragments/b/test.tsv"])
+
+    def test_refuses_a_fragment_whose_directory_is_a_symbolic_link(self):
+        with TemporaryDirectory() as temp, TemporaryDirectory() as elsewhere:
+            root = Path(temp)
+            fixture(root)
+            directory = root / "bazel/casecap/fragments/b"
+            shutil.copytree(directory, Path(elsewhere, "b"))
+            shutil.rmtree(directory)
+            directory.symlink_to(Path(elsewhere, "b"))
+            self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b is a symbolic link")
+            self.assertEqual(
+                Path(elsewhere, "b/test.tsv").read_text(), FRAGMENTS["bazel/casecap/fragments/b/test.tsv"],
+            )
+
+    def test_refuses_when_it_reads_no_declared_go_case(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root)
+            subprocess.run(["git", "-C", root, "rm", "-q", "--", "a/a_test.go", "b/b_test.go"], check=True)
+            self.assert_refused(root, snapshot(root), "UNKNOWN", "found no case")
+
+    def test_refuses_when_a_test_file_does_not_parse(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, tests={"b/broken_test.go": "package b\n\nfunc TestBGone(t *testing.T) {\n"})
+            self.assert_refused(root, snapshot(root), "UNKNOWN", "broken_test.go")
+
+    def test_a_table_without_stale_rows_is_left_as_it_is(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, tests={
+                "a/a_test.go": go_file("a", ["TestGone", "TestKept"]),
+                "b/b_test.go": go_file("b", ["TestB", "TestBGone"]),
+            })
+            before = snapshot(root)
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, "no stale Go rows\n")
+            self.assertEqual(snapshot(root), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

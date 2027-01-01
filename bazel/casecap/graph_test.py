@@ -1,7 +1,10 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
 import json
+import os
 import re
+import shlex
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -18,6 +21,13 @@ from casecap.graph import (
     read_rows,
     trusted_rows,
 )
+
+# The Bazel target names the built Go census by its runfiles path; the fixtures run it from their
+# own directories, so the path is made absolute. Without it, the fixtures `go run` its source.
+if os.environ.get("LEGION_CASECAP_CENSUS") and not os.path.isabs(os.environ["LEGION_CASECAP_CENSUS"]):
+    os.environ["LEGION_CASECAP_CENSUS"] = str(
+        Path(__file__).resolve().parents[2] / os.environ["LEGION_CASECAP_CENSUS"]
+    )
 
 A = "//a:test"
 B = "//b:test"
@@ -125,6 +135,32 @@ def commit_base(root, files):
         check=True,
     )
     return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+
+# The one command that a stale Go row's error prints, run at the repository's root, and its sources
+# under bazel/: it reads the table with the inventory's parser.
+PRUNE = "python3 bazel/casecap/prune_stale.py"
+PRUNE_SOURCES = ("casecap/prune_stale.py", "casecap/graph.py", "bazel_patterns.py", "ratchet_moves.py")
+HEADER_LINE = "public_target\trunner\tcase_id\tcap_seconds\tfrom\n"
+
+
+def go_file(names):
+    return 'package a\n\nimport "testing"\n\n' + "".join(f"func {name}(t *testing.T) {{}}\n" for name in names)
+
+
+def with_census(root, *sources):
+    """root holds the Go census, which reads the cases its test files declare, and each source of
+    bazel/."""
+    for source in ("casecap/census/main.go", *sources):
+        (root / "bazel" / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / source, root / "bazel" / source)
+
+
+def stale_error(name):
+    return (
+        f"{A} go {json.dumps([name])}: stale row: no tracked *_test.go declares {name}; "
+        f"remove it with `{PRUNE}`"
+    )
 
 
 class CaseGraphTests(unittest.TestCase):
@@ -297,51 +333,59 @@ class CaseGraphTests(unittest.TestCase):
 
         suite = [json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})] if suited else []
         owner = {first: A} if first != A else {}
-        gone = f'{A} go ["TestGone"]: stale row: remove it'
+        # TestOld is declared and runs in the other shard; TestGone is declared by no test file.
+        gone = stale_error("TestGone")
         for name, owners, changed, want in (
-            ("union", owner | {shard: A}, {shard}, [gone]),
-            ("one shard alone", owner, {first}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+            ("union", owner | {shard: A}, {shard}, []),
+            ("one shard alone", owner, {first}, [f"{A} go {OLD}: stale row: remove it"]),
         ):
             with (
                 self.subTest(name=name),
-                mock.patch.object(
-                    stale,
-                    "go_census_request",
-                    lambda graph, root, label: {"Label": label, "Files": ["a/a_test.go"]},
-                ),
-                mock.patch.object(stale.subprocess, "check_output", census),
+                TemporaryDirectory() as temp,
             ):
-                errors, warnings = [], []
-                stale.check_go(
-                    RuleGraph([*suite, test_rule(first), test_rule(shard)]),
-                    Path("."),
-                    rows(row(), row(case='["TestGone"]')),
-                    {},
-                    changed,
-                    owners,
-                    errors,
-                    warnings,
-                )
-                self.assertEqual(errors, [])
+                root = Path(temp)
+                commit_base(root, {"a/a_test.go": go_file(["TestOld"])})
+                with_census(root)
+                with (
+                    mock.patch.object(
+                        stale,
+                        "go_census_request",
+                        lambda graph, root, label: {"Label": label, "Files": ["a/a_test.go"]},
+                    ),
+                    mock.patch.object(stale.subprocess, "check_output", census),
+                ):
+                    errors, warnings = [], []
+                    stale.check_go(
+                        RuleGraph([*suite, test_rule(first), test_rule(shard)]),
+                        root,
+                        rows(row(), row(case='["TestGone"]')),
+                        {},
+                        changed,
+                        owners,
+                        errors,
+                        warnings,
+                    )
+                self.assertEqual(errors, [gone])
                 self.assertEqual(warnings, want)
 
-    def test_go_deletions_warn_and_a_reused_stale_case_cannot_keep_its_cap(self):
+    def test_a_deleted_go_case_whose_row_stays_fails_and_a_reused_stale_case_still_errors(self):
         removed = [f"TestRemoved{i:02}" for i in range(18)]
         retained = rows(*(row(case=json.dumps([case])) for case in [*removed, "TestKept", "TestReused"]))
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            base = commit_base(root, {"a/a_test.go": "package a\n" + "".join(
-                f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
-            )})
-            for names, reuse, expected_warnings in (
-                (["TestKept"], False, 18),
-                (["TestKept", "TestReused"], True, 18),
-                ([*removed, "TestKept"], False, 0),
+            base = commit_base(root, {"a/a_test.go": go_file([*removed, "TestKept"])})
+            with_census(root)
+            for names, reuse, stale_names in (
+                (["TestKept"], False, removed),
+                (["TestKept", "TestReused"], True, removed),
+                ([*removed, "TestKept"], False, []),
             ):
                 head = retained if reuse else {
                     key: entry for key, entry in retained.items()
                     if key[2] != '["TestReused"]'
                 }
+                # The change deletes from a/a_test.go the cases its census no longer runs.
+                (root / "a/a_test.go").write_text(go_file(names))
                 with (
                     self.subTest(names=names),
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
@@ -353,13 +397,92 @@ class CaseGraphTests(unittest.TestCase):
                         {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
                         base=base, before=retained,
                     )
-                    self.assertEqual(len(warnings), expected_warnings, warnings)
-                    self.assertEqual(len(problems), int(reuse), problems)
-                    if problems:
-                        self.assertIn("TestReused", problems[0])
+                    self.assertEqual(warnings, [])
+                    reused = [problem for problem in problems if "TestReused" in problem]
+                    self.assertEqual(len(reused), int(reuse), problems)
+                    self.assertEqual(
+                        [problem for problem in problems if problem not in reused],
+                        [stale_error(name) for name in stale_names],
+                    )
+
+    def test_a_stale_row_fails_when_the_declared_cases_cannot_be_read(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            # A tracked test file does not parse, so the cases that its test files declare cannot be read.
+            commit_base(root, {"a/a_test.go": go_file(["TestKept"]), "a/broken_test.go": "package a\n\nfunc TestGone(\n"})
+            with_census(root)
+            with (
+                mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
+                mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * 2),
+            ):
+                problems, warnings = [], []
+                stale.check_go(
+                    RuleGraph([test_rule(A)]), root, rows(row(case='["TestKept"]'), row(case='["TestGone"]')),
+                    {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                )
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(
+            problems[0].startswith(f'{A} go ["TestGone"]: stale row check failed: declared Go cases UNKNOWN'),
+            problems,
+        )
+
+    def test_the_printed_command_removes_the_stale_rows_and_the_check_then_passes(self):
+        removed = [f"TestRemoved{i:02}" for i in range(18)]
+        names = [*removed, "TestKept"]
+        table = HEADER_LINE + "".join(
+            sorted(row(case=json.dumps([name]), limit=300) for name in names)
+        )
+        fragment = "".join(sorted(f'{json.dumps([name])}\t300\n' for name in names))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {
+                "a/a_test.go": go_file(names),
+                "bazel/test-case-exceptions.tsv": table,
+                "bazel/casecap/fragments/a/test.tsv": fragment,
+            })
+            with_census(root, *PRUNE_SOURCES)
+            # The change deletes the 18 cases and keeps their rows.
+            (root / "a/a_test.go").write_text(go_file(["TestKept"]))
+
+            def check():
+                head = read_rows((root / "bazel/test-case-exceptions.tsv").read_bytes(), "head")
+                problems, warnings = [], []
+                with (
+                    mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * 2),
+                ):
+                    stale.check_go(
+                        RuleGraph([test_rule(A)]), root, head,
+                        {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=read_rows(table.encode(), "base"),
+                    )
+                return problems, warnings
+
+            problems, warnings = check()
+            self.assertEqual(problems, [stale_error(name) for name in removed])
+            self.assertEqual(warnings, [])
+            commands = {re.search(r"`([^`]+)`", problem)[1] for problem in problems}
+            self.assertEqual(commands, {PRUNE})
+
+            result = subprocess.run(
+                shlex.split(PRUNE), cwd=root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(check(), ([], []))
+            self.assertEqual(
+                (root / "bazel/test-case-exceptions.tsv").read_text(),
+                HEADER_LINE + row(case='["TestKept"]', limit=300),
+            )
+            self.assertEqual(
+                (root / "bazel/casecap/fragments/a/test.tsv").read_text(), '["TestKept"]\t300\n',
+            )
 
     def test_a_capped_case_in_another_packages_test_file_is_found_at_the_base(self):
         retained = rows(row(case='["TestKept"]', limit=300))
+        base_string = 'package b\n\nconst text = `\nfunc TestKept(t *testing.T) {}\n`\n'
+        # go test runs it, but the pinned rules_go test main, which builds this target, does not.
+        base_empty_results = 'package b\n\nimport "testing"\n\nfunc TestKept(t *testing.T) () {}\n'
         for name, base_files, want in (
             ("the case is at the base", {"b/b_test.go": ["TestKept"]}, 0),
             ("the case is not at the base", {"b/b_test.go": ["TestOther"]}, 1),
@@ -368,13 +491,17 @@ class CaseGraphTests(unittest.TestCase):
                 {"b/b_test.go": ["TestOther"], "b/other_test.go": ["TestKept"]},
                 1,
             ),
+            ("only a line of a string at the base looks like the case", {"b/b_test.go": base_string}, 1),
+            ("the target's test main does not run the case at the base", {"b/b_test.go": base_empty_results}, 1),
         ):
             with self.subTest(name), TemporaryDirectory() as temp:
                 root = Path(temp)
                 base = commit_base(root, {
-                    path: "package b\n" + "".join(f"func {test}(t *testing.T) {{}}\n" for test in names)
+                    path: names if isinstance(names, str)
+                    else "package b\n" + "".join(f"func {test}(t *testing.T) {{}}\n" for test in names)
                     for path, names in base_files.items()
                 })
+                with_census(root)
                 problems, warnings = [], []
                 with (
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
@@ -396,6 +523,7 @@ class CaseGraphTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             base = commit_base(root, {exported: "package b\nfunc TestKept(t *testing.T) {}\n"})
+            with_census(root)
             problems, warnings = [], []
             with (
                 mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": [exported]}),

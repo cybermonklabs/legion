@@ -41,7 +41,8 @@ go_test(
     embed = [":check_lib"],
 )
 
-# Millisecond graph controls without invoking Bazel.
+# Millisecond graph controls without invoking Bazel. A stale Go row's cases run git, the built Go
+# census and the printed command in repositories of fixtures.
 harness_test(
     name = "graph_test",
     size = "small",
@@ -57,7 +58,32 @@ harness_test(
         "stale.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
+        "//bazel/casecap/census",
+        "//bazel/casecap/census:main.go",
     ],
+    env = {"LEGION_CASECAP_CENSUS": "$(rootpath //bazel/casecap/census)"},
+)
+
+# The command that a stale Go row's error prints, run with the built Go census on repositories of
+# fixtures: what it removes, and each case in which it refuses and changes nothing. It reads the table
+# with the inventory's parser.
+harness_test(
+    name = "prune_stale_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.prune_stale_test",
+    ],
+    data = [
+        "graph.py",
+        "prune_stale_test.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel/casecap/census",
+        "//bazel/casecap/census:main.go",
+    ],
+    env = {"LEGION_CASECAP_CENSUS": "$(rootpath //bazel/casecap/census)"},
 )
 
 # The export resolver, held to Bun's own: every generated manifest is resolved by Bun here.
