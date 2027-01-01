@@ -18,7 +18,7 @@ import (
 )
 
 func writerCommand() subcommand {
-	command := newSubcommand("writer", "Checks that App 5341240's bot user, legion-implementer[bot], made every merge of the day into main, as the merge bot's journal records it.\nA commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed on the day is the squash commit of a layer of one row of the day's journal, which lists each row the bot wrote, posted or confirmed on the day, each row a layer of which landed on it, and each unit row open at its start. It is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, or, since main may move under the bot's merge, on a later commit of main's first-parent history with no merge the journal records between it and that read; each later layer is one commit on the layer below; the next row read the commit the last merge made or a later commit of main's first-parent history, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the day's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on an open pull request's head, or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after midnight, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: exactly one entry, RepositoryRole 5 in mode always. The report lists each merge found done with its head, its parent and the time from its success to the merge.\nEvidence: the day's journal; --main-ref's first-parent history in the checkout, fetched past the day's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the day and every row's write, or to the first the log read to its end cannot date; every open pull request; the merge-bot check runs of App 5341240 at each judged head; and ruleset 12331919, read last.",
+	command := newSubcommand("writer", "Checks that App 5341240's bot user, legion-implementer[bot], made every merge of the day into main, as the merge bot's journal records it.\nA commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed on the day is the squash commit of a layer of one row of the day's journal, which lists each row the bot wrote, posted or confirmed on the day, each row a layer of which landed on it, and each unit row open at its start; rows of one staging, pull request and tested head that hold one squash commit are one merge where one of them is confirmed and the others are rows whose failure the bot posted while GitHub merged, and the row of the call answers for it. It is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, or, since main may move under the bot's merge, on a later commit of main's first-parent history with no merge the journal records between it and that read; each later layer is one commit on the layer below; the next row read the commit the last merge made or a later commit of main's first-parent history, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the day's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on an open pull request's head, or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after midnight, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: exactly one entry, RepositoryRole 5 in mode always. The report lists each merge found done with its head, its parent and the time from its success to the merge.\nEvidence: the day's journal; --main-ref's first-parent history in the checkout, fetched past the day's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the day and every row's write, or to the first the log read to its end cannot date; every open pull request; the merge-bot check runs of App 5341240 at each judged head; and ruleset 12331919, read last.",
 		collectWriter, checkWriter)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
@@ -478,7 +478,7 @@ func (d *writerDay) checkCommits(out *result) {
 		switch {
 		case len(refs) == 0:
 			out.fail("commit %s on main (%s) has no journal row", commit.SHA, d.describeMerge(commit.SHA))
-		case len(refs) > 1:
+		case len(refs) > 1 && !d.oneMerge(refs):
 			out.fail("commit %s on main is the squash commit of %d journal rows, not one", commit.SHA, len(refs))
 		case d.rows[refs[0].row].mergedOutside():
 			row := d.rows[refs[0].row]
@@ -490,6 +490,40 @@ func (d *writerDay) checkCommits(out *result) {
 		out.unread("main's first-parent history holds no commit on %s", d.r.Day)
 	}
 	out.summary = append(out.summary, fmt.Sprintf("main: %d commits on %s", merged, d.r.Day))
+}
+
+// oneMerge reports whether the journal rows that hold one squash commit record one merge: rows
+// whose failure the bot posted while GitHub merged, and the one confirmed row that then counted
+// that merge, each at the same staging, pull request and tested head.
+func (d *writerDay) oneMerge(refs []squashRef) bool {
+	k := slices.IndexFunc(refs, func(ref squashRef) bool { return d.rows[ref.row].ConfirmedAt != nil })
+	if k < 0 {
+		return false
+	}
+	confirmed := d.rows[refs[k].row]
+	layer := confirmed.Layers[refs[k].layer]
+	for i, ref := range refs {
+		row := d.rows[ref.row]
+		if i != k && (row.Action != mergebot.MergeFailurePosted || row.ConfirmedAt != nil || row.mergedOutside() || row.Staging != confirmed.Staging ||
+			row.Layers[ref.layer].Number != layer.Number || row.Layers[ref.layer].Head != layer.Head) {
+			return false
+		}
+	}
+	return true
+}
+
+// countsAgain reports whether row k is a confirmed row each squash commit of which another journal
+// row holds as one merge with it. That row, of the bot's call, answers for the merge.
+func (d *writerDay) countsAgain(k int) bool {
+	if d.rows[k].ConfirmedAt == nil || len(d.commits[k]) == 0 {
+		return false
+	}
+	for _, commit := range d.commits[k] {
+		if refs := d.squashes[commit]; commit == "" || len(refs) < 2 || !d.oneMerge(refs) {
+			return false
+		}
+	}
+	return true
 }
 
 func mergeArrival(update mainUpdate) bool {
@@ -537,6 +571,10 @@ func (d *writerDay) checkRows(out *result) {
 		}
 		if len(row.Layers) == 0 {
 			out.unread("a %s journal row of staging %s holds no layer", row.Action, row.Staging)
+			continue
+		}
+		if d.countsAgain(k) {
+			last = commits[len(commits)-1]
 			continue
 		}
 		label := rowLabel(row)
