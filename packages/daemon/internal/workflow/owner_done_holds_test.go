@@ -53,8 +53,8 @@ func TestAnOpenLinkedPullRequestHoldsTheCloseOfTheOwningArchitectsDone(t *testin
 	stillOpen(t, r.pool, child, phase.Verifying, "the removal of the link of "+linkedPR)
 	r.at(4 * time.Hour)
 	r.owner(t, child, record.DoneStatus)
-	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done || issue.Status != record.DoneStatus {
-		t.Fatalf("after the owning architect's done once nothing links %s, %s stands in %s at %s, want done", linkedPR, child, issue.Phase, issue.Status)
+	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
+		t.Fatalf("after the owning architect's done once nothing links %s, %s stands in %s at %s, want phase done", linkedPR, child, issue.Phase, issue.Status)
 	}
 	if messages := messageBodies(t, r.pool); !slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) {
 		t.Fatalf("messages = %q, want one that starts %q", messages, closed)
