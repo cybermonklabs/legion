@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,11 +43,12 @@ type issueListItemV2 struct {
 
 type IssueListPageV2 struct {
 	core.LogPage[issueListItemV2] `dispatch:"private"`
-	ChangedThrough                *int64 `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
-	ChangedComplete               *bool  `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
+	Next                          *string `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0. On a page read with changed_after it is null where changed_complete is true."`
+	ChangedThrough                *int64  `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
+	ChangedComplete               *bool   `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
 }
 
-func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery) IssueListPageV2 {
+func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery, next *string) IssueListPageV2 {
 	if items == nil {
 		items = []issueListItemV2{}
 	}
@@ -58,6 +59,7 @@ func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery
 			Limit:  query.Limit,
 			Offset: query.Offset,
 		},
+		Next: next,
 	}
 }
 
@@ -84,6 +86,8 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	}
 	if link != "" {
 		w.Header().Add("Link", link)
+		target, _, _ := strings.Cut(strings.TrimPrefix(link, "<"), ">")
+		page.Next = &target
 	}
 	if reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r)); reader != nil {
 		for index := range page.Items {
@@ -155,7 +159,7 @@ func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []is
 		}
 		for index := range items {
 			if first, seen := read[items[index].Key]; seen {
-				items[index].Steps, items[index].StepCount = &first.records, &first.runs
+				items[index].Steps, items[index].StepCount = &first.Records, &first.Runs
 			}
 		}
 	}
@@ -237,51 +241,6 @@ type v2IssueFilterTerms struct {
 
 var v2IssueFilterTermsForms = []v2IssueFilterTerms{{}, {Priority: true}, {Advances: true}, {Priority: true, Advances: true}}
 
-type v2Order int
-
-const (
-	v2OrderStatus v2Order = iota
-	v2OrderStatusReversed
-	v2OrderRank
-	v2OrderRankReversed
-	v2OrderClosed
-	v2OrderClosedReversed
-)
-
-var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed, v2OrderClosed, v2OrderClosedReversed}
-
-func v2OrderOf(sort routing.QuerySort) v2Order {
-	switch {
-	case sort.Field == issuelist.SortRank && sort.Descending:
-		return v2OrderRankReversed
-	case sort.Field == issuelist.SortRank:
-		return v2OrderRank
-	case sort.Field == issuelist.SortClosed && sort.Descending:
-		return v2OrderClosedReversed
-	case sort.Field == issuelist.SortClosed:
-		return v2OrderClosed
-	case sort.Descending:
-		return v2OrderStatusReversed
-	}
-	return v2OrderStatus
-}
-
-func (o v2Order) rank() bool { return o == v2OrderRank || o == v2OrderRankReversed }
-
-func (o v2Order) closed() bool { return o == v2OrderClosed || o == v2OrderClosedReversed }
-
-func (o v2Order) terms() string {
-	switch o {
-	case v2OrderStatusReversed:
-		return issuekit.IssueStatusCase + ` desc, i.rank desc, i.created_at desc, i.key desc`
-	case v2OrderRank, v2OrderRankReversed:
-		return issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank, Descending: o == v2OrderRankReversed})
-	case v2OrderClosed, v2OrderClosedReversed:
-		return issuelist.Terms(issuelist.Keys{Sort: issuelist.SortClosed, Descending: o == v2OrderClosedReversed})
-	}
-	return apiissues.IssueListOrder
-}
-
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -299,6 +258,7 @@ type v2IssueListTextKey struct {
 	continued    bool
 	terms        v2IssueFilterTerms
 	keptKeys     bool
+	behind       bool
 }
 
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
@@ -517,17 +477,18 @@ var issueListArmsOnRow = issueListArms{issueListUpdatedFromFilter, issueListUpda
 const IssueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 
 func issuePlainListingV2Query(k v2IssueListTextKey) string {
-	if k.order.rank() && !k.pinned && !k.count && !k.routes {
-		return issuePlainRankListingV2Query(k)
+	if k.order.ofColumns() && !k.pinned && !k.count && !k.routes {
+		return issuePlainColumnListingV2Query(k)
 	}
 	if k.index {
 		return issuePlainIndexListingV2Query(k)
 	}
-	param := NextParameters(issueListFiltersV2WithAccessParameters)
+	last := issueListFiltersV2WithAccessParameters
 	from := `issues i
 	` + issuePlainFiltersV2(k.filters.ProjectScan)
 	if k.pinned {
-		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
+		last++
+		from = issuePlainPinnedFromV2(fmt.Sprintf("$%d", last), k.filters.ProjectScan)
 	}
 	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2
 	if k.stored {
@@ -536,10 +497,13 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	where ` + issuePlainProjectFilterV2(k.filters.ProjectScan) + `
 		  and ` + issuePlainStoredFilterArmsV2(k.drops)
 	}
+	selected := func(columns string) string {
+		return `select ` + columns + `
+	from ` + from
+	}
 	read := func(columns string) string {
 		return `with recursive ` + terms + `
-	select ` + columns + `
-	from ` + from
+	` + selected(columns)
 	}
 	switch {
 	case k.count && k.routed:
@@ -550,24 +514,36 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 		return read(`count(*)`) + `
 `
 	case k.routes && k.routed:
-		return read(`i.key, i.route`) + `
+		return read(`i.key, i.route, `+k.order.place()) + `
 		  and ` + RouteStatusPredicate(issueListFiltersV2WithAccessParameters+1) + `
 	order by ` + k.order.terms() + `
 `
 	case k.routes:
-		return read(`i.key, i.route`) + `
+		return read(`i.key, i.route, `+k.order.place()) + `
 	order by ` + k.order.terms() + `
 `
 	}
-	columns := `i.key`
+	return `with recursive ` + terms + `
+	` + k.pageOf(selected, last+1)
+}
+
+func (k v2IssueListTextKey) pageOf(read func(columns string) string, fetch int) string {
+	columns, total, behind := k.order.columns(), "", ""
 	if k.counted {
-		columns = `i.key, count(*) over ()`
+		columns, total = columns+`, count(*) over () as total`, `, i.total`
 	}
-	limit, offset := param(), param()
-	return read(columns) + `
-	order by ` + k.order.terms() + `
-	limit ` + limit + ` offset ` + offset + `
-`
+	if k.behind {
+		behind = `
+	  and ` + k.order.keyset().After(fetch+2)
+	}
+	return fmt.Sprintf(`select i.key, %s%s
+	from (
+	%s%s
+	order by %s
+	limit $%d offset $%d
+	) i
+	order by %s
+`, k.order.place(), total, read(columns), behind, k.order.terms(), fetch, fetch+1, k.order.terms())
 }
 
 func issuePlainIndexFiltersV2(oneProject bool) string {
@@ -576,7 +552,7 @@ func issuePlainIndexFiltersV2(oneProject bool) string {
 	  and ` + access.ProjectClause("i.project_key", "$3")
 }
 
-func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
+func issuePlainColumnListingV2Query(k v2IssueListTextKey) string {
 	arm := `i.project_key = any($1::text[])`
 	switch {
 	case k.everyProject:
@@ -595,21 +571,26 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 		with = `with recursive ` + issueChainFilterTermsV2Stored(k.drops) + `, `
 		arms = issuePlainStoredFilterArmsV2(k.drops)
 	}
+	place := last + 3
 	if k.routed {
 		arms += `
-		  and ` + RouteStatusPredicate(last+3)
+		  and ` + RouteStatusPredicate(place)
+		place++
+	}
+	if k.behind {
+		arm += ` and ` + k.order.keyset().After(place)
 	}
 	return fmt.Sprintf(`%spage as materialized (
-		select i.key, i.rank, i.created_at
+		select %s
 		from issues i
 		where (%s) and exists (select 1 where %s
 		offset 0)
 		order by %s
 		limit $%d offset $%d
 	)
-	select i.key from page i
+	select i.key, %s from page i
 	order by %s
-`, with, arm, arms, k.order.terms(), last+1, last+2, k.order.terms())
+`, with, k.order.columns(), arm, arms, k.order.terms(), last+1, last+2, k.order.place(), k.order.terms())
 }
 
 func issuePlainPinnedFromV2(login string, oneProject bool) string {
@@ -625,9 +606,9 @@ func issuePlainPinnedFromV2(login string, oneProject bool) string {
 }
 
 func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
-	board, limit := "", 4
+	board, fetch := "", 4
 	if k.board {
-		board, limit = issueBoardIndexArmsV2, 9
+		board, fetch = issueBoardIndexArmsV2, 9
 	}
 	read := func(columns string) string {
 		return `select ` + columns + `
@@ -638,14 +619,7 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 		return read(`count(*)`) + `
 `
 	}
-	columns := `i.key`
-	if k.counted {
-		columns = `i.key, count(*) over ()`
-	}
-	return read(columns) + `
-	order by ` + k.order.terms() + fmt.Sprintf(`
-	limit $%d offset $%d
-`, limit, limit+1)
+	return k.pageOf(read, fetch)
 }
 
 func issueBoardRootsArmV2(roots, viewer string) string {
@@ -673,7 +647,13 @@ func issueBoardWalkArmsV2(viewer, roots, holders, unclaimed, login, q string) st
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
-	add := func(key v2IssueListTextKey) { texts[key] = issuePlainListingV2Query(key) }
+	add := func(key v2IssueListTextKey) {
+		texts[key] = issuePlainListingV2Query(key)
+		if !key.count && !key.routes && !key.counted {
+			key.behind = true
+			texts[key] = issuePlainListingV2Query(key)
+		}
+	}
 	for _, plain := range []v2IssueFilterSet{{}, {ProjectScan: true}} {
 		for _, key := range []v2IssueListTextKey{
 			{}, {count: true}, {routes: true},
@@ -688,8 +668,8 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				key.order = order
 				switch {
 				case (key.count || key.counted) && order != v2OrderStatus:
-				case key.board && order.rank():
-				case order.rank() && !key.pinned && !key.count && !key.routes:
+				case key.board && order.ofColumns():
+				case order.ofColumns() && !key.pinned && !key.count && !key.routes:
 					add(key)
 					if !plain.ProjectScan {
 						key.everyProject = true
@@ -703,7 +683,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		}
 		add(v2IssueListTextKey{filters: plain, count: true, routed: true})
 		for _, order := range v2Orders {
-			if !order.rank() {
+			if !order.ofColumns() {
 				add(v2IssueListTextKey{filters: plain, order: order, routes: true, routed: true})
 				continue
 			}
@@ -751,8 +731,12 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 					continue
 				}
 				for _, order := range v2Orders {
-					key.order = order
-					texts[key] = issueFilteredListingV2Query(set, pinned, routes, order)
+					key.order, key.behind = order, false
+					texts[key] = issueFilteredListingV2Query(key)
+					if !routes {
+						key.behind = true
+						texts[key] = issueFilteredListingV2Query(key)
+					}
 					for _, terms := range v2IssueFilterTermsForms {
 						continued := v2IssueListTextKey{filters: set, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
 						texts[continued] = issueContinuedListingV2Query(set, pinned, terms, routes, order)
@@ -1086,29 +1070,38 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 	return "subjects s join issues i on i.key = s.key"
 }
 
-func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order v2Order) string {
-	terms, chainTerm, param := issueFilteredTermsV2(f, pinned, routes)
-	if routes {
-		return issueFilteredRoutesText(terms, order)
+func issueFilteredListingV2Query(k v2IssueListTextKey) string {
+	terms, chainTerm, last := issueFilteredTermsV2(k.filters, k.pinned, k.routes)
+	if k.routes {
+		return issueFilteredRoutesText(terms, k.order)
 	}
 
 	const chain = "subjects_chain"
-	limit, offset := param(), param()
-	pageTerms := fmt.Sprintf(`page as (
-		select i.key from filtered i
-		order by %s
-		limit %s offset %s
-	)`, order.terms(), limit, offset)
-	columns := "(select count(*) from filtered) as total,\n\t       " +
+	behind := ""
+	if k.behind {
+		behind = `
+		where ` + k.order.keyset().After(last+3)
+	}
+	pageTerms := fmt.Sprintf(`listed as materialized (
+		select %[6]s
+		from filtered i%[2]s
+		order by %[3]s
+		limit $%[4]d offset $%[5]d
+	), page as (
+		select i.key, %[1]s as place from listed i
+		order by %[3]s
+		limit $%[4]d::bigint - 1
+	)`, k.order.place(), behind, k.order.terms(), last+1, last+2, k.order.columns())
+	columns := fmt.Sprintf("(select count(*) from filtered) as total,\n\t       (select count(*) from listed) = $%d as more,\n\t       page.place,\n\t       ", last+1) +
 		issueSummaryColumnsV2 + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from page
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(k.filters)) + `, ` + issueKeyedSummaryTerms(chain) + `
 	select ` + columns + `
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `
-	order by ` + order.terms() + `
+	order by ` + k.order.terms() + `
 `
 }
 
@@ -1128,7 +1121,7 @@ func issueFilteredParameters(f v2IssueFilterSet, pinned bool) (param func() stri
 
 func issueFilteredRoutesText(terms string, order v2Order) string {
 	return `with recursive ` + terms + `
-	select i.key, i.route
+	select i.key, i.route, ` + order.place() + `
 	from filtered i
 	order by ` + order.terms() + `
 `
@@ -1141,12 +1134,18 @@ func issueFilteredCountV2Query(f v2IssueFilterSet, pinned bool) string {
 `
 }
 
-func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (string, func(chain, from string) string, func() string) {
-	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
+func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (terms string, chainTerm func(chain, from string) string, last int) {
+	_, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
 	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
-	terms := startTerms + `, ` +
+	terms = startTerms + `, ` +
 		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, issueFilteredRouteColumns, "", true, true)
-	return terms, chainTerm, param
+	last = issueListFiltersV2WithAccessParameters
+	for _, taken := range []bool{f.Ancestor, f.Key, pinned} {
+		if taken {
+			last++
+		}
+	}
+	return terms, chainTerm, last
 }
 
 const changedAfterExamined = 1000
@@ -1289,7 +1288,18 @@ func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 type v2IssueRouteCandidate struct {
 	key         string
 	route       *string
+	place       keyset.Place
 	lastEventID int64
+}
+
+func placeOfCandidate(candidate v2IssueRouteCandidate) keyset.Place { return candidate.place }
+
+func cutRouteCandidates(window keyset.Page, offset int, kept []v2IssueRouteCandidate) ([]v2IssueRouteCandidate, *string) {
+	if window.After != nil {
+		return keyset.Sort(window, kept, placeOfCandidate)
+	}
+	rest := kept[min(offset, len(kept)):]
+	return keyset.Cut(window, rest[:min(window.Fetch(), len(rest))], placeOfCandidate)
 }
 
 func dedupeTrimmedKeys(raw []string) []string {
@@ -1347,54 +1357,98 @@ func scanIssueSummariesV2(ctx context.Context, q core.Queryer, listQuery string,
 	return issues, rows.Err()
 }
 
-func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
+type v2FilteredPage struct {
+	items  []issueListItemV2
+	places []keyset.Place
+	total  int
+}
+
+func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any, order v2Order) (v2FilteredPage, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
-		return nil, 0, err
+		return v2FilteredPage{}, err
 	}
 	defer rows.Close()
-	issues := []issueListItemV2{}
+	page := v2FilteredPage{items: []issueListItemV2{}}
 	actors := make(issuekit.ActorDecodeCache)
-	total := 0
+	more := false
+	var values []*string
 	var row issueListRowV2
-	targets := row.targets(&total)
+	targets := row.targets(&page.total, &more, &values)
 	for rows.Next() {
 		row = issueListRowV2{}
 		if err := rows.Scan(targets...); err != nil {
-			return nil, 0, err
+			return v2FilteredPage{}, err
 		}
 		issue, err := row.resolve(actors)
 		if err != nil {
-			return nil, 0, err
+			return v2FilteredPage{}, err
 		}
-		issues = append(issues, issue)
+		place, err := order.keyset().ReadPlace(values)
+		if err != nil {
+			return v2FilteredPage{}, err
+		}
+		page.items, page.places = append(page.items, issue), append(page.places, place)
 	}
-	return issues, total, rows.Err()
+	if more {
+		page.places = append(page.places, nil)
+	}
+	return page, rows.Err()
 }
 
-func scanIssueRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any, changedAfter bool) ([]v2IssueRouteCandidate, error) {
+func scanPlacedKeysV2(ctx context.Context, q core.Queryer, keysQuery string, arguments []any, order v2Order, counted bool) (keys []v2PlacedKey, total int, err error) {
+	rows, err := q.Query(ctx, keysQuery, arguments...)
+	if err != nil {
+		return nil, 0, err
+	}
+	keys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (v2PlacedKey, error) {
+		var placed v2PlacedKey
+		var values []*string
+		targets := []any{&placed.key, &values}
+		if counted {
+			targets = append(targets, &total)
+		}
+		if err := row.Scan(targets...); err != nil {
+			return v2PlacedKey{}, err
+		}
+		var err error
+		placed.place, err = order.keyset().ReadPlace(values)
+		return placed, err
+	})
+	return keys, total, err
+}
+
+func scanIssueRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any, order v2Order) ([]v2IssueRouteCandidate, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, err
 	}
-	return collectIssueRouteCandidatesV2(rows, changedAfter)
+	return collectIssueRouteCandidatesV2(rows, order)
 }
 
-func collectIssueRouteCandidatesV2(rows pgx.Rows, changedAfter bool) ([]v2IssueRouteCandidate, error) {
-	defer rows.Close()
-	candidates := []v2IssueRouteCandidate{}
-	for rows.Next() {
-		var cand v2IssueRouteCandidate
-		targets := []any{&cand.key, &cand.route}
-		if changedAfter {
-			targets = append(targets, &cand.lastEventID)
+func collectIssueRouteCandidatesV2(rows pgx.Rows, order v2Order) ([]v2IssueRouteCandidate, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (v2IssueRouteCandidate, error) {
+		var candidate v2IssueRouteCandidate
+		var values []*string
+		if err := row.Scan(&candidate.key, &candidate.route, &values); err != nil {
+			return v2IssueRouteCandidate{}, err
 		}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, err
-		}
-		candidates = append(candidates, cand)
+		var err error
+		candidate.place, err = order.keyset().ReadPlace(values)
+		return candidate, err
+	})
+}
+
+func scanChangedRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any) ([]v2IssueRouteCandidate, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return nil, err
 	}
-	return candidates, rows.Err()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (v2IssueRouteCandidate, error) {
+		var candidate v2IssueRouteCandidate
+		err := row.Scan(&candidate.key, &candidate.route, &candidate.lastEventID)
+		return candidate, err
+	})
 }
 
 func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (core.RouteRoster, error) {
@@ -1459,6 +1513,7 @@ type v2IssueListRead struct {
 	login         string
 	routeStatus   string
 	page          core.PageQuery
+	window        keyset.Page
 	noProjectSeen bool
 	known         *core.RouteRoster
 	include       apiissues.IssueListIncludes
@@ -1482,7 +1537,9 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
-	return v2IssueListText(v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes})
+	return v2IssueListText(v2IssueListTextKey{
+		filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, behind: !routes && read.window.After != nil,
+	})
 }
 
 func (read v2IssueListRead) countText() (string, error) {
@@ -1508,7 +1565,8 @@ func (read v2IssueListRead) arguments(routes bool, cursor, horizon int64) []any 
 	case read.filters.ChangedAfter:
 		arguments = append(arguments, read.page.Limit)
 	default:
-		arguments = append(arguments, read.page.Limit, read.page.Offset)
+		arguments = append(arguments, read.window.Fetch(), read.page.Offset)
+		arguments = append(arguments, read.order.keyset().Arguments(read.window.After)...)
 	}
 	return arguments
 }
@@ -1548,10 +1606,10 @@ func readPageSummaries(ctx context.Context, q core.Queryer, viewer []byte, moved
 		viewer,
 		"", false, (*string)(nil), false, []string(nil), false,
 		pageKeys,
-		len(pageKeys), 0,
+		len(pageKeys) + 1, 0,
 	}
-	items, _, err := scanIssuePageV2(ctx, q, text, arguments)
-	return items, err
+	page, err := scanIssuePageV2(ctx, q, text, arguments, order)
+	return page.items, err
 }
 
 func (s *Server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed []v2IssueRouteCandidate, viewer []byte, moved bool, order v2Order) ([]issueListItemV2, error) {
@@ -1637,6 +1695,7 @@ func (s *Server) readRouteStatusPage(
 
 func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
 	ctx := r.Context()
+	var next *string
 	if read.routeStatus == "" {
 		var items []issueListItemV2
 		var total int
@@ -1646,15 +1705,19 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				return err
 			}
-			text, err := read.text(false)
-			if err != nil {
-				return err
+			if read.page.Limit > 0 {
+				text, err := read.text(false)
+				if err != nil {
+					return err
+				}
+				page, err := scanIssuePageV2(ctx, tx, text, read.arguments(false, 0, 0), read.order)
+				if err != nil {
+					return err
+				}
+				items, total = page.items, page.total
+				_, next = keyset.Cut(read.window, page.places, placeItself)
 			}
-			items, total, err = scanIssuePageV2(ctx, tx, text, read.arguments(false, 0, 0))
-			if err != nil {
-				return err
-			}
-			if len(items) == 0 && read.page.Offset != 0 {
+			if len(items) == 0 && (read.page.Limit == 0 || read.page.Offset != 0 || read.window.After != nil) {
 				countText, err := read.countText()
 				if err != nil {
 					return err
@@ -1668,7 +1731,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		s.enrichIssueListV2(ctx, items, read.known)
-		s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.include, "")
+		s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 		return
 	}
 
@@ -1684,12 +1747,13 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				return nil, err
 			}
-			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, 0, 0), false)
+			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, 0, 0), read.order)
 		},
 		func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error) {
 			kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
 			total = len(kept)
-			listed := core.PageOf(kept, read.page).Items
+			var listed []v2IssueRouteCandidate
+			listed, next = cutRouteCandidates(read.window, read.page.Offset, kept)
 			if len(listed) == 0 {
 				return nil, nil
 			}
@@ -1702,7 +1766,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.include, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
 const plainReadWorkMem = "32MB"
@@ -1729,6 +1793,7 @@ type v2PlainRead struct {
 	moved       bool
 	routeStatus string
 	page        core.PageQuery
+	window      keyset.Page
 	listed      *core.RouteRoster
 	roster      []byte
 	fetched     *core.RouteRoster
@@ -1745,6 +1810,9 @@ func (read v2PlainRead) text(count, routes bool) (string, error) {
 	if count {
 		key.counted, key.order = false, v2OrderStatus
 	}
+	if !count && !routes && read.window.After != nil {
+		key.counted, key.behind = false, true
+	}
 	return v2IssueListText(key)
 }
 
@@ -1759,10 +1827,13 @@ func (read v2PlainRead) arguments(page bool) []any {
 		}
 	}
 	if page {
-		arguments = append(arguments, read.page.Limit, read.page.Offset)
+		arguments = append(arguments, read.window.Fetch(), read.page.Offset)
 	}
 	if read.texts.routed {
 		arguments = append(arguments, read.roster)
+	}
+	if page {
+		arguments = append(arguments, read.texts.order.keyset().Arguments(read.window.After)...)
 	}
 	return arguments
 }
@@ -1789,37 +1860,29 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	var items []issueListItemV2
 	var total int
+	var next *string
 	err := s.InPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		ctx, err = read.snapshotViewer(r, tx)
 		if err != nil {
 			return err
 		}
-		keysText, err := read.text(false, false)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, keysText, read.arguments(true)...)
-		if err != nil {
-			return err
-		}
-		var keys []string
-		if read.texts.counted {
-			keys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-				var key string
-				err := row.Scan(&key, &total)
-				return key, err
-			})
-		} else {
-			keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		}
-		if err != nil {
-			return err
+		first := read.window.After == nil
+		counted := read.texts.counted && first
+		var placed []v2PlacedKey
+		if read.page.Limit > 0 {
+			keysText, err := read.text(false, false)
+			if err != nil {
+				return err
+			}
+			if placed, total, err = scanPlacedKeysV2(ctx, tx, keysText, read.arguments(true), read.texts.order, counted); err != nil {
+				return err
+			}
 		}
 		switch {
-		case read.page.Offset == 0 && len(keys) < read.page.Limit:
-			total = len(keys)
-		case !read.texts.counted || len(keys) == 0:
+		case first && read.page.Offset == 0 && len(placed) < read.window.Fetch():
+			total = len(placed)
+		case !counted || len(placed) == 0:
 			countText, err := read.text(true, false)
 			if err != nil {
 				return err
@@ -1828,8 +1891,13 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 				return err
 			}
 		}
-		if len(keys) == 0 {
+		if len(placed) == 0 {
 			return nil
+		}
+		placed, next = keyset.Cut(read.window, placed, placeOfKey)
+		keys := make([]string, len(placed))
+		for index, listed := range placed {
+			keys[index] = listed.key
 		}
 		items, err = readPageSummaries(ctx, tx, read.viewer, read.moved, keys, read.texts.order)
 		if err != nil {
@@ -1849,12 +1917,13 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	} else {
 		s.enrichIssueListV2(ctx, items, nil)
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.include, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
 func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
 	ctx := r.Context()
 	var total int
+	var next *string
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.InPlainReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			var err error
@@ -1866,7 +1935,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 			if err != nil {
 				return nil, err
 			}
-			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(false), false)
+			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(false), read.texts.order)
 		},
 		func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error) {
 			kept := candidates
@@ -1874,7 +1943,8 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 				kept = keptRouteCandidates(candidates, roster, read.routeStatus, 0)
 			}
 			total = len(kept)
-			listed := core.PageOf(kept, read.page).Items
+			var listed []v2IssueRouteCandidate
+			listed, next = cutRouteCandidates(read.window, read.page.Offset, kept)
 			if len(listed) == 0 {
 				return nil, nil
 			}
@@ -1887,7 +1957,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.include, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
 func changedAfterCursor(examined, largest, horizon int64) (through int64, complete bool) {
@@ -1981,7 +2051,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			if err != nil {
 				return nil, err
 			}
-			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, cursor, horizon), true)
+			return scanChangedRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, cursor, horizon))
 		},
 		func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error) {
 			kept := keptRouteCandidates(candidates, roster, read.routeStatus, read.page.Limit)
