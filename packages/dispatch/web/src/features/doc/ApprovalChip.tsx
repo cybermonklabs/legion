@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip, CLEARANCE_FOR_28, PaletteScope, type StatedTone } from "@legion/design/ui";
+import { Button, Chip, CLEARANCE_FOR_28, type StatedTone } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -17,7 +17,7 @@ import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -401,7 +401,7 @@ function ActionsGroup({
 }
 
 export interface ApprovalChipProps {
-  pageVersion?: number | undefined;
+  pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
   approve?: boolean;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
@@ -597,7 +597,11 @@ export function ApprovalChip({
   const oldVersion =
     pageVersion === undefined || pageVersion === shownVersion
       ? undefined
-      : `This page shows version ${pageVersion}. Open the current version to review it.`;
+      : pageVersion === "loading"
+        ? "Wait for the text of this version to load, then review it."
+        : pageVersion === "failed"
+          ? "The text of this version did not load. Load the page again to review it."
+          : `This page shows version ${pageVersion}. Open the current version to review it.`;
   const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
@@ -701,7 +705,7 @@ export function ApprovalChip({
       }
       ref={chipRef}
     >
-      <PaletteScope name={page === null ? null : "page"}>
+      <PagePalette>
         <Chip
           aria-description={changedSince}
           aria-haspopup="dialog"
@@ -764,7 +768,7 @@ export function ApprovalChip({
             </Button>
           </ActionsGroup>
         ) : null}
-      </PaletteScope>
+      </PagePalette>
       {}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
