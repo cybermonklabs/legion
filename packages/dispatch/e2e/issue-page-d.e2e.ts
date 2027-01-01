@@ -44,7 +44,7 @@ import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
-import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
+import { newThreadButton, newThreadPane, threadKind, threadsAt } from "./issue-threads-pages";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
@@ -1356,13 +1356,11 @@ test("Back after the Inbox shortcut restores Open navigation without focusing th
       await page.setViewportSize(viewportAt(390));
       const inbox = await holdRouteCode(page);
       await inbox.whileHeld(async () => {
-        await gotoIssue(page, threadsPath(key));
+        await gotoIssue(page, threadsAt(key));
         const issueUrl = page.url();
-        await page.getByRole("button", { exact: true, name: NEW_THREAD }).click();
-        const box = newThreadPanel(page).getByRole("textbox", {
-          exact: true,
-          name: NEW_THREAD_BOX,
-        });
+        await newThreadButton(page).click();
+        await threadKind(page, "Message").click();
+        const box = newThreadPane(page).getByRole("textbox", { exact: true, name: "Message" });
         await expect(box).toBeFocused();
         const opener = page
           .locator("[data-issue-header]")

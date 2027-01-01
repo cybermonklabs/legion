@@ -33,7 +33,6 @@ import {
   PHASE_WORDS,
   PRESET_NAMES,
   type Preset,
-  THREADS_WORDS,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
@@ -120,13 +119,14 @@ import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import {
-  expectThreadsDrawn,
-  openedRecord,
-  SHOW_NEXT_NAME,
-  showNextControl,
-  threadRows,
-  threadsPath,
-} from "./issue-page-threads";
+  newThreadButton,
+  openedThread,
+  threadsAt,
+  threadsBox,
+  threadsHead,
+  threadsList,
+  threadsMore,
+} from "./issue-threads-pages";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -144,6 +144,8 @@ const PHONE_WIDTH = 390;
 const TOOLBAR_FROM = 1280;
 
 const COLD_LOAD_AT_MOST = 40;
+
+const TILE_MORE = new RegExp(`^${DASHBOARD_WORDS.next_twenty} · \\d+ ${DASHBOARD_WORDS.left}$`);
 
 function seeded(): Promise<DashboardSeed> {
   return seedDashboard();
@@ -619,11 +621,11 @@ test("a thread item's link opens the thread", async ({ browser }) => {
       await expect(link, `the thread item draws no link to ${thread.address}`).not.toHaveCount(0);
       await link.first().click();
       await expect(page).toHaveURL(new RegExp(`${literal(thread.address)}$`));
-      await expectThreadsDrawn(page, thread.address);
+      await expect(threadsBox(page), `${thread.address} draws no Threads`).toBeVisible();
       await expect(
-        openedRecord(page),
-        `${thread.address}, followed from Dashboard, does not open the thread's record`
-      ).toHaveAttribute("data-thread-record", thread.id);
+        openedThread(page, thread.id),
+        `${thread.address}, followed from Dashboard, does not open the thread`
+      ).toBeVisible();
     }
   } finally {
     await context.close();
@@ -1129,10 +1131,9 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
     await openDetails(page);
     await expectPageColours(detailsClose(page), "Close in Details");
 
-    await gotoIssue(page, threadsPath(key));
-    await expectPageColours(showMore, "the button for more threads");
-    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
-    await expectPageColours(newThread, "New thread");
+    await gotoIssue(page, threadsAt(key));
+    await expectPageColours(threadsMore(page), "the button for more threads");
+    await expectPageColours(newThreadButton(page), "New thread");
 
     await gotoIssue(page, presetPath(key, "plan"));
     for (const pressed of ["chart", "steps"] as const) {
@@ -1257,14 +1258,15 @@ test("Show the next 20 of a tile and of Threads gives the focus to the first new
       await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
       const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
       await expect(entries).toHaveCount(20);
-      const more = view.getByRole("button", { name: SHOW_NEXT_NAME });
+      const more = view.getByRole("button", { name: TILE_MORE });
       await expectLastRowsHandTheFocusOn(page, more, entries, by);
       await expect(entries).toHaveCount(21);
 
-      await gotoIssue(page, threadsPath(key));
-      await expect(threadRows(page)).toHaveCount(20);
-      await expectLastRowsHandTheFocusOn(page, showNextControl(page), threadRows(page), by);
-      await expect(threadRows(page)).toHaveCount(21);
+      await gotoIssue(page, threadsAt(key));
+      const rows = threadsList(page).locator("[data-inbox-row]");
+      await expect(rows).toHaveCount(20);
+      await expectLastRowsHandTheFocusOn(page, threadsMore(page), rows, by);
+      await expect(rows).toHaveCount(21);
     }
   });
 });
@@ -1279,7 +1281,7 @@ test("when the last entry of a long tile goes away, the tile's own button has th
     await gotoIssue(page, presetPath(key, "dashboard"));
     const toggle = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
     await toggle.click();
-    const more = view.getByRole("button", { name: SHOW_NEXT_NAME });
+    const more = view.getByRole("button", { name: TILE_MORE });
     await more.focus();
     await expect(toggle, "the tile's button stands above the window").not.toBeInViewport();
     const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
@@ -1360,14 +1362,13 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     await expectOwnArea(nextFive(waitingOf(view)), "Show the next five");
     await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
     await expectOwnArea(
-      view.getByRole("button", { name: SHOW_NEXT_NAME }),
+      view.getByRole("button", { name: TILE_MORE }),
       "Show the next 20 of a tile"
     );
 
-    await gotoIssue(page, threadsPath(key));
-    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads");
-    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
-    await expectOwnArea(newThread, "New thread");
+    await gotoIssue(page, threadsAt(key));
+    await expectOwnArea(threadsMore(page), "Show more in Threads");
+    await expectOwnArea(newThreadButton(page), "New thread");
   } finally {
     await alice.close();
   }
@@ -1406,19 +1407,16 @@ test("on a narrow phone the buttons that show more rows and New thread break the
       const tile = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
       await tile.click();
       return {
-        tile: await pastPlace(
-          view.getByRole("button", { name: SHOW_NEXT_NAME }),
-          tile.locator("..")
-        ),
+        tile: await pastPlace(view.getByRole("button", { name: TILE_MORE }), tile.locator("..")),
         waiting: await pastPlace(nextFive(waiting), waiting),
       };
     };
     const readThreads = async (width: number, font: number) => {
-      await open(threadsPath(key), width, font);
-      const more = showNextControl(page);
-      const list = more.locator("xpath=ancestor::*[@data-thread-list]");
-      const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
-      return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
+      await open(threadsAt(key), width, font);
+      return {
+        newThread: await pastPlace(newThreadButton(page), threadsHead(page)),
+        threads: await pastPlace(threadsMore(page), threadsList(page)),
+      };
     };
     const outAt = (width: number, font: number) =>
       `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`;
