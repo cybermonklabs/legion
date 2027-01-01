@@ -11,10 +11,11 @@ import (
 )
 
 // A deliberate intent to a session keeps a controller's wait only where its session held a controller
-// role when the post was written (INFRA-9487 R2), or where the writer could not read the role claims then.
-// The write records that once, so a role that moves later changes nothing. Every other session intent,
-// and every routine one, ends on the limits of the release before this one. Both outbox paths read it
-// alike, in SQL (model.IntentPastBoundSQL) and in the relay.
+// role when the post was written (INFRA-9487 R2), or where nobody read the role claims for it: a failed
+// read, or an intent that the release before this one wrote, which holds the column's default. The write
+// records that once, so a role that moves later changes nothing. Every other session intent, and every
+// routine one, ends on the limits of the release before this one. Both outbox paths read it alike, in SQL
+// (model.IntentPastBoundSQL) and in the relay.
 func TestASessionIntentKeepsAControllersWaitOnlyWhereItsSessionHeldTheRoleAtTheWrite(t *testing.T) {
 	t.Parallel()
 	const session, other, freshSession = "s-bound", "s-elsewhere", "s-bound-fresh"
@@ -23,6 +24,7 @@ func TestASessionIntentKeepsAControllersWaitOnlyWhereItsSessionHeldTheRoleAtTheW
 			name             string
 			holder           string
 			readFails, moves bool
+			olderBuild       bool
 			routine, tried   bool
 			committed        int
 			wantBound        bool
@@ -42,6 +44,8 @@ func TestASessionIntentKeepsAControllersWaitOnlyWhereItsSessionHeldTheRoleAtTheW
 				wantBound: true, wantPastBound: true, wantState: model.IntentPending},
 			{name: "a system notice to a controller session is routine and ends on main's limits", holder: session, routine: true, committed: 25,
 				wantBound: true, wantPastBound: true, wantState: model.IntentFailed, wantHours: 24},
+			{name: "an intent that the release before wrote keeps the controller's wait", olderBuild: true, tried: true, committed: 73,
+				wantBound: true, wantPastBound: true, wantState: model.IntentPending},
 		} {
 			t.Run(path+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -63,8 +67,13 @@ func TestASessionIntentKeepsAControllersWaitOnlyWhereItsSessionHeldTheRoleAtTheW
 				freshPost := rig.mention(t, "The fresh mention.", nil, "session:"+freshSession)
 				intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 				fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
-				if intent.ControllerBound != row.wantBound {
-					t.Fatalf("the write recorded controller_bound %t, want %t", intent.ControllerBound, row.wantBound)
+				if want := row.wantBound && !row.olderBuild; intent.ControllerBound != want {
+					t.Fatalf("the write recorded controller_bound %t, want %t", intent.ControllerBound, want)
+				}
+				if row.olderBuild {
+					execOne(t, rig, "store the intent as the release before does, with the column's default", `
+						update delivery_intents set controller_bound = default where id = $1
+					`, intent.ID)
 				}
 				if row.moves {
 					nobody := map[string]struct{}{}
