@@ -210,7 +210,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 
 func FollowedBy(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
 	return graphstore.Tuple{
-		FromKind: graphstore.KindAsk, FromID: askID, Kind: graphstore.TupleFollowedBy,
+		FromKind: graphstore.KindAsk, FromID: askID, Kind: graphstore.LinkFollowedBy,
 		ToKind: graphstore.KindSession, ToID: sessionID,
 		At: at, Who: who, SourceEvent: event, Asserted: asserted,
 	}

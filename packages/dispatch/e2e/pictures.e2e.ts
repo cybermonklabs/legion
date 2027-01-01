@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { versionPath } from "./file-kinds";
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { viewPanel } from "./issue-views";
@@ -222,13 +223,14 @@ test("a picture written into a spec draws in the editor and in a past version, w
       .getByRole("textbox", { name: "Comment" });
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const answer = (await (await expectSucceeded(uploaded)).json()) as ArtifactUploadResponse;
     await expect(field).toHaveValue(syntax);
     const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
     await expectSucceeded(sent);
 
     const latestSyntax = `![latest shot](dispatch://${issue.key}/artifact/shot-png)`;
+    const latestSrc = versionPath(answer.artifact);
     await editArtifact(
       issue.primary_artifact_id,
       {
@@ -253,7 +255,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
 
     await openSpec(page, issue.key, "Below the picture.");
     await expectDrawn(documentEditor(page).getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), src);
+    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), latestSrc);
 
     await documentEditor(page).getByRole("img", { name: "shot.png" }).click();
     const lightbox = await expectFullSize(page, "shot.png", src);
@@ -270,7 +272,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     await pickVersion(page, pictured);
     const versionView = page.getByTestId("version-view");
     await expectDrawn(versionView.getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), src);
+    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), latestSrc);
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
       "contenteditable",
       "false"
@@ -381,9 +383,10 @@ test("a picture and a link stored at an old file address show and save the file 
       },
     });
     expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const { id, slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
+    const { artifact } = (await upload.json()) as ArtifactUploadResponse;
+    const { slug } = artifact;
     const bySlug = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
-    const byId = `${dashboardOrigin}/api/v2/artifacts/${id}/versions/1`;
+    const byId = `${dashboardOrigin}${versionPath(artifact)}`;
     const missing = `/api/v1/issues/${issue.key}/artifacts/gone-png/versions/1`;
     const stored = [
       `![by slug](${bySlug}) ![by id](${byId})`,

@@ -1,5 +1,5 @@
+import type { MyReplyRow } from "@legion/contracts";
 import type { MouseEvent, ReactNode } from "react";
-import type { MyReplyRow } from "../../api/types";
 import { isPlainClick } from "../../lib/plain-click";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";

@@ -453,7 +453,7 @@ go_module_seed(
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -666,7 +666,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -955,6 +955,18 @@ sh_binary(
     srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+tool_harness_test(
+    name = "release_fetch_test",
+    size = "small",
+    src = "release-fetch.test.sh",
+    data = [
+        "release-fetch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
 )
 
 tool_harness_test(
