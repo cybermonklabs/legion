@@ -104,15 +104,33 @@ describe("the list", () => {
     }
   );
 
+  test("a session's own lanes are left out without a word, and those of another one are refused", async () => {
+    const { program } = bench();
+    const [own = [], others = []] = [SESSION, "another-session"].map((session) => [
+      `notifications.dispatch.agent.ACME.${session}`,
+      `notifications.dispatch.agent.*.${session}`,
+      `notifications.envoy.notice._.${session}`,
+      `notifications.envoy.brokerwake.${session}`,
+      `notifications.github._._.merge_state.${session}.acme.widgets.7`,
+      `notifications.github._._.merge_state.${session}.>`,
+    ]);
+    await program.list({ new_session: true });
+    const add = [...own, ...others, A];
+    expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
+      list: { topics: [A] },
+      refused: others.map((topic) => ({ topic, reason: "private_lane" })),
+    });
+  });
+
   test.each(["*", ">", "*.*", "*.>"])(
-    "notifications.agent.%s names nobody and is taken",
+    "notifications.agent.%s names nobody and is refused",
     async (names) => {
       const { program } = bench();
       const add = [`notifications.agent.${names}`];
       await program.list({ new_session: true });
       expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
-        list: { topics: add },
-        refused: [],
+        list: { topics: [] },
+        refused: add.map((topic) => ({ topic, reason: "private_lane" })),
       });
     }
   );
