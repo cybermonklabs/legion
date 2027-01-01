@@ -40,6 +40,7 @@ export function DismissControl({
     <ThreadLine thread={thread}>
       {(line) => (
         <button
+          data-acts-at-once=""
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
           className={`${inHead ? `ds-control ${dsHeight}` : "min-h-11 md:min-h-8"} shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText} ${

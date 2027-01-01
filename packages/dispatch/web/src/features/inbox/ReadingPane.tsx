@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -13,16 +13,19 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  type ComparedRead,
   comparedTexts,
-  isText,
+  useVersionText,
+  type VersionTextRead,
   versionsNewestFirst,
+  versionTextQuery,
 } from "../../api/artifact-version";
-import { isReadRefusal } from "../../api/client";
+import { hasAnswer, type PageRead, usePageRead, useReadState } from "../../api/page-error";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
@@ -31,12 +34,13 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { useDocumentQuoteReply } from "../doc/document-quote";
-import { liveTextQueryOptions, versionRead } from "../doc/live-text";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
+import { DOCUMENT_MAY_BE_OLD, DOCUMENT_UNREADABLE } from "../doc/review-write";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { VersionView } from "../doc/VersionView";
+import { type VersionTextState, VersionView } from "../doc/VersionView";
 import { useAgentText } from "../refs/AgentName";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
@@ -46,6 +50,8 @@ import {
   RequestAwaits,
   type RequestDocument,
   requestAwaitsDecision,
+  requestHold,
+  useReadOfNewer,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "./AskCard";
@@ -59,6 +65,7 @@ import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { APPROVAL_REQUEST_WORDS } from "./request-approval-write";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 import { editedAfter } from "./version-hold";
@@ -108,14 +115,16 @@ function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): Ask
 function ApprovalFoot({
   artifact,
   ask,
+  hold,
   onAnswered,
   refusal,
-  versionHeld,
+  textRead,
   ...press
 }: ApprovalFootPress & {
   artifact: Artifact | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
+  textRead: QueryKey | undefined;
 }): ReactNode {
   const documents = useRequestDocuments(ask, artifact !== undefined);
   return (
@@ -123,9 +132,10 @@ function ApprovalFoot({
       artifact={artifact}
       ask={ask}
       documents={documents}
+      hold={hold}
       noteRefusal={refusal}
       onAnswered={onAnswered}
-      versionHeld={versionHeld}
+      textRead={hold === null ? textRead : undefined}
       {...press}
     />
   );
@@ -141,6 +151,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
+      threadSaysItsRead
       variant="full"
     />
   );
@@ -154,10 +165,10 @@ const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
 
 type ChangeReading = number | "failed" | "reading";
 
-function useChangeReading(baseline: ComparedRead, version: ComparedRead): ChangeReading {
+function useChangeReading(baseline: VersionTextRead, version: VersionTextRead): ChangeReading {
   const { engine, failed } = useLoadedEngine();
-  const before = isText(baseline.data) ? baseline.data : undefined;
-  const after = isText(version.data) ? version.data : undefined;
+  const before = baseline.replaced ? undefined : baseline.data;
+  const after = version.replaced ? undefined : version.data;
   const counted = useMemo(
     () =>
       engine === undefined || before === undefined || after === undefined
@@ -205,7 +216,7 @@ type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version:
 type ApprovedMark =
   | { readonly approved: MarkedAgainst | undefined; readonly read: "settled" }
   | { readonly read: "reading" }
-  | { readonly read: "failed"; readonly retry: () => void; readonly retrying: boolean };
+  | { readonly read: "failed"; readonly reviews: PageRead };
 
 function markedWords(
   name: string,
@@ -257,11 +268,7 @@ function MarkingLine({
   if (mark.read === "failed") {
     return (
       <div className="mb-2" data-approval-marking="">
-        <QueryError
-          message={markedWords(name, version, mark, counted)}
-          onRetry={mark.retry}
-          retrying={mark.retrying}
-        />
+        <PageError message={markedWords(name, version, mark, counted)} reads={[mark.reviews]} />
       </div>
     );
   }
@@ -328,20 +335,20 @@ function useApprovedMark(
   artifactId: string,
   artifact: Artifact | undefined,
   enabled: boolean
-): ApprovedMark {
+): { readonly mark: ApprovedMark; readonly reviews: PageRead } {
   const lead = artifactId === approval.artifact_id;
   const named = !lead && typeof artifact?.approval?.version === "number";
-  const reviews = useQuery({ ...artifactReviewsQuery(artifactId), enabled: enabled && named });
-  const read = reviews.data;
-  if (lead) return { approved: approval.approved, read: "settled" };
-  if (!named) return { approved: undefined, read: "settled" };
-  if (read !== undefined) return { approved: latestApproval(read), read: "settled" };
-  if (!reviews.isError) return { read: "reading" };
-  return {
-    read: "failed",
-    retry: () => void reviews.refetch(),
-    retrying: reviews.isFetching,
+  const query = useQuery({ ...artifactReviewsQuery(artifactId), enabled: enabled && named });
+  const reviews = usePageRead(artifactReviewsQuery(artifactId).queryKey, query);
+  const mark = (): ApprovedMark => {
+    if (lead) return { approved: approval.approved, read: "settled" };
+    if (!named) return { approved: undefined, read: "settled" };
+    if (reviews.replaced) return { read: "failed", reviews };
+    return query.data === undefined
+      ? { read: "reading" }
+      : { approved: latestApproval(query.data), read: "settled" };
   };
+  return { mark: mark(), reviews };
 }
 
 function useNewestRow(listed: InboxRow): InboxRow {
@@ -387,12 +394,26 @@ function ApprovalBody({
   >(undefined);
   const askedHere = asked?.askId === ask.id ? asked : undefined;
   const [drawn, setDrawn] = useState<DrawnDocument | undefined>(undefined);
-  const drawnHere = drawn?.askId === ask.id ? drawn : undefined;
+  const drawnReads = [
+    useReadState(
+      drawn === undefined ? undefined : artifactQueryOptions(drawn.artifact.id).queryKey
+    ),
+    useReadState(
+      drawn === undefined ? undefined : versionTextQuery(drawn.artifact.id, drawn.version).queryKey
+    ),
+  ];
+  const openedHere = drawn?.askId === ask.id ? drawn.opened : undefined;
+  const drawnHere =
+    drawn?.askId === ask.id && !drawnReads.some(({ replaced }) => replaced) ? drawn : undefined;
+  const [noted, setNoted] = useState<
+    { artifactId: string; state: VersionTextState; version: number } | undefined
+  >();
   const leadSettled = useSettledOnDocument(artifactId);
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
 
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
+  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(ask, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
@@ -400,39 +421,37 @@ function ApprovalBody({
   const pickedId = askedHere?.artifactId ?? artifactId;
   const settled = useSettledOnDocument(pickedId) && askedHere !== undefined;
   const pickedQuery = useQuery({ ...artifactQueryOptions(pickedId), enabled: settled });
-  const picked = pickedQuery.data;
+  const pickedRead = usePageRead(artifactQueryOptions(pickedId).queryKey, pickedQuery);
+  const picked = pickedRead.replaced ? undefined : pickedQuery.data;
   const latestVersion =
     picked === undefined ? undefined : versionsNewestFirst(picked.versions)[0]?.number;
   const pickedVersion =
     askedHere?.version ??
     (picked === undefined ? undefined : (namedVersion(documents, pickedId) ?? latestVersion));
-  const pickedMark = useApprovedMark(approval, pickedId, picked, settled);
+  useReadOfNewer(documents.find(({ document }) => document.artifact_id === pickedId));
+  const { mark: pickedMark } = useApprovedMark(approval, pickedId, picked, settled);
   const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
-  const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
-  const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
-  const documentUnread =
-    pickedQuery.isLoadingError || (pickedQuery.isError && isReadRefusal(pickedQuery.error));
-  const versionUnread =
-    pickedVersionQuery.isLoadingError ||
-    (pickedVersionQuery.isError && isReadRefusal(pickedVersionQuery.error)) ||
-    (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
-  const pickFailed =
-    documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
+  const pickedBaselineRead = useVersionText(pickedId, pickedBaseline, { enabled: settled });
+  const pickedVersionRead = useVersionText(pickedId, pickedVersion, { enabled: settled });
+  const versionless = picked !== undefined && latestVersion === undefined;
+  const pickFailed = pickedRead.replaced || pickedVersionRead.replaced || versionless;
   const pickReady =
     settled &&
     picked !== undefined &&
     user !== undefined &&
     pickedVersion !== undefined &&
     pickedMark.read !== "reading" &&
-    (pickedBaseline === undefined || !pickedBaselineQuery.isPending);
-  const pickLanded = pickReady && isText(pickedVersionQuery.data);
-  if (pickLanded && (drawnHere?.artifact !== picked || drawnHere.version !== pickedVersion)) {
+    (pickedBaseline === undefined || pickedBaselineRead.kind !== "loading");
+  const pickLanded = pickReady && hasAnswer(pickedVersionRead);
+  const pickDrawn =
+    drawn?.askId === ask.id && drawn.artifact === picked && drawn.version === pickedVersion;
+  if (pickLanded && !pickDrawn) {
     setDrawn({
       artifact: picked,
       askId: ask.id,
       opened: {
-        ...drawnHere?.opened,
-        [picked.id]: [...new Set([...(drawnHere?.opened[picked.id] ?? []), pickedVersion])],
+        ...openedHere,
+        [picked.id]: [...new Set([...(openedHere?.[picked.id] ?? []), pickedVersion])],
       },
       version: pickedVersion,
     });
@@ -449,25 +468,22 @@ function ApprovalBody({
   const shownVersion = shown?.version;
   const shownVersions =
     shownArtifact === undefined ? [] : versionsNewestFirst(shownArtifact.versions);
-  const shownMark = useApprovedMark(approval, shownId, shownArtifact, reads);
+  const { mark: shownMark, reviews } = useApprovedMark(approval, shownId, shownArtifact, reads);
   const approvedVersion = shownMark.read === "settled" ? shownMark.approved?.version : undefined;
-  const baselineQuery = useQuery(versionRead(shownId, approvedVersion, reads));
+  const baselineRead = useVersionText(shownId, approvedVersion, { enabled: reads });
 
-  const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
+  const baselineText = baselineRead.replaced ? undefined : baselineRead.data;
   const changeBaseline =
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
   const leadVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifact === undefined ? artifactQuery.isError : leadVersion === undefined;
-  const versionQuery = useQuery(versionRead(shownId, shownVersion, reads));
+  const failed = artifact === undefined ? artifactRead.replaced : leadVersion === undefined;
+  const versionRead = useVersionText(shownId, shownVersion, { enabled: reads });
   const issueKey = shownArtifact?.issue_key ?? null;
   const readsAsks =
-    reads &&
-    shownArtifact !== undefined &&
-    isText(versionQuery.data) &&
-    versionQuery.data.markdown.includes(":ask{");
+    reads && shownArtifact !== undefined && versionRead.data?.markdown.includes(":ask{") === true;
   const asksQuery = useQuery({
     ...ownerAsksQueryOptions(shownId, issueKey),
     enabled: readsAsks,
@@ -477,7 +493,7 @@ function ApprovalBody({
   const quoteReply = useDocumentQuoteReply(shownArtifact, false, shownVersion, setQuoteRefusal);
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
-  const opened = isText(versionQuery.data) ? ask.id : undefined;
+  const opened = versionRead.data === undefined ? undefined : ask.id;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
@@ -503,7 +519,7 @@ function ApprovalBody({
 
   const stepping = `${ask.id}:${shownId}:${shownVersion ?? ""}`;
   const marked = useMarkedBlocks(content, stepping);
-  const changes = useChangeReading(baselineQuery, versionQuery);
+  const changes = useChangeReading(baselineRead, versionRead);
 
   const nextChange = useCallback(() => {
     const column = scroller.current;
@@ -532,7 +548,42 @@ function ApprovalBody({
   const nameOf = (id: string): string =>
     documents.find(({ document }) => document.artifact_id === id)?.document.name ?? approval.name;
   const shownName = nameOf(shownId);
+  const noteText = useCallback(
+    (version: number, state: VersionTextState) => setNoted({ artifactId: shownId, state, version }),
+    [shownId]
+  );
+  const text =
+    drawnHere === undefined && pickFailed
+      ? "failed"
+      : noted?.artifactId === shownId && noted.version === shownVersion
+        ? noted.state
+        : "loading";
+  const held = requestHold(documents, { artifactId: shownId, text });
+  const mayBeOld = [versionRead, ...documents.map(({ read }) => read)].some(
+    ({ kind }) => kind === "old" || kind === "failed"
+  );
+  const textRead =
+    shownVersion === undefined ? undefined : versionTextQuery(shownId, shownVersion).queryKey;
   const pickedName = nameOf(pickedId);
+  const unopened = documents.filter(
+    ({ document, read }) => read.replaced && document.artifact_id !== pickedId
+  );
+  const unopenedReads = [
+    ...(pickedRead.replaced ? [pickedRead] : []),
+    ...unopened.map(({ read }) => read),
+  ];
+  const unopenedNames = [
+    ...(pickedRead.replaced ? [pickedName] : []),
+    ...unopened.map(({ document }) => document.name),
+  ];
+  const shownReads = [
+    documents.find(({ document }) => document.artifact_id === shownId)?.read ?? pickedRead,
+    versionRead,
+    reviews,
+  ];
+  const otherReads = documents
+    .filter(({ document }) => document.artifact_id !== shownId)
+    .map(({ read }) => read);
   const head = columnHead({ ask, viewer });
 
   return (
@@ -543,10 +594,18 @@ function ApprovalBody({
           artifact === undefined && failed
             ? undefined
             : (press) => (
-                <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
+                <ApprovalFoot
+                  artifact={artifact}
+                  ask={ask}
+                  onAnswered={onAnswered}
+                  textRead={textRead}
+                  {...press}
+                />
               )
         }
+        approvalHold={held}
         approvalRead={drawnHere}
+        changesHold={mayBeOld ? DOCUMENT_MAY_BE_OLD : null}
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}
@@ -557,6 +616,13 @@ function ApprovalBody({
         }
         ask={ask}
         documentLink={failed}
+        documentRefusal={
+          artifact !== undefined || !failed
+            ? null
+            : artifactRead.kind === "refused"
+              ? DOCUMENT_UNREADABLE
+              : APPROVAL_REQUEST_WORDS.text_failed
+        }
         documents={
           <div data-inbox-approval-content="">
             <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
@@ -599,20 +665,30 @@ function ApprovalBody({
                   versions={shownVersions}
                 />
               )}
-              {pickFailed ? (
+              {unopenedReads.length === 0 ? null : (
+                <PageError
+                  message={`Could not open ${unopenedNames.join(" and ")}.`}
+                  reads={unopenedReads}
+                />
+              )}
+              {pickedVersionRead.replaced ? (
+                <PageError message={DOCUMENT_READ_FAILED} reads={[pickedVersionRead]} />
+              ) : versionless ? (
                 <QueryError
-                  message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
-                  onRetry={() =>
-                    Promise.all([
-                      documentUnread || latestVersion === undefined
-                        ? pickedQuery.refetch()
-                        : undefined,
-                      versionUnread ? pickedVersionQuery.refetch() : undefined,
-                    ])
-                  }
-                  retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
+                  message={DOCUMENT_READ_FAILED}
+                  onRetry={() => void pickedRead.refetch()}
+                  reads={[pickedRead]}
                 />
               ) : null}
+              <RefreshFailed
+                className="mb-3"
+                reads={[...shownReads, ...otherReads]}
+                what={
+                  shownReads.some(({ kind }) => kind === "old")
+                    ? "this document"
+                    : "a document of this request"
+                }
+              />
               {!drawsDocument || shown === undefined ? (
                 pickFailed ? null : (
                   <div className="min-h-[calc(24rem+3.5rem)]">
@@ -642,10 +718,10 @@ function ApprovalBody({
                     definePlace={documentPlace(shown.artifact)}
                     highlight={undefined}
                     issueKey={shown.artifact.issue_key}
-                    keepsDrawnOnRefusal
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
                     onQuoteReply={quoteReply}
+                    onText={noteText}
                     owner={
                       shown.artifact.issue_key === null
                         ? { project: shown.artifact.project, slug: shown.artifact.slug }
@@ -671,6 +747,7 @@ function ApprovalBody({
         initialThread={{ ask, ...ask.thread }}
         key={ask.id}
         onAnswered={onAnswered}
+        threadSaysItsRead
         variant="full"
       />
     </PaneFrame>
@@ -712,6 +789,7 @@ function DecisionBody({
             initialThread={{ ask, ...ask.thread }}
             key={ask.id}
             onAnswered={onAnswered}
+            threadSaysItsRead
             variant="full"
           />
         );

@@ -1,10 +1,11 @@
 import { PersonAvatar } from "@legion/design/forms";
-import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
+import { keptUntilFailed } from "../../api/page-error";
+import { issueQuery, type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
@@ -115,11 +116,6 @@ export const TITLES_READ_FAILED = "Could not read the titles of these issues.";
 function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): string | undefined {
   const reference = buildDispatchReference({ key, kind: "issue" });
   return read?.targets?.find((target) => target.ref === reference)?.name;
-}
-
-function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
-  return <T,>(before: T | undefined): T | undefined =>
-    (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
 }
 
 export function IssueMarginCards({
@@ -281,6 +277,7 @@ export function IssueMarginPanel({
         failure.message
       }
       onRetry={isClosed ? undefined : failure.retry}
+      refused={failure.saving ? failure.message : undefined}
       {...repoWriteRetry}
     />
   );
@@ -304,6 +301,7 @@ export function IssueMarginPanel({
           : DUE_DATE_REFUSALS[failure.words]
       }
       onRetry={isClosed ? undefined : failure.retry}
+      refused={failure.saving ? failure.message : undefined}
       {...dueDateWriteRetry}
     />
   );
@@ -374,7 +372,6 @@ export function IssueMarginPanel({
             disabled={isClosed && !removeLabelsOnly}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
-            key={removeLabelsOnly ? "remove-only" : "normal"}
             labels={labels}
             onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
             project={issue.project}
@@ -470,7 +467,7 @@ export function IssueMarginPanel({
               failure={blockerTitles.errorUpdateCount}
               message={TITLES_READ_FAILED}
               {...titlesRetry}
-              retrying={blockerTitles.isFetching}
+              retrying={blockerTitles.fetchStatus !== "idle"}
             />
           ) : null}
         </Row>
@@ -483,7 +480,7 @@ export function IssueMarginPanel({
               message="Could not read what this issue blocks."
               onRetry={retryRead(blocking)}
               {...blockingRetry}
-              retrying={blocking.isFetching}
+              retrying={blocking.fetchStatus !== "idle"}
             />
           ) : blocking.isPending ? null : blocks.length === 0 ? (
             <span
@@ -503,7 +500,7 @@ export function IssueMarginPanel({
                   failure={waitingTitles.errorUpdateCount}
                   message={TITLES_READ_FAILED}
                   {...waitingRetry}
-                  retrying={waitingTitles.isFetching}
+                  retrying={waitingTitles.fetchStatus !== "idle"}
                 />
               ) : null}
             </>
@@ -662,6 +659,7 @@ export function IssueMarginPanel({
               actions={!approvalWaits}
               entries={approvalEntries}
               primaryArtifactId={issue.primary_artifact_id}
+              read={issueQuery(issue.key, true).queryKey}
               reasons
               size="compact"
               testId="issue-details-approval-steps"

@@ -34,10 +34,12 @@ import {
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { focusGoesTo } from "../../components/press-focus";
+import { QueryError, type QueryErrorProps, RETRYING } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { ownRead, useReadButton } from "../../hooks/read-button";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -218,7 +220,7 @@ import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMo
 import { type PreparedSend, useComposerSend } from "./useComposerSend";
 import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
 import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
-import { useEditBlocks } from "./useEditBlocks";
+import { type FailedEditRead, useEditBlocks } from "./useEditBlocks";
 import { type MountDraft, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { usePressedReason } from "./usePressedReason";
 import { useReplyPrefill } from "./useReplyPrefill";
@@ -244,12 +246,12 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={onDiscard} type="button">
+      <Button data-acts-at-once="" onClick={onDiscard} type="button" variant="link-danger">
         Discard
-      </button>
-      <button className="underline" onClick={onKeep} type="button">
+      </Button>
+      <Button onClick={onKeep} type="button" variant="link">
         Keep
-      </button>
+      </Button>
     </div>
   );
 }
@@ -493,14 +495,17 @@ const ISSUE_COMMENT_ACTION = {
 function OutlineRefusal({
   message,
   onRetry,
+  reads,
   retryLabel,
-  retrying,
-}: {
-  readonly message: string;
-  readonly onRetry?: () => void;
+  retrying = false,
+}: Pick<QueryErrorProps, "message" | "onRetry" | "reads" | "retrying"> & {
   readonly retryLabel: string;
-  readonly retrying: boolean;
 }): ReactNode {
+  const retry = useReadButton({
+    reads: reads ?? [ownRead(retrying)],
+    start: () => onRetry?.(),
+    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+  });
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
@@ -511,10 +516,11 @@ function OutlineRefusal({
       {onRetry === undefined ? null : (
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retrying, onRetry)}
+          {...retry.props}
+          data-acts-at-once={reads === undefined ? "" : undefined}
           type="button"
         >
-          {retryLabel}
+          {retry.label}
         </button>
       )}
     </div>
@@ -871,7 +877,7 @@ export function MentionComposer({
     editRead.failed === undefined
       ? undefined
       : {
-          error: editRead.failed.error,
+          ...editRead.failed,
           words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
         };
   useComposerFocus(
@@ -1279,13 +1285,22 @@ export function MentionComposer({
   const discardPrompt = (
     <ComposerDiscardQuestion
       confirming={confirmingDiscard}
-      onDiscard={discard}
+      onDiscard={() => {
+        lastFocusedField.current?.focus();
+        discard();
+      }}
       onKeep={() => {
         setConfirmingDiscard(false);
         lastFocusedField.current?.focus();
       }}
     />
   );
+  const intoField =
+    <Args extends unknown[]>(take: (...args: Args) => void) =>
+    (...args: Args) => {
+      field.current?.textarea()?.focus({ preventScroll: true });
+      take(...args);
+    };
   const keptOffers = (
     <ComposerKeptOffers
       answers={answers}
@@ -1305,10 +1320,10 @@ export function MentionComposer({
         }
         dropOffered();
       }}
-      onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
-      onTakeGone={takeAway}
+      onTakeChanged={newerRead && keptEdit !== "unchecked" ? intoField(takeChanged) : undefined}
+      onTakeGone={intoField(takeAway)}
       refusedKind={refusedKind}
-      takeOffered={takeOffered}
+      takeOffered={intoField(takeOffered)}
     />
   );
   const statementLook = outline?.statements;
@@ -1595,7 +1610,7 @@ function ComposerSendStateSection({
   readonly anchorRefusal: AnchorRefusal | undefined;
   readonly canSubmit: boolean;
   readonly changedSave: number | undefined;
-  readonly readFailure: { readonly error: unknown; readonly words: string } | undefined;
+  readonly readFailure: (FailedEditRead & { readonly words: string }) | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
@@ -1626,13 +1641,17 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        message={readFailureText}
+        onRetry={rereadComment}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
         onRetry={rereadComment}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
         retryLabel={outline.retry}
-        retrying={false}
       />
     );
   const keptCheckRefusal =
@@ -1956,6 +1975,9 @@ interface AskFields {
   readonly urgency: AskUrgency;
 }
 
+const addOptionId = (composer: string) => `${composer}-add-option`;
+const removeOptionId = (composer: string, index: number) => `${composer}-remove-option-${index}`;
+
 function renderComposerAskOptionRow(
   option: AskOptionDraft,
   index: number,
@@ -1964,8 +1986,11 @@ function renderComposerAskOptionRow(
   askFields: AskFields,
   refusal: string | undefined
 ): ReactNode {
-  const { pickerIssue, pickerProject, sending } = controls;
-  const { addAskOption, updateAskOption } = askFields;
+  const { footId, pickerIssue, pickerProject, sending } = controls;
+  const { addAskOption, askOptions, updateAskOption } = askFields;
+  const left = askOptions.length - 1;
+  const landing =
+    left === 0 ? addOptionId(footId) : removeOptionId(footId, Math.min(index, left - 1));
   return (
     <div className="flex flex-wrap items-start gap-2" key={option.id}>
       <fieldset
@@ -2008,6 +2033,9 @@ function renderComposerAskOptionRow(
       </fieldset>
       <Button
         aria-label={`Remove option ${index + 1}`}
+        data-acts-at-once=""
+        id={removeOptionId(footId, index)}
+        {...focusGoesTo(`#${CSS.escape(landing)}`)}
         onClick={() =>
           askFields.setAskOptions((current) =>
             current.filter((_option, currentIndex) => currentIndex !== index)
@@ -2147,6 +2175,7 @@ function ComposerControls({
       {controls.deliveryNotices}
       {controls.kind === "ask" ? (
         <ComposerAskSettings
+          addOptionId={addOptionId(controls.footId)}
           multiple={askFields.multiple}
           onAddOption={askFields.addAskOption}
           onMultipleChange={askFields.setMultiple}

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
 import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { textBoxes } from "../../__tests__/list-picks";
@@ -14,6 +15,7 @@ import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PrioritiesV2, PriorityRow } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../issue-page/page-words";
@@ -123,6 +125,48 @@ test("the line names the priority an issue advances, by its order and title, and
     expect(
       within(listbox).getByRole("option", { name: "#2 Rocq and Lean speed work restarted" })
     ).toHaveAttribute("aria-selected", "true");
+  } finally {
+    view.unmountAll();
+  }
+});
+
+test("the line says that the priorities could not be loaded only once Dispatch refuses them, not when a later read gets no answer", async () => {
+  const view = renderLine([{ id: "rocq-lean", inherited: false }]);
+  const chip = () => view.q.queryByRole("link", { name: "#2 Rocq and Lean speed work restarted" });
+  const readAgain = (error: Error) => {
+    view.listPriorities.mockRejectedValue(error);
+    return act(() => view.queryClient.refetchQueries({ queryKey: prioritiesQuery().queryKey }));
+  };
+  try {
+    await waitFor(() => expect(chip()).toBeVisible());
+    await readAgain(noAnswer());
+    expect(chip()).toBeVisible();
+    expect(view.q.queryByRole("alert")).toBeNull();
+
+    await readAgain(refusal());
+    expect(chip()).toBeNull();
+    expect(view.q.getByRole("alert")).toHaveTextContent("Could not load the priorities.");
+  } finally {
+    view.unmountAll();
+  }
+});
+
+test("a priority picked before Dispatch refuses the priorities stays in the open list, and can be taken back", async () => {
+  const user = userEvent.setup();
+  const view = renderLine([{ id: "rocq-lean", inherited: false }]);
+  try {
+    await user.click(await waitFor(() => view.trigger()));
+    const listbox = await view.picker();
+    await user.click(await within(listbox).findByRole("option", { name: /Evals collecting/ }));
+    view.listPriorities.mockRejectedValue(refusal());
+    await act(() => view.queryClient.refetchQueries({ queryKey: prioritiesQuery().queryKey }));
+    expect(offered(await view.picker())).toEqual([
+      ["rocq-lean", "true"],
+      ["evals-now", "true"],
+    ]);
+    await user.click(within(await view.picker()).getByRole("option", { name: "evals-now" }));
+    await user.keyboard("{Escape}");
+    expect(view.patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmountAll();
   }

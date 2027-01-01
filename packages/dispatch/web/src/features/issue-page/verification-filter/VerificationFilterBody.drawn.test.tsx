@@ -1741,7 +1741,14 @@ test("a refused read asked again reads as failed, with its Retry running, while 
     const refused = hook.result.current.reads;
     expect(refused, "the refused coverage read does not read as failed, its Retry at rest").toEqual(
       {
-        failed: { coverage: { failure: 1, retry: expect.any(Function), retrying: false } },
+        failed: {
+          coverage: {
+            error: expect.any(Error),
+            failure: 1,
+            retry: expect.any(Function),
+            retrying: false,
+          },
+        },
         state: "failed",
       }
     );
@@ -1754,7 +1761,9 @@ test("a refused read asked again reads as failed, with its Retry running, while 
         hook.result.current.reads,
         "the coverage read asked again does not read as failed, its Retry running, while its request is out"
       ).toEqual({
-        failed: { coverage: { failure: 1, retry: expect.any(Function), retrying: true } },
+        failed: {
+          coverage: { error: null, failure: 1, retry: expect.any(Function), retrying: true },
+        },
         state: "failed",
       })
     );
@@ -1786,7 +1795,9 @@ test("a refused read asked again while the browser is offline still reads as fai
       hook.result.current.reads,
       "the coverage read asked again while the browser is offline does not still read as failed"
     ).toEqual({
-      failed: { coverage: { failure: 1, retry: expect.any(Function), retrying: false } },
+      failed: {
+        coverage: { error: null, failure: 1, retry: expect.any(Function), retrying: true },
+      },
       state: "failed",
     });
     expect(

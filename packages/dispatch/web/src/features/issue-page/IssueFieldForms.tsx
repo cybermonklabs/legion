@@ -2,6 +2,7 @@ import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { closedField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText } from "../../theme/classes";
@@ -110,6 +111,7 @@ function EditorForm({
 }): ReactNode {
   return (
     <form
+      {...ARM_ON_PRESS}
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;

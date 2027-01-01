@@ -1,8 +1,9 @@
-import { Button, SortButton } from "@legion/design/ui";
+import { SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { documentIssueQuery } from "../../api/issue-query";
+import { hasAnswer, usePageRead } from "../../api/page-error";
 import { userStateQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import { ColumnFilter } from "../../components/ColumnFilter";
@@ -14,7 +15,10 @@ import {
 } from "../../components/DataTable";
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
+import { useErrorControl } from "../../components/PageError";
 import { Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
 import { issuePriority } from "../issue/issue-priority";
@@ -113,17 +117,17 @@ export function IssueQueryTable({
     const timer = setTimeout(() => setReadyAt(readAfter), wait);
     return () => clearTimeout(timer);
   }, [readAfter, settled]);
-  const read = useQuery({
-    ...documentIssueQuery({
-      ...query,
-      statuses,
-      priorities: priorities.map((value) => (value === "" ? "none" : `P${value}`)),
-    }),
-    enabled: settled,
+  const options = documentIssueQuery({
+    ...query,
+    statuses,
+    priorities: priorities.map((value) => (value === "" ? "none" : `P${value}`)),
   });
-  const isPending = !settled || read.isPending;
-  const isSuccess = settled && read.isSuccess;
-  const isError = settled && read.isError;
+  const issues = useQuery({ ...options, enabled: settled });
+  const read = usePageRead(options.queryKey, issues);
+  const isPending = !settled || read.kind === "loading";
+  const isSuccess = settled && hasAnswer(read);
+  const replaced = settled && read.replaced;
+  const errorControl = useErrorControl(replaced ? [read] : []);
   const loadedHeight = useRef(0);
   useLayoutEffect(() => {
     const section = sectionRef.current;
@@ -143,7 +147,7 @@ export function IssueQueryTable({
     return () => sizes?.disconnect();
   }, [isPending, isSuccess]);
   const userState = useQuery(userStateQuery()).data;
-  const answer = isSuccess ? (read.data ?? noRows) : noRows;
+  const answer = isSuccess ? (issues.data ?? noRows) : noRows;
   const items = useMemo(() => buildItems(answer, (actor) => actor.id), [answer]);
   const layout = useTableLayout("issue-query", layoutSpec);
   const { compact } = layout.responsive;
@@ -265,16 +269,21 @@ export function IssueQueryTable({
           )}
         </div>
       )}
-      {isError ? (
-        <p role="alert">
-          Could not load issues.{" "}
-          <Button onClick={() => void read.refetch()} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+      {replaced ? (
+        <div className="any-pointer-coarse:[&_button]:min-h-11">
+          <QueryError
+            error={read.error}
+            message="Could not load issues."
+            onRetry={() => void read.refetch()}
+            reads={[read]}
+            retryLabel="Retry loading issues"
+            retryRef={errorControl}
+          />
+        </div>
       ) : null}
+      <RefreshFailed drawn={settled} reads={[read]} retryWhat="issues" what="the issues" />
       <DataTable
-        empty={isPending ? "Loading issues…" : isError ? "" : "No issues match these filters."}
+        empty={isPending ? "Loading issues…" : replaced ? "" : "No issues match these filters."}
         filterCounted={isSuccess}
         filterCounts={counts}
         filterUnloaded={unloaded}

@@ -21,6 +21,7 @@ import {
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
+import { focusPageMain } from "../../../lib/page-main";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
@@ -29,7 +30,6 @@ import type { IssueRoute } from "../../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
-import { focusPageMain } from "../../shell/roving";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -1263,7 +1263,7 @@ test("a refused read's line stays drawn while its Retry waits for the network", 
     expect(
       line()?.querySelector("button")?.textContent,
       "the statements line drops its Retry while its Retry waits for the network"
-    ).toBe(CONTROL_LABELS.retry);
+    ).toBe("Retrying…");
     expect(
       view.container
         .querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`)
@@ -2657,7 +2657,7 @@ function runsDrawn(view: RenderResult): number {
 }
 
 test.each(["chart", "tasks"] as const)(
-  "after the connection is lost, the Plan view's %s keeps its rows, its switch and the focused row while Legion's runs are read again, says that they load, and draws nothing of the runs read before",
+  "after the connection is lost, the Plan view's %s keeps its rows, its switch, the focused row and the runs read before while Legion's runs are read again, and after that",
   async (shown) => {
     setViewport(1440);
     const again = Promise.withResolvers<IssueSteps>();
@@ -2670,31 +2670,29 @@ test.each(["chart", "tasks"] as const)(
       await settled();
       if (shown === "tasks") await showSteps(view);
       const rows = rowIds(view.container);
-      expect(runsDrawn(view)).toBeGreaterThan(0);
+      const runs = runsDrawn(view);
+      expect(runs).toBeGreaterThan(0);
       act(() => rowOf(view, "t2").focus());
       expect(focusedRow()).toBe(D("t2"));
 
       act(() => refreshQueries(client, accessSensitiveReads));
       await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
       await settled();
-      expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
-      expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
-      expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
-        String(shown === "tasks")
-      );
-      expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
-      expect(planBody(view)?.getAttribute("aria-busy")).toBe("true");
-      expect(view.getByText(ANSWER_LINES.steps_loading)).toHaveAttribute("role", "status");
+      const expectSame = () => {
+        expect(rowIds(view.container)).toEqual(rows);
+        expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+        expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
+          String(shown === "tasks")
+        );
+        expect(runsDrawn(view), "a run read before the connection was lost went").toBe(runs);
+        expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
+        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
+      };
+      expectSame();
 
       await act(async () => again.resolve(runningSteps()));
-      await waitFor(() =>
-        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading)
-      );
       await settled();
-      expect(rowIds(view.container)).toEqual(rows);
-      expect(runsDrawn(view)).toBeGreaterThan(0);
-      expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
-      expect(focusedRow()).toBe(D("t2"));
+      expectSame();
     } finally {
       view.unmount();
       listSteps.mockRestore();

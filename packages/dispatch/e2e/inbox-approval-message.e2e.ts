@@ -296,6 +296,7 @@ test("an approval whose document cannot be read says so with Retry, keeps no roo
       "the box under the question keeps no room for the document it could not read"
     ).toBeLessThan(40);
 
+    await expect(retry).toBeEnabled();
     await page.unroute(refusedRead);
     await retry.click();
     await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();

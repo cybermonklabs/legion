@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 
+import { usePageReads } from "../../api/page-error";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
@@ -213,12 +214,16 @@ function SentOutcomes({
   const messageId = one?.answer?.id;
   const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  const message = useQuery(agentMessageThreadQuery(one?.sessionId ?? "", messageId));
-  const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
-  const broadcast = useQuery({
-    ...broadcastQuery(broadcastId ?? ""),
-    enabled: broadcastId !== undefined,
-  });
+  const messageOf = agentMessageThreadQuery(one?.sessionId ?? "", messageId);
+  const commentOf = commentQuery(commentId);
+  const broadcastOf = broadcastQuery(broadcastId ?? "");
+  const message = useQuery(messageOf);
+  const comment = useQuery({ ...commentOf, enabled: commentId !== undefined });
+  const broadcast = useQuery({ ...broadcastOf, enabled: broadcastId !== undefined });
+  const read = usePageReads(
+    [messageOf.queryKey, commentOf.queryKey, broadcastOf.queryKey],
+    [message, comment, broadcast]
+  ).find(({ error }) => error !== undefined);
 
   let rows: OutcomeRow[];
   if (sent.kind === "broadcast") {
@@ -244,7 +249,6 @@ function SentOutcomes({
     const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
-  const read = [message, comment, broadcast].find((each) => each.isError);
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
@@ -275,8 +279,8 @@ function SentOutcomes({
         <QueryError
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => read.refetch()}
-          retrying={read.isFetching}
+          onRetry={() => void read.refetch()}
+          reads={[read]}
         />
       )}
     </section>

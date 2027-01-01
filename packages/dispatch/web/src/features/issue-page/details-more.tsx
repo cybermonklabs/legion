@@ -15,13 +15,13 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { useDelayedFocus } from "../../components/reader-acts";
+import { isPageMainFocus } from "../../lib/page-main";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
-import { isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/viewport-watch";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";

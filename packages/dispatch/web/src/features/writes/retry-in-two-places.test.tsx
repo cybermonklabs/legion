@@ -69,7 +69,7 @@ test("an approval that Pending changes sent again and the reader stopped is reco
     <QueryClientProvider client={queryClient}>
       <PendingWritesIndicator />
       <div data-testid="chip">
-        <ApprovalChip artifact={awaiting} variant="header" />
+        <ApprovalChip artifact={awaiting} read={["artifact", awaiting.id]} variant="header" />
       </div>
     </QueryClientProvider>
   );

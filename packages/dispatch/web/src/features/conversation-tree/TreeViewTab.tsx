@@ -1,9 +1,8 @@
 import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
-import { TreeRefreshLine } from "./TreeRefreshLine";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
@@ -19,12 +18,9 @@ function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
   return tree;
 }
 
-interface DrawnProps extends Omit<TreeViewProps, "children"> {
+interface DrawnProps extends TreeViewProps {
   readonly titles: ReadonlyMap<string, string>;
   readonly visible: boolean;
-  readonly refreshFailed: boolean;
-  readonly retrying: boolean;
-  readonly onRetry: () => void;
 }
 
 function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
@@ -38,10 +34,7 @@ const DrawnView = memo(function DrawnView({
   issueKey,
   maySettle,
   onOpen,
-  onRetry,
   plan,
-  refreshFailed,
-  retrying,
   titles,
   tree,
   view,
@@ -56,9 +49,7 @@ const DrawnView = memo(function DrawnView({
         plan={plan}
         tree={tree}
         view={view}
-      >
-        <TreeRefreshLine failed={refreshFailed} onRetry={onRetry} retrying={retrying} />
-      </TreeView>
+      />
     </TreeTitlesProvider>
   );
 }, drawnAlready);
@@ -92,15 +83,8 @@ export default function TreeViewTab({
   useLayoutEffect(() => {
     if (drawn) onDrawn?.();
   }, [drawn, onDrawn]);
-  if (read.error !== null && read.first === undefined) {
-    return (
-      <QueryError
-        error={read.error}
-        message={TREE_WORDS.failed}
-        onRetry={read.retry}
-        retrying={read.retrying}
-      />
-    );
+  if (read.page.replaced) {
+    return <PageError error={read.page.error} message={TREE_WORDS.failed} reads={[read.page]} />;
   }
   if (read.first === undefined) return null;
   return (
@@ -109,10 +93,7 @@ export default function TreeViewTab({
       issueKey={issueKey}
       maySettle={!isClosed && read.first.may_settle === true}
       onOpen={onOpen}
-      onRetry={read.retry}
       plan={plan}
-      refreshFailed={read.refreshFailed}
-      retrying={read.refreshFailed && read.retrying}
       titles={titles}
       tree={tree}
       view={view}

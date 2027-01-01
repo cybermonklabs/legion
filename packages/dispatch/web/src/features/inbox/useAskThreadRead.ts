@@ -4,6 +4,7 @@ import {
   clearPendingAskThreadInvalidation,
   hasPendingAskThreadInvalidation,
 } from "../../api/ask-thread-freshness";
+import { readState } from "../../api/page-error";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
 import { getAskThread as readAskThread } from "../ask-body/ask-writes";
@@ -31,7 +32,8 @@ export function useAskThreadRead({
   const refreshInitialThread =
     initialThread !== undefined && hasPendingAskThreadInvalidation(queryClient, ask);
   const threadBeforeSeed = queryClient.getQueryState(["ask-thread", ask.id]);
-  const seed = refreshInitialThread ? undefined : initialThread;
+  const refused = readState(queryClient, askQuery(ask.id).queryKey).kind === "refused";
+  const seed = refreshInitialThread || refused ? undefined : initialThread;
   const seedExisting =
     seed !== undefined && threadBeforeSeed !== undefined && threadBeforeSeed.data === undefined;
   const together = useReadsTogether();

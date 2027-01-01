@@ -17,8 +17,9 @@ import { flushSync } from "react-dom";
 
 import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { focusLost } from "../../components/focus-place";
 import { KeptSelection } from "../../components/KeptSelection";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
@@ -63,7 +64,6 @@ import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
-import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import {
   drawnItems,
@@ -98,9 +98,11 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type NodePlace, useNodeActs } from "./useNodeActs";
+import { type ActKind, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+
+const NO_ACTS: readonly ActKind[] = [];
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -387,7 +389,7 @@ function ReadersTree({
     const before = shownBefore.current;
     shownBefore.current = shown;
     const lost = lastFocus.current;
-    if (lost === undefined) return;
+    if (lost === undefined || read.page.replaced) return;
     const stored = lineOf.get(lost.id)?.stored;
     if (stored !== undefined) lost.stands = storedRowId(stored);
     if (document.getElementById(rowDomId(lost.id)) !== null) return;
@@ -411,7 +413,7 @@ function ReadersTree({
 
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
+    if (opened.current || read.page.kind !== "current" || read.first === undefined) return;
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
@@ -425,18 +427,7 @@ function ReadersTree({
         focusRowSoon(id, !theReaderCameBack());
       }
     }
-  }, [
-    focusRowSoon,
-    lines,
-    maySettle,
-    mayWrite,
-    read.error,
-    read.first,
-    read.loading,
-    reader,
-    target,
-    tree,
-  ]);
+  }, [focusRowSoon, lines, maySettle, mayWrite, read.first, read.page.kind, reader, target, tree]);
 
   const shownTarget = useRef<string | null>(null);
   useEffect(() => {
@@ -463,7 +454,7 @@ function ReadersTree({
     const row = tree.rows.get(answering);
     if (row !== undefined && (isOpenQuestion(row) || changesAnswer(row))) return;
     setAnswering(null);
-    const lost = document.activeElement === null || document.activeElement === document.body;
+    const lost = focusLost() || document.activeElement?.id === rowDomId(answering);
     if (row === undefined || !lost) return;
     const id = tree.rows.has(answerRowId(row.id)) ? answerRowId(row.id) : row.id;
     setSelected(id);
@@ -756,9 +747,10 @@ function ReadersTree({
       const row = treeNow.current.rows.get(id);
       if (row === undefined || !mayDelete(row)) return;
       select(id, false);
+      if (acts.busy(id)) return;
       const node = row.node;
       if (node.kind !== "comment" && node.kind !== "ask") {
-        acts.drop(row, undefined, undefined);
+        acts.drop(row);
         return;
       }
       const key = encodeURIComponent(issueKey);
@@ -780,19 +772,18 @@ function ReadersTree({
             : client
                 .fetchQuery({ ...askThreadQuery(node.id), staleTime: 0 })
                 .then((held) => askAgain(held.ask, node, place));
-      void read
+      const again = read
         .catch(() => undefined)
-        .then((body) => {
-          const again: WriteRequest | undefined =
-            body === undefined
-              ? undefined
-              : {
-                  body,
-                  method: "POST",
-                  path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
-                };
-          acts.drop(row, gone, again);
-        });
+        .then((body): WriteRequest | undefined =>
+          body === undefined
+            ? undefined
+            : {
+                body,
+                method: "POST",
+                path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
+              }
+        );
+      acts.drop(row, { again, gone });
     },
     [acts, client, issueKey, mayDelete, select, standingPlace]
   );
@@ -1282,17 +1273,10 @@ function ReadersTree({
 
   const pick = (id: string) => showRow(id, true);
 
-  if (read.error !== null && read.first === undefined) {
-    return (
-      <QueryError
-        error={read.error}
-        message={TREE_WORDS.failed}
-        onRetry={read.retry}
-        retrying={read.retrying}
-      />
-    );
+  if (read.page.replaced) {
+    return <PageError error={read.page.error} message={TREE_WORDS.failed} reads={[read.page]} />;
   }
-  if (read.loading) return null;
+  if (read.page.kind === "loading") return null;
   const tabStop = selected !== null && itemOf.has(selected) ? selected : shown[0];
   const mapped = new Set(entries.map((entry) => entry.id));
   let current = items === drawn || zoom === null ? here : zoom;
@@ -1402,11 +1386,6 @@ function ReadersTree({
                       trail={crumbs}
                     />
                   )}
-                  <TreeRefreshLine
-                    failed={read.refreshFailed}
-                    onRetry={read.retry}
-                    retrying={read.retrying}
-                  />
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                   <div
                     aria-label={TREE_WORDS.treeLabel}
@@ -1473,11 +1452,17 @@ function ReadersTree({
                             maySettle={maySettle}
                             mayWrite={mayWrite}
                             near={near}
-                            note={edit?.failed ?? acts.notes.get(item.id)}
+                            note={
+                              acts.pending.get(item.id)?.includes("delete") === true
+                                ? TREE_WORDS.deleting
+                                : (edit?.failed ?? acts.notes.get(item.id))
+                            }
                             parentNode={parentNode}
                             pending={
-                              acts.pending.has(item.id) ||
-                              (edit !== undefined && lines.sending.has(edit.key))
+                              acts.pending.get(item.id) ??
+                              (edit !== undefined && lines.sending.has(edit.key)
+                                ? NO_ACTS
+                                : undefined)
                             }
                             position={position}
                             row={

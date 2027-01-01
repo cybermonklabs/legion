@@ -357,7 +357,9 @@ test("a decided suggestion whose thread could not be read again says so once, an
     ).toBe("bob");
 
     reads = "held";
-    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
+    const retry = conversation.getByRole("button", {
+      name: /^Retry(ing…)? loading the comments$/u,
+    });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -414,7 +416,9 @@ test("a refresh of the messages that failed says so beside the old rows, and its
     await expect(turn(page, "Sent during the fault")).toHaveCount(0);
 
     reads = "held";
-    const retry = conversation.getByRole("button", { name: "Retry loading the messages" });
+    const retry = conversation.getByRole("button", {
+      name: /^Retry(ing…)? loading the messages$/u,
+    });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -827,7 +831,7 @@ test("on a 360 px screen with a 32 px font, the links that open a reply stay ins
       (url) => url.pathname === `/api/v1/asks/${ask.id}`,
       (route) =>
         route.request().method() === "GET"
-          ? route.fulfill({ json: { code: "UNAVAILABLE", error: "Not now" }, status: 503 })
+          ? route.fulfill({ json: { code: "FORBIDDEN", error: "Not yours" }, status: 403 })
           : route.fallback()
     );
     await untilRoutesSeeRequests(page);
@@ -1059,6 +1063,12 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
       await page.evaluate(() => window.innerHeight)
     );
     await expect(jump).toHaveCount(0);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await jump.press("Enter");
+    await expect(jump).toHaveCount(0);
+    await expect(page.locator("[data-turn]").first()).toBeFocused();
+    await expect(tail).toBeInViewport();
 
     const screenshot = testInfo.outputPath("conversation-follow-latest.png");
     await page.screenshot({ path: screenshot });

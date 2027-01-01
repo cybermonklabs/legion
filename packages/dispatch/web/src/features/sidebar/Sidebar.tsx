@@ -3,8 +3,8 @@ import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
-
 import { api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import {
   prioritySummaryQuery,
   projectsQuery,
@@ -36,6 +36,7 @@ import { NavRow, NavSurface } from "./NavRow";
 import { NavSection } from "./NavSection";
 import { NAV_CORNER, NAV_ROWS } from "./nav-look";
 
+const PINNED_ISSUES_KEY = ["issues", "pinned"];
 const PEEK =
   "absolute inset-y-0 right-0 flex items-center opacity-0 group-focus-within/peek:opacity-100 group-hover/peek:opacity-100 any-pointer-coarse:static any-pointer-coarse:opacity-100";
 
@@ -111,10 +112,12 @@ export function Sidebar({
 }): ReactNode {
   const { pathname, search } = useLocation();
   const pinned = useQuery({
-    queryKey: ["issues", "pinned"],
+    queryKey: PINNED_ISSUES_KEY,
     queryFn: () => api.listIssues({ pinned: true }),
   });
+  const pinnedRead = usePageRead(PINNED_ISSUES_KEY, pinned);
   const projects = useQuery(projectsQuery());
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const projectRegion = useRef<HTMLElement>(null);
   const wordsOf = projectWords(projects.data ?? []);
   const summary = useQuery(prioritySummaryQuery());
@@ -124,6 +127,7 @@ export function Sidebar({
       ? priorities.work_under_no_priority.count + priorities.priority_work_parked.count
       : undefined;
   const agents = useQuery(userAgentStateQuery());
+  const agentsRead = usePageRead(userAgentStateQuery().queryKey, agents);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const workspace = useContext(AgentWorkspaceNavigation);
@@ -186,7 +190,12 @@ export function Sidebar({
           to="/agents"
         />
       </div>
-      <NavSection controls="rail-pinned-agents" label="Pinned agents" name="agents" read={agents}>
+      <NavSection
+        controls="rail-pinned-agents"
+        label="Pinned agents"
+        name="agents"
+        read={agentsRead}
+      >
         {pinnedAgents.length === 0 ? (
           <p className="px-2 text-sm text-text-muted" id="rail-pinned-agents">
             Pin an agent on the Agents page, or in its live view, to keep it here.
@@ -228,11 +237,11 @@ export function Sidebar({
       </div>
       <NavSection
         controls="rail-pinned-issues"
-        empty={pinned.isSuccess && pinned.data.length === 0}
+        empty={pinnedRead.kind === "current" && pinned.data?.length === 0}
         label="Pinned"
         name="pinned"
         next={projectRegion}
-        read={pinned}
+        read={pinnedRead}
       >
         <ul className={NAV_ROWS} id="rail-pinned-issues">
           {pinned.data?.map((issue) => (
@@ -254,7 +263,7 @@ export function Sidebar({
         controls="rail-projects"
         label="Projects"
         name="projects"
-        read={projects}
+        read={projectsRead}
         region={projectRegion}
       >
         <ul className={NAV_ROWS} id="rail-projects">

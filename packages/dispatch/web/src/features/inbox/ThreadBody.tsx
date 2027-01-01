@@ -14,8 +14,8 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
+import { type PageRead, usePageRead } from "../../api/page-error";
+import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -35,7 +35,9 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
@@ -83,13 +85,14 @@ import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
-import { useProjectArtifact } from "../document/useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName, Avatar } from "../refs/AgentName";
-import { registeredAgent, useAgentStates } from "../refs/agent-registry";
+import { type AgentRow, registeredAgent, useAgentStates } from "../refs/agent-registry";
+import { agentsQuery } from "../refs/agent-registry-data";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildAgentLivePath } from "../refs/page-routes";
+import { buildAgentLivePath, type ProjectDocumentRoute } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -453,24 +456,29 @@ function ReadNote({ children }: { children: ReactNode }): ReactNode {
 }
 
 function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): ReactNode {
+  const message = `Could not load this ${noun}.`;
   return (
     <ReadNote>
-      {read.failed ? (
-        <QueryError
-          message={`Could not load this ${noun}.`}
-          onRetry={read.retry}
-          retrying={read.retrying}
-        />
-      ) : (
+      {!read.failed ? (
         <LoadingSkeleton label={`Opening the ${noun}`} />
+      ) : read.reads.some(({ replaced }) => replaced) ? (
+        <PageError message={message} reads={read.reads} />
+      ) : (
+        <QueryError
+          message={message}
+          onRetry={() => {
+            for (const one of read.reads) void one.refetch();
+          }}
+          reads={read.reads}
+        />
       )}
     </ReadNote>
   );
 }
 
 interface StaleRead {
-  readonly retry: () => unknown;
-  readonly retrying: boolean;
+  readonly reads: readonly PageRead[];
+  readonly what: string;
 }
 
 const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
@@ -584,16 +592,14 @@ function ThreadTurns({
         </div>
       ) : null}
       {stale === undefined ? null : (
-        <div ref={readNoteLeft}>
-          <ReadNote>
-            <QueryError
-              message="Could not refresh this thread. Showing what was last loaded."
-              onRetry={stale.retry}
-              retryName="Retry loading this thread"
-              retrying={stale.retrying}
-            />
-          </ReadNote>
-        </div>
+        <RefreshFailed
+          {...(framed ? { className: "pl-6" } : {})}
+          drawn={opening === undefined}
+          reads={stale.reads}
+          ref={readNoteLeft}
+          retryWhat={stale.what}
+          what={stale.what}
+        />
       )}
       {turnView(root)}
       {opening === undefined ? null : (
@@ -746,12 +752,14 @@ function QuotableReplyThread({
 
 function CommentThreadBody({
   document,
+  documentRoute,
   openAtFirstUnread,
   owner,
   thread,
   turnActions,
 }: {
   document: UseQueryResult<Artifact>;
+  documentRoute: ProjectDocumentRoute | undefined;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
@@ -767,14 +775,9 @@ function CommentThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getComment(thread.thread_id, press, signal)),
   });
-  const failed = useFailedRead(commentsKey);
-  const gone = failed?.gone === true;
-  const refetch = () => comments.refetch();
-  const opening = gone
-    ? { failed: true, retry: refetch, retrying: comments.isFetching }
-    : owner === undefined
-      ? firstRead(comments, document)
-      : firstRead(comments);
+  const shown = usePageRead(commentsKey, comments);
+  const documentRead = usePageRead(projectArtifactQuery(documentRoute).queryKey, document);
+  const opening = owner === undefined ? firstRead(shown, documentRead) : firstRead(shown);
   const read = opening === undefined ? comments.data : undefined;
   useInboxOpenResult(timing.open, read, thread.thread_id);
   const replies = useMemo(
@@ -782,7 +785,7 @@ function CommentThreadBody({
     [read?.replies, thread.thread_id]
   );
   const root = read?.comment;
-  const known = root ?? (gone ? undefined : rootOfRow(thread));
+  const known = root ?? (shown.kind === "refused" ? undefined : rootOfRow(thread));
   return (
     <QuotableReplyThread
       opening={opening}
@@ -791,17 +794,14 @@ function CommentThreadBody({
       replies={replies}
       root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
       sending={sending}
-      stale={
-        failed === undefined || opening !== undefined
-          ? undefined
-          : { retry: refetch, retrying: comments.isFetching }
-      }
+      stale={{ reads: [shown], what: "this thread" }}
       thread={thread}
       turnActions={turnActions}
     >
       {known === undefined || owner === undefined ? null : postDeletion(known) !== null ? (
         <KeptReplyToDeleted
           actor={known.author}
+          landing={PANE_SCROLLER_SELECTOR}
           mutationKey={threadSendKey(thread.thread_id)}
           parentKind="comment"
         />
@@ -919,26 +919,30 @@ function MessageThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getMessage(issueKey, thread.thread_id, press, signal)),
   });
+  const shown = usePageRead(messageKey, messages);
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
-  const gone = useFailedRead(messageKey)?.gone === true;
-  const root = messages.data?.message;
-  const known = root ?? (gone ? undefined : rootOfRow(thread));
-  const replies = messages.data?.replies ?? NO_REPLIES;
+  const opening = firstRead(shown);
+  const read = opening === undefined ? messages.data : undefined;
+  const root = read?.message;
+  const known = root ?? (shown.kind === "refused" ? undefined : rootOfRow(thread));
+  const replies = read?.replies ?? NO_REPLIES;
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
     <QuotableReplyThread
-      opening={firstRead(messages)}
+      opening={opening}
       openAtFirstUnread={openAtFirstUnread}
       owner={{ issueKey, kind: "issue" }}
       replies={replies.map((message) => messageTurn(message))}
       root={root === undefined ? undefined : messageTurn(root)}
       sending={sending}
+      stale={{ reads: [shown], what: "this thread" }}
       thread={thread}
       turnActions={turnActions}
     >
       {known === undefined ? null : postDeletion(known) !== null ? (
         <KeptReplyToDeleted
           actor={known.author}
+          landing={PANE_SCROLLER_SELECTOR}
           mutationKey={threadSendKey(thread.thread_id)}
           parentKind="message"
         />
@@ -1011,6 +1015,7 @@ function AskThreadBody({
     read.data === undefined ? undefined : askRepliesOwner(read.data.ask),
     read.data === undefined || newestWrite !== undefined ? undefined : read.data.ask.created_at
   );
+  const shown = usePageRead(askThreadQuery(thread.thread_id).queryKey, read);
   const document = threadDocument(thread);
   const issueHead = useReplyAskIssueHead(thread);
   const pane = usePaneScroll();
@@ -1019,7 +1024,7 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  const opening = firstRead(read);
+  const opening = firstRead(shown);
   if (opening?.failed) {
     return (
       <ThreadTurns
@@ -1047,6 +1052,7 @@ function AskThreadBody({
       data-inbox-thread={thread.thread_id}
       ref={markQuestion}
     >
+      <RefreshFailed className="mb-3" reads={[shown]} what="this thread" />
       <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
         <AskCard
@@ -1107,6 +1113,23 @@ function LiveTurnNote({
   );
 }
 
+function useKnownAgent(sessionId: string): {
+  readonly agent: AgentRow | undefined;
+  readonly isPending: boolean;
+} {
+  const live = useAgentStates({ sessions: [sessionId] });
+  const { data: list, dataUpdatedAt: listAt } = useQuery({ ...agentsQuery(), enabled: false });
+  const listed = registeredAgent(live.agents, sessionId);
+  const last = useRef({ agent: listed, listAt });
+  const gone = live.current && (live.agents !== list || listAt > last.current.listAt);
+  if (listed !== undefined || gone) last.current = { agent: listed, listAt };
+  const { agent } = last.current;
+  return {
+    agent: agent?.session_id === sessionId ? agent : undefined,
+    isPending: live.isPending,
+  };
+}
+
 function AgentThreadBody({
   openAtFirstUnread,
   thread,
@@ -1123,29 +1146,28 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
-  const live = useAgentStates({ sessions: [sessionId] });
-  const agent = registeredAgent(live.agents, sessionId);
+  const shown = usePageRead(options.queryKey, messages);
+  const { agent, isPending } = useKnownAgent(sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
-  const read: MessageRead | undefined = messages.data?.find(
-    (candidate) => candidate.message.id === thread.thread_id
-  );
+  const read: MessageRead | undefined = shown.replaced
+    ? undefined
+    : messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  const opening = firstReadOfItem(messages, read !== undefined);
+  const opening = firstReadOfItem(shown, read !== undefined);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const replies = read?.replies ?? NO_REPLIES;
-  const gone = useFailedRead(options.queryKey)?.gone === true;
   const replyTo =
     agent === undefined
       ? undefined
       : read !== undefined && newest !== undefined
         ? agentReplyTo(agent, read, newest)
-        : opening !== undefined && !gone
+        : opening !== undefined && shown.kind !== "refused"
           ? unreadAgentReplyTo(agent, thread.reply)
           : undefined;
   const turn = (message: MessageWithTrees): ThreadTurn => {
@@ -1197,6 +1219,7 @@ function AgentThreadBody({
           openAtFirstUnread={openAtFirstUnread}
           replies={turns.slice(1)}
           root={turns[0] ?? subjectTurn(thread)}
+          stale={{ reads: [shown], what: "this conversation" }}
           thread={thread}
           turnActions={turnActions}
           unread={unreadWrites(thread, turns)}
@@ -1231,7 +1254,7 @@ function AgentThreadBody({
         </ThreadTurns>
       </QuotableText>
       {}
-      {opening === undefined && agent === undefined && !live.isPending ? (
+      {opening === undefined && agent === undefined && !isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
@@ -1266,11 +1289,11 @@ export function ThreadBody({
   const row = inboxThreadRow(thread);
   const document = row.kind === "agent" ? undefined : row.document;
   const anchor = row.kind === "agent" ? undefined : row.anchor;
-  const artifact = useProjectArtifact(
+  const documentRoute =
     document === undefined || anchor !== undefined
       ? undefined
-      : { kind: "document", project: document.project, slug: document.slug }
-  );
+      : ({ kind: "document", project: document.project, slug: document.slug } as const);
+  const artifact = useProjectArtifact(documentRoute);
   const artifactId = anchor?.artifact_id ?? artifact.data?.id;
   const framed = useContext(FramedThread);
   const frameHead = useContext(ThreadFrameHead);
@@ -1310,6 +1333,7 @@ export function ThreadBody({
     return (
       <CommentThreadBody
         document={artifact}
+        documentRoute={documentRoute}
         openAtFirstUnread={openAtFirstUnread}
         owner={
           issueKey !== undefined

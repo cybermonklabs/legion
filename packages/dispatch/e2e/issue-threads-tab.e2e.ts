@@ -3059,9 +3059,10 @@ test("away from the top of the list, Jump to latest counts the threads since the
         await page.unroute(readMark);
         await Promise.all(held.map((route) => route.continue()));
       }
+      const firstRow = list(page).locator("[data-inbox-row]").first();
       await jumpTo.click();
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
-      await expect(list(page).locator("[data-inbox-row]").first()).toBeFocused();
+      await expect(firstRow).toBeFocused();
       await expect(jumpTo).toHaveCount(0);
       if (width === 1440) {
         await expect
@@ -3070,6 +3071,12 @@ test("away from the top of the list, Jump to latest counts the threads since the
           })
           .toBe(head?.seq ?? -1);
       }
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await jumpTo.press("Home");
+      await expect(jumpTo).toHaveCount(0);
+      await expect(firstRow).toBeFocused();
     }
   } finally {
     await alice.close();
@@ -3370,6 +3377,60 @@ test("the open thread's pane resolves and reopens its comment, and New thread in
     await alice.close();
   }
 });
+
+for (const first of ["the write's answer", "its live event"] as const) {
+  // SLOW(>=2s): it writes a new thread and holds its answer or the reads its live event starts.
+  test(`on a phone, Send of a new thread pressed from the keyboard hands the focus to the new thread's pane when ${first} comes first`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+    await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(issue.key));
+    await page.getByRole("button", { exact: true, name: "New thread" }).click();
+    const writing = page.getByRole("region", { exact: true, name: "New thread" });
+    const body = "Audit the clocks.";
+    await writing.getByRole("textbox", { exact: true, name: "Comment" }).fill(body);
+    const threads = `/api/v1/issues/${issue.key}/comments`;
+    const written = Promise.withResolvers<void>();
+    const told = Promise.withResolvers<void>();
+    const handedOn = Promise.withResolvers<void>();
+    let sent = false;
+    await page.route("**/api/v1/**", async (route) => {
+      const request = route.request();
+      const { pathname } = new URL(request.url());
+      if (request.method() === "POST" && pathname === threads) {
+        sent = true;
+        const response = await route.fetch();
+        written.resolve();
+        if (first === "its live event") await told.promise;
+        return route.fulfill({ response });
+      }
+      const tells = pathname === threads || pathname.startsWith("/api/v1/comments/");
+      if (!sent || request.method() !== "GET" || !tells) return route.fallback();
+      if (first === "the write's answer") {
+        await handedOn.promise;
+        return route.fallback();
+      }
+      const response = await route.fetch();
+      const holdsTheThread = (await response.text()).includes(body);
+      await route.fulfill({ response });
+      if (!holdsTheThread) return;
+      await (await request.response())?.finished();
+      await nextFrames(page);
+      told.resolve();
+    });
+    await untilRoutesSeeRequests(page);
+    await writing.getByRole("button", { exact: true, name: "Send" }).focus();
+    await page.keyboard.press("Enter");
+    await written.promise;
+    await expect(writing).toHaveCount(0);
+    handedOn.resolve();
+    await expect(pane(page).locator("[data-inbox-thread-turn]").getByText(body)).toBeVisible();
+    await expect(pane(page).locator("[data-inbox-pane-scroller]")).toBeFocused();
+  });
+}
 
 const ACT_LINE =
   "[data-inbox-turn-actions], [data-ask-head-controls], [data-issue-threads-handoff]";

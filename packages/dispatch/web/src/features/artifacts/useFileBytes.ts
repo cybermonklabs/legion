@@ -1,25 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiError, api } from "../../api/client";
-import type { Artifact, ArtifactVersionContent, Version } from "../../api/types";
+import { ApiError } from "../../api/client";
+import { bytesReadOf, fileBytesQuery } from "../../api/file-bytes";
+import { usePageRead } from "../../api/page-error";
+import type { Artifact, Version } from "../../api/types";
 import { readFailed } from "./file-words";
-
-export type FileBytes = Extract<ArtifactVersionContent, { blob: Blob }>;
 
 export function useFileBytes(
   artifact: Artifact,
   version: Version,
   { enabled }: { enabled: boolean }
 ) {
-  return useQuery({
-    enabled,
-    queryFn: () => api.getArtifactVersion(artifact.id, version.number),
-    queryKey: ["artifact", artifact.id, "version", version.number],
-    select: (content: ArtifactVersionContent): FileBytes => {
-      if (!("blob" in content)) throw new Error("the version answered a document's text");
-      return content;
-    },
-  });
+  const options = fileBytesQuery(artifact.id, version.number, bytesReadOf(artifact, version));
+  const query = useQuery({ ...options, enabled });
+  return { ...usePageRead(options.queryKey, query), data: query.data };
 }
 
 export function readFailedLine(error: unknown): string {

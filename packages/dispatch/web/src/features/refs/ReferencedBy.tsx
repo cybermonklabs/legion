@@ -5,9 +5,11 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { armHeldClick, useReadPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
+import { RETRYING } from "../../components/QueryError";
+import { HandingShowMore, ListMoreControl, type ListMoreValue } from "../../components/ShowMore";
+import { type ButtonRead, useReadButton } from "../../hooks/read-button";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -278,7 +280,7 @@ export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): Reac
       loading={query.isPending && !unavailable}
       page={false}
       retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
-      unavailable={unavailable ? { retrying: query.isFetching } : undefined}
+      unavailable={unavailable ? query : undefined}
     />
   );
 }
@@ -289,7 +291,7 @@ type ListFooter =
       readonly kind: "app";
       readonly fetching: boolean;
       readonly hasMore: boolean;
-      readonly onFetch: () => Promise<unknown>;
+      readonly onFetch: () => void;
     }
   | {
       readonly kind: "retry";
@@ -313,12 +315,17 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
   if (footer.kind === "details") return <ListMoreControl more={footer.more} />;
   if (footer.kind === "app") {
     return (
-      <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />
+      <HandingShowMore
+        fetching={footer.fetching}
+        hasMore={footer.hasMore}
+        onFetch={footer.onFetch}
+      />
     );
   }
   return (
     <Unavailable page={page}>
       <Button
+        data-acts-at-once={undefined}
         onClick={(event) => {
           armHeldClick(event);
           footer.onRetry();
@@ -330,7 +337,7 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
         type="button"
         variant="inline"
       >
-        Retry
+        {footer.held ? RETRYING : "Retry"}
       </Button>
     </Unavailable>
   );
@@ -365,7 +372,7 @@ export function ListDrawing({
   retried?: RefObject<boolean>;
   retry: () => Promise<boolean>;
   retryRef?: Ref<HTMLButtonElement>;
-  unavailable: { readonly retrying: boolean } | undefined;
+  unavailable: ButtonRead | undefined;
 }): ReactNode {
   const groups = groupBySource(edges ?? [], part?.sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
@@ -387,11 +394,16 @@ export function ListDrawing({
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
-    return retry().then((answered) => {
+    void retry().then((answered) => {
       if (retried !== undefined && !answered) retried.current = false;
     });
   };
-  const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
+  const again = useReadButton({
+    reads: unavailable === undefined ? [] : [unavailable],
+    ref: retryRef,
+    start: pressRetry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -404,14 +416,13 @@ export function ListDrawing({
       {unavailable === undefined ? null : (
         <Unavailable page={page}>
           <Button
-            {...retryPress}
-            pending={unavailable.retrying}
+            {...again.props}
+            pending={again.out}
             presentation="retry"
-            ref={retryRef}
             surface={page ? "page" : "app"}
             variant="inline"
           >
-            {unavailable.retrying ? "Retrying…" : "Retry"}
+            {again.label}
           </Button>
         </Unavailable>
       )}

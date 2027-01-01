@@ -3,10 +3,12 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   keptLongAgo,
   keptTab,
@@ -16,6 +18,7 @@ import {
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptWriteOf } from "../../__tests__/reloaded-write";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -27,6 +30,8 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import { useFocusAfterPress } from "../../components/press-focus";
+import { readsThePage } from "../../lib/page-main";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -313,16 +318,36 @@ function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
       <PendingWritesIndicator />
       <button type="button">Other</button>
       <p>Page text</p>
-      <main id="main-content" tabIndex={-1} />
+      <main aria-label="Main content" id="main-content" tabIndex={-1} />
     </>
   );
 }
 
-function mountOnPage(): { dropElsewhere: () => void; unmount: () => void; writes: Writes } {
+function PressRule(): null {
+  const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    main.current = document.getElementById("main-content");
+  });
+  useFocusAfterPress(main);
+  return null;
+}
+
+function mountOnPage({ pressRule = false }: { readonly pressRule?: boolean } = {}): {
+  dropElsewhere: () => void;
+  unmount: () => void;
+  writes: Writes;
+} {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      {children}
+      {pressRule ? (
+        <MemoryRouter>
+          <PressRule />
+        </MemoryRouter>
+      ) : null}
+    </QueryClientProvider>
   );
   const view = render(<ShellPage elsewhere />, { wrapper });
   return {
@@ -351,48 +376,92 @@ async function lateInlineWrite(writes: Writes, attempt: Promise<never>): Promise
   return within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" });
 }
 
-test("a Stop trying pressed by keyboard keeps the focus while it stops, and gives it back as the indicator goes", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const stopBlurring = emulateChromiumFocusFixup();
-  const attempt = Promise.withResolvers<never>();
-  const { unmount, writes } = mountOnPage();
-  const stops = spyOn(writes, "stop");
-  try {
-    const stop = await lateInlineWrite(writes, attempt.promise);
-    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-    act(() => elsewhere.focus());
-    await user.tab();
-    expect(stop).toHaveFocus();
-    await user.keyboard("{Enter}");
-    await settle();
-    expect(stop).toHaveTextContent("Stopping…");
-    expect(
-      stop,
-      "Stopping… does not refuse a press while its write's last attempt is out"
-    ).toHaveAttribute("aria-disabled", "true");
-    expect(stop, "Stop trying lost the focus while its write's last attempt is out").toHaveFocus();
-    await user.keyboard("{Enter}");
-    await settle();
-    expect(stops, "a second Enter on Stopping… stopped the write again").toHaveBeenCalledTimes(1);
-    expect(stop).toHaveFocus();
+test.each([false, true])(
+  "a Stop trying pressed by keyboard keeps focus while it stops and returns to its origin or the named main as the indicator goes (scrolled away: %j)",
+  async (scrolledAway) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const attempt = Promise.withResolvers<never>();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    const stops = spyOn(writes, "stop");
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let restoreStopBox = () => {};
+    let stopWatching = () => {};
+    const scrolls: unknown[] = [];
+    try {
+      const stop = await lateInlineWrite(writes, attempt.promise);
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      await user.tab();
+      expect(stop).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await settle();
+      expect(stop).toHaveTextContent("Stopping…");
+      expect(
+        stop,
+        "Stopping… does not refuse a press while its write's last attempt is out"
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        stop,
+        "Stop trying lost the focus while its write's last attempt is out"
+      ).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await settle();
+      expect(stops, "a second Enter on Stopping… stopped the write again").toHaveBeenCalledTimes(1);
+      expect(stop).toHaveFocus();
+      if (scrolledAway) {
+        const stopBox = spyOn(stop, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, -900, 100, 40)
+        );
+        restoreStopBox = () => stopBox.mockRestore();
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 900,
+          writable: true,
+        });
+        act(() => void document.dispatchEvent(new Event("scroll")));
+        await settle();
+        expect(stop).toHaveFocus();
+      }
+      stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
 
-    attempt.reject(refusal);
-    await settle();
-    await jump(30 * 60_000);
-    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
-    expect(elsewhere).toHaveFocus();
-  } finally {
-    stops.mockRestore();
-    unmount();
-    stopBlurring();
-    realClock();
+      attempt.reject(refusal);
+      await settle();
+      await jump(30 * 60_000);
+      expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+      const target = scrolledAway ? screen.getByRole("main") : elsewhere;
+      expect(target).toHaveFocus();
+      expect(readsThePage()).toBe(scrolledAway);
+      expect(scrolls).toEqual([]);
+      if (scrolledAway) {
+        const activated: string[] = [];
+        const clicked = () => activated.push("clicked");
+        document.addEventListener("click", clicked);
+        try {
+          await user.keyboard("{Enter} ");
+          expect(activated).toEqual([]);
+          expect(target).toHaveFocus();
+        } finally {
+          document.removeEventListener("click", clicked);
+        }
+      }
+    } finally {
+      stopWatching();
+      restoreStopBox();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      stops.mockRestore();
+      unmount();
+      stopBlurring();
+      realClock();
+    }
   }
-});
+);
 
 test("a Discard that takes the indicator away gives the focus to the main region once its origin has gone", async () => {
   const user = userEvent.setup();
-  const { dropElsewhere, unmount, writes } = mountOnPage();
+  const { dropElsewhere, unmount, writes } = mountOnPage({ pressRule: true });
   try {
     indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
     await settle();
@@ -407,6 +476,7 @@ test("a Discard that takes the indicator away gives the focus to the main region
     await settle();
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
     expect(document.getElementById("main-content")).toHaveFocus();
+    expect(readsThePage()).toBe(true);
   } finally {
     unmount();
   }
@@ -577,6 +647,152 @@ async function twoRefusedRows(
         .closest("li") as HTMLElement
     );
   return { attempts, row };
+}
+
+for (const beside of [true, false]) {
+  test(`a Retry pressed by pointer that takes its row away, ${beside ? "beside another change" : "the only one"}, puts the focus on the page's main content before its answer`, async () => {
+    const user = userEvent.setup();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    const answer = Promise.withResolvers<null>();
+    try {
+      const { attempts, row } = await twoRefusedRows(writes, () => answer.promise);
+      if (!beside) act(() => writes.discard(writes.rows()[1]?.id ?? 0));
+      const retry = row(ONE).getByRole("button", { name: "Retry" });
+      await user.click(retry);
+      await settle();
+      expect(attempts).toEqual([ONE, TWO, ONE]);
+      expect(retry).not.toBeInTheDocument();
+      expect(document.getElementById("main-content")).toHaveFocus();
+      expect(readsThePage()).toBe(true);
+
+      answer.resolve(null);
+      await settle();
+      expect(document.getElementById("main-content")).toHaveFocus();
+      expect(readsThePage()).toBe(true);
+    } finally {
+      unmount();
+      stopBlurring();
+    }
+  });
+}
+
+for (const [press, by] of [
+  ["Retry", "keyboard"],
+  ["Discard", "pointer"],
+] as const) {
+  test(`a ${press} pressed by ${by} on the only change leaves the page's own keys working`, async () => {
+    const user = userEvent.setup();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    try {
+      let tries = 0;
+      indicatorWrite(writes, ONE, "PATCH", () => {
+        tries += 1;
+        return tries === 1 ? Promise.reject(verdict) : new Promise(() => undefined);
+      });
+      await settle();
+      const pressed = screen.getByRole("button", { name: press });
+      if (by === "pointer") await user.click(pressed);
+      else {
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+      }
+      await settle();
+      await afterFrameAndTasks();
+      expect(pressed).not.toBeInTheDocument();
+      expect(document.getElementById("main-content")).toHaveFocus();
+      expect(readsThePage()).toBe(true);
+    } finally {
+      unmount();
+      stopBlurring();
+    }
+  });
+}
+
+for (const press of ["Retry", "Discard"] as const) {
+  test(`a ${press} pressed by keyboard hands the focus on after a clicked Stop trying of another change went with its answer`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    const late = Promise.withResolvers<never>();
+    const again = Promise.withResolvers<never>();
+    try {
+      let tries = 0;
+      indicatorWrite(writes, ONE, "PATCH", () => late.promise);
+      indicatorWrite(writes, TWO, "PATCH", () => {
+        tries += 1;
+        return tries === 1 ? Promise.reject(verdict) : again.promise;
+      });
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      const stop = screen.getByRole("button", { name: "Stop trying" });
+      const line = screen.getByText(new RegExp(`^Not saved: ${TWO}`));
+      const pressed = within(line.closest("li") as HTMLElement).getByRole("button", {
+        name: press,
+      });
+      await user.click(stop);
+      for (let tabs = press === "Retry" ? 1 : 2; tabs > 0; tabs -= 1) await user.tab();
+      late.reject(refusal);
+      await settle();
+      expect(stop).not.toBeInTheDocument();
+      expect(pressed).toHaveFocus();
+
+      await tick(1_000);
+      await user.keyboard("{Enter}");
+      await tick(1_000, 100);
+      expect(pressed).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    } finally {
+      unmount();
+      stopBlurring();
+      realClock();
+    }
+  });
+}
+
+for (const { beside, by, lands } of [
+  { beside: true, by: "a click", lands: "main" },
+  { beside: false, by: "a click", lands: "main" },
+  { beside: true, by: "Tab, then a click", lands: "Retry" },
+  { beside: false, by: "Tab, then a click", lands: "main" },
+  { beside: true, by: "a click, then a click elsewhere", lands: "body" },
+] as const) {
+  test(`Stop trying pressed by ${by}, ${beside ? "beside another change" : "the only one"}, leaves the focus on ${{ body: "the page, where the reader put it", main: "the page's main content", Retry: "the next change" }[lands]} once its change is saved`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    const late = Promise.withResolvers<null>();
+    try {
+      indicatorWrite(writes, ONE, "PATCH", () => late.promise);
+      if (beside) indicatorWrite(writes, TWO, "PATCH", () => Promise.reject(verdict));
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      const stop = screen.getByRole("button", { name: "Stop trying" });
+      if (by === "Tab, then a click") act(() => stop.focus());
+      await user.click(stop);
+      await tick(5_000, 500);
+      expect(stop).toHaveFocus();
+      if (lands === "body") await user.click(screen.getByText("Page text"));
+
+      late.resolve(null);
+      await tick(1_000, 100);
+      expect(stop).not.toBeInTheDocument();
+      const place = {
+        body: () => document.body,
+        main: () => screen.getByRole("main"),
+        Retry: () => screen.getByRole("button", { name: "Retry" }),
+      }[lands]();
+      expect(place).toHaveFocus();
+      expect(readsThePage()).toBe(lands !== "Retry");
+    } finally {
+      unmount();
+      stopBlurring();
+      realClock();
+    }
+  });
 }
 
 async function onPageOnFakeClock(
@@ -787,16 +1003,29 @@ async function tabTo(user: UserEvent, control: HTMLElement): Promise<void> {
   expect(control).toHaveFocus();
 }
 
+// If this test fails because it is brittle, delete it.
 for (const press of ["Stop trying", "Retry", "Discard"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a ${press} pressed by keyboard that takes its row away puts the focus on a control of the indicator in sight, else on the main region`, async () => {
-    for (const shown of [true, false]) {
+  test(`a ${press} pressed by keyboard that takes its row away puts the focus on a control of the indicator in sight, else on a named region without scrolling`, async () => {
+    for (const { shown, scrolledAway } of [
+      { shown: true, scrolledAway: false },
+      { shown: false, scrolledAway: false },
+      ...(press === "Stop trying"
+        ? [
+            { shown: true, scrolledAway: true },
+            { shown: false, scrolledAway: true },
+          ]
+        : []),
+    ]) {
       jest.useFakeTimers();
       const user = userOnFakeClock();
       const last = Promise.withResolvers<never>();
       const { unmount, writes } = mountOnPage();
       const laidOut = scrollAway(/CORE-1/);
       const moves = watchMoves();
+      const scrolls: unknown[] = [];
+      let stopWatching = () => {};
+      const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+      let restorePressedBox = () => {};
       try {
         indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
         if (press === "Stop trying") {
@@ -829,27 +1058,59 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
         const second = within(indicator)
           .getByText(/CORE-2/)
           .closest("li") as HTMLElement;
-        await tabTo(user, within(second).getByRole("button", { name: press }));
+        const pressed = within(second).getByRole("button", { name: press });
+        await tabTo(user, pressed);
 
         const asked = moves.focused.length;
         await user.keyboard("{Enter}");
+        if (scrolledAway) {
+          const pressedBox = spyOn(pressed, "getBoundingClientRect").mockReturnValue(
+            new DOMRect(0, -900, 100, 40)
+          );
+          restorePressedBox = () => pressedBox.mockRestore();
+          Object.defineProperty(window, "scrollY", {
+            configurable: true,
+            value: 900,
+            writable: true,
+          });
+          act(() => void document.dispatchEvent(new Event("scroll")));
+          await settle();
+          expect(pressed).toHaveFocus();
+        }
+        stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
         if (press === "Stop trying") last.reject(refusal);
         await settle();
         expect(within(indicator).queryByText(/CORE-2/)).not.toBeInTheDocument();
-        const landed = shown
-          ? within(
-              within(indicator)
-                .getByText(/CORE-3/)
-                .closest("li") as HTMLElement
-            ).getByRole("button", { name: "Retry" })
-          : document.getElementById("main-content");
+        const landed = scrolledAway
+          ? indicator
+          : shown
+            ? within(
+                within(indicator)
+                  .getByText(/CORE-3/)
+                  .closest("li") as HTMLElement
+              ).getByRole("button", { name: "Retry" })
+            : document.getElementById("main-content");
         if (landed === null) throw new Error("the page draws no main content");
         expect(landed).toHaveFocus();
         expect(moves.focused.slice(asked)).toEqual([
           { options: { preventScroll: true }, target: landed },
         ]);
         expect(moves.scrolled).toEqual([]);
+        expect(scrolls).toEqual([]);
+        if (scrolledAway) {
+          const activated: string[] = [];
+          indicator.addEventListener("click", () => activated.push("clicked"));
+          await user.keyboard("{Enter} ");
+          expect(landed).toHaveFocus();
+          expect(activated).toEqual([]);
+          await user.tab();
+          expect(within(indicator).getAllByRole("button")[0]).toHaveFocus();
+        }
       } finally {
+        stopWatching();
+        restorePressedBox();
+        if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+        else Object.defineProperty(window, "scrollY", scrollY);
         moves.restore();
         laidOut();
         unmount();
@@ -1522,3 +1783,32 @@ test("nothing went out: a write a reload interrupted before its request went out
     unmount();
   }
 });
+
+for (const reader of ["stays", "clicks text"] as const) {
+  test(`when the reader ${reader}, a control that Stop trying gave the focus back to leaves it on ${reader === "stays" ? "the page's main content" : "the body"} as it goes a second later`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const attempt = Promise.withResolvers<never>();
+    const { dropElsewhere, unmount, writes } = mountOnPage({ pressRule: true });
+    try {
+      await lateInlineWrite(writes, attempt.promise);
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      await user.tab();
+      await user.keyboard("{Enter}");
+      attempt.reject(refusal);
+      await settle();
+      expect(elsewhere).toHaveFocus();
+      if (reader === "clicks text") await user.click(screen.getByText("Page text"));
+      await jump(1_000);
+      act(() => dropElsewhere());
+      await settle();
+      expect(reader === "stays" ? screen.getByRole("main") : document.body).toHaveFocus();
+    } finally {
+      unmount();
+      stopBlurring();
+      realClock();
+    }
+  });
+}

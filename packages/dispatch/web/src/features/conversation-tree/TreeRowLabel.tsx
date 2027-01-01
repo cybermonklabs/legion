@@ -184,7 +184,7 @@ function stateRoom(kind: LineKind | RowKind, acts: boolean): ReactNode {
       ))}
       {question ? null : (
         <span className="col-start-1 row-start-1 flex items-center gap-1">
-          {Object.values(TREE_WORDS.acts).map((word) => (
+          {Object.values({ ...TREE_WORDS.acts, accept: TREE_WORDS.accepting }).map((word) => (
             <span
               className={`${ACT_BOX} before:content-[attr(data-room)]`}
               data-room={word}

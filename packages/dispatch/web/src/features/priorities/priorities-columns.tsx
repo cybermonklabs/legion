@@ -2,6 +2,7 @@ import { DragHandle, IconButton } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { armAcceptedPress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -60,6 +61,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
     <div className="flex flex-col items-start gap-1 xl:any-pointer-coarse:gap-4">
       {actions.canWrite && actions.canReorder ? (
         <DragHandle
+          data-acts-at-once=""
           label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
@@ -70,6 +72,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
           onKeyDown={(event) => {
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             event.preventDefault();
+            armAcceptedPress(event.currentTarget);
             actions.onMove(item, event.key === "ArrowUp" ? -1 : 1);
           }}
         >

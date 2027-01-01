@@ -1,10 +1,11 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
-
-import { armHeldClick, useReadPress } from "./held-press";
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
+import { armHeldClick, heldPress } from "./held-press";
 import type { PageWords } from "./tooltips";
 
 interface MoreWords {
+  readonly loading_more: string;
   readonly show_more: string;
   readonly show_more_left: string;
 }
@@ -32,6 +33,7 @@ export function ListMoreControl({
     <div className={`w-full ${className}`}>
       <Button
         {...more.words.pageChrome}
+        data-acts-at-once={undefined}
         {...marks}
         onClick={(event) => {
           armHeldClick(event);
@@ -43,7 +45,7 @@ export function ListMoreControl({
         type="button"
         variant="inline"
       >
-        <ShowMoreLabel words={more.words}>
+        <ShowMoreLabel held={more.held} words={more.words}>
           {more.left === undefined ? undefined : (
             <span {...more.words.authorText}>{more.left}</span>
           )}
@@ -55,14 +57,16 @@ export function ListMoreControl({
 
 export function ShowMoreLabel({
   children,
+  held = false,
   words,
 }: {
   children: ReactNode;
+  held?: boolean;
   words: MoreWords;
 }): ReactNode {
   return (
     <span>
-      {words.show_more}
+      {held ? words.loading_more : words.show_more}
       {children === undefined ? null : (
         <>
           {" ("}
@@ -73,23 +77,52 @@ export function ShowMoreLabel({
   );
 }
 
-export function ShowMore({
+const APP_WORDS = { busy: "Loading…", idle: "Show more" };
+
+export function HandingShowMore({
   fetching,
   hasMore,
   onFetch,
 }: {
   fetching: boolean;
   hasMore: boolean;
-  onFetch: () => Promise<unknown>;
+  onFetch: () => void;
 }): ReactNode {
-  const { onClick } = useReadPress(fetching, onFetch);
+  if (!hasMore) return null;
+  return (
+    <div className="mt-4">
+      <Button
+        data-acts-at-once={undefined}
+        onClick={heldPress(fetching, onFetch).onClick}
+        pending={fetching}
+      >
+        {fetching ? APP_WORDS.busy : APP_WORDS.idle}
+      </Button>
+    </div>
+  );
+}
+
+export function ShowMore({
+  hasMore,
+  onFetch,
+  read,
+}: {
+  hasMore: boolean;
+  onFetch: () => void;
+  read: ButtonRead;
+}): ReactNode {
+  const more = useReadButton({
+    reads: [read],
+    start: onFetch,
+    words: APP_WORDS,
+  });
   if (!hasMore) {
     return null;
   }
   return (
     <div className="mt-4">
-      <Button onClick={onClick} pending={fetching}>
-        {fetching ? "Loading…" : "Show more"}
+      <Button {...more.props} pending={more.out}>
+        {more.label}
       </Button>
     </div>
   );

@@ -33,6 +33,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { readsInFlight } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
 
 type Api = ReturnType<typeof createApiClient>;
@@ -1176,6 +1177,15 @@ test("a version download carries no deadline, and a file saved as JSON stays its
   expect(empty).toMatchObject({ markdown: "", number: 2 });
 });
 
+test("a version answered with a page that is neither its text nor a stored file is a failed read", async () => {
+  const page = () =>
+    new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
+  const api = createApiClient(stubFetch(page).fetch);
+  const before = readsInFlight();
+  await expect(api.getArtifactVersion("artifact-1", 1)).rejects.toThrow(TypeError);
+  expect(readsInFlight(), "the refused answer is still being read").toBe(before);
+});
+
 test("API client does not invoke its default fetch as a client method", async () => {
   const originalFetch = globalThis.fetch;
   let receiver: unknown;
@@ -2244,6 +2254,9 @@ test("API client reaches every remaining documented endpoint", async () => {
         },
         replies: [],
       });
+    }
+    if (request.path === "/api/v1/artifacts/artifact-1/text") {
+      return Response.json({ markdown: "", version: 1 });
     }
     return Response.json({});
   });

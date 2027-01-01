@@ -1,13 +1,13 @@
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
 import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
-import { boxInSight } from "../../components/focus-place";
+import { boxInSight, focusNoScroll } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
 import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
@@ -273,6 +273,18 @@ export function DefinePopover({
   }, [at, column.left, column.right]);
 
   const layer = useMemo(() => floatLayer("define", range.commonAncestorContainer), [range]);
+
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    return () => {
+      if (
+        opener instanceof HTMLElement &&
+        panelRef.current?.contains(document.activeElement) === true
+      ) {
+        focusNoScroll(opener);
+      }
+    };
+  }, []);
 
   const close = useRef(onClose);
   close.current = onClose;

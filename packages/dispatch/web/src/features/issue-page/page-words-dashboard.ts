@@ -38,6 +38,7 @@ export const DASHBOARD_WORDS = freeze({
     questions: "Questions waiting on others",
   },
   next_twenty: "Show the next 20",
+  next_twenty_busy: "Loading the next 20",
   thread_link: "Open the whole thread",
 } as const);
 

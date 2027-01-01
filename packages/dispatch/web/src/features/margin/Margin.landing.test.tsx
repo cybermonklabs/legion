@@ -2070,11 +2070,12 @@ for (const { title, transition } of [
       if (transition === "stored visible") {
         await nextFrame();
         await fixture.user.click(within(current).getByRole("button", { name: "Back" }));
-        await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+        const toggle = screen.getByRole("button", { name: /^Close review panel/ });
+        await fixture.user.click(toggle);
         expect(
           document.activeElement,
           "the replacement review inherited the removed Details' opener"
-        ).toBe(document.body);
+        ).toBe(toggle);
       }
     } finally {
       fixture.restore();

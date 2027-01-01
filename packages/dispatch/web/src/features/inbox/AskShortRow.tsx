@@ -13,12 +13,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { keptNote } from "../writes/useKeyedWrite";
-import {
-  APPROVAL_SCOPE,
-  approvalFailure,
-  approvalSubject,
-  keptApprovalNote,
-} from "./ApprovalRequestReview";
+import { APPROVAL_SCOPE, approvalFailure, keptApprovalNote } from "./ApprovalRequestReview";
 import { InboxOwnerLink } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { answerFailure, clarificationFailure, keptAnswerNote } from "./answer-failure";
@@ -30,6 +25,7 @@ import {
   AskClarificationWritesContext,
   AskDeclineWritesContext,
 } from "./outstanding-answers";
+import { approvalSubject } from "./request-approval-write";
 import { SnoozeControl } from "./SnoozeControl";
 import { isSnoozed } from "./snooze";
 import {

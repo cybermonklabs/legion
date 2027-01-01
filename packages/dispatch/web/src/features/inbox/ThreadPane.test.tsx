@@ -11,11 +11,13 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentMessagesQuery, askThreadQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactV2,
   Ask,
   CommentRead,
   HandoffSummary,
@@ -36,6 +38,7 @@ import { agentRow } from "../threads/replies-fixture";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { RowDismissContext } from "./DismissControl";
 import {
   installInboxApiMocks,
   issueAsk,
@@ -435,7 +438,6 @@ const FAILED = {
   message: "Could not load this thread.",
 } as const;
 type ThreadKind = keyof typeof FAILED;
-const STALE_NOTE = "Could not refresh this thread. Showing what was last loaded.";
 
 interface HeldRead {
   readonly answer: (body: string) => Promise<void>;
@@ -541,7 +543,9 @@ function subjectTree(row: MyReplyRow): ReactNode {
     <PaintMark value={PAGE_PAINT}>
       <SnoozeWrites>
         <AskAssignWritesProvider>
-          <ThreadPane thread={row} />
+          <RowDismissContext value={{ dismiss: () => {}, pending: new Set(), show: "inbox" }}>
+            <ThreadPane thread={row} />
+          </RowDismissContext>
         </AskAssignWritesProvider>
       </SnoozeWrites>
     </PaintMark>
@@ -628,7 +632,8 @@ for (const kind of ["comment", "message", "agent"] as const) {
     });
   }
 
-  test(`an opened ${kind} on screen stays when a later read of it fails${kind === "comment" ? ", under a note above its first post that it could not be refreshed" : ""}`, async () => {
+  const failedLater = `Could not refresh this ${kind === "agent" ? "conversation" : "thread"}. Showing what was last loaded.Retry`;
+  test(`an opened ${kind} on screen stays when a later read of it fails, with the line and Retry that say so`, async () => {
     const read = holdRead(kind);
     const { client, view } = drawSubject(subjectRow(kind));
     try {
@@ -642,24 +647,9 @@ for (const kind of ["comment", "message", "agent"] as const) {
       await again;
       await waitFor(() => expect(read.calls()).toBe(2));
       await read.refuse();
-      if (kind === "comment") {
-        const note = await within(pane).findByRole("alert");
-        expect(note).toHaveTextContent(STALE_NOTE);
-        expect(
-          within(note).getByRole("button", { name: "Retry loading this thread" })
-        ).toBeVisible();
-        const firstPost = pane.querySelector('[data-inbox-thread-turn="root-1"]');
-        expect(
-          firstPost !== null &&
-            note.compareDocumentPosition(firstPost) & Node.DOCUMENT_POSITION_FOLLOWING,
-          "the note stands above the first post"
-        ).toBeTruthy();
-        expect(shownWords(pane).replace(shownWords(note), "")).toBe(before);
-      } else {
-        await afterFrameAndTasks();
-        expect(within(pane).queryByRole("alert")).toBeNull();
-        expect(shownWords(pane)).toBe(before);
-      }
+      expect(shownWords(pane).replace(failedLater, "")).toBe(before);
+      const alerts = within(pane).queryAllByRole("alert");
+      expect(alerts.map((alert) => alert.textContent)).toEqual([failedLater]);
       expect(headings(pane)).toEqual([SUBJECT]);
     } finally {
       view.unmount();
@@ -929,6 +919,71 @@ test("an answered question's thread keeps its one level-two heading in every sta
     read.restore();
   }
 });
+
+for (const { asks, block, reads, what } of [
+  {
+    asks: "a decision",
+    block: {
+      block_artifact: { id: "artifact-1", name: "spec.md", primary: true, slug: "spec" },
+      block_id: "ship_it",
+    },
+    reads: "beside its document",
+    what: "the replies",
+  },
+  { asks: "an ordinary question", block: {}, reads: "in its card", what: "this thread" },
+]) {
+  test(`the thread of ${asks} ${reads}, read again with no answer, keeps its replies under a line with Retry, and refused, gives their place to the error and keeps Dismiss`, async () => {
+    const { ask, ...rest } = threadRead("ask", SUBJECT) as { ask: Ask };
+    let fails: Error | undefined;
+    const getAsk = spyOn(api, "getAsk").mockImplementation((async () => {
+      if (fails !== undefined) throw fails;
+      return { ...rest, ask: { ...ask, ...block } };
+    }) as never);
+    getArtifact.mockResolvedValue({
+      id: "artifact-1",
+      issue_key: "CORE-7",
+      kind: "doc",
+      name: "spec.md",
+      primary: true,
+      project: "CORE",
+      slug: "spec",
+      version_count: 0,
+    } as unknown as ArtifactV2);
+    const text = { markdown: "", token: "", unsettled: true, version: null };
+    const documentReads = [
+      spyOn(api, "getArtifactText").mockResolvedValue(text),
+      spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(new Error("no blocks are read")),
+      spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+      spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    ];
+    const { client, fake, view } = drawSubject(subjectRow("ask"));
+    try {
+      expect(await screen.findByText(REPLY)).toBeVisible();
+      if ("block_id" in block) await waitFor(() => expect(fake.connections).toHaveLength(1));
+
+      fails = noAnswer();
+      await act(() => client.refetchQueries({ queryKey: askThreadQuery("root-1").queryKey }));
+      const line = screen.getByRole("alert");
+      expect(line).toHaveTextContent(`Could not refresh ${what}. Showing what was last loaded.`);
+      expect(screen.getByText(REPLY)).toBeVisible();
+
+      fails = refusal();
+      await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(FAILED.ask));
+      expect(screen.queryByText(REPLY)).toBeNull();
+      expect(screen.getByRole("button", { name: `Dismiss: ${SUBJECT}` })).toBeVisible();
+
+      fails = undefined;
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText(REPLY)).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+      for (const documentRead of documentReads) documentRead.mockRestore();
+    }
+  });
+}
 
 test("a decision's thread keeps its one level-two heading while its document is read and once its card draws the question", async () => {
   const answered = threadRead("ask", SUBJECT) as { ask: Ask };

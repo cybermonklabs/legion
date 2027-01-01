@@ -1,11 +1,13 @@
 import type { ReactNode, Ref } from "react";
 
+import { ownRead, useReadButton } from "../../hooks/read-button";
 import { PageButton } from "./PageButton";
 import { authorText, pressLine } from "./page-structure";
 import { DASHBOARD_WORDS } from "./page-words";
 
 export function ShowNext({
   busy,
+  error,
   label,
   left,
   onShow,
@@ -13,24 +15,30 @@ export function ShowNext({
   variant,
 }: {
   readonly busy: boolean;
+  readonly error?: unknown;
   readonly label: string;
   readonly left: number;
   readonly onShow: () => void;
   readonly ref: Ref<HTMLButtonElement>;
   readonly variant: "secondary" | "secondary-small";
 }): ReactNode {
+  const next = useReadButton({
+    reads: [ownRead(busy, error)],
+    ref,
+    start: onShow,
+    words: { busy: DASHBOARD_WORDS.next_twenty_busy, idle: label },
+  });
   if (left <= 0) return null;
   return (
     <div className={`flex ${pressLine}`}>
       <PageButton
+        {...next.props}
         count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
-        onClick={onShow}
-        pending={busy}
-        ref={ref}
+        pending={next.out}
         variant={variant}
         wrap
       >
-        {label}
+        {next.label}
       </PageButton>
     </div>
   );

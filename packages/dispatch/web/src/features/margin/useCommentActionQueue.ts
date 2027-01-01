@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   api,
@@ -9,6 +9,7 @@ import {
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
 import type { Comment } from "../../api/types";
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
@@ -30,17 +31,30 @@ export interface CommentActionFailure {
 
 const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
+export function alreadyDecided(error: Error | null): boolean {
+  return apiErrorCodeIn(error, decidedRefusals);
+}
+
 function actionFailure(
   { id, kind }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
   const fail = (reason: string, final?: string) =>
     writeFailure(action, "this action", "saved", reason, final);
-  if (apiErrorCodeIn(action.error, decidedRefusals)) {
+  if (alreadyDecided(action.error)) {
     const words = "This suggestion was already decided.";
     return { decided: true, id, kind, ...fail(words, words) };
   }
   return { id, kind, ...fail(apiErrorMessage(action.error, "Could not save this action.")) };
+}
+
+interface QueuedAction {
+  readonly kind: CommentAction;
+  readonly releasePress: () => void;
+}
+
+function releasePresses(queued: ReadonlyMap<string, QueuedAction>): void {
+  for (const { releasePress } of queued.values()) releasePress();
 }
 
 const NO_ACTIONS: readonly CommentAction[] = [];
@@ -110,10 +124,14 @@ export function useCommentActionQueue<TContext = undefined>({
 }: CommentActionQueueOptions<TContext>) {
   const actionGuard = useSubmitGuard();
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
-  const queued = useRef(new Map<string, CommentAction>());
+  const queued = useRef(new Map<string, QueuedAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
+  useEffect(() => {
+    const waiting = queued.current;
+    return () => releasePresses(waiting);
+  }, []);
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
     issue,
@@ -129,6 +147,7 @@ export function useCommentActionQueue<TContext = undefined>({
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
+        releasePresses(queued.current);
         queued.current.clear();
         syncQueuedIds();
         return;
@@ -139,10 +158,11 @@ export function useCommentActionQueue<TContext = undefined>({
       inFlight.current = undefined;
       const next = queued.current.entries().next();
       if (next.done) return;
-      const [id, kind] = next.value;
+      const [id, { kind, releasePress }] = next.value;
       queued.current.delete(id);
       syncQueuedIds();
       start({ id, kind });
+      releasePress();
     },
   });
   function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
@@ -156,7 +176,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   const stands = useRefusalOfSubject(action, ({ id, kind }) => {
-    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    if (alreadyDecided(action.error)) return true;
     const comment = comments?.find((one) => one.id === id);
     return comment === undefined || !SETTLED[kind](comment);
   });
@@ -181,7 +201,12 @@ export function useCommentActionQueue<TContext = undefined>({
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
-      queued.current.set(input.id, input.kind);
+      const replaced = queued.current.get(input.id);
+      queued.current.set(input.id, {
+        kind: input.kind,
+        releasePress: pressWriteOut(pressOfWrite()),
+      });
+      replaced?.releasePress();
       syncQueuedIds();
     },
     pendingActionIds,

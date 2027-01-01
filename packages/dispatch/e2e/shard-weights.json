@@ -1527,7 +1527,7 @@
         "a session that goes away before the send is excluded by the server and named on the broadcast, and a copy the listener could not take lands when it can": 2.65,
         "a session that leaves between a refused send and its restore is still in the restored request, and the server names it excluded": 1.77,
         "opening a broadcast leaves unread the answers it does not show, older and newer": 2.24,
-        "opening a broadcast reads the answers it shows, on the badge, every agent's row and the viewer's other tabs": 2.14,
+        "opening a broadcast reads the answers it shows, on every agent's row and in the viewer's other tabs": 2.14,
         "the Broadcast notice on a short screen makes no unnamed Tab stop @firefox": 7.7,
         "the broadcast box writes a line on Enter and sends on Ctrl/Cmd+Enter": 1.64
       },

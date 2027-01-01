@@ -1,9 +1,10 @@
 import { Button, COMPACT_SECONDARY } from "@legion/design/ui";
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { versionsNewestFirst } from "../../api/artifact-version";
+import { currentTextKey, versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { CopyButton } from "../../components/CopyButton";
@@ -109,6 +110,7 @@ export function ArtifactHeader({
   nameTiming,
   isClosed = false,
   onShowDiffChange,
+  read,
   showDiff = false,
   showVersionPicker,
   toolbar,
@@ -125,6 +127,7 @@ export function ArtifactHeader({
   nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
+  read: QueryKey;
   showDiff?: boolean;
   showVersionPicker: boolean;
   toolbar?: DocumentToolbar;
@@ -308,6 +311,12 @@ export function ArtifactHeader({
       />
     );
 
+  const besideCurrent =
+    comparison === undefined
+      ? showDiff && version !== undefined
+      : artifact.kind === "doc" &&
+        comparison.pair !== undefined &&
+        comparison.pair.to === undefined;
   const comparisonAction =
     comparison === undefined || versions.length < 2
       ? undefined
@@ -388,9 +397,11 @@ export function ArtifactHeader({
             <div className="mt-1 any-pointer-coarse:mt-2 xl:any-pointer-coarse:mt-4">
               {}
               <ApprovalChip
+                alsoReads={besideCurrent ? [currentTextKey(artifact.id)] : undefined}
                 artifact={artifact}
                 key={artifact.id}
                 pageVersion={comparison?.toVersion ?? version}
+                read={read}
                 variant="header"
               />
             </div>

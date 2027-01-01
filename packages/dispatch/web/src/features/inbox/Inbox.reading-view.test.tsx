@@ -22,7 +22,14 @@ import {
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
+import {
+  armHandOff,
+  holdHandOff,
+  pressArmed,
+  pressLive,
+  pressMadeIn,
+  pressOfWrite,
+} from "../../components/focus-place";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
@@ -597,7 +604,15 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       ref_key: "CORE-1/spec",
       session_id: null,
       slug: "spec",
-      versions: [],
+      versions: [
+        {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: only.created_at,
+          named: false,
+          number: 4,
+          summary: null,
+        },
+      ],
     });
     const getVersion = answerVersionReads();
     const written = Promise.withResolvers<InboxRow>();
@@ -622,6 +637,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       await user.click(shortRow(only.id));
       const view = await screen.findByTestId(split ? "inbox-pane" : "inbox-reading-view");
       const opener = await within(view).findByRole("button", { name: "Request changes" });
+      await waitFor(() => expect(opener).not.toHaveAttribute("aria-disabled"));
       act(() => opener.focus());
       await user.keyboard("{Enter}");
       const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
@@ -2603,6 +2619,8 @@ test("below the split width an open row the reader's own Assign to me left in th
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
+    const press = pressOfWrite();
+    expect(pressLive(press)).toBe(true);
     served = [
       {
         ...(rows[0] as InboxRow),
@@ -2630,6 +2648,7 @@ test("below the split width an open row the reader's own Assign to me left in th
       expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
     );
     expect(address()).toBe("/?item=ask-oa&assignee=everyone");
+    await waitFor(() => expect(pressLive(press)).toBe(false));
 
     served = [rows[1] as InboxRow];
     await act(async () => {
@@ -3798,7 +3817,15 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           ref_key: "CORE-1/spec",
           session_id: null,
           slug: "spec",
-          versions: [],
+          versions: [
+            {
+              authors: [{ id: "alice", kind: "user" }],
+              created_at: first.created_at,
+              named: false,
+              number: 4,
+              summary: null,
+            },
+          ],
         });
         const getVersion = answerVersionReads();
         const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
@@ -3822,6 +3849,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           const pane = await screen.findByTestId("inbox-pane");
           if (approval) {
             const opener = await within(pane).findByRole("button", { name: "Request changes" });
+            await waitFor(() => expect(opener).not.toHaveAttribute("aria-disabled"));
             act(() => opener.focus());
             await user.keyboard("{Enter}");
             await user.type(

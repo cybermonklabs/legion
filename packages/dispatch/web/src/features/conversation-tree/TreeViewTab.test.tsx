@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
@@ -226,42 +226,16 @@ test("a first read that fails shows the error in the view's place with Retry, an
   }
 });
 
-test("a later read that fails keeps the view and says so in one line with Retry above it; Retry reads the tree and the line leaves", async () => {
+test("a later read that fails keeps the view and every row of it", async () => {
   const drawn = drawSpec(viewNodes());
   try {
     const view = drawn.view();
     const first = view?.querySelector("[data-view-requirement]");
     expect(first, "the view drew no requirement").not.toBeNull();
-    expect(
-      view?.querySelector("[data-tree-refresh]"),
-      "a line stood before any read failed"
-    ).toBeNull();
     drawn.refuse(true);
     await readFails(drawn.client);
-    const line = await waitFor(() => {
-      const found = screen
-        .queryByText(TREE_WORDS.refreshFailed)
-        ?.closest<HTMLElement>("[role=alert]");
-      if (found == null) throw new Error("no line says that the tree could not be refreshed");
-      return found;
-    });
+    expect(screen.queryByText(TREE_WORDS.failed)).toBeNull();
     expect(drawn.view()).toBe(view);
-    expect(view?.querySelector("[data-view-requirement]")).toBe(first);
-    expect(
-      first?.parentElement?.previousElementSibling,
-      "the first requirement no longer stands first, so a group's top line shows under the line"
-    ).toBeNull();
-    expect(
-      first != null &&
-        (line.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      "the line does not stand above the view"
-    ).toBe(true);
-    const reads = drawn.reads();
-    drawn.refuse(false);
-    await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.queryByText(TREE_WORDS.refreshFailed)).toBeNull());
-    expect(drawn.reads()).toBe(reads + 1);
-    expect(view?.querySelector("[data-tree-refresh]"), "the line stayed after the read").toBeNull();
     expect(view?.querySelector("[data-view-requirement]")).toBe(first);
   } finally {
     drawn.restore();

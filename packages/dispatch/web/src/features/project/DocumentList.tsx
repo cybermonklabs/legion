@@ -3,28 +3,31 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { usePageRead } from "../../api/page-error";
 import {
   documentPagesDisagree,
   documentsIn,
   projectDocumentHolding,
   projectDocumentsQuery,
 } from "../../api/project-documents";
+import { failedRead } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { focusableIn, focusNoScroll } from "../../components/focus-place";
+import { armAcceptedPress, focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
+import { nextPageRead, retryPages } from "../../hooks/read-button";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
-  dangerText,
   linkHoverText,
   linkText,
   surfaceMutedBg,
@@ -102,8 +105,6 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
   );
 }
 
-const DOCUMENTS_NOT_LOADED = "Could not load documents.";
-
 const DOCUMENT_ROW_PX = 64;
 
 const documentHeights = new WeakMap<ArtifactV2, number>();
@@ -120,6 +121,12 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
   const query = projectDocumentsQuery(project);
   const documents = useInfiniteQuery(query);
+  const read = usePageRead(query.queryKey, {
+    data: documents.data,
+    error: documents.error,
+    fetchStatus: documents.fetchStatus,
+    refetch: retryPages(documents, queryClient, query.queryKey),
+  });
   const choose = useRef<HTMLButtonElement>(null);
   const pages = documents.data?.pages;
   const rows = useMemo(() => documentsIn(pages ?? []), [pages]);
@@ -127,6 +134,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const { onPagePress, pageControlRef, section } = useNextPageFocus({
     hasMore: after.cursor !== undefined,
     last: rows.at(-1)?.id,
+    page: nextPageRead(documents),
     rowAttribute: WINDOW_ROW_ATTRIBUTE,
     stopIn: (row) => focusableIn(row)[0],
   });
@@ -138,16 +146,21 @@ export function DocumentList({ project }: { project: string }): ReactNode {
     ]);
   }, [pages, project, queryClient]);
 
-  if (documents.isPending) {
-    return <LoadingSkeleton label="Loading project documents" />;
+  if (read.replaced) {
+    return <PageError message="Could not load documents." reads={[read]} />;
   }
   if (pages === undefined) {
-    return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
+    return <LoadingSkeleton label="Loading project documents" />;
   }
   const total = pages.at(-1)?.total ?? rows.length;
 
   return (
     <section aria-label="Project documents" className="space-y-4" ref={section}>
+      <RefreshFailed
+        drawn={failedRead(queryClient, query.queryKey)?.nextPage !== true}
+        reads={[read]}
+        what="the documents"
+      />
       <CreateDocument
         check={(title) => projectDocumentHolding(project, title)}
         owner={{ project }}
@@ -165,7 +178,10 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           <div
             className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
             onClick={() => {
-              if (choose.current !== null) focusNoScroll(choose.current);
+              if (choose.current !== null) {
+                focusNoScroll(choose.current);
+                armAcceptedPress(choose.current);
+              }
               upload.openPicker();
             }}
           >
@@ -173,7 +189,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
               Drop a file here, or choose one to upload.
             </span>
             <span className="mt-3 inline-block">
-              <Button ref={choose} variant="secondary">
+              <Button data-acts-at-once="" ref={choose} variant="secondary">
                 Choose file
               </Button>
             </span>
@@ -181,13 +197,6 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {documents.isRefetchError ? (
-        <QueryError
-          message={DOCUMENTS_NOT_LOADED}
-          onRetry={() => documents.refetch()}
-          retrying={documents.isFetching}
-        />
-      ) : null}
       {rows.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (

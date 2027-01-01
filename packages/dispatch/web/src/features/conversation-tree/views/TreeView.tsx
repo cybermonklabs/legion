@@ -26,7 +26,6 @@ export interface TreeViewProps {
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
-  readonly children?: ReactNode;
   readonly plan?: ViewPlan;
 }
 
@@ -44,7 +43,6 @@ export function TreeView({
   maySettle,
   onOpen,
   hrefOf,
-  children,
   plan,
 }: TreeViewProps): ReactNode {
   const steps = view === "plan" ? (plan?.steps ?? NO_STEPS) : NO_STEPS;
@@ -66,7 +64,6 @@ export function TreeView({
         data-conversation-tree=""
         data-tree-view={view}
       >
-        {children}
         <KeptSelection within="[data-tree-view]">
           <div>
             <Drawn />

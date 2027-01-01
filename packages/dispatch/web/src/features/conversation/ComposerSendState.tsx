@@ -68,12 +68,13 @@ export function ComposerRefusalRow({
       {children}
       {discardLabel === undefined ? null : outline === undefined ? (
         <div className="flex items-center any-pointer-coarse:min-h-11">
-          <Button onClick={onDiscard} variant="link-danger" wrap>
+          <Button data-acts-at-once="" onClick={onDiscard} variant="link-danger" wrap>
             {discardLabel}
           </Button>
         </div>
       ) : (
         <button
+          data-acts-at-once=""
           className={`text-sm font-medium underline ${pageFailedText} ${pageComposerControl}`}
           onClick={onDiscard}
           onMouseDown={keepFocusOnPress}

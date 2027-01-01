@@ -184,7 +184,9 @@ function navigationCases() {
       } finally {
         held.resolve();
       }
-      const button = section.getByRole("button", { name: `Retry ${retry}`, exact: true });
+      const button = section.getByRole("button", {
+        name: new RegExp(`^Retry(ing…)? ${retry}$`, "u"),
+      });
       await expect(button).toBeVisible({ timeout: 15000 });
       await expect(section.getByRole("alert")).toBeVisible();
       await expect(loading).toHaveCount(0);
@@ -196,7 +198,7 @@ function navigationCases() {
         await retrySent.promise;
         await expect(button).toBeFocused();
         await expect(button).toHaveAttribute("aria-busy", "true");
-        await expect(section.getByRole("status")).toBeVisible();
+        await expect(button).toHaveText("Retrying…");
       } finally {
         release.resolve();
       }
@@ -398,7 +400,7 @@ for (const move of [false, true]) {
       }
     });
     const nav = await open(page);
-    const retry = nav.getByRole("button", { name: "Retry pinned", exact: true });
+    const retry = nav.getByRole("button", { name: /^Retry(ing…)? pinned$/u });
     await expect(retry).toBeVisible();
     failed = false;
     const response = page.waitForResponse(path);
@@ -461,7 +463,7 @@ test.describe("touch tablet", () => {
       } else await route.fulfill({ status: 503, json: { message: "Unavailable" } });
     });
     await api.createProject({ key: "NEXT", name: "Next" });
-    const retry = section.getByRole("button", { name: "Retry projects" });
+    const retry = section.getByRole("button", { name: /^Retry(ing…)? projects$/u });
     await expect(retry).toBeVisible({ timeout: 15_000 });
     await expect(first).toBeVisible();
     await retry.scrollIntoViewIfNeeded();

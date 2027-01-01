@@ -2284,8 +2284,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
   }
 
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+  async getArtifactText(id: string) {
+    const text = await this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+    if (typeof text?.markdown !== "string") {
+      throw new TypeError(`Document ${id} was answered with no text.`);
+    }
+    return text;
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {
@@ -2366,8 +2370,10 @@ export class DispatchApiClient {
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
     const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
-    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
+    if (disposition.trim().toLowerCase() !== "attachment") {
+      if (mime.includes("application/json")) return (await response.json()) as ArtifactVersionText;
+      await response.body?.cancel();
+      throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
     }
 
     return { blob: await response.blob(), mime, version };

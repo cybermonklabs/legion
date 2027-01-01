@@ -14,14 +14,16 @@ import { useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
+import { isHandedFocus } from "../../components/focus-place";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import { watchPageMainLandings } from "../../lib/page-main";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
@@ -972,6 +974,7 @@ export function IssueTree({
         <div className="mb-2 flex min-w-0 flex-col gap-2" ref={lines}>
           {failedReads.map((read) => (
             <FailedReadLine
+              error={read.error}
               failure={read.failure}
               key={read.key}
               message={read.message}
@@ -1119,7 +1122,8 @@ export function landOnRow(
     landing.abort();
     if (!row.isConnected) return;
     const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+    const stays = now === from || focusOnDocument() || isHandedFocus(now);
+    if (!stays && now?.contains(row) !== true) return;
     focusForFollowing(acts, row, { preventScroll: true });
     if (acts?.aborted === true || !row.contains(document.activeElement)) return;
     landed?.();

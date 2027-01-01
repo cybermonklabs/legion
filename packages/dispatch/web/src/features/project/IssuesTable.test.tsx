@@ -10,11 +10,14 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
@@ -26,7 +29,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
-import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, Issue, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
@@ -42,10 +45,12 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
+import type { TableAction } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { STRIP_TEST_ID } from "./issues-table-page";
+import { ProjectPage } from "./ProjectPage";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -129,16 +134,20 @@ function table(
     agents,
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     full,
+    login = "alice",
     open,
     whole,
     inMain = false,
+    page,
   }: {
     agents?: Promise<Agent[]>;
     client?: QueryClient;
     full?: Promise<IssueSummary[]>;
+    login?: string;
     open?: Promise<IssueSummary[]>;
     whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
+    page?: ReactNode;
   } = {},
   props: {
     layout?: ComponentProps<typeof IssuesTable>["layout"];
@@ -182,7 +191,7 @@ function table(
   );
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
-    login: "alice",
+    login,
     kind: "user",
   });
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
@@ -194,8 +203,8 @@ function table(
         : (descriptor?.get?.call(this) ?? 0);
     },
   });
-  client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
-  const list = <IssuesTable listing={{ project: "CORE" }} {...props} />;
+  client.setQueryData(["whoami"], { event_head: "0", login, kind: "user" });
+  const list = page ?? <IssuesTable listing={{ project: "CORE" }} {...props} />;
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
       <QueryClientProvider client={client}>
@@ -411,27 +420,22 @@ test("Created sorts RFC3339 fractional timestamps by instant, not by text", asyn
 // If this test fails because it is brittle, delete it.
 test("dismissing an interrupted action preserves layout and sends none of its future steps", async () => {
   const user = userEvent.setup();
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      sizing: { title: 360 },
-      action: {
-        id: "unfinished",
-        kind: "startNext",
-        project: "CORE",
-        keys: ["CORE-1"],
-        writes: {},
-      },
-    })
-  );
+  localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ sizing: { title: 360 } }));
+  interruptedBy({
+    id: "unfinished",
+    kind: "startNext",
+    project: "CORE",
+    keys: ["CORE-1"],
+    writes: {},
+  });
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
   restores.push(() => send.mockRestore());
   table([issue("CORE-1")]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+  expect(interruptedAction()).toBeUndefined();
   const saved = JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}");
-  expect(saved.action).toBeUndefined();
   expect(saved.sizing.title).toBe(360);
   expect(send).not.toHaveBeenCalled();
 });
@@ -454,12 +458,16 @@ test("the open table read waits behind an unanswered Board move", async () => {
     .execute(undefined);
   await started.promise;
   const calls = listing.mock.calls.length;
-  const reading = client.fetchQuery(projectIssuesQuery("CORE", [], true));
-  await Promise.resolve();
+  let reading: Promise<IssueSummary[]> | undefined;
+  await act(async () => {
+    reading = client.fetchQuery(projectIssuesQuery("CORE", [], true));
+  });
   expect(listing.mock.calls.length).toBe(calls);
-  gate.resolve();
-  await move;
-  await reading;
+  await act(async () => {
+    gate.resolve();
+    await move;
+    await reading;
+  });
   expect(listing.mock.calls.length).toBe(calls + 1);
 });
 
@@ -472,9 +480,121 @@ test("a failed project listing can be retried without navigating away", async ()
     await client.invalidateQueries({ queryKey: ["issues"] });
   });
   await screen.findByRole("alert");
-  await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
 });
+
+const tableOnApp = (search = "", options: Parameters<typeof table>[2] = {}) => {
+  restores.push(emulateChromiumFocusFixup());
+  return table([issue("CORE-1")], search, {
+    client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    inMain: true,
+    ...options,
+  });
+};
+
+const issuesDrawn = () => screen.queryByRole("table", { name: "Project issues table" });
+
+test("Retry loading issues of a list that never loaded stays while its read is out, sends one read for two presses, and gives the focus to a control of the table", async () => {
+  const unread = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("", { open: unread.promise });
+  await act(async () => unread.reject(noAnswer()));
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listing.mockClear();
+  listing.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading issues",
+    sent: () => listing.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve([issue("CORE-1")]));
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await afterFrameAndTasks();
+  expect(issuesDrawn()?.contains(document.activeElement)).toBe(true);
+});
+
+test("Retry loading issues pressed with no network is held, and reads once when the network is back", async () => {
+  const user = userEvent.setup();
+  const unread = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("", { open: unread.promise });
+  await act(async () => unread.reject(noAnswer()));
+  const retry = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Retry loading issues",
+  });
+  listing.mockClear();
+  listing.mockResolvedValue([issue("CORE-1")]);
+  try {
+    act(() => onlineManager.setOnline(false));
+    await pressWithEnter(user, retry);
+    await afterFrameAndTasks();
+    expect(heldNotDisabled(retry, "Retry loading issues")).toBe(true);
+    await user.keyboard("{Enter}");
+    expect(focusedName()).toBe("Retrying…");
+    expect(listing).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => onlineManager.setOnline(true));
+  }
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await afterFrameAndTasks();
+  expect(listing).toHaveBeenCalledTimes(1);
+  expect(issuesDrawn()?.contains(document.activeElement)).toBe(true);
+});
+
+test("Retry loading closed issues stays while its read is out, sends one read for two presses, and leaves the focus in the list", async () => {
+  const closed = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("?nofilter=1", { full: closed.promise });
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await act(async () => closed.reject(noAnswer()));
+  const retry = await screen.findByRole("button", { name: "Retry loading closed issues" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listing.mockClear();
+  listing.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading closed issues",
+    sent: () => listing.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve([issue("CORE-1"), issue("CORE-2", { status: "done" })]));
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await afterFrameAndTasks();
+  expect(retry).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("region", { name: "Project issues" }).contains(document.activeElement)
+  ).toBe(true);
+});
+
+test.each([
+  ["the reader's marks", "getMyState", userStateQuery().queryKey],
+  ["the list", "listIssues", projectIssuesQuery("CORE", [], true).queryKey],
+] as const)(
+  "the table stays when a later read of %s gets no answer, and goes when Dispatch refuses it, until it loads again",
+  async (_what, method, queryKey) => {
+    const user = userEvent.setup();
+    const { client } = tableOnApp();
+    const mark = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+    act(() => mark.focus());
+    const read = spyOn(api, method);
+    const readAgain = () => act(() => client.refetchQueries({ exact: true, queryKey }));
+
+    read.mockRejectedValue(noAnswer());
+    await readAgain();
+    expectKept("the issues", mark, "Select CORE-1");
+
+    read.mockRejectedValue(refusal());
+    await readAgain();
+    expect(issuesDrawn()).toBeNull();
+    read.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(issuesDrawn()).toBeNull();
+
+    read.mockResolvedValue((method === "listIssues" ? [issue("CORE-1")] : {}) as never);
+    await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+    await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  }
+);
 
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {
   const user = userEvent.setup();
@@ -644,7 +764,9 @@ test.each([
       });
       await userEvent.setup().keyboard("{Enter}");
       await afterFrameAndTasks();
-      expect(retry.isConnected).toBe(failed !== "the first read of the issues");
+      const stays = failed !== "the first read of the issues";
+      expect(retry.isConnected).toBe(stays);
+      if (stays) expect(retry).toHaveAttribute("aria-disabled", "true");
       await act(async () => onlineManager.setOnline(true));
       await act(async () => answer.resolve());
       await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
@@ -1952,7 +2074,10 @@ test("Start next and Next say the issues could not be loaded once the whole read
   const { pages } = table(
     rows,
     "?size=25&page=8",
-    { whole: Promise.reject(new Error("offline")) },
+    {
+      client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      whole: Promise.reject(new Error("offline")),
+    },
     { listing: { advances: "ship-it" } }
   );
   try {
@@ -2254,18 +2379,13 @@ test.each(["Finish", "Dismiss"])(
   "the interrupted action's %s hands its focus to the toolbar's View menu, not the search box",
   async (press) => {
     const user = userEvent.setup();
-    localStorage.setItem(
-      "dispatch.project-table.CORE",
-      JSON.stringify({
-        action: {
-          id: "unfinished",
-          kind: "startNext",
-          project: "CORE",
-          keys: ["CORE-1"],
-          writes: {},
-        },
-      })
-    );
+    interruptedBy({
+      id: "unfinished",
+      kind: "startNext",
+      project: "CORE",
+      keys: ["CORE-1"],
+      writes: {},
+    });
     const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
     restores.push(() => send.mockRestore());
     table([issue("CORE-1")], "", { inMain: true });
@@ -2334,19 +2454,14 @@ test("an action record older than a day is gone, and a new action may begin", as
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
   restores.push(() => send.mockRestore());
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: {
-        id: "yesterday",
-        kind: "startNext",
-        project: "CORE",
-        keys: ["CORE-1"],
-        startedAt: Date.now() - 25 * 60 * 60 * 1000,
-        writes: {},
-      },
-    })
-  );
+  interruptedBy({
+    id: "yesterday",
+    kind: "startNext",
+    project: "CORE",
+    keys: ["CORE-1"],
+    startedAt: Date.now() - 25 * 60 * 60 * 1000,
+    writes: {},
+  });
   table([
     issue("CORE-1", { labels: ["legion"], rank: "b" }),
     issue("CORE-2", { labels: ["legion"], rank: "a" }),
@@ -2453,9 +2568,13 @@ const sortedPicks = (["Unset", "P3"] as const).flatMap((picked) =>
   ).map(([words, ending]) => [picked, words, ending] as const)
 );
 
-test.each(sortedPicks)(
-  "in the List sorted by priority, a pick of %s on the first row that %s hands the focus to that row's own Priority trigger past the drawn window",
-  async (picked, _ending, ending) => {
+test.each([
+  ...sortedPicks.map((row) => [...row, "in sight"] as const),
+  ["Unset", "lands with Dispatch's answer", "answer", "scrolled away"] as const,
+  ["Unset", "lands with Dispatch's answer", "answer", "reader left"] as const,
+])(
+  "in the List sorted by priority, a pick of %s on the first row that %s (%s) recovers focus with the trigger %s",
+  async (picked, _ending, ending, sight) => {
     sizeVirtualRows();
     jest.useFakeTimers();
     try {
@@ -2474,6 +2593,11 @@ test.each(sortedPicks)(
       await tick(100);
       const box = tableBox();
       if (box === null) throw new Error("The List drew no box for its rows");
+      const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+      restores.push(() => {
+        if (originalScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+        else Object.defineProperty(window, "scrollY", originalScrollY);
+      });
       Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
       const scrolledTo: number[] = [];
       const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
@@ -2488,10 +2612,35 @@ test.each(sortedPicks)(
         within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
           name: pickNamed(`Priority of ${key}`),
         });
+      const trigger = priority("CORE-1");
+      const triggerBox = spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 100, 100, 40)
+      );
+      restores.push(() => triggerBox.mockRestore());
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
       if (picked === "Unset") await user.keyboard("{Enter}");
+      const elsewhere = screen.getByRole("link", { name: "Inbox" });
+      if (sight === "scrolled away") {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 900,
+          writable: true,
+        });
+        triggerBox.mockReturnValue(new DOMRect(0, -800, 100, 40));
+        act(() => void document.dispatchEvent(new Event("scroll")));
+        await tick(100);
+        expect(trigger).toHaveFocus();
+      } else if (sight === "reader left") {
+        act(() => elsewhere.focus());
+      }
+      const scrolls: unknown[] = [];
+      const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+      restores.push(stopWatching);
+      const priorScrolls = scrolledTo.length;
+      const moves = watchMoves();
+      restores.push(moves.restore);
       const level = picked === "Unset" ? null : 3;
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
       rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
@@ -2507,6 +2656,30 @@ test.each(sortedPicks)(
         await tick(1_000);
       }
       expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
+      if (sight === "scrolled away") {
+        const section = screen.getByRole("region", { name: "Project issues" });
+        expect(section).toHaveFocus();
+        expect(moves.focused.at(-1)).toEqual({
+          options: { preventScroll: true },
+          target: section,
+        });
+        expect(scrolledTo.slice(priorScrolls)).toEqual([]);
+        expect(scrolls).toEqual([]);
+        const writes = patchIssue.mock.calls.length;
+        await user.keyboard("{Enter} ");
+        expect(section).toHaveFocus();
+        expect(patchIssue).toHaveBeenCalledTimes(writes);
+        await user.tab();
+        expect(
+          within(section).getByRole("group", { name: "Issues by status" }).querySelector("button")
+        ).toHaveFocus();
+        return;
+      }
+      if (sight === "reader left") {
+        expect(elsewhere).toHaveFocus();
+        expect(scrolledTo.slice(priorScrolls)).toEqual([]);
+        return;
+      }
       const end = rows.length * 64 - 600;
       scrollListBoxTo(box, end);
       await tick(100);
@@ -2846,8 +3019,14 @@ async function noticeOnceDone(text: string, region = "Project issues") {
 
 type PatchSent = readonly [route: "PATCH", key: string, body: unknown];
 
+const ALICES_ACTION = "dispatch.project-table.CORE:alice";
+
 function interruptedBy(action: object) {
-  localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ action }));
+  localStorage.setItem(ALICES_ACTION, JSON.stringify({ action }));
+}
+
+function interruptedAction(): TableAction | undefined {
+  return JSON.parse(localStorage.getItem(ALICES_ACTION) ?? "{}").action;
 }
 
 async function pressFinish(user: UserEvent) {
@@ -2866,6 +3045,142 @@ function refusedWrites(client: QueryClient): string[] {
     .rows()
     .flatMap((write) => (write.status === "refused" ? [write.label] : []));
 }
+
+test("an interrupted Start next is neither shown to another person nor in the way of their own, and stays for the person who began it", async () => {
+  const user = userEvent.setup();
+  const begun = () => [
+    issue("CORE-1", { labels: ["legion"], rank: "A" }),
+    issue("CORE-2", { labels: ["legion"], rank: "B" }),
+    issue("CORE-3", { labels: ["legion"], rank: "C" }),
+  ];
+  const steps: PatchSent[] = [
+    ["PATCH", "CORE-3", { rank: { before: "CORE-1" } }],
+    ["PATCH", "CORE-2", { rank: { before: "CORE-3" } }],
+  ];
+  const begin = async () => {
+    for (const key of ["CORE-2", "CORE-3"]) {
+      await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
+    }
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+  };
+  const answered = () => {
+    const sent: PatchSent[] = [];
+    answerIssuePatches().mockImplementation(async (key, input) => {
+      sent.push(["PATCH", key, input]);
+      return savedIssue(key);
+    });
+    return sent;
+  };
+  const unanswered = answerIssuePatches().mockReturnValue(Promise.withResolvers<never>().promise);
+  const alices = table(begun());
+  await begin();
+  await waitFor(() => expect(unanswered).toHaveBeenCalledTimes(1));
+  alices.view.unmount();
+  alices.client.clear();
+  window.sessionStorage.clear();
+
+  const bobSent = answered();
+  const bobs = table(begun(), "", { login: "bob" });
+  await screen.findByRole("table", { name: "Project issues table" });
+  expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+  await begin();
+  await waitFor(() => expect(bobSent).toEqual(steps));
+  expect(screen.queryByRole("alert")).toBeNull();
+  bobs.view.unmount();
+  bobs.client.clear();
+
+  const aliceSent = answered();
+  table(begun());
+  await pressFinish(user);
+  await noticeOnceDone("Finished the interrupted action.");
+  expect(aliceSent).toEqual(steps);
+  expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+});
+
+test("an action record that names no person is shown to nobody", async () => {
+  const action = { id: "begun", kind: "startNext", project: "CORE", keys: ["CORE-3"], writes: {} };
+  localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ action }));
+  table([issue("CORE-3")]);
+  await screen.findByRole("row", { name: "CORE-3 Work CORE-3" });
+  expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+});
+
+const pressWithEnter = async (user: UserEvent, control: HTMLElement) => {
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+};
+
+async function startNextSavedBefore(
+  order: "before" | "after",
+  refused: "getMyState" | "listProjects",
+  page?: ReactNode
+) {
+  const user = userEvent.setup();
+  restores.push(emulateChromiumFocusFixup());
+  const list = Promise.withResolvers<IssueSummary[]>();
+  const patch = answerIssuePatches();
+  const rows = [
+    issue("CORE-3", { status: "in_progress" }),
+    issue("CORE-5", { labels: ["legion"], rank: "a" }),
+    issue("CORE-4", { labels: ["legion"], rank: "b" }),
+  ];
+  const { listing } = table(rows, "", { client: appQueryClient(), inMain: true, page });
+  patch.mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    if (order === "before") listing.mockReturnValue(list.promise);
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+  const reads = spyOn(api, refused);
+  await screen.findByRole("table", { name: "Project issues table" });
+  const read = Promise.withResolvers<never>();
+  reads.mockClear();
+  reads.mockReturnValue(read.promise);
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-4" }));
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  await pressWithEnter(user, within(bar).getByRole("button", { name: "Start next" }));
+  await waitFor(() => expect(patch).toHaveBeenCalled());
+  await waitFor(() => expect(reads).toHaveBeenCalled());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(focusedName()).not.toBe("the body");
+  await act(async () => read.reject(new ApiError(403, { error: "not yours" })));
+  await waitFor(() =>
+    expect(screen.queryByRole("table", { name: "Project issues table" })).not.toBeInTheDocument()
+  );
+  await afterFrameAndTasks();
+}
+
+test.each(["before", "after"] as const)(
+  "Start next, saved before, hands the focus to the error's Retry when Dispatch refuses the reader's marks %s it answers the list",
+  async (order) => {
+    await startNextSavedBefore(order, "getMyState");
+    await screen.findByRole("button", { name: "Retry loading issues" });
+    expect(focusedName()).toBe("Retry loading issues");
+  }
+);
+
+test("on the project's page, Start next, saved before, hands the focus to the error's Retry when Dispatch refuses the projects read after it", async () => {
+  const project = {
+    created_at: "2026-09-10T00:00:00Z",
+    gated_steps: [],
+    key: "CORE",
+    name: "Core",
+    open_asks: 0,
+    proven_sessions: false,
+  };
+  const projects = spyOn(api, "listProjects").mockResolvedValue([project]);
+  const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+  restores.push(
+    () => projects.mockRestore(),
+    () => sources.mockRestore()
+  );
+  await startNextSavedBefore("before", "listProjects", <ProjectPage />);
+  await screen.findByRole("button", { name: "Retry" });
+  expectReplaced("Could not load this project.");
+});
 
 test("Finish of a start next whose rank write was refused sends it again, with no question", async () => {
   const user = userEvent.setup();
@@ -2971,9 +3286,7 @@ test("a Finish whose table leaves the page while it reads the list writes nothin
   interruptedBy(newer);
   await act(async () => read.resolve(rows));
   await afterFrameAndTasks();
-  expect(JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action).toEqual(
-    newer
-  );
+  expect(interruptedAction()).toMatchObject(newer);
   expect(patches).not.toHaveBeenCalled();
 });
 

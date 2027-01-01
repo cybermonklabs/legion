@@ -1,23 +1,21 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api } from "../../api/client";
+import { api, apiErrorMessage } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { ShowMore } from "../../components/ShowMore";
+import { nextPageRead, retryPages } from "../../hooks/read-button";
 import { foldPerson } from "../../lib/fold-person";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  linkHoverText,
-  linkText,
-} from "../../theme/shell-classes";
+import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath } from "../refs/page-routes";
@@ -35,6 +33,7 @@ const RELATION_LABELS: Record<string, string> = {
 
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
+  const queryClient = useQueryClient();
   const person = foldPerson(login.trim());
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
@@ -45,16 +44,26 @@ export function PersonPage(): ReactNode {
     getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
   });
 
-  if (nodes.isError) {
-    return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
+  const read = usePageRead(["people", login, "nodes"], {
+    data: nodes.data,
+    error: nodes.error,
+    fetchStatus: nodes.fetchStatus,
+    refetch: retryPages(nodes, queryClient, ["people", login, "nodes"]),
+  });
+  if (read.replaced) {
+    return (
+      <PageError
+        message={`Could not load this page: ${apiErrorMessage(read.error, "network error")}`}
+        reads={[read]}
+      />
+    );
   }
-  if (nodes.isPending) {
-    return <LoadingSkeleton label="Loading this person's nodes" />;
-  }
+  if (nodes.data === undefined) return <LoadingSkeleton label="Loading this person's nodes" />;
   const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
 
   return (
     <section aria-label="Person">
+      <RefreshFailed reads={[read]} what="this page" />
       <PageHeader back={{ to: "/", words: "Inbox" }} title={person}>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.
@@ -114,9 +123,9 @@ export function PersonPage(): ReactNode {
         </ul>
       )}
       <ShowMore
-        fetching={nodes.isFetchingNextPage}
         hasMore={nodes.hasNextPage}
-        onFetch={() => nodes.fetchNextPage()}
+        onFetch={() => void nodes.fetchNextPage()}
+        read={nextPageRead(nodes)}
       />
     </section>
   );

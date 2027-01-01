@@ -7,9 +7,9 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-
 import { queryScreenState } from "../hooks/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, isReadRefusal } from "./client";
+import { otherReadsOf } from "./other-reads";
 import {
   heldAfterSearchTimeout,
   keepingUnanswered,
@@ -142,64 +142,12 @@ interface SchedulerState {
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
-  readonly begun: Map<string, number>;
-  readonly answered: Map<string, number>;
-  reads: number;
-  discardedAt: number | undefined;
-  telling: boolean;
   inboxTimer: number | undefined;
   unhold: (() => void) | undefined;
   claiming: boolean;
 }
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
-
-const readWatchers = new WeakMap<QueryClient, Set<() => void>>();
-
-export type ReadAfterDiscard = "answered" | "failed" | "reading";
-
-export function watchReads(queryClient: QueryClient, changed: () => void): () => void {
-  const watchers = readWatchers.get(queryClient) ?? new Set<() => void>();
-  readWatchers.set(queryClient, watchers);
-  const watcher = () => changed();
-  watchers.add(watcher);
-  return () => {
-    watchers.delete(watcher);
-  };
-}
-
-function tellReadWatchers(state: SchedulerState, queryClient: QueryClient): void {
-  if (state.telling) return;
-  state.telling = true;
-  notifyManager.schedule(() => {
-    state.telling = false;
-    for (const watcher of [...(readWatchers.get(queryClient) ?? [])]) watcher();
-  });
-}
-
-export function readAfterDiscard(queryClient: QueryClient, queryKey: QueryKey): ReadAfterDiscard {
-  const state = schedulers.get(queryClient);
-  const discardedAt = state?.discardedAt;
-  if (state === undefined || discardedAt === undefined) return "answered";
-  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
-  if (query === undefined || (state.answered.get(query.queryHash) ?? 0) <= discardedAt) {
-    return "reading";
-  }
-  if (query.state.status !== "error") return "answered";
-  return query.state.fetchStatus === "idle" ? "failed" : "reading";
-}
-
-export function askReadAfterDiscard(queryClient: QueryClient, queryKey: QueryKey): void {
-  const state = schedulers.get(queryClient);
-  const discardedAt = state?.discardedAt;
-  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
-  if (state === undefined || discardedAt === undefined || query === undefined) return;
-  const hash = query.queryHash;
-  if ((state.answered.get(hash) ?? 0) > discardedAt || state.owed.has(hash)) return;
-  if (query.state.fetchStatus !== "idle" && (state.begun.get(hash) ?? 0) > discardedAt) return;
-  owe(state, query, Date.now());
-  drive(state, queryClient, hash);
-}
 
 /** Whether an event's refresh of `query` is still owed (`owe`) or waits on the fetch it has out
  *  (a deferred check): its data may then be older than an event already asked for, though no
@@ -224,20 +172,15 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     return existing;
   }
   const state: SchedulerState = {
-    answered: new Map(),
     asked: new Map(),
-    begun: new Map(),
     claiming: false,
     deferred: new Map(),
-    discardedAt: undefined,
     inboxTimer: undefined,
     named: new Set(),
     owed: new Map(),
     owners: new Map(),
-    reads: 0,
     started: new Map(),
     settled: new Map(),
-    telling: false,
     timers: new Map(),
     unhold: undefined,
     walks: new Set(),
@@ -276,11 +219,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.started.delete(hash);
       state.walks.delete(hash);
       state.settled.delete(hash);
-      state.begun.delete(hash);
-      state.answered.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
-      tellReadWatchers(state, queryClient);
       return;
     }
     if (change.type !== "updated") {
@@ -293,15 +233,11 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       if (action.meta?.fetchMore === undefined) {
         state.started.set(hash, Date.now());
         state.walks.add(hash);
-        state.reads += 1;
-        state.begun.set(hash, state.reads);
-        tellReadWatchers(state, queryClient);
       } else if (state.walks.delete(hash)) {
         owe(state, query, state.started.get(hash) ?? Date.now());
       }
       return;
     }
-    if (action.type === "setState") tellReadWatchers(state, queryClient);
     if (query.state.fetchStatus === "idle") state.walks.delete(hash);
     if (
       query.meta?.refreshAfterSettle === true &&
@@ -309,12 +245,15 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     ) {
       state.settled.set(hash, Date.now());
     }
-    if (action.type === "error" || (action.type === "success" && action.manual !== true)) {
-      const begun = state.begun.get(hash);
-      if (begun !== undefined) state.answered.set(hash, begun);
-      tellReadWatchers(state, queryClient);
-    }
     if (action.type === "error") {
+      if (query.queryKey[0] === "handoffs" && isReadRefusal(action.error)) {
+        for (const handoff of otherReadsOf(cache, query)) {
+          owe(state, handoff, Date.now());
+          if (handoff.state.fetchStatus === "idle" && !state.timers.has(handoff.queryHash)) {
+            driveAfter(state, queryClient, handoff.queryHash, 0);
+          }
+        }
+      }
       // A refused refetch must not leave the answer from before the refusal on screen.
       if (
         query.meta?.discardOnAccessRefusal === true &&
@@ -705,6 +644,35 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
+function forgetRead(state: SchedulerState, query: Query): void {
+  state.deferred.delete(query.queryHash);
+  const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+  void query.cancel({ silent: true });
+  // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+  keepingUnanswered(query, () =>
+    query.setState({
+      ...query.resetState,
+      data: undefined,
+      dataUpdateCount,
+      dataUpdatedAt: 0,
+      status: "pending",
+    })
+  );
+}
+
+export function forgetUndrawnReads(
+  queryClient: QueryClient,
+  targets: readonly RefreshTarget[]
+): void {
+  const state = schedulerFor(queryClient);
+  for (const { exact, matchesKey, queryKey } of targets) {
+    for (const query of queryClient.getQueryCache().findAll({ exact, queryKey })) {
+      if (query.getObserversCount() > 0 || matchesKey?.(query.queryKey) === false) continue;
+      forgetRead(state, query);
+    }
+  }
+}
+
 function queriesReached(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[] | undefined,
@@ -757,10 +725,6 @@ export function refreshQueries(
 ): void {
   const state = schedulerFor(queryClient);
   const requestedAt = Date.now();
-  if (targets?.some(({ discardData }) => discardData === true) === true) {
-    state.discardedAt = state.reads;
-    tellReadWatchers(state, queryClient);
-  }
   const discard = new Set<Query>();
   const judged = (from: readonly RefreshTarget[] | undefined, byEvent: boolean): Query[] => {
     const due: Query[] = [];
@@ -799,21 +763,7 @@ export function refreshQueries(
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
   for (const query of accepted) {
-    if (discard.has(query)) {
-      state.deferred.delete(query.queryHash);
-      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
-      void query.cancel({ silent: true });
-      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
-      keepingUnanswered(query, () =>
-        query.setState({
-          ...query.resetState,
-          data: undefined,
-          dataUpdateCount,
-          dataUpdatedAt: 0,
-          status: "pending",
-        })
-      );
-    }
+    if (discard.has(query)) forgetRead(state, query);
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {

@@ -36,7 +36,12 @@ export function useComparison(
   if (held.address !== address) setHeld({ address, pair: undefined });
   const { pair } = held;
   const isDoc = artifact?.kind === "doc";
-  const shown = useComparedTexts(artifact?.id ?? "", pair?.from, pair?.to ?? "current", false);
+  const { texts: shown } = useComparedTexts(
+    artifact?.id ?? "",
+    pair?.from,
+    pair?.to ?? "current",
+    false
+  );
   const newest = versions[0]?.number;
   const shownOlder = versions.find(({ number }) => number === version && number !== newest);
   return {

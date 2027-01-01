@@ -6,13 +6,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { accessSensitiveReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { CommentWithTrees, DispatchEvent } from "../../api/types";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { historyLogKey } from "./history-log";
@@ -113,7 +111,7 @@ test("a pin of an event its reader may no longer see draws no words of it and sa
   }
 });
 
-test("after the connection is lost, an event pin says that its words load until the history is read again, then draws them, and its Unpin keeps the focus", async () => {
+test("after the connection is lost, an event pin keeps its words and the focus on its Unpin while the history is read again, then draws what was read", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -150,31 +148,25 @@ test("after the connection is lost, an event pin says that its words load until 
     await user.tab();
     expect(unpin).toHaveFocus();
 
+    const before = words();
+    let asked = 0;
     let history: Promise<unknown> = Promise.resolve();
     act(() => {
       refreshQueries(client, accessSensitiveReads);
       history = client.fetchInfiniteQuery({
         initialPageParam: null,
         queryFn: async () => {
+          asked += 1;
           await again.promise;
           return [updated("After")];
         },
         queryKey: historyLogKey(KEY),
       });
     });
-    await waitFor(() =>
-      expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).toHaveAttribute(
-        "role",
-        "status"
-      )
-    );
-    expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).toHaveClass(pageQuietText);
-    expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).not.toHaveClass(
-      textMutedOnCanvas
-    );
-    expect(words()).toBeNull();
+    await waitFor(() => expect(asked).toBe(1));
+    expect(words()).toBe(before);
+    expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull();
     expect(within(pins).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
-    expect(within(pins).getByRole("link").textContent).toBe(CONTROL_LABELS.history);
     expect(unpin).toHaveFocus();
 
     await act(async () => {
@@ -190,74 +182,87 @@ test("after the connection is lost, an event pin says that its words load until 
   }
 });
 
-test("after the connection is lost, one refused batch of event pins leaves the other pins' words, and its own pin keeps its Unpin", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
-  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
-  const updated = (id: number) =>
-    ({
-      actor: { id: "alice", kind: "user" },
-      created_at: "2026-11-05T01:00:00Z",
-      id,
-      issue_key: KEY,
-      notify: false,
-      payload: { changed: ["title"], title: `Title ${id}` },
-      seq: id,
-      type: "issue.updated",
-    }) as unknown as DispatchEvent;
-  const log = { pageParams: [null], pages: [[updated(100)]] };
-  client.setQueryData(historyLogKey(KEY), log);
-  const gap = { lost: false };
-  const reads = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
-    const asked = (options?.ids ?? "").split(",").map(Number);
-    if (gap.lost && asked.includes(51)) throw new Error("the batch of event 51 is refused");
-    return asked.map(updated);
-  });
-  const ids = Array.from({ length: 51 }, (_, index) => index + 1);
-  const view = render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <IssuePins
-          dismissed={ids.map((id) => pinnedItemMarker(eventItemId({ id })))}
-          issueKey={KEY}
-        />
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
-  try {
-    const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
-    const worded = () => pins.querySelectorAll("[data-node-words]").length;
-    await waitFor(() => expect(worded()).toBe(20));
-
-    act(() => {
-      gap.lost = true;
-      refreshQueries(client, accessSensitiveReads);
-      client.setQueryData(historyLogKey(KEY), log);
+test.each([
+  [
+    "that is refused takes its own pin's words away",
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }),
+    false,
+  ],
+  [
+    "that gets no answer keeps its own pin's words",
+    new Error("the batch of event 51 gets no answer"),
+    true,
+  ],
+] as const)(
+  "after the connection is lost, one batch of event pins %s, leaves the other pins' words, and keeps its Unpin",
+  async (_name, failure, kept) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    expect(worded(), "the gap left the words read before").toBe(0);
-    await waitFor(() =>
-      expect(worded(), "the refused batch blanked the pins of the batch that answered").toBe(20)
+    client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+    client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
+    client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
+    const updated = (id: number) =>
+      ({
+        actor: { id: "alice", kind: "user" },
+        created_at: "2026-11-05T01:00:00Z",
+        id,
+        issue_key: KEY,
+        notify: false,
+        payload: { changed: ["title"], title: `Title ${id}` },
+        seq: id,
+        type: "issue.updated",
+      }) as unknown as DispatchEvent;
+    const log = { pageParams: [null], pages: [[updated(100)]] };
+    client.setQueryData(historyLogKey(KEY), log);
+    const gap = { lost: false };
+    const reads = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+      const asked = (options?.ids ?? "").split(",").map(Number);
+      if (gap.lost && asked.includes(51)) throw failure;
+      return asked.map(updated);
+    });
+    const ids = Array.from({ length: 51 }, (_, index) => index + 1);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <IssuePins
+            dismissed={ids.map((id) => pinnedItemMarker(eventItemId({ id })))}
+            issueKey={KEY}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
     );
-    await waitFor(() =>
-      expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull()
-    );
-    const user = userEvent.setup();
-    await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
-    await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
-    const last = pins.querySelector(`[data-pin="${eventItemId({ id: 51 })}"]`);
-    if (!(last instanceof HTMLElement)) throw new Error("the pin of event 51 is not drawn");
-    expect(worded()).toBe(50);
-    expect(last.querySelector("[data-node-words]")).toBeNull();
-    expect(within(last).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
-    expect(within(last).getByRole("button", { name: CONTROL_LABELS.unpin })).not.toBeNull();
-  } finally {
-    view.unmount();
-    reads.mockRestore();
+    try {
+      const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
+      const worded = () => pins.querySelectorAll("[data-node-words]").length;
+      await waitFor(() => expect(worded()).toBe(20));
+
+      const readsBefore = reads.mock.calls.length;
+      act(() => {
+        gap.lost = true;
+        refreshQueries(client, accessSensitiveReads);
+        client.setQueryData(historyLogKey(KEY), log);
+      });
+      expect(worded(), "the gap took the words read before").toBe(20);
+      await waitFor(() => expect(reads.mock.calls.length).toBe(readsBefore + 2));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(worded(), "one batch blanked the pins of the batch that answered").toBe(20);
+      expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull();
+      const user = userEvent.setup();
+      await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
+      await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
+      const last = pins.querySelector(`[data-pin="${eventItemId({ id: 51 })}"]`);
+      if (!(last instanceof HTMLElement)) throw new Error("the pin of event 51 is not drawn");
+      expect(worded()).toBe(kept ? 51 : 50);
+      expect(last.querySelector("[data-node-words]") !== null).toBe(kept);
+      expect(within(last).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
+      expect(within(last).getByRole("button", { name: CONTROL_LABELS.unpin })).not.toBeNull();
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+    }
   }
-});
+);
 
 test("an event pin the history does not hold says that its reader may no longer see it, and a pin of no event says nothing", async () => {
   const client = new QueryClient({

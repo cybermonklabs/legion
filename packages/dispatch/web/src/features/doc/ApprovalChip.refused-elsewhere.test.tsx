@@ -56,7 +56,7 @@ async function onChip(
     <QueryClientProvider client={client}>
       <PendingWritesIndicator />
       <div data-testid="chip">
-        <ApprovalChip artifact={awaiting} variant="header" />
+        <ApprovalChip artifact={awaiting} read={["artifact", awaiting.id]} variant="header" />
       </div>
     </QueryClientProvider>
   );
@@ -313,7 +313,7 @@ test.each(["the chip", "Pending changes"] as const)(
         <PendingWritesIndicator />
         {chip ? (
           <div data-testid="chip">
-            <ApprovalChip artifact={awaiting} variant="header" />
+            <ApprovalChip artifact={awaiting} read={["artifact", awaiting.id]} variant="header" />
           </div>
         ) : null}
       </QueryClientProvider>

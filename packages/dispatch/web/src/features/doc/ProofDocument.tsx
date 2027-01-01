@@ -25,7 +25,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { versionsNewestFirst } from "../../api/artifact-version";
+import { useVersionText, versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -36,6 +36,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import {
   artifactBlocksQuery,
   artifactQueryOptions,
@@ -61,6 +62,8 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
+import { PageError, useErrorControl } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -561,11 +564,10 @@ export function ProofDocument({
   const hasBlockReferences = blockReferencesQuery.data?.some(
     (block) => block.references.comments + block.references.asks > 0
   );
-  const versionQuery = useQuery({
-    enabled: version !== undefined,
-    queryKey: ["artifact", artifact.id, "version", version],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
-  });
+  const versionRead = useVersionText(artifact.id, version);
+  const currentVersion = useErrorControl([versionRead]);
+  const liveTextRead = usePageRead(liveTextQueryOptions(artifact.id).queryKey, liveTextQuery);
+  const shownReads = showDiff ? [versionRead, liveTextRead] : [versionRead];
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
@@ -649,25 +651,20 @@ export function ProofDocument({
       isDocumentLoads(error) || isDocumentLive(error) ? readRebuilt(press) : undefined,
     onSuccess: (_result, _variables, press) => readRebuilt(press),
   });
-  const liveMarkdown = liveTextQuery.data?.markdown ?? "";
-  const versionMarkdown =
-    versionQuery.data !== undefined && "markdown" in versionQuery.data
-      ? versionQuery.data.markdown
-      : undefined;
+  const liveMarkdown = liveTextQuery.data?.markdown;
+  const versionMarkdown = versionRead.data?.markdown;
   const versions = useMemo(() => {
     if (versionCount === undefined) {
       return versionsNewestFirst(artifactQuery.data?.versions ?? withVersions?.versions ?? null);
     }
     const kept = withVersions?.versions ?? [];
-    const selected = versionQuery.data;
+    const selected = versionRead.data;
     return versionsNewestFirst(
-      selected !== undefined &&
-        "markdown" in selected &&
-        !kept.some((item) => item.number === selected.number)
+      selected !== undefined && !kept.some((item) => item.number === selected.number)
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, withVersions?.versions, versionCount, versionQuery.data]);
+  }, [artifactQuery.data?.versions, withVersions?.versions, versionCount, versionRead.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
@@ -1750,12 +1747,13 @@ export function ProofDocument({
           </aside>
         ) : null}
       </article>
-      {version === undefined ? null : versionQuery.isError ? (
+      {version === undefined ? null : versionRead.kind === "refused" ? (
         <section aria-label={`Document version ${version}`} className="space-y-3">
           <p>
             No version {version} of {artifact.name}.
           </p>
           <Link
+            ref={currentVersion}
             to={
               owner.kind === "document"
                 ? buildProjectPath({
@@ -1775,27 +1773,41 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionQuery.isPending ? (
+      ) : shownReads.some(({ replaced }) => replaced) ? (
+        <PageError
+          error={(versionRead.replaced ? versionRead : liveTextRead).error}
+          message={`Could not load ${versionRead.replaced ? `version ${version}` : "the current text"} of ${artifact.name}.`}
+          reads={shownReads}
+        />
+      ) : versionMarkdown === undefined || (showDiff && liveMarkdown === undefined) ? (
         <p>Loading version…</p>
-      ) : showDiff && versionMarkdown !== undefined ? (
-        <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
-        <div data-testid="version-view">
-          <VersionView
-            artifactId={artifact.id}
-            asks={blockAsks}
-            createdAt={versions.find((item) => item.number === version)?.created_at}
-            definePlace={definePlace}
-            factsInHeader={factsInHeader}
-            highlight={highlight}
-            issueKey={artifact.issue_key}
-            keyScope={page ? "document" : "inbox"}
-            onQuoteReply={quoteVersion}
-            owner={owner.kind === "document" ? owner : undefined}
-            servedAsk={servedAsk}
-            version={version}
+        <>
+          <RefreshFailed
+            reads={shownReads}
+            what={showDiff ? "this comparison" : `version ${version}`}
           />
-        </div>
+          {showDiff && liveMarkdown !== undefined ? (
+            <ChangeView after={liveMarkdown} before={versionMarkdown} />
+          ) : (
+            <div data-testid="version-view">
+              <VersionView
+                artifactId={artifact.id}
+                asks={blockAsks}
+                createdAt={versions.find((item) => item.number === version)?.created_at}
+                definePlace={definePlace}
+                factsInHeader={factsInHeader}
+                highlight={highlight}
+                issueKey={artifact.issue_key}
+                keyScope={page ? "document" : "inbox"}
+                onQuoteReply={quoteVersion}
+                owner={owner.kind === "document" ? owner : undefined}
+                servedAsk={servedAsk}
+                version={version}
+              />
+            </div>
+          )}
+        </>
       )}
     </section>
   );

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { focusGoesTo } from "../../../components/press-focus";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
@@ -173,7 +174,7 @@ export function OpenedRecord({
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
-      ref={record.kind === "message" ? undefined : replyBoxLeft}
+      ref={replyBoxLeft}
       style={depthStyle(depth + 1)}
       {...(record.kind === "message" ? {} : authorText)}
     >
@@ -183,8 +184,8 @@ export function OpenedRecord({
           autoFocus
           issueKey={issue.key}
           label={CONTROL_LABELS.reply}
-          onLeave={leave}
-          onSent={leave}
+          onLeave={() => leaveReply(true)}
+          onSent={() => leaveReply(true)}
           sendKey={["threads-message", record.id, post.id]}
         />
       ) : (
@@ -288,6 +289,7 @@ export function OpenedRecord({
         event.target.blur();
       }}
       ref={article}
+      {...focusGoesTo(`[data-thread-row="${CSS.escape(record.id)}"]`)}
     >
       <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
         <KindWords text={threadRow(record, names)} />

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { dsGhostControl } from "../../components/design-controls";
@@ -236,6 +237,7 @@ export function AskRecipients({
     staleTime: 30_000,
     subscribed,
   });
+  const subscribersRead = usePageRead(["subscribers", subscription?.id], subscribersQuery);
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
@@ -248,7 +250,7 @@ export function AskRecipients({
   });
   const counted =
     !followersUnread &&
-    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError));
+    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersRead.replaced));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&
@@ -287,7 +289,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError &&
+    !subscribersRead.replaced &&
     ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
   ) {
     return null;
@@ -356,7 +358,7 @@ export function AskRecipients({
             <StripMeasure
               className="whitespace-nowrap"
               text={
-                subscribersQuery.isError || followersUnread
+                subscribersRead.replaced || followersUnread
                   ? heading
                   : reachLabel({ count, unknownRoute })
               }
@@ -482,7 +484,7 @@ export function AskRecipients({
           ) : null}
         </>
       )}
-      {subscribersQuery.isError ? (
+      {subscribersRead.replaced ? (
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
@@ -492,7 +494,7 @@ export function AskRecipients({
                 : RECIPIENTS_NOT_LOADED
             }
             onRetry={() => subscribersQuery.refetch()}
-            retrying={subscribersQuery.isFetching}
+            reads={[subscribersRead]}
           />
         </div>
       ) : null}

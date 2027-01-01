@@ -25,6 +25,9 @@ import {
 import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
+  armAcceptedPress,
+  focusLost,
+  holdHandOff,
   pressOfWrite,
   pressWriteOut,
   useFocusPlace,
@@ -69,17 +72,10 @@ function uploadName(file: File, name: string | undefined): string {
   return name ?? (file.name || "artifact");
 }
 
-/**
- *
- */
 export type UploadBase =
   | { readonly token: string | undefined; readonly deleteCount: number | undefined }
   | { readonly unreadable: unknown };
 
-/**
- *
- *
- */
 export async function captureUploadBase(
   owner: ArtifactOwner,
   file: File,
@@ -562,8 +558,13 @@ export function useArtifactUpload(
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
     const ending = upload.variables?.file === file ? upload.error : undefined;
-    const readBase = uploadBaseReader(owner, file, await base, name);
-    upload.anew({ file, name, readBase, summary: said === "" ? undefined : said }, ending);
+    const release = holdHandOff();
+    try {
+      const readBase = uploadBaseReader(owner, file, await base, name);
+      upload.anew({ file, name, readBase, summary: said === "" ? undefined : said }, ending);
+    } finally {
+      release();
+    }
   };
   const receive = (file: File | undefined) => {
     if (file === undefined || refusal !== null) {
@@ -572,6 +573,8 @@ export function useArtifactUpload(
     upload.forgetUnanswered();
     const base = captureUploadBase(owner, file, name);
     if (immediate) {
+      const chooser = document.activeElement;
+      if (chooser !== null && !focusLost()) armAcceptedPress(chooser);
       setPressed(file);
       void send(file, base);
     } else {

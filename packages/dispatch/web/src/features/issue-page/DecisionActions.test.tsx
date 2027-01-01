@@ -13,6 +13,7 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import {
@@ -426,6 +427,55 @@ test("guard: Keep pressed by keyboard puts the focus on the decision's row at it
     view.unmount();
     client.clear();
     keepDecision.mockRestore();
+    decisions.mockRestore();
+    text.mockRestore();
+  }
+});
+
+test("Send change hands the focus, which it gave to the decision's row, to an error that takes the page's place after it", async () => {
+  const answer = Promise.withResolvers<never>();
+  const createComment = answerIssueComments().mockReturnValue(answer.promise);
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const text = spyDocumentText(DOCUMENT_TEXT);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["decisions", KEY], read);
+  const page = (failed: boolean) => (
+    <QueryClientProvider client={client}>
+      {failed ? (
+        <main key="failed">
+          <ReplacingError label="Back to inbox" />
+        </main>
+      ) : (
+        <main>
+          <div data-node-row="" tabIndex={-1}>
+            <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+          </div>
+        </main>
+      )}
+    </QueryClientProvider>
+  );
+  const view = render(page(false));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
+    const send = screen.getByRole("button", { name: CONTROL_LABELS.send_change });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await act(async () => answer.resolve({ id: "comment-1" } as never));
+    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    view.rerender(page(true));
+    const back = screen.getByRole("button", { name: "Back to inbox" });
+    expect(focusedName(back, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    stopFocusFixup();
+    view.unmount();
+    client.clear();
+    createComment.mockRestore();
     decisions.mockRestore();
     text.mockRestore();
   }

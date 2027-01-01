@@ -1,9 +1,10 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage } from "../../api/client";
+import { usePageRead, useReadState } from "../../api/page-error";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -21,17 +22,18 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
-import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
+import { retryPages, useReadButton } from "../../hooks/read-button";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { badgePrimary } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   linkHoverText,
   linkText,
   textMutedOnSurface,
@@ -389,11 +391,15 @@ function PagedReferenceDisclosure({
   readonly issueKey: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const page = useInfiniteQuery({
-    ...issueReferencesPageQuery(issueKey, direction),
-    enabled: open,
+  const client = useQueryClient();
+  const pagesQuery = issueReferencesPageQuery(issueKey, direction);
+  const page = useInfiniteQuery({ ...pagesQuery, enabled: open });
+  const { error } = useReadState(pagesQuery.queryKey);
+  const more = useReadButton({
+    reads: [page],
+    start: () => void page.fetchNextPage(),
+    words: { busy: "Loading more references…", idle: "Show more references" },
   });
-  const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
     const byKey = new Map<string, ReferenceDisclosureItem>();
@@ -417,26 +423,21 @@ function PagedReferenceDisclosure({
                 />
               ))}
             </ul>
-          ) : page.isPending ? (
+          ) : page.isPending && error === undefined ? (
             <p className={textMutedOnSurface} role="status">
               Loading references…
             </p>
           ) : null}
-          {page.isError ? (
+          {error !== undefined ? (
             <QueryError
-              error={page.error}
-              message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-              onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
-              retrying={page.isFetching}
+              error={error}
+              message={`References unavailable: ${apiErrorMessage(error, "the read failed")}`}
+              onRetry={retryPages(page, client, pagesQuery.queryKey)}
+              reads={[page]}
             />
           ) : page.hasNextPage ? (
-            <Button
-              onClick={morePress.onClick}
-              pending={page.isFetching}
-              type="button"
-              variant="ghost"
-            >
-              Show more references
+            <Button {...more.props} pending={more.out} type="button" variant="ghost">
+              {more.label}
             </Button>
           ) : null}
         </section>
@@ -559,7 +560,10 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
   });
-  const references = useQuery(issueReferenceCountsQuery(issueKey));
+  const read = usePageRead(issueArtifactsQuery(issueKey).queryKey, artifacts);
+  const referencesQuery = issueReferenceCountsQuery(issueKey);
+  const references = useQuery(referencesQuery);
+  const referencesRead = usePageRead(referencesQuery.queryKey, references);
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -594,11 +598,15 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
     );
   }
-  if (artifacts.isPending) {
-    return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
+  if (read.replaced) {
+    return (
+      <div className="pt-3">
+        <PageError message={ARTIFACTS_NOT_LOADED} reads={[read]} />
+      </div>
+    );
   }
   if (artifacts.data === undefined) {
-    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
+    return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
 
   const actions: BarActionProps[] = [
@@ -610,6 +618,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
 
   return (
     <div className="space-y-3 pt-3" ref={tab}>
+      <RefreshFailed reads={[read]} what="the artifacts" />
       <ControlRow
         actions={actions}
         search={{
@@ -628,23 +637,16 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         </p>
       )}
       {}
-      {references.isError ? (
+      {referencesRead.replaced ? (
         <QueryError
-          error={references.error}
-          message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => references.refetch()}
-          retrying={references.isFetching}
+          error={referencesRead.error}
+          message={`References unavailable: ${apiErrorMessage(referencesRead.error, "the read failed")}`}
+          onRetry={() => void references.refetch()}
+          reads={[references]}
         />
       ) : references.data === undefined ? null : (
         <References issueKey={issueKey} references={references.data} />
       )}
-      {artifacts.isError ? (
-        <QueryError
-          message={ARTIFACTS_NOT_LOADED}
-          onRetry={() => artifacts.refetch()}
-          retrying={artifacts.isFetching}
-        />
-      ) : null}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
           <p

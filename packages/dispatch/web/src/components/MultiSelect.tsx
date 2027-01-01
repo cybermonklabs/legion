@@ -41,7 +41,14 @@ import {
   FieldSearch,
   useKeptFoot,
 } from "./field-list";
-import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
+import {
+  armHeldControl,
+  armPickFrom,
+  focusLost,
+  focusNoScroll,
+  keepRepeatsAway,
+  useFocusLossOwner,
+} from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { TruncatedText } from "./TruncatedText";
@@ -255,6 +262,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const [asked, setAsked] = useState(0);
   const opening = useRef<Opening | null>(null);
   const awaiting = useRef<Awaiting | null>(null);
+  const afterOptionsRef = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(
+    afterOptionsRef,
+    () => inputRef.current !== null && focusNoScroll(inputRef.current)
+  );
 
   const labelOf = (option: string) => optionLabel(option) ?? option;
   const createRow = (words: string) => {
@@ -349,6 +361,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         ? selected.filter((current) => normalizeValue(current) !== normalizeValue(value))
         : [...selected, value]
     );
+  };
+  const close = (how: ListClosing) => {
+    const trigger = triggerRef.current;
+    if (!single && trigger !== null && (how === "escape" || how === "tab" || how === "trigger")) {
+      armPickFrom(trigger);
+    }
+    onOpenChange(false, how);
   };
   const create = (value: string) => {
     setActiveValue(value);
@@ -544,7 +563,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (event.key === "Tab") {
       event.preventDefault();
       if (anchorRef !== undefined) giveBack();
-      onOpenChange(false, "tab");
+      close("tab");
     }
   };
 
@@ -590,7 +609,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         onOpenChange(true);
         return;
       }
-      onOpenChange(false, "trigger");
+      close("trigger");
       if (restoreFocusTo !== undefined) giveBack();
     },
     onFocus: (event: FocusEvent<HTMLButtonElement>) => {
@@ -667,7 +686,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             giveBack={restoreFocusTo === undefined ? undefined : giveBack}
             id={panelId}
             label={anchorRef === undefined ? undefined : label}
-            onOpenChange={onOpenChange}
+            onOpenChange={(_open, how) => close(how)}
             onScroll={({ currentTarget }) => {
               const { clientHeight, scrollHeight, scrollTop } = currentTarget;
               if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
@@ -718,7 +737,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   />
                 )}
               </ChoiceRows>
-              {props.afterOptions}
+              {props.afterOptions === undefined ? null : (
+                <div ref={afterOptionsRef}>{props.afterOptions}</div>
+              )}
               {error === null ? null : <FieldFailure id={errorId} message={error} />}
               {props.mode === "single" || !drawsFoot ? null : (
                 <FieldClear

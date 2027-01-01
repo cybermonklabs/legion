@@ -7,6 +7,7 @@ import "../doc/review-write";
 import "../inbox/agree-write";
 import "../inbox/compose-broadcast-kind";
 import "../inbox/define-write";
+import "../inbox/request-approval-write";
 import "../inbox/unfollow-write";
 import "../issue/issue-field-writes";
 import "../issue/pin-write";

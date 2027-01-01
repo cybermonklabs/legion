@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef } from "react";
 
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfSave, pressSaveStarts, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { sendMade } from "../shell/typing-hold";
@@ -65,9 +65,14 @@ export function useComposerSend(
   const pending = useSending(preparationKey);
   const preparationOptions = useStableMutationOptions({
     mutationFn: async ({ focus, mutationKey, prepare, refused }: PreparingSend) => {
-      const ready = await prepare();
-      if (ready === undefined) refused();
-      else store.send(mutationKey, ready.request, ready.visibleDraft, focus, refused);
+      const out = pressSaveStarts(focus);
+      try {
+        const ready = await prepare();
+        if (ready === undefined) refused();
+        else store.send(mutationKey, ready.request, ready.visibleDraft, focus, refused);
+      } finally {
+        out(false);
+      }
     },
     mutationKey: preparationKey,
     networkMode: "always",
@@ -112,7 +117,7 @@ export function useComposerSend(
       if (send === undefined) return;
       const refused = sendMade();
       if (typeof send === "function") {
-        preparation.mutate({ focus: pressOfWrite(), mutationKey: key, prepare: send, refused });
+        preparation.mutate({ focus: pressOfSave(), mutationKey: key, prepare: send, refused });
       } else {
         if (preparation.error !== null) preparation.reset();
         store.send(key, send.request, send.visibleDraft, undefined, refused);

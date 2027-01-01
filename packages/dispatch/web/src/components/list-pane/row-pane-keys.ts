@@ -1,5 +1,6 @@
 import type { KeyBinding, ShortcutEffect } from "../../features/shell/keymap";
 import { loadWholePage } from "../../lib/page-address";
+import { readsThePage } from "../../lib/page-main";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";
 
@@ -152,7 +153,7 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       when: () =>
         showsRow &&
         page.scroller() !== null &&
-        (page.focusInList() || document.activeElement === document.body) &&
+        (page.focusInList() || readsThePage()) &&
         (overControls || document.activeElement?.matches(PRESSED_BY_SPACE) !== true),
     })),
     openRow: {

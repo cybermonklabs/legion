@@ -197,6 +197,7 @@ test.each([
   const create = spyOn(api, "createMessage").mockReturnValue(answer.promise);
   const client = signedInAsReader(newQueryClient());
   const drawn = drawThreads(threadsAt(ROOT.id), { client });
+  const stopFixup = emulateChromiumFocusFixup();
   try {
     await openBoxes(user);
     const composer = within(box(ROOT.id) as HTMLElement);
@@ -207,8 +208,14 @@ test.each([
       sent: () => create.mock.calls.length,
     });
     expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
+    await act(async () => answer.resolve(CREATED));
+    await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
+    await afterFrameAndTasks();
+    const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
+    expect<(Element | null)[]>(replies).toContain(document.activeElement);
   } finally {
     await act(async () => answer.resolve(CREATED));
+    stopFixup();
     drawn.done();
     create.mockRestore();
     window.restore();
@@ -312,6 +319,14 @@ test("Retry hands the focus on at its press", async () => {
     expect(retry).not.toBeInTheDocument();
     const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
     expect<(Element | null)[]>(replies).toContain(document.activeElement);
+
+    act(() => composer.getByRole("button", { name: "Sending…" }).focus());
+    await act(async () => answer.resolve(CREATED));
+    await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-entry-reply="${ROOT.id}"]`) ?? null
+    );
   } finally {
     await act(async () => answer.resolve(CREATED));
     stopFixup();
@@ -378,6 +393,9 @@ test("an input method's Escape in the box under an entry leaves the box open, an
       })
     ).toEqual({ composing: true, plain: false, safari: true });
     expect(box(ROOT.id), "a plain Escape left the box open").toBeUndefined();
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-entry-reply="${ROOT.id}"]`) ?? null
+    );
   } finally {
     drawn.done();
     window.restore();

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { currentRead } from "../../__tests__/kept-page";
 import { test } from "../../__tests__/unmounting-test";
 import type { ItemLanding } from "../issue/useItemLanding";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
@@ -58,9 +59,8 @@ test("an ask in a document opens its thread in the Threads tab from its own addr
   const inSpec: ItemLanding = { kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
   expect(landingOf({ landing: inSpec, path, threads: true })).toBe(thread);
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: true })).toBe("stays");
-  expect(landingOf({ inDocument: true, landing: { kind: "turn" }, path, threads: true })).toBe(
-    thread
-  );
+  const turn: ItemLanding = { kind: "turn", read: currentRead };
+  expect(landingOf({ inDocument: true, landing: turn, path, threads: true })).toBe(thread);
   const moved: ItemLanding = { kind: "redirect", owner: "CORE-2", to: "/issues/CORE-2/ask/ask-1" };
   expect(landingOf({ landing: moved, path, threads: true })).toBe("stays");
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: false })).toBe("stays");

@@ -9,6 +9,7 @@ import {
   hashKey,
   notifyManager,
   type Query,
+  type QueryCache,
   type QueryCacheNotifyEvent,
   QueryClient,
   type QueryClientConfig,
@@ -20,21 +21,18 @@ import {
   type RefetchQueryFilters,
   timeoutManager,
   type Updater,
-  useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
-
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
   isEventHeadUnavailable,
-  isMissingOrForbidden,
   isNotOfferedYet,
   isReadRefusal,
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { inboxReadsBeside, isInboxNumber, otherReadsOf } from "./other-reads";
 import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,
@@ -232,9 +230,9 @@ export class DispatchQueryClient extends QueryClient {
     const onOnline = cache.onOnline.bind(cache);
     cache.onFocus = () => readingAs(backgroundRead(), onFocus);
     cache.onOnline = () => readingAs(backgroundRead(), onOnline);
+    cache.subscribe((event) => noteRead(cache, event));
     cache.subscribe((event) => {
       noteReadContext(event);
-      noteRead(event);
       if (event.type !== "updated" || event.action.type !== "success") return;
       if (!isAskListKey(event.query.queryKey)) return;
       if (event.action.manual === true) return;
@@ -456,45 +454,108 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
-interface FailedRead {
-  readonly error: Error;
-  readonly gone: boolean;
+export interface FailedRead {
+  readonly refused: boolean;
+  readonly error: unknown;
   readonly nextPage: boolean;
 }
 
+const refusedAttempts = new WeakMap<Query, unknown>();
 const failedReads = new WeakMap<Query, FailedRead>();
+const refusedItself = new WeakSet<Query>();
+const actedSinceRead = new WeakMap<Query, Promise<unknown> | undefined>();
 
-function noteRead(event: QueryCacheNotifyEvent): void {
-  if (event.type !== "updated" || !answersAFetch(event)) return;
+export function endsRead(event: QueryCacheNotifyEvent): boolean {
+  if (event.type !== "updated") return false;
+  const { action } = event;
+  if (action.type === "success") return action.manual !== true;
+  return action.type === "error" && !(action.error instanceof CancelledError);
+}
+
+function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
+  if (event.type !== "updated") return;
   const { action, query } = event;
-  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
-  const before = failedReads.get(query);
-  if (nextPage && before?.nextPage === false) return;
-  if (action.type !== "error") {
-    failedReads.delete(query);
+  if (action.type === "fetch") {
+    refusedAttempts.delete(query);
     return;
   }
-  const { error } = action;
-  const gone = before?.gone === true || isMissingOrForbidden(error);
-  failedReads.set(query, { error, gone, nextPage });
+  if (action.type === "setState") {
+    const emptied = query.state.status === "pending";
+    if (emptied && failedReads.get(query)?.refused !== true) failedReads.delete(query);
+    return;
+  }
+  const ended = endsRead(event);
+  if (action.type === "success") {
+    if (
+      ended &&
+      (query.state.fetchMeta?.fetchMore === undefined || failedReads.get(query)?.nextPage === true)
+    ) {
+      failedReads.delete(query);
+      refusedItself.delete(query);
+      if (actedSinceRead.get(query) !== query.promise) actedSinceRead.delete(query);
+      for (const read of inboxReadsBeside(cache, query)) {
+        if (isInboxNumber(read)) refusedItself.delete(read);
+        if (failedReads.get(read)?.refused === true && !refusedItself.has(read)) {
+          failedReads.delete(read);
+        }
+      }
+    }
+    return;
+  }
+  if (!ended && action.type !== "failed") return;
+  const { error } = action as { readonly error: unknown };
+  if (
+    isReadRefusal(error) &&
+    (!refusedAttempts.has(query) || isNotOfferedYet(refusedAttempts.get(query)))
+  ) {
+    refusedAttempts.set(query, error);
+  }
+  if (!ended) return;
+  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
+  if (!refusedAttempts.has(query)) {
+    noteFailure(query, { error, nextPage, refused: false });
+    return;
+  }
+  refusedItself.add(query);
+  const failed = { error: refusedAttempts.get(query), nextPage, refused: true };
+  for (const read of [query, ...otherReadsOf(cache, query)]) noteFailure(read, failed);
 }
 
-function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
-  const query = client.getQueryCache().find({ exact: true, queryKey });
-  return query === undefined ? undefined : failedReads.get(query);
+function noteFailure(query: Query, failed: FailedRead): void {
+  const standing = failedReads.get(query);
+  const nextPage = failed.nextPage && standing?.nextPage !== false;
+  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) {
+    if (standing.nextPage && !nextPage) failedReads.set(query, { ...standing, nextPage });
+    return;
+  }
+  if (standing?.nextPage === false && failed.nextPage && !failed.refused) return;
+  failedReads.set(query, { ...failed, nextPage });
 }
 
-export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
-  const client = useQueryClient();
-  const queryHash = hashKey(queryKey);
-  const subscribe = useCallback(
-    (onChange: () => void) =>
-      client.getQueryCache().subscribe((event) => {
-        if (event.query.queryHash === queryHash && answersAFetch(event)) onChange();
-      }),
-    [client, queryHash]
-  );
-  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+function failureOf(query: Query): FailedRead | undefined {
+  const { error, status } = query.state;
+  const noted = failedReads.get(query);
+  if (noted !== undefined || status !== "error") return noted;
+  return {
+    error,
+    nextPage: query.state.fetchMeta?.fetchMore !== undefined,
+    refused: isReadRefusal(error),
+  };
+}
+
+export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  return query === undefined ? undefined : failureOf(query);
+}
+
+export function noteAct(client: QueryClient, queryKey: QueryKey): void {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  if (query !== undefined) actedSinceRead.set(query, fetchOut(query));
+}
+
+export function actNotReadBack(client: QueryClient, queryKey: QueryKey): boolean {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  return query !== undefined && actedSinceRead.has(query) && failureOf(query) !== undefined;
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
@@ -510,11 +571,6 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
 
 const notes = new WeakMap<QueryClient, Promise<void>[]>();
 
-/**
- * Runs `read`, and adds to `reads` one promise for each query that it reads again before its first
- * `await`. The promise resolves when Dispatch has answered that read, also where it is queued behind
- * an earlier one, or a later read of the same query when that one got no answer.
- */
 export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read: () => T): T {
   const outer = notes.get(client);
   notes.set(client, reads);
@@ -533,25 +589,17 @@ function nextAnswer(client: QueryClient, query: Query): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
   const stop = cache.subscribe((event) => {
     if (event.query !== query) return;
-    const action = event.type === "updated" ? event.action : undefined;
-    const isRead = action?.type === "success" && action.manual !== true;
-    const isRefused = action?.type === "error" && isReadRefusal(action.error);
-    if (!isRead && !isRefused && drawn()) return;
+    const answered = endsRead(event) && failureOf(query)?.refused !== false;
+    if (!answered && drawn()) return;
     stop();
-    resolve(isRead);
+    resolve(answered && failureOf(query) === undefined);
   });
   return promise;
 }
 
-/**
- * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
- * answer. A refusal is an answer; a value that a write puts into the query is none.
- */
 export async function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  if (query?.state.status === "error" && !isReadRefusal(query.state.error)) {
-    await nextAnswer(client, query);
-  }
+  if (query !== undefined && failureOf(query)?.refused === false) await nextAnswer(client, query);
 }
 
 /**
@@ -573,6 +621,17 @@ export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promi
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
+}
+
+const signInNews = new WeakMap<QueryClient, number>();
+
+export function signInToldAt(client: QueryClient): number {
+  return signInNews.get(client) ?? 0;
+}
+
+export function askAfterSignInNews(client: QueryClient): Promise<void> {
+  signInNews.set(client, Date.now());
+  return askSignInAgain(client);
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {

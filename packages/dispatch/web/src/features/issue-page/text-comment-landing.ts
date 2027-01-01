@@ -1,5 +1,5 @@
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { useQuery } from "@tanstack/react-query";
+import { type FetchStatus, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import type { IssueDetails } from "../../api/types";
@@ -19,9 +19,10 @@ export interface AddressedTextThread {
 }
 
 interface TextPositionFailure {
+  readonly error: unknown;
   readonly failure: number;
+  readonly fetchStatus: FetchStatus;
   readonly retry: () => void;
-  readonly retrying: boolean;
 }
 
 function pathInConversation(
@@ -114,9 +115,10 @@ export function useAddressedTextThread(
     return {
       pending,
       unavailable: {
+        error: position.error,
         failure: Math.max(position.errorUpdatedAt, position.dataUpdatedAt),
+        fetchStatus: position.fetchStatus,
         retry: () => void position.refetch(),
-        retrying: position.isFetching,
       },
     };
   }

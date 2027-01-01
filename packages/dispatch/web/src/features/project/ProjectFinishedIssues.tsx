@@ -8,10 +8,9 @@ import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { LoadingLine } from "../../components/LoadingLine";
-import { QueryError } from "../../components/QueryError";
-import type { ReadAgainFocus } from "../../components/read-again-focus";
-import { StepButton } from "../../components/StepButton";
+import type { PageRead } from "../../api/page-error";
+import { PageError } from "../../components/PageError";
+import { ReadStepButton } from "../../components/ReadStepButton";
 import {
   TableBody,
   TableCell,
@@ -21,6 +20,7 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { readOut } from "../../hooks/read-button";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 
@@ -89,36 +89,26 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
-  failed?: { readonly retry: () => void; readonly retrying: boolean } | undefined;
-  focus: ReadAgainFocus;
   page: PageOfFinishedIssue | undefined;
+  read: PageRead;
   setOffset: (offset: number) => void;
+  step: "next" | "previous" | undefined;
 }
 
 export function ProjectFinishedIssues({
-  failed,
-  focus,
   page,
+  read,
   setOffset,
+  step,
 }: FinishedIssuePage): ReactNode {
-  if (failed !== undefined) {
-    return (
-      <div {...focus}>
-        <QueryError
-          message="Could not load this project's finished issues."
-          onRetry={failed.retry}
-          retrying={failed.retrying}
-        />
-      </div>
-    );
-  }
   if (page === undefined) {
-    return <LoadingLine>Loading finished issues…</LoadingLine>;
+    return <PageError message="Could not load this project's finished issues." reads={[read]} />;
   }
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
+  const busy = step !== undefined && readOut(read);
   return (
-    <div className="flex flex-col gap-1" {...focus}>
+    <div className="flex flex-col gap-1">
       <TableShell holdsControls label="Finished issues" size="compact">
         <TableHead>
           <TableHeadCell>Issue</TableHeadCell>
@@ -139,18 +129,20 @@ export function ProjectFinishedIssues({
       </TableShell>
       {page.total > page.limit || page.offset > 0 ? (
         <div className="flex flex-wrap justify-end gap-2">
-          <StepButton
-            onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
+          <ReadStepButton
+            busy={busy}
+            onPress={() => setOffset(Math.max(0, page.offset - page.limit))}
+            read={step === "previous" ? read : undefined}
             refused={page.offset === 0 ? "This is the first page." : undefined}
-          >
-            Previous page
-          </StepButton>
-          <StepButton
-            onClick={() => setOffset(nextOffset)}
+            words={{ busy: "Loading previous page…", idle: "Previous page" }}
+          />
+          <ReadStepButton
+            busy={busy}
+            onPress={() => setOffset(nextOffset)}
+            read={step === "next" ? read : undefined}
             refused={nextOffset >= page.total ? "This is the last page." : undefined}
-          >
-            Next page
-          </StepButton>
+            words={{ busy: "Loading next page…", idle: "Next page" }}
+          />
         </div>
       ) : null}
     </div>

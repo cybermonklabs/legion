@@ -10,6 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -125,11 +126,12 @@ function renderTab(
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <ArtifactsTab isClosed={isClosed} />
+        <main>
+          <ArtifactsTab isClosed={isClosed} />
+        </main>
         <Location />
       </QueryClientProvider>
-    </MemoryRouter>,
-    { container: document.body.appendChild(document.createElement("main")) }
+    </MemoryRouter>
   );
   return { getIssueReferences, listArtifacts, view };
 }
@@ -211,6 +213,110 @@ test("opening References reads its first page and leaves Referenced by closed", 
   }
 });
 
+test("an opened list of references keeps its rows and the focus when a later read of the counts gets no answer, and goes when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  let failure: Error | undefined;
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        if (failure !== undefined) throw failure;
+        return { references_count: 1, referenced_by_count: 0, truncated: false };
+      }
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: "link-0", kind: "issue" }),
+              name: "Linked issue 0",
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 50,
+        offset: 0,
+        total: 1,
+      };
+    },
+    { queryClient }
+  );
+  const readAgain = (error: Error) => {
+    failure = error;
+    return act(() => queryClient.invalidateQueries());
+  };
+  try {
+    const summary = await screen.findByText("References (1)");
+    await user.click(summary);
+    const row = await screen.findByText("Linked issue 0");
+    expect(summary).toHaveFocus();
+    await readAgain(noAnswer());
+    expect(screen.getByText("Linked issue 0")).toBe(row);
+    expect(screen.queryByText(/References unavailable/)).not.toBeInTheDocument();
+    expect(summary).toHaveFocus();
+
+    await readAgain(refusal());
+    expect(screen.queryByText("Linked issue 0")).not.toBeInTheDocument();
+    expect(screen.getByText(/References unavailable/)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    queryClient.clear();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("Show more references is held while it reads, and hands the focus on once the last page is in", async () => {
+  const user = userEvent.setup();
+  const last = Promise.withResolvers<void>();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+    if (shape.counts === "only") {
+      return { references_count: 51, referenced_by_count: 0, truncated: false };
+    }
+    const offset = shape.offset ?? 0;
+    if (offset > 0) await last.promise;
+    return {
+      items: Array.from({ length: offset === 0 ? 50 : 1 }, (_, i) => ({
+        also_references: false,
+        row: {
+          node: graphNode({ id: `link-${offset + i}`, kind: "issue" }),
+          name: `Linked issue ${offset + i}`,
+          kinds: ["mentions"],
+          via: { id: "CORE-1", kind: "issue" },
+        },
+      })),
+      limit: 50,
+      offset,
+      total: 51,
+    };
+  });
+  try {
+    await user.click(await screen.findByText("References (51)"));
+    const more = await screen.findByRole("button", { name: "Show more references" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    expect(getIssueReferences).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(more);
+    expect(more).toHaveAccessibleName("Loading more references…");
+    expect(more.getAttribute("data-acts-at-once")).toBeNull();
+
+    await act(async () => last.resolve());
+    await screen.findByText("Linked issue 50");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(document.activeElement).toHaveTextContent("References (51)");
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
 test.each(["with", "without"] as const)(
   "Show more references hands the focus on once the last page is in, %s a connection",
   async (connection) => {
@@ -251,6 +357,7 @@ test.each(["with", "without"] as const)(
       await user.keyboard("{Enter}");
       await afterFrameAndTasks();
       expect(document.activeElement).toBe(more);
+      expect(more).toHaveAttribute("aria-disabled", "true");
       await act(async () => onlineManager.setOnline(true));
       await act(async () => last.resolve());
       await screen.findByText("Linked issue 1");
@@ -268,6 +375,59 @@ test.each(["with", "without"] as const)(
     }
   }
 );
+
+test("Retry of a failed references next page reads that page again and clears its error", async () => {
+  const user = userEvent.setup();
+  const asked: number[] = [];
+  let lost = true;
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 2, referenced_by_count: 0, truncated: false };
+      }
+      const offset = shape.offset ?? 0;
+      asked.push(offset);
+      if (offset > 0 && lost) throw noAnswer();
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: `link-${offset}`, kind: "issue" }),
+              name: `Linked issue ${offset}`,
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 1,
+        offset,
+        total: 2,
+      };
+    },
+    { queryClient: client }
+  );
+  try {
+    await user.click(await screen.findByText("References (2)"));
+    await user.click(await screen.findByRole("button", { name: "Show more references" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByText("Linked issue 0")?.textContent).toBe("Linked issue 0");
+    lost = false;
+    await user.click(retry);
+    await screen.findByText("Linked issue 1");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true)
+    );
+    expect(asked).toEqual([0, 1, 1]);
+  } finally {
+    view.unmount();
+    client.clear();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
 
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
@@ -297,7 +457,6 @@ test("a closed issue's Artifacts tab refuses a new document and an upload before
     await user.click(upload);
     expect(pick).not.toHaveBeenCalled();
     const file = new File(["png"], "late.png", { type: "image/png" });
-    // A drop of files, which user-event has no form for.
     fireEvent.drop(screen.getByTestId("artifact-diagram-png"), { dataTransfer: { files: [file] } });
     expect(screen.queryByText("late.png")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Summary (optional)")).not.toBeInTheDocument();
@@ -477,6 +636,72 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
     ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("Upload keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["png"], "photo.png", { type: "image/png" })
+    );
+    await screen.findByRole("textbox", { name: "Summary (optional)" });
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    listArtifacts.mockRejectedValue(noAnswer());
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not refresh the artifacts. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expect(pressed).not.toBeInTheDocument();
+    expectKept(
+      "the artifacts",
+      within(bar()).getByRole("button", { name: "Upload" }),
+      "the bar's Upload"
+    );
+  } finally {
+    view.unmount();
+    stopFixup();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("Upload hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], undefined, {
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["png"], "photo.png", { type: "image/png" })
+    );
+    await screen.findByRole("textbox", { name: "Summary (optional)" });
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    listArtifacts.mockRejectedValue(refusal());
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not load artifacts.");
+    await afterFrameAndTasks();
+    expect(pressed).not.toBeInTheDocument();
+    expectReplaced("Could not load artifacts.");
+  } finally {
+    view.unmount();
+    stopFixup();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
     uploadArtifact.mockRestore();
   }
 });

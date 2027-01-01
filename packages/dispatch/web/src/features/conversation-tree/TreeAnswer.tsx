@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { usePageRead } from "../../api/page-error";
 import { issueAsksQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { AskOptionList } from "../ask-body/AskOptionList";
@@ -38,6 +39,7 @@ export function TreeAnswer({
   readonly onClose: () => void;
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
+  const read = usePageRead(issueAsksQuery(issueKey).queryKey, asks);
   const ask = asks.data?.find((row) => row.id === askId);
   const box = useRef<HTMLDivElement>(null);
   const held = useRef(0);
@@ -56,15 +58,16 @@ export function TreeAnswer({
     field?.scrollIntoView({ block: "nearest" });
   }, [answering]);
   if (ask === undefined) {
-    return asks.isError ? (
+    return read.error === undefined ? null : (
       <div className="pt-1 pb-2 md:pb-1">
         <QueryError
+          error={read.error}
           message={TREE_WORDS.answerFailed}
-          onRetry={() => void asks.refetch()}
-          retrying={asks.isFetching}
+          onRetry={() => void read.refetch()}
+          reads={[read]}
         />
       </div>
-    ) : null;
+    );
   }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;

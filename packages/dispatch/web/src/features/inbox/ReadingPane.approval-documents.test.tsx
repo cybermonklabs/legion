@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -12,11 +12,15 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
-import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
+import {
+  pressEachControlAtItsOwnPlace,
+  waitOutTheSecondOfANewVersion,
+} from "../../__tests__/press-places";
 import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Artifact,
@@ -55,6 +59,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+pressEachControlAtItsOwnPlace();
 installInboxApiMocks();
 installInboxIssueAskReads("CORE-1");
 
@@ -341,7 +346,7 @@ function renderApproval(
   Shown = Pane
 ) {
   const runtime = { ...fake.runtime, createEditor: paintChanges(fake.runtime.createEditor) };
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -637,7 +642,7 @@ for (const [read, key, refuse] of [
     () => getArtifactVersion.mockRejectedValue(new Error("the version is unread")),
   ],
 ] as const) {
-  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line, and says nothing`, async () => {
+  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line, and says so with Retry`, async () => {
     const { client, view } = renderApproval(twoDocumentApproval());
 
     try {
@@ -652,7 +657,8 @@ for (const [read, key, refuse] of [
       expect(client.getQueryState([...key])?.status).toBe("error");
       expect(screen.queryByText("Could not open spec.md.")).toBeNull();
       expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      const old = readFailure("Could not refresh this document. Showing what was last loaded.");
+      expect(within(old).getByRole("button", { name: "Retry" })).toBeInTheDocument();
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
       expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3");
@@ -683,7 +689,7 @@ for (const [read, key, refuse, restore, words] of [
     DOCUMENT_READ_FAILED,
   ],
 ] as const) {
-  test(`a later read of ${read} that Dispatch refuses says so with Retry over the drawn document, and Retry reads it`, async () => {
+  test(`a later read of ${read} that Dispatch refuses takes the drawn document away and says so with Retry, and Retry draws it again`, async () => {
     const user = userEvent.setup();
     const { client, view } = renderApproval(twoDocumentApproval());
 
@@ -697,13 +703,13 @@ for (const [read, key, refuse, restore, words] of [
       await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
 
       expect(await screen.findByText(words)).toBeInTheDocument();
-      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Document version 4")).toBeNull();
 
       restore();
       await user.click(within(readFailure(words)).getByRole("button", { name: "Retry" }));
 
-      await waitFor(() => expect(screen.queryByText(words)).toBeNull());
-      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      expect(screen.queryByText(words)).toBeNull();
     } finally {
       view.unmount();
     }

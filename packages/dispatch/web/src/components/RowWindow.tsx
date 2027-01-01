@@ -22,10 +22,9 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
-import { armHeldClick } from "./held-press";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import {
   type PagingEvent,
@@ -490,6 +489,7 @@ export interface RowWindowProps<Row>
 }
 
 export interface PageButton {
+  readonly read: ButtonRead;
   readonly reading: "next-page" | "refresh" | undefined;
   readonly ref: RefObject<HTMLButtonElement | null>;
   readonly words: Readonly<Record<"next-page" | "ready" | "refresh", string>>;
@@ -502,20 +502,18 @@ function PageButtonControl({
   readonly button: PageButton;
   readonly paging: Paging;
 }): ReactNode {
+  const { read, reading, ref, words } = button;
+  const more = useReadButton({
+    reads: [read],
+    ref,
+    start: paging.press,
+    words: { busy: words[reading ?? "next-page"], idle: words.ready },
+  });
   if (paging.shown === "end") return null;
-  const state = button.reading ?? "ready";
   return (
     <div className="mt-3 grid">
-      <Button
-        data-window-next={state}
-        onClick={(event) => {
-          armHeldClick(event);
-          paging.press();
-        }}
-        pending={button.reading !== undefined}
-        ref={button.ref}
-      >
-        {button.words[state]}
+      <Button {...more.props} data-window-next={reading ?? "ready"} pending={more.out}>
+        {more.label}
       </Button>
     </div>
   );
@@ -548,6 +546,7 @@ function ContinuationControl({
         </p>
       ) : null}
       <Button
+        data-acts-at-once={undefined}
         onClick={(event) => {
           onPagePress?.(event.currentTarget);
           paging.press();

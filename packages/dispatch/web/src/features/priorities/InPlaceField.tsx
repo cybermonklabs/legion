@@ -1,5 +1,6 @@
 import { Button, Chip, Field, Input } from "@legion/design/ui";
 import {
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -9,6 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { armAcceptedPress } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -55,6 +57,7 @@ export function ChangedMeanwhile({
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
           <span className="flex flex-wrap items-center gap-3 xl:any-pointer-coarse:gap-y-6">
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onUse(mine[0]);
@@ -63,6 +66,7 @@ export function ChangedMeanwhile({
               Use my text
             </Button>
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onKeepTheirs();
@@ -83,6 +87,7 @@ export function ChangedMeanwhile({
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
               <span className="flex items-center xl:any-pointer-coarse:min-h-11">
                 <Button
+                  data-acts-at-once=""
                   onClick={(event) => {
                     armHeldClick(event);
                     onUse(text);
@@ -95,6 +100,7 @@ export function ChangedMeanwhile({
           ))}
           <span className="flex items-center xl:any-pointer-coarse:min-h-11">
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onKeepTheirs();
@@ -164,6 +170,7 @@ export function InPlaceField({
   const [opened, setOpened] = useState(false);
   const returningFocus = useRef(false);
   const box = useRef<HTMLInputElement>(null);
+  const typedIn = useRef<Element | null>(null);
   const base = useRef(value);
   const sent = useRef<readonly SentText[]>([]);
   const made = useRef(value);
@@ -182,9 +189,10 @@ export function InPlaceField({
       sent.current = answered(sent.current, entry, answer);
     });
   };
+  const typed = () => heldText(currentDraft.current, base.current, latest.current.required);
   const save = () => {
     stopTimer(timer);
-    const text = heldText(currentDraft.current, base.current, latest.current.required);
+    const text = typed();
     if (text !== base.current) write(text);
   };
   const saveNow = useRef(save);
@@ -259,17 +267,27 @@ export function InPlaceField({
   const took = (text: string) => {
     changeDraft(text);
     stopTimer(timer);
-    timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+    timer.current = window.setTimeout(() => {
+      const writing = typedIn.current;
+      if (writing !== null && writing === document.activeElement && typed() !== base.current) {
+        armAcceptedPress(writing);
+      }
+      save();
+    }, SAVE_AFTER_MS);
   };
   const typing = {
     maxLength,
     onBlur: saveAndClose,
+    onFocus: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      typedIn.current = event.currentTarget;
+    },
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
       if (closed === undefined) {
         event.currentTarget.blur();
       } else {
+        armAcceptedPress(event.currentTarget);
         returningFocus.current = true;
         saveAndClose();
       }

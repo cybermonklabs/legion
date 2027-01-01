@@ -4,8 +4,8 @@ import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
@@ -19,21 +19,33 @@ import {
   markedText,
 } from "../../__tests__/document-runtime";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
+import {
+  focusedName,
+  heldNotDisabled,
+  pressHeld,
+  tabComesBackTo,
+} from "../../__tests__/held-press";
 import { expectSaidUnderClosedDetails } from "../../__tests__/in-details";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
-import { answerIssuePatches, answerVersionReviews } from "../../__tests__/send-answers";
+import { savePriority } from "../../__tests__/save-priority";
+import {
+  answerArtifactReviews,
+  answerIssuePatches,
+  answerVersionReviews,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -50,12 +62,16 @@ import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/quer
 import type {
   Agent,
   ApprovalGateLine,
+  Artifact,
   ArtifactReview,
+  ArtifactText,
   Ask,
+  AskRead,
   IssueAskRow,
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
+  MessageRead,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -63,10 +79,13 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
-import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
+import { conversationTreeKey } from "../conversation-tree/conversation-wire";
+import { answered, conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
+import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import {
   artifact,
   entryOf,
@@ -232,6 +251,12 @@ function issueWithExternalLink(url: string): IssueDetails {
   return { ...issue, external_links: [{ url }] };
 }
 
+function focusedWords(): string | null | undefined {
+  const { activeElement } = document;
+  if (activeElement?.matches("body, main") === true) return activeElement.tagName;
+  return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent;
+}
+
 let stubbedIssue: IssueDetails = issue;
 
 function stubIssuePage(
@@ -334,9 +359,11 @@ function renderIssuePage(
               {navigateTo === undefined ? null : (
                 <Link to={navigateTo}>Navigate to test route</Link>
               )}
-              <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage />} />
-              </Routes>
+              <main>
+                <Routes>
+                  <Route path="/issues/:key/*" element={<IssuePage />} />
+                </Routes>
+              </main>
             </MarginProvider>
           </DocumentRuntime.Provider>
         </KeymapProvider>
@@ -1292,6 +1319,33 @@ test("IssuePage shows a retryable error and hides the section when the subscribe
   }
 });
 
+test("the old issue page keeps its subscribers when a later read of them gets no answer, and gives them up when Dispatch refuses it", async () => {
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const unavailable = "Subscribed agents unavailable — Envoy listener unreachable.";
+  const readAgain = (error: Error) => {
+    api.getIssueSubscribers = () => Promise.reject(error);
+    return act(() => queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
+  };
+  try {
+    const subscribed = await openSubscribedAgents(1);
+    const unsubscribe = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    await readAgain(noAnswer());
+    expect(screen.getByRole("button", { name: "Unsubscribe" })).toBe(unsubscribe);
+    expect(screen.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
+    expect(screen.queryByText(unavailable)).toBeNull();
+
+    await readAgain(refusal());
+    expect(screen.queryByRole("button", { name: "Unsubscribe" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Subscribers" })).toBeVisible();
+    expect(screen.getByText(unavailable)).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("IssuePage says the agent list is refilling and counts no subscribers from a failed read", async () => {
   const restore = stubIssuePage(issue);
   api.getIssueSubscribers = async () => {
@@ -1347,6 +1401,34 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
     view.unmount();
     unsubscribe.mockRestore();
     restore();
+  }
+});
+
+test("an unsubscribe on the old issue page whose list Dispatch refuses after it hands the focus to that error's Retry", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
+  api.unsubscribeIssueSession = async () => {
+    api.getIssueSubscribers = () => Promise.reject(new ApiError(403, { error: "not yours" }));
+  };
+  const view = renderIssuePage();
+  try {
+    const subscribed = await openSubscribedAgents(1);
+    const opener = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    const words = "Subscribed agents unavailable — Envoy listener unreachable.";
+    const alert = (await screen.findByText(words)).closest<HTMLElement>('[role="alert"]');
+    if (alert === null) throw new Error("the refused list stands in no alert");
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    view.unmount();
+    restore();
+    stopFocusFixup();
   }
 });
 
@@ -2240,6 +2322,122 @@ test("with a requirement in the tree and a written spec, the Spec view draws the
   }
 });
 
+for (const [end, refuses] of [
+  ["gets no answer, both stay under the issue's one line", false],
+  ["is refused, the tree goes and the document stays", true],
+] as const) {
+  test(`with the tree's Spec view above the written spec, when the tree's later read ${end}`, async () => {
+    window.localStorage.removeItem("dispatch.conversation.page:alice");
+    const words = "Each requirement stands under the answer that caused it.";
+    const line = "Could not refresh this issue. Showing what was last loaded.";
+    let read = () =>
+      Promise.resolve(
+        conversationPage([treeNode({ id: IDS.r1, kind: "requirement", text: words })])
+      );
+    const getTree = answerTreeRead(() => read());
+    const restore = stubIssuePage({ ...writtenIssue, conversation_nodes: true });
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage(
+      "/issues/CORE-1/spec",
+      undefined,
+      "The written specification",
+      queryClient
+    );
+    try {
+      await findView("Spec");
+      const panel = within(specPanel(view.container));
+      const requirement = await panel.findByText(words);
+      const written = await panel.findByRole("article", { name: "Document" });
+      read = () =>
+        Promise.reject(refuses ? new ApiError(404, { error: "Issue not found" }) : noAnswer());
+      await act(() => queryClient.refetchQueries({ queryKey: conversationTreeKey("CORE-1") }));
+      if (refuses) {
+        await waitFor(() => expect(panel.queryByText(words)).toBeNull());
+        expect(screen.queryByText(line)).toBeNull();
+      } else {
+        await screen.findByText(line);
+        expect(screen.getAllByText(line)).toHaveLength(1);
+        expect(panel.getByText(words)).toBe(requirement);
+      }
+      expect(panel.getByRole("article", { name: "Document" })).toBe(written);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getTree.mockRestore();
+      restore();
+    }
+  });
+}
+
+test("with the tree's Spec view above the written spec, a document that Dispatch refuses says so in its own place, and the tree's view stays", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const words = "Each requirement stands under the answer that caused it.";
+  answerTree([treeNode({ id: IDS.r1, kind: "requirement", text: words })]);
+  const readText = spyOn(api, "getArtifactText").mockRejectedValue(refusal());
+  const restore = stubIssuePage({ ...writtenIssue, conversation_nodes: true });
+  const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The written specification");
+  try {
+    await findView("Spec");
+    const panel = within(specPanel(view.container));
+    await panel.findByText(words);
+    expect(await panel.findByRole("alert")).toHaveTextContent("You cannot read this");
+    expect(panel.getByText(words)).toBeVisible();
+  } finally {
+    view.unmount();
+    readText.mockRestore();
+    restore();
+  }
+});
+
+test("a refused read of the tree leaves the Decisions view the answered question that only the tree had drawn", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const question = "Which index should the table carry?";
+  let refuses = false;
+  const getTree = answerTreeRead(() =>
+    refuses
+      ? Promise.reject(new ApiError(404, { error: "Issue not found" }))
+      : Promise.resolve(
+          conversationPage([
+            answered(treeNode({ id: openIssueAsk.id, kind: "ask", text: question })),
+          ])
+        )
+  );
+  const restore = stubIssuePage({ ...issue, conversation_nodes: true });
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...NO_DECISIONS,
+    entries: [
+      {
+        ...entryOf(personDecision(openIssueAsk.id)),
+        answered_at: "2026-12-20T11:00:00Z",
+        question,
+      },
+    ],
+  });
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/decisions", undefined, undefined, queryClient);
+  try {
+    await findView("Decisions");
+    const panel = document.getElementById("issue-decisions-panel") as HTMLElement;
+    const inTree = () => panel.querySelector('[data-tree-view="decisions"]');
+    await waitFor(() => expect(inTree()?.textContent).toContain(question));
+    expect(within(panel).getAllByText(question)).toHaveLength(1);
+    refuses = true;
+    await act(() => queryClient.refetchQueries({ queryKey: conversationTreeKey("CORE-1") }));
+    await waitFor(() => expect(inTree()?.textContent ?? "").not.toContain(question));
+    expect(await within(panel).findByText(question)).toBeVisible();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getTree.mockRestore();
+    decisions.mockRestore();
+    restore();
+  }
+});
+
 test("with a tree and nothing written, the Decisions view draws the open questions below the tree's answered ones", async () => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
   answerTree([]);
@@ -2732,6 +2930,64 @@ test("a child's row link whose tree read fails, and a child's plain Conversation
       }
     }
   } finally {
+    restore();
+  }
+});
+
+test("the conversation tree's later read with no answer is said once by the issue's line, whose Retry reads it, on the tabs that draw the tree and on no other", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  let fails = false;
+  const getTree = answerTreeRead(() =>
+    fails
+      ? Promise.reject(noAnswer())
+      : Promise.resolve(
+          conversationPage([
+            treeNode({ id: IDS.post, kind: "comment", text: "An invented post." }),
+            treeNode({ id: IDS.r1, kind: "requirement", text: "An invented requirement." }),
+          ])
+        )
+  );
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const line = "Could not refresh this issue. Showing what was last loaded.";
+  const view = renderIssuePage(
+    "/issues/CORE-1/conversation?conversation=tree",
+    undefined,
+    undefined,
+    queryClient
+  );
+  try {
+    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await within(viewPanel("Conversation")).findAllByText("An invented post.");
+    fails = true;
+    api.getIssue = () => Promise.reject(noAnswer());
+    await act(() => queryClient.refetchQueries({ queryKey: conversationTreeKey("CORE-1") }));
+    expect((await screen.findAllByText(line)).map((said) => said.textContent)).toEqual([line]);
+    expect(within(viewPanel("Conversation")).queryAllByText("An invented post.")).not.toEqual([]);
+
+    await act(() => queryClient.refetchQueries({ queryKey: ["issue", "CORE-1"] }));
+    expect(screen.queryAllByText(line), "two failed reads, one line").toHaveLength(1);
+    api.getIssue = () => Promise.resolve(issue);
+    await act(() => queryClient.refetchQueries({ queryKey: ["issue", "CORE-1"] }));
+
+    await openView(user, "Decisions");
+    expect(screen.queryAllByText(line)).toHaveLength(1);
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+    await user.click(screen.getByRole("tab", { name: "Conversation" }));
+    await screen.findByText(line);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fails = false;
+    const reads = getTree.mock.calls.length;
+    await user.click(retry);
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+    expect(getTree.mock.calls.length).toBe(reads + 1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getTree.mockRestore();
     restore();
   }
 });
@@ -3476,9 +3732,8 @@ test("an upload stopped while Dispatch refuses the reads that follow it keeps th
       "role",
       "alert"
     );
-    const unread = screen
-      .getByText("Could not load artifacts.")
-      .closest<HTMLElement>("[role=alert]");
+    const line = "Could not refresh the artifacts. Showing what was last loaded.";
+    const unread = screen.getByText(line).closest<HTMLElement>("[role=alert]");
     if (unread === null) throw new Error("the failed read of the list is no alert");
 
     const attempts = uploadArtifact.mock.calls.length;
@@ -3492,7 +3747,7 @@ test("an upload stopped while Dispatch refuses the reads that follow it keeps th
     listArtifacts.mockResolvedValue([]);
     await user.click(within(unread).getByRole("button", { name: "Retry" }));
     await tick(0);
-    expect(screen.queryByText("Could not load artifacts.")).not.toBeInTheDocument();
+    expect(screen.queryByText(line)).not.toBeInTheDocument();
     expect(screen.getByText("data.bin")).toBeInTheDocument();
   } finally {
     view.unmount();
@@ -3775,6 +4030,40 @@ test("IssuePage shows an unavailable image version instead of the latest image",
   }
 });
 
+test("an issue opened from the cache in an outage shows its questions once Retry has brought the page back", async () => {
+  const restore = stubIssuePage(issue);
+  const question = asksOpenBody.find(
+    ({ waiting_on, waiting_on_person }) => waiting_on === "human" && waiting_on_person === "alice"
+  );
+  if (question === undefined) throw new Error("the fixture holds no question for alice");
+  api.getIssue = () => Promise.reject(noAnswer());
+  api.listIssueAsks = () => Promise.reject(noAnswer());
+  const results = spyOn(api, "getIssueResults").mockRejectedValue(noAnswer());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue", "CORE-1"], issue, { updatedAt: 1 });
+  const view = renderIssuePage("/issues/CORE-1/dashboard", undefined, undefined, queryClient);
+  try {
+    const line = await screen.findByText(
+      "Could not refresh this issue. Showing what was last loaded."
+    );
+    const alert = line.closest<HTMLElement>('[role="alert"]');
+    if (alert === null) throw new Error("the line stands in no alert");
+    const item = `dashboard-item-question-${question.id}`;
+    expect(screen.queryByTestId(item)).toBeNull();
+
+    api.getIssue = async () => issue;
+    api.listIssueAsks = async () => [{ ...question, issue_key: "CORE-1" }] as never;
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId(item)).toBeInTheDocument();
+    expect(line).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    results.mockRestore();
+    restore();
+  }
+});
+
 test("IssuePage explains when an artifact slug does not exist", async () => {
   const restore = stubIssuePage(issue);
   const view = renderIssuePage("/issues/CORE-1/artifacts/missing");
@@ -3789,6 +4078,264 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+const designDocument: Artifact = {
+  ...issue.artifacts[0],
+  id: "artifact-design",
+  name: "design.md",
+  primary: false,
+  ref_key: "CORE-1/design",
+  slug: "design",
+  versions: [documentVersion(1, "Initial design")],
+};
+
+function openDesignDocument({ listed = true } = {}) {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage({
+    ...issue,
+    artifact_count: 2,
+    artifacts: listed ? [...issue.artifacts, designDocument] : issue.artifacts,
+  });
+  const read = spyOn(
+    api,
+    listed ? "getArtifactWithVersions" : "getIssueArtifact"
+  ).mockResolvedValue(designDocument);
+  const spies = [
+    read,
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "# Design",
+      token: "sha256:design",
+      unsettled: false,
+      version: 1,
+    }),
+  ];
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const queryKey = listed ? ["artifact", designDocument.id] : ["artifacts", "CORE-1", "design"];
+  return {
+    draw: () =>
+      renderIssuePage("/issues/CORE-1/artifacts/design", undefined, undefined, queryClient),
+    drawn: () => screen.queryByRole("heading", { name: "design.md" }) !== null,
+    end() {
+      cleanup();
+      queryClient.clear();
+      stopFocusFixup();
+      for (const spy of spies) spy.mockRestore();
+      restore();
+    },
+    queryClient,
+    read,
+    async readAgain(ending: ApiError | Artifact) {
+      if (ending instanceof ApiError) read.mockRejectedValue(ending);
+      else read.mockResolvedValue(ending);
+      await act(() => queryClient.refetchQueries({ queryKey }));
+      await afterFrameAndTasks();
+    },
+  };
+}
+
+test.each([
+  [403, "Could not load this artifact."],
+  [404, "No artifact design on CORE-1."],
+] as const)(
+  "a document at its issue's address stays through a read with no answer, goes at a %i, and stays away until a read succeeds",
+  async (status, words) => {
+    const page = openDesignDocument();
+    try {
+      page.draw();
+      await screen.findByRole("heading", { name: "design.md" });
+      const version = await screen.findByRole("button", { name: pickNamed("Version") });
+      act(() => version.focus());
+      await page.readAgain(noAnswer());
+      expectKept("this artifact", version, "Version");
+
+      await page.readAgain(new ApiError(status, { error: "not yours" }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(page.drawn()).toBe(false);
+      await page.readAgain(noAnswer());
+      expect(screen.getByText(words)).toBeInTheDocument();
+      expect(page.drawn()).toBe(false);
+
+      await page.readAgain(designDocument);
+      expect(page.drawn()).toBe(true);
+    } finally {
+      page.end();
+    }
+  }
+);
+
+test("a document that its issue does not list goes when Dispatch refuses the read of it by its id, and its own read gets no answer", async () => {
+  const page = openDesignDocument({ listed: false });
+  try {
+    page.draw();
+    await screen.findByRole("heading", { name: "design.md" });
+    await act(() =>
+      page.queryClient
+        .fetchQuery({
+          queryFn: () => Promise.reject(new ApiError(404, { error: "no such artifact" })),
+          queryKey: ["artifact", designDocument.id],
+          staleTime: 0,
+        })
+        .catch(() => undefined)
+    );
+    await page.readAgain(noAnswer());
+    expect(page.drawn()).toBe(false);
+    expect(await screen.findByText("No artifact design on CORE-1.")).toBeInTheDocument();
+  } finally {
+    page.end();
+  }
+});
+
+test.each([
+  ["View artifacts, once the list of deleted documents answers", "link", "View artifacts"],
+  ["Retry, once Dispatch refuses the list of deleted documents", "button", "Retry"],
+] as const)(
+  "a document that is gone after a save hands the focus of a control in it to %s",
+  async (_what, role, name) => {
+    const page = openDesignDocument();
+    const list = Promise.withResolvers<Artifact[]>();
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() => list.promise);
+    try {
+      page.draw();
+      const version = await screen.findByRole("button", { name: pickNamed("Version") });
+      act(() => version.focus());
+      await savePriority(page.queryClient);
+      await page.readAgain(new ApiError(404, { error: "no such artifact" }));
+      expect(version).not.toBeInTheDocument();
+      if (role === "link") await act(async () => list.resolve([]));
+      else await act(async () => list.reject(refusal()));
+      const control = await screen.findByRole(role, { name });
+      await waitFor(() => expect(control).toHaveFocus());
+    } finally {
+      page.end();
+      listArtifacts.mockRestore();
+    }
+  }
+);
+
+test("a deleted document keeps its own page through a later read with no answer", async () => {
+  const page = openDesignDocument();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([
+    {
+      ...designDocument,
+      deleted_at: "2026-11-30T10:00:00Z",
+      deleted_by: { id: "alice", kind: "user" },
+    },
+  ]);
+  try {
+    page.draw();
+    await screen.findByRole("heading", { name: "design.md" });
+    await page.readAgain(new ApiError(410, { code: "ARTIFACT_DELETED", error: "was deleted" }));
+    const deleted = await screen.findByTestId("deleted-document");
+    await page.readAgain(noAnswer());
+    expect(deleted).toBeInTheDocument();
+  } finally {
+    page.end();
+    listArtifacts.mockRestore();
+  }
+});
+
+test.each([
+  ["the page of a deleted document", true],
+  ["the words that no document stands there", false],
+] as const)(
+  "%s stays when a later read of the deleted documents gets no answer, and goes when Dispatch refuses it",
+  async (_what, deleted) => {
+    const page = openDesignDocument();
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(
+      deleted ? [{ ...designDocument, deleted_at: "2026-11-30T10:00:00Z" }] : []
+    );
+    const drawn = () =>
+      deleted
+        ? screen.queryByTestId("deleted-document")
+        : screen.queryByText("No artifact design on CORE-1.");
+    const readAgain = async (error: ApiError) => {
+      listArtifacts.mockRejectedValue(error);
+      await act(() =>
+        page.queryClient.refetchQueries({ queryKey: ["artifacts", "CORE-1", "include_deleted"] })
+      );
+      await afterFrameAndTasks();
+    };
+    try {
+      page.draw();
+      await screen.findByRole("heading", { name: "design.md" });
+      await page.readAgain(new ApiError(404, { error: "no such artifact" }));
+      await waitFor(() => expect(drawn()).toBeInTheDocument());
+      const before = drawn();
+      await readAgain(noAnswer());
+      expect(drawn()).toBe(before);
+      expect(
+        screen.queryAllByText(/^Could not refresh .*Showing what was last loaded\.$/u)
+      ).toHaveLength(1);
+
+      await readAgain(refusal());
+      expect(drawn()).not.toBeInTheDocument();
+      expect(screen.getByText("Could not load this document.")).toBeInTheDocument();
+    } finally {
+      page.end();
+      listArtifacts.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["still holds the document as it was before its deletion", [designDocument]],
+  ["was read before the document was made", []],
+] as const)(
+  "a list of deleted documents that %s, and then gets no answer, says so beside a Retry",
+  async (_what, held) => {
+    const page = openDesignDocument();
+    const key = ["artifacts", "CORE-1", "include_deleted"];
+    page.queryClient.setQueryData(key, [...held]);
+    const listArtifacts = spyOn(api, "listArtifacts").mockRejectedValue(noAnswer());
+    try {
+      page.draw();
+      await screen.findByRole("heading", { name: "design.md" });
+      await page.readAgain(new ApiError(410, { code: "ARTIFACT_DELETED", error: "was deleted" }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: key }));
+      await afterFrameAndTasks();
+      const panel = document.getElementById("issue-artifacts-panel");
+      expect(
+        within(panel as HTMLElement).getByRole("button", { name: "Retry" })
+      ).toBeInTheDocument();
+
+      listArtifacts.mockResolvedValue([{ ...designDocument, deleted_at: "2026-11-30T10:00:00Z" }]);
+      await userEvent
+        .setup()
+        .click(within(panel as HTMLElement).getByRole("button", { name: "Retry" }));
+      expect(await screen.findByTestId("deleted-document")).toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      page.end();
+      listArtifacts.mockRestore();
+    }
+  }
+);
+
+test("Retry of a document that could not be loaded stays, held, while its read is out, and hands the focus on when the document comes", async () => {
+  const page = openDesignDocument();
+  page.read.mockRejectedValue(noAnswer());
+  try {
+    page.draw();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const again = Promise.withResolvers<Artifact>();
+    page.read.mockReturnValue(again.promise);
+    const before = page.read.mock.calls.length;
+    await pressHeld(userEvent.setup(), retry, {
+      name: "Retry",
+      sent: () => page.read.mock.calls.length - before,
+    });
+    expect(retry).toHaveTextContent("Retrying…");
+    await act(async () => again.resolve(designDocument));
+    await screen.findByRole("heading", { name: "design.md" });
+    await afterFrameAndTasks();
+    expect(focusedWords()).toBe("Download version 1");
+  } finally {
+    page.end();
   }
 });
 
@@ -4551,6 +5098,283 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
     restore();
   }
 });
+
+test("Pin keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const answer = Promise.withResolvers<UserIssueState>();
+  const putIssueState = spyOn(api, "putIssueState").mockReturnValue(answer.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const pin = await screen.findByRole("button", { name: "Pin issue" });
+    api.getMyState = () => Promise.reject(noAnswer());
+    act(() => pin.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
+    await act(async () =>
+      answer.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 })
+    );
+    await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this issue", pin, "Pin");
+    expect(pin).toHaveAccessibleName("Unpin issue");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
+test("Priority keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const answer = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(answer.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    api.getIssue = () => Promise.reject(noAnswer());
+    act(() => priority.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard("P1");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
+    );
+    await act(async () => answer.resolve({ ...issue, priority: 1, resolved_priority: 1 }));
+    await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this issue", priority, "Priority");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 P1");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  ["Issue title", "Edit title", "Review the plan"],
+  ["Message route", "Messages default to no route", "role:reviewer"],
+  ["Parent", "None, set parent issue", "CORE-9"],
+  ["Due date of CORE-1", undefined, "2027-03-04"],
+] as const)(
+  "%s hands the focus to the error's Back to inbox when Dispatch refuses the read after it",
+  async (field, opener, typed) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const restore = stubIssuePage(issue);
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
+      if (opener !== undefined) {
+        throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+      }
+      return issue;
+    });
+    const view = renderIssuePage("/issues/CORE-1/conversation");
+    try {
+      await openIssueDetails(user);
+      if (opener !== undefined) {
+        const button = await screen.findByRole("button", { name: opener });
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+      }
+      const box = await screen.findByLabelText(field);
+      act(() => box.focus());
+      await user.keyboard(`${typed}{Enter}`);
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
+test("a click on Clear due date hands the focus to the error's Back to inbox when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const dated = { ...issue, due_date: "2027-03-04" };
+  const restore = stubIssuePage(dated);
+  const patchIssue = answerIssuePatches().mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
+    return issue;
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+  try {
+    await openIssueDetails(user);
+    const box = await screen.findByLabelText("Due date of CORE-1");
+    act(() => box.focus());
+    await user.click(screen.getByRole("button", { name: "Clear the due date of CORE-1" }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(focusedName(box, "Due date")).toBe("Due date");
+    const landing = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("Pin issue hands the focus to the error's Back to inbox when Dispatch refuses the read of the reader's pins after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    api.getMyState = () => Promise.reject(new ApiError(403, { error: "not yours" }));
+    return { dismissed: [], last_read_seq: 0, pinned: true, seq: 0 };
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+  try {
+    const pin = await screen.findByRole("button", { name: "Pin issue" });
+    act(() => pin.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
+    const landing = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
+test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
+  const restore = stubIssuePage(issue);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const readAgain = () =>
+    act(() => queryClient.refetchQueries({ queryKey: issueQuery("CORE-1").queryKey }));
+
+  try {
+    await waitFor(() => expect(document.title).toBe("CORE-1 · Review the spec · Dispatch"));
+
+    getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    getIssue.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    getIssue.mockResolvedValue(issue);
+    await readAgain();
+    expect(document.title).toBe("CORE-1 · Review the spec · Dispatch");
+
+    getIssue.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("CORE-1 · Review the spec · Dispatch");
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getIssue.mockRestore();
+    restore();
+  }
+});
+
+test("the issue page goes when Dispatch refuses the issue's whole read and the page's own gets no answer", async () => {
+  const restore = stubIssuePage(issue);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const drawn = () => screen.queryByRole("heading", { name: "Review the spec" }) !== null;
+  try {
+    await waitFor(() => expect(drawn()).toBe(true));
+    await act(() => queryClient.fetchQuery(issueQuery("CORE-1", true)));
+
+    getIssue.mockImplementation(async (_key, query) => {
+      throw query?.versions === undefined
+        ? new ApiError(404, { error: "Issue not found" })
+        : noAnswer();
+    });
+    await act(() =>
+      queryClient.fetchQuery({ ...issueQuery("CORE-1", true), staleTime: 0 }).catch(() => undefined)
+    );
+    await act(() => queryClient.refetchQueries({ queryKey: issueQuery("CORE-1").queryKey }));
+    expect(drawn()).toBe(false);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  ["answers", async () => issue, "Conversation"],
+  ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
+  [
+    "is refused with a 404",
+    () => Promise.reject(new ApiError(404, { error: "Issue not found" })),
+    "Back to inbox",
+  ],
+] as const)(
+  "Retry of an issue that could not be loaded is held with no network, reads once when it is back, and leaves the focus on a control when that read %s",
+  async (_ending, answer, landing) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const restore = stubIssuePage(issue);
+    const getIssue = spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const before = getIssue.mock.calls.length;
+      getIssue.mockImplementation(answer);
+      act(() => onlineManager.setOnline(false));
+      act(() => retry.focus());
+      for (const _press of [1, 2]) {
+        await user.keyboard("{Enter}");
+        await afterFrameAndTasks();
+        expect(focusedName(retry, "Retry")).toBe("Retry");
+        expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+        expect(retry).toHaveTextContent("Retrying…");
+      }
+      expect(getIssue.mock.calls.length).toBe(before);
+
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(getIssue.mock.calls.length).toBe(before + 1));
+      await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
+      await afterFrameAndTasks();
+      expect(focusedWords()).toBe(landing);
+    } finally {
+      onlineManager.setOnline(true);
+      cleanup();
+      queryClient.clear();
+      stopFocusFixup();
+      getIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("IssuePage keeps an unrequested draft approval passive", async () => {
   const restore = stubIssuePage({
     ...issue,
@@ -4585,7 +5409,7 @@ test("IssuePage shows a failed historical document version", async () => {
     token: "sha256:primary",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
-    new Error("missing version")
+    new ApiError(404, { error: "missing version" })
   );
   const view = renderIssuePage("/issues/CORE-1/artifacts/spec?v=999");
 
@@ -5051,6 +5875,46 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
   }
 });
 
+test("the issue page at a comment's address keeps the focus, and itself, when the comment's later read gets no answer, and goes when it is refused", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: { ...itemComment, anchor: null },
+    replies: [],
+  });
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage(
+    `/issues/CORE-1/comments/${itemComment.id}`,
+    undefined,
+    undefined,
+    queryClient
+  );
+  const readAgain = async (ending: ApiError) => {
+    getComment.mockRejectedValue(ending);
+    await act(() => queryClient.refetchQueries({ queryKey: ["comment", itemComment.id] }));
+    await afterFrameAndTasks();
+  };
+  try {
+    const pin = await screen.findByRole("button", { name: "Pin issue" });
+    act(() => pin.focus());
+    await readAgain(noAnswer());
+    expectKept("this issue", pin, "Pin");
+
+    await readAgain(new ApiError(404, { error: "Comment not found" }));
+    expect(pin).not.toBeInTheDocument();
+    await readAgain(noAnswer());
+    expect(screen.queryByRole("button", { name: "Pin issue" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    stopFocusFixup();
+    getComment.mockRestore();
+    restore();
+  }
+});
+
 for (const [failure, error, stays] of [
   ["with no answer", new TypeError("Failed to fetch"), true],
   ["with 502", new ApiError(502, { code: "BAD_GATEWAY", error: "no server" }), true],
@@ -5088,6 +5952,107 @@ const OTHER_ID = "4c9f3e12-5555-4666-8777-888888888888";
 const SHORT_ID = "4c9f3e12";
 
 const shortIdComment = { ...itemComment, anchor: null, id: WHOLE_ID };
+
+const readAsk: AskRead = {
+  answers: [],
+  ask: openIssueAsk,
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+const readMessage: MessageRead = {
+  message: {
+    ...messageCorrectionFields(),
+    author: { id: "alice", kind: "user" },
+    body: "Which day?",
+    broadcast_id: null,
+    created_at: "2026-09-10T00:00:00Z",
+    deliveries: [],
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    reply_block: null,
+    target: null,
+  },
+  replies: [],
+};
+
+const ITEM_ADDRESSES = [
+  ["ask", "asks/ask-open", () => spyOn(api, "getAsk"), readAsk, "Conversation"],
+  [
+    "comment",
+    `comments/${WHOLE_ID}`,
+    () => spyOn(api, "getComment"),
+    { comment: shortIdComment, replies: [] },
+    "Conversation",
+  ],
+  ["message", "messages/message-1", () => spyOn(api, "getMessage"), readMessage, "Conversation"],
+  [
+    "comment by a short id",
+    `comments/${SHORT_ID}`,
+    () => spyOn(api, "getReferences"),
+    {
+      edges: [],
+      node: graphNode({
+        id: WHOLE_ID,
+        kind: "comment",
+        ref: `dispatch://CORE-1/comment/${WHOLE_ID}`,
+      }),
+    },
+    "MAIN",
+  ],
+] as const;
+
+for (const answers of [true, false]) {
+  for (const [kind, address, spy, answer, landing] of ITEM_ADDRESSES) {
+    test(`at the address of one ${kind}, Retry of a read with no answer stays, held, while it reads again, and hands the focus on once Dispatch ${answers ? "answers" : "says that there is no such item"}`, async () => {
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const restore = stubIssuePage(issue);
+      const comment = spyOn(api, "getComment").mockResolvedValue({
+        comment: shortIdComment,
+        replies: [],
+      });
+      const read = spy().mockRejectedValue(noAnswer());
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      renderIssuePage(`/issues/CORE-1/${address}`, undefined, undefined, queryClient);
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        const again = Promise.withResolvers<never>();
+        read.mockReturnValue(again.promise);
+        const before = read.mock.calls.length;
+        await pressHeld(userEvent.setup(), retry, {
+          name: "Retry",
+          sent: () => read.mock.calls.length - before,
+        });
+        expect(retry).toHaveTextContent("Retrying…");
+
+        await act(async () => {
+          if (answers) again.resolve(answer as never);
+          else again.reject(new ApiError(404, { error: "no such item" }));
+        });
+        await waitFor(() => expect(retry).not.toBeInTheDocument());
+        if (answers) await screen.findByRole("tab", { name: /Conversation/, selected: true });
+        await afterFrameAndTasks();
+        expect(focusedWords()).toBe(answers ? landing : "Back to CORE-1");
+      } finally {
+        cleanup();
+        queryClient.clear();
+        stopFocusFixup();
+        read.mockRestore();
+        comment.mockRestore();
+        restore();
+      }
+    });
+  }
+}
 
 function GoBack(): ReactNode {
   const navigate = useNavigate();
@@ -5449,3 +6414,100 @@ test("a tab put back where the reader left it is the page's own move", async () 
     }
   }
 });
+
+test.each([
+  [
+    "gets no answer",
+    noAnswer,
+    "single chip",
+    undefined,
+    "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
+  ],
+  [
+    "is refused",
+    refusal,
+    "approval steps",
+    [
+      ...unwrittenSteps,
+      {
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+        artifact_id: issue.primary_artifact_id,
+        step: "spec",
+      },
+    ] as ApprovalGateLine[],
+    "This document can no longer be read. You can review it once it can be read again.",
+  ],
+] as const)(
+  "while the Spec is compared with its current text, a read of that text that %s holds Approve and Request changes of the header's %s, until the comparison is closed",
+  async (_ending, error, _place, approval_gate, why) => {
+    const user = userEvent.setup();
+    const spec = {
+      ...issue.artifacts[0],
+      approval: { carries_version: null, latest_version: 1, state: "awaiting" as const },
+    };
+    const restore = stubIssuePage({
+      ...issue,
+      ...(approval_gate === undefined ? {} : { approval_gate }),
+      artifacts: [spec],
+    });
+    const current = Promise.withResolvers<ArtifactText>();
+    const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(current.promise);
+    const mocks = [
+      getArtifactText,
+      spyOn(api, "getArtifactWithVersions").mockResolvedValue(spec),
+      spyOn(api, "getArtifactVersion").mockResolvedValue({
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-09T00:00:00Z",
+        markdown: "# Primary v1",
+        named: false,
+        number: 1,
+        summary: null,
+      }),
+    ];
+    const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage("/issues/CORE-1/artifacts/spec?v=1", undefined, undefined, client);
+    try {
+      const actions = within(await screen.findByTestId("issue-state-actions"));
+      const buttons = () =>
+        ["Approve", "Request changes"].map((name) => actions.getByRole("button", { name }));
+      const expectOffered = () => {
+        for (const each of buttons()) expect(each).not.toHaveAttribute("aria-disabled");
+      };
+      await user.click(await screen.findByRole("button", { name: "Diff vs current" }));
+      expect(screen.getByText("Loading version…")).toBeTruthy();
+      expectOffered();
+      await act(async () =>
+        current.resolve({
+          markdown: "# Primary",
+          token: "sha256:primary",
+          unsettled: false,
+          version: 1,
+        })
+      );
+      await screen.findByTestId("change-view");
+      expectOffered();
+
+      getArtifactText.mockRejectedValue(error());
+      await act(() => client.refetchQueries({ queryKey: ["artifact", spec.id, "text"] }));
+      for (const each of buttons()) {
+        expect(each).toHaveAttribute("aria-disabled", "true");
+        expect(each).toHaveAccessibleDescription(why);
+        await user.click(each);
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(review).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Show version" }));
+      expectOffered();
+    } finally {
+      view.unmount();
+      client.clear();
+      review.mockRestore();
+      for (const mock of mocks) mock.mockRestore();
+      restore();
+    }
+  }
+);

@@ -19,7 +19,7 @@ import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
-import { ARM_ON_PRESS } from "../../components/focus-place";
+import { ARM_ON_PRESS, focusLost } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -74,7 +74,7 @@ import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useHeldPress } from "../inbox/second-press";
-import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
+import { handOffFrom, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
@@ -126,10 +126,11 @@ const ON_PAGE = {
   warning: pageStateText.waiting,
 } as const;
 
-type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack";
+type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack" | "changes";
 
 export interface ApprovalFootPress {
   readonly held: boolean;
+  readonly hold: string | null;
   readonly note: () => string;
   readonly onRefusedPress: () => void;
   readonly refusal: string | null;
@@ -275,6 +276,7 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
+  changesHold?: string | null;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -304,6 +306,7 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
+  changesHold = null,
   holdsFoot = false,
 
   documentLink,
@@ -343,6 +346,7 @@ export function AskBody({
     completed,
     discardClarification,
     displayedAsk,
+    documentRefusal,
     edits,
     formRefusal,
     inInbox,
@@ -355,6 +359,7 @@ export function AskBody({
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
     requiresReason,
+    resendsChanges,
     refusing,
     selectRealOption,
     selected,
@@ -375,9 +380,13 @@ export function AskBody({
     upload,
     versionHeldNow,
     versionHold,
+    versionHoldQuiet,
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
+  const ownChangesHold = approvalFoot === undefined || versionHold !== null ? null : changesHold;
+  const answerHold = versionHold ?? (reasonRequired ? ownChangesHold : null);
+  const resendHold = versionHold ?? (resendsChanges ? ownChangesHold : null) ?? documentRefusal;
   const heldPressLine = heldPressWords(useHeldPress(displayedAsk.id), {
     changes: reasonRequired,
     documents: approvalDocuments(displayedAsk.approval),
@@ -446,6 +455,14 @@ export function AskBody({
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
+  const choiceLeft = useRef<{ byReader: boolean; button: HTMLButtonElement } | null>(null);
+  useLayoutEffect(() => {
+    const left = choiceLeft.current;
+    choiceLeft.current = null;
+    if (left !== null && formRef.current !== null && focusLost()) {
+      handOffFrom(formRef.current, left.button, left.byReader);
+    }
+  });
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
@@ -454,13 +471,12 @@ export function AskBody({
         button.focus();
       }
       return () => {
-        const form = formRef.current;
-        if (form !== null && document.activeElement === button) {
-          handOffFocus(form, askedBack.current);
+        if (document.activeElement === button) {
+          choiceLeft.current = { button, byReader: askedBack.current };
         }
       };
     },
-    [askedBack, formRef, takeChoiceFocus]
+    [askedBack, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   const drawsUrgencyWord =
@@ -488,7 +504,7 @@ export function AskBody({
         onTextChange={rewriting.instructions.setText}
         returnFocus={() =>
           (
-            formRef.current?.querySelector<HTMLElement>("[data-ask-menu-button]") ??
+            menu.actionsRef.current?.querySelector<HTMLElement>("[data-ask-menu-button]") ??
             root?.querySelector<HTMLElement>("[data-ask-menu-button]")
           )?.focus()
         }
@@ -751,7 +767,7 @@ export function AskBody({
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={answerRefusal}
+                refusal={answerHold ?? answerRefusal}
                 refusalShownBy={reasonId.answer}
                 type="submit"
                 wordsMark={marks?.pageChrome}
@@ -783,6 +799,7 @@ export function AskBody({
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
                 held: questionBackOut || uploading,
+                hold: versionHold,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,
@@ -797,9 +814,11 @@ export function AskBody({
                     focusReasonOnShow.current = true;
                     selectRealOption(changesOption.label);
                   }}
-                  onRefusedPress={refusedPress.approve}
-                  refusal={versionHold}
-                  refusalShownBy={reasonId.approve}
+                  onRefusedPress={
+                    versionHold === null ? refusedPress.changes : refusedPress.approve
+                  }
+                  refusal={versionHold ?? ownChangesHold}
+                  refusalShownBy={versionHold === null ? reasonId.changes : reasonId.approve}
                   wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
                 >
                   {ASK_APPROVAL_WORDS.request_changes}
@@ -854,18 +873,29 @@ export function AskBody({
           reasonMark={marks?.pageChrome}
           refusals={
             choiceShown
-              ? { answer: null, anyway: answerRefusal, approve: null, askBack: null }
+              ? { answer: null, anyway: answerRefusal, approve: null, askBack: null, changes: null }
               : changing
-                ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
+                ? {
+                    answer: answerRefusal,
+                    anyway: null,
+                    approve: null,
+                    askBack: null,
+                    changes: null,
+                  }
                 : {
-                    answer: menu.asksBack ? null : answerRefusal,
+                    answer: menu.asksBack ? null : (answerHold ?? answerRefusal),
                     anyway: null,
                     approve: approvalFoot === undefined || reasonRequired ? null : approveRefusal,
                     askBack: clarificationRefusal,
+                    changes: reasonRequired ? null : ownChangesHold,
                   }
           }
           shownAtOnce={
-            reasonRequired && !menu.asksBack ? ["answer"] : versionHold === null ? [] : ["approve"]
+            (reasonRequired || documentRefusal !== null) && !menu.asksBack
+              ? ["answer"]
+              : versionHold === null || versionHoldQuiet
+                ? ["changes"]
+                : ["approve"]
           }
           upload={upload}
           uploadDraft={ask.id}
@@ -1070,6 +1100,8 @@ export function AskBody({
         } else if (menu.asksBack) {
           event.preventDefault();
           sendClarification();
+        } else if (answerHold !== null) {
+          event.preventDefault();
         } else {
           submit(event, press);
         }
@@ -1094,6 +1126,7 @@ export function AskBody({
           onRetry={
             answerFailure.retryable ? () => submitGuard.retryLast("answer", mutation) : undefined
           }
+          refusal={resendHold}
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (
@@ -1108,6 +1141,7 @@ export function AskBody({
               retryAnswer();
             })
           }
+          refusal={resendHold}
           retrying={mutation.kept === undefined}
         />
       )}

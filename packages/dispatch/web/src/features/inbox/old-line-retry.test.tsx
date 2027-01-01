@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { currentRead } from "../../__tests__/kept-page";
 import { keyMinted, reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -205,7 +206,15 @@ const requestCard = (ask: InboxRow, version: number) => () => (
       <ApprovalRequestReview
         artifact={artifact}
         ask={ask}
-        documents={[{ artifact, document: { ...document4, version }, state: "awaiting" }]}
+        documents={[
+          {
+            artifact,
+            document: { ...document4, version },
+            read: currentRead,
+            state: "awaiting",
+            textRefused: false,
+          },
+        ]}
         held={held}
         note={note}
         onAnswered={() => undefined}
@@ -237,7 +246,9 @@ const PLACES = {
     shows: place,
   },
   "the chip beside a title": {
-    draw: onItsOwn(() => <ApprovalChip artifact={artifact} variant="header" />),
+    draw: onItsOwn(() => (
+      <ApprovalChip artifact={artifact} read={["artifact", artifact.id]} variant="header" />
+    )),
     line: reviewBefore,
     sent: reviews,
     shows: place,
@@ -614,6 +625,7 @@ const PAGES = {
         ...artifact,
         approval: { carries_version: null, latest_version: moved ? 5 : 4, state: "awaiting" },
       }}
+      read={["artifact", artifact.id]}
       variant="header"
     />
   ),
@@ -695,7 +707,14 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
   const asks = mockAskReads([approval, other]);
   const issues = mockIssueReads();
   const documents = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
-  const versions = spyOn(api, "getArtifactVersion").mockReturnValue(never());
+  const versions = spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => ({
+    authors: [],
+    created_at: BEFORE,
+    markdown: "The plan.\n",
+    named: false,
+    number,
+    summary: null,
+  }));
   const refused = Promise.withResolvers<never>();
   const sent = answers().mockImplementation(() => refused.promise);
   const client = signedInClient();

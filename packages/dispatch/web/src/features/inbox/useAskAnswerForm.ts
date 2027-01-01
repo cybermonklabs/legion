@@ -128,10 +128,12 @@ import {
   useRefusedVersion,
 } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
-import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
+import { editedAfter, heldForVersion, type RequestHold, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  approvalHold?: RequestHold | null;
+  documentRefusal?: string | null;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -206,6 +208,7 @@ export interface AskAnswerForm {
   readonly closedByReader: { readonly current: boolean };
   readonly completed: AskWithTrees | null;
   readonly displayedAsk: AskWithTrees;
+  readonly documentRefusal: string | null;
   readonly edits: AskEditWithTrees[];
   readonly formRefusal: ApiError | null;
   readonly inInbox: boolean;
@@ -221,6 +224,7 @@ export interface AskAnswerForm {
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;
+  readonly resendsChanges: boolean;
   readonly refusing: boolean;
   readonly selectRealOption: (label: string) => void;
   readonly selected: readonly string[];
@@ -241,6 +245,7 @@ export interface AskAnswerForm {
   readonly unsentAnswer: string;
   readonly upload: DraftUpload<string>;
   readonly versionHold: string | null;
+  readonly versionHoldQuiet: boolean;
   readonly versionHeldNow: boolean;
   readonly words: AnswerWords;
 }
@@ -286,6 +291,8 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  approvalHold = null,
+  documentRefusal = null,
   findingsSend,
   getAskThread,
   initialThread,
@@ -379,15 +386,24 @@ export function useAskAnswerForm({
       ? threadAsk
       : ask;
   const refusedVersion = useRefusedVersion(ask.id);
-  const versionHold =
+  const otherVersion =
     refusedVersion !== undefined && refusedVersion === displayedAsk.edited_at
       ? QUESTION_CHANGED
       : heldForVersion(displayedAsk.approval, versionsRead);
+  const hold: RequestHold | null =
+    otherVersion === null || (approvalHold !== null && approvalHold.yieldsToVersion !== true)
+      ? approvalHold
+      : { quiet: false, words: otherVersion };
+  const versionHold = hold?.words ?? null;
+  const [versionHeldFor, setVersionHeldFor] = useState<string>();
+  const versionHeld = hold !== null && (otherVersion !== null || versionHeldFor === ask.id);
+  const nowHeldFor = versionHeld ? ask.id : undefined;
+  if (versionHeldFor !== nowHeldFor) setVersionHeldFor(nowHeldFor);
   const versions = formRefusalVersionsOf(displayedAsk);
   const submitGuard = useAskSubmitGuard(
     ask.id,
     false,
-    versionHold === null ? displayedAsk.edited_at : undefined,
+    versionHeld ? undefined : displayedAsk.edited_at,
     drawnVersions(displayedAsk.approval)
   );
   const edits = threadQuery.data?.edits ?? [];
@@ -790,11 +806,12 @@ export function useAskAnswerForm({
   const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
   const questionBackRefusal = holdsFailedQuestionBack
     ? refused.question_back
-    : holdsDraftQuestionBack
+    : holdsDraftQuestionBack && !questionBackOut
       ? refused.question_back_no_retry
       : null;
   const answerRefusal =
     versionHold ??
+    documentRefusal ??
     questionBackRefusal ??
     submitHint ??
     (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
@@ -946,6 +963,7 @@ export function useAskAnswerForm({
     choice: questionChoice,
     clarificationRefusal,
     versionHold,
+    versionHoldQuiet: hold?.quiet === true,
   };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
   const held = refusing ? (heldForm ?? formNow) : null;
@@ -969,6 +987,7 @@ export function useAskAnswerForm({
           error: mutation.error,
           method: mutation.method,
         });
+  const resend = mutation.error === null ? keptAnswerBody : mutation.variables?.input;
   const keptAnswer = keptOfVersions(mutation.kept, versions);
   const retryKept = keptAnswer?.retry;
   const answerMutation =
@@ -1032,6 +1051,7 @@ export function useAskAnswerForm({
     completed,
     discardClarification,
     displayedAsk,
+    documentRefusal,
     edits,
     formRefusal: formRefusal ?? null,
     inInbox,
@@ -1046,6 +1066,7 @@ export function useAskAnswerForm({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
+    resendsChanges: keptAnswerPick(resend)?.selected.some(requiresReason) === true,
     refusing,
     selectRealOption,
     clearChoice,
@@ -1068,7 +1089,8 @@ export function useAskAnswerForm({
     unsentAnswer,
     upload,
     versionHold: shown.versionHold,
-    versionHeldNow: versionHold !== null,
+    versionHoldQuiet: shown.versionHoldQuiet,
+    versionHeldNow: versionHeld,
     words,
   };
 }

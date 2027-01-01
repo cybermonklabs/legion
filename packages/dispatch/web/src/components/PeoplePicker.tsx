@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect } from "react";
+import type { ReactNode } from "react";
 
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
+import { usePeopleList } from "../hooks/usePeopleList";
 import { foldPerson } from "../lib/fold-person";
 import { MultiSelect, type MultiSelectProps } from "./MultiSelect";
 
@@ -50,14 +48,7 @@ export function PeoplePicker({
   without,
   ...list
 }: PeoplePickerProps): ReactNode {
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: list.open || wanted,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  useEffect(() => {
-    if (list.open) void people.refetch({ cancelRefetch: false });
-  }, [list.open, people.refetch]);
+  const people = usePeopleList({ enabled: list.open || wanted, open: list.open });
   const leftOut = without === undefined ? undefined : foldPerson(without);
   const offered = (person: string) => foldPerson(person) !== leftOut;
   const shared = {

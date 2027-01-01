@@ -1,8 +1,9 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
@@ -10,10 +11,17 @@ import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { issueSummary } from "../../__tests__/issue-picks";
+import { refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
-import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
+import { DispatchQueryClient } from "../../api/query-client";
+import type {
+  ArtifactVersionText,
+  AuthenticatedUser,
+  Definition,
+  DisplayTree,
+} from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
@@ -21,14 +29,14 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
-import { VersionView } from "./VersionView";
+import { type VersionTextState, VersionView } from "./VersionView";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 function createQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
@@ -43,6 +51,7 @@ function renderVersionView({
   highlight,
   markdown,
   markdownTree,
+  onText,
   whoAmI = signedIn,
 }: {
   address?: string;
@@ -52,6 +61,7 @@ function renderVersionView({
   highlight: { by: string; id: string; quote: string } | undefined;
   markdown: string;
   markdownTree?: DisplayTree | null;
+  onText?: (version: number, state: VersionTextState) => void;
   whoAmI?: AuthenticatedUser | null;
 }) {
   const runtime = fakeDocumentRuntime();
@@ -87,6 +97,7 @@ function renderVersionView({
             highlight={shown}
             issueKey="CORE-1"
             keyScope="document"
+            {...(onText === undefined ? {} : { onText })}
             owner={undefined}
             version={1}
           />
@@ -129,6 +140,31 @@ test("VersionView keeps its editor when the parent renders again with an equal h
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+test("VersionView draws its text again once Retry has read a version that Dispatch had refused", async () => {
+  const { editors, queryClient, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the current specification",
+  });
+  const queryKey = ["artifact", "artifact-1", "version", 1];
+  const content = queryClient.getQueryData<ArtifactVersionText>(queryKey);
+  if (content === undefined) throw new Error("the version was not seeded");
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(refusal());
+  const version = within(view.container);
+  try {
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(() => queryClient.refetchQueries({ queryKey }));
+    version.getByText("Could not load this document version.");
+
+    getArtifactVersion.mockResolvedValue(structuredClone(content));
+    await userEvent.setup().click(version.getByRole("button", { name: "Retry" }));
+    const region = await version.findByRole("region", { name: "Document version 1" });
+    await within(region).findByText("Read the current specification");
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
   }
 });
 
@@ -430,6 +466,33 @@ test("VersionView shows what refused the version instead of an empty document", 
     );
     expect(editors[0]?.destroyed).toBe(true);
     expect(within(view.container).getByRole("heading").textContent).toMatch(/^Version 1 · /);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("VersionView keeps saying that its text is drawn when an earlier draw of it, given up since, fails late", async () => {
+  const given = Promise.withResolvers<never>();
+  const said: VersionTextState[] = [];
+  let draws = 0;
+  const { editors, rerender, view } = renderVersionView({
+    createEditor: (inner) => (root, options) =>
+      ++draws === 1 ? given.promise : inner(root, options),
+    highlight: undefined,
+    markdown: "Read the older note.",
+    onText: (_version, state) => said.push(state),
+  });
+
+  try {
+    await waitFor(() => expect(draws).toBe(1));
+    expect(said.at(-1)).toBe("loading");
+    rerender({ by: "user:bob", id: "comment-2", quote: "older" });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await waitFor(() => expect(said.at(-1)).toBe("drawn"));
+
+    await act(async () => given.reject(new Error("given up")));
+    expect(said.at(-1)).toBe("drawn");
+    expect(within(view.container).queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
   }

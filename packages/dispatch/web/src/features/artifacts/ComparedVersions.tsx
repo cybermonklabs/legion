@@ -1,18 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { comparedTexts } from "../../api/artifact-version";
+import { comparedTexts, useVersionText } from "../../api/artifact-version";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import type { Artifact, Version } from "../../api/types";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   borderDefault,
-  dangerText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ChangeView } from "../doc/ChangeView";
-import { liveTextQueryOptions, versionRead } from "../doc/live-text";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { formatArtifactBytes } from "./file-words";
 
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
@@ -51,26 +53,40 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
 
 type ComparedVersion = number | "current" | undefined;
 
+interface ComparedTexts {
+  readonly reads: readonly PageRead[];
+  readonly texts:
+    | { after: string; before: string; version: number | null | undefined }
+    | "failed"
+    | "loading";
+}
+
 export function useComparedTexts(
   artifactId: string,
   before: number | undefined,
   after: ComparedVersion,
   enabled: boolean
-): { after: string; before: string; version: number | null | undefined } | "failed" | "loading" {
-  const beforeRead = useQuery(versionRead(artifactId, before, enabled));
-  const afterRead = useQuery(
-    versionRead(artifactId, after === "current" ? undefined : after, enabled)
-  );
+): ComparedTexts {
+  const ofCurrent = after === "current";
+  const beforeRead = useVersionText(artifactId, before, { enabled });
+  const afterRead = useVersionText(artifactId, ofCurrent ? undefined : after, { enabled });
   const currentText = useQuery({
     ...liveTextQueryOptions(artifactId),
-    enabled: enabled && after === "current",
+    enabled: enabled && ofCurrent,
     staleTime: 0,
   });
-  const ofCurrent = after === "current";
-  const compared = comparedTexts(beforeRead, ofCurrent ? currentText : afterRead);
-  return typeof compared === "string"
-    ? compared
-    : { ...compared, version: ofCurrent ? currentText.data?.version : after };
+  const currentRead = usePageRead(liveTextQueryOptions(artifactId).queryKey, currentText);
+  const compared = comparedTexts(
+    beforeRead,
+    ofCurrent ? { data: currentText.data, replaced: currentRead.replaced } : afterRead
+  );
+  return {
+    reads: [beforeRead, ofCurrent ? currentRead : afterRead],
+    texts:
+      typeof compared === "string"
+        ? compared
+        : { ...compared, version: ofCurrent ? currentText.data?.version : after },
+  };
 }
 
 export function ComparedVersions({
@@ -85,7 +101,7 @@ export function ComparedVersions({
   readonly versions: readonly Version[];
 }): ReactNode {
   const isDoc = artifact.kind === "doc";
-  const compared = useComparedTexts(artifact.id, before, after, isDoc);
+  const { reads, texts } = useComparedTexts(artifact.id, before, after, isDoc);
 
   if (!isDoc) {
     const beforeFile = versions.find(({ number }) => number === before);
@@ -96,11 +112,15 @@ export function ComparedVersions({
       <p className={`text-sm ${textMutedOnSurface}`}>Select two versions to compare.</p>
     );
   }
-  return compared === "failed" ? (
-    <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
-  ) : compared === "loading" ? (
+  if (texts === "failed") {
+    return <PageError message="Could not load versions to compare." reads={reads} />;
+  }
+  return texts === "loading" ? (
     <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
   ) : (
-    <ChangeView after={compared.after} before={compared.before} />
+    <>
+      <RefreshFailed reads={reads} what="this comparison" />
+      <ChangeView after={texts.after} before={texts.before} />
+    </>
   );
 }

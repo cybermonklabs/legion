@@ -9,6 +9,7 @@ import {
 } from "../../api/board-reads";
 import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { queryContinuation } from "../../components/row-paging";
+import { type ButtonRead, readOut } from "../../hooks/read-button";
 
 const pageOffset = (param: BoardPageParam): string =>
   String(typeof param === "number" ? param : param.offset);
@@ -21,33 +22,35 @@ export function useBoardCellRead(
 ) {
   const queryClient = useQueryClient();
   const query = boardPageQuery(project, filters, cell);
-  const { data, fetchStatus, isFetching, isFetchingNextPage } = useInfiniteQuery(query);
+  const { data, error, fetchStatus, isFetchingNextPage } = useInfiniteQuery(query);
+  const read: ButtonRead = { error, fetchStatus };
 
   useEffect(() => {
     const node = end.current;
     if (node === null || !isFetchingNextPage) return;
-    let readOut: (() => void) | null = null;
+    let answered: (() => void) | null = null;
     const arm = () => {
       armHeldControl(node);
-      readOut ??= pressWriteOut(pressOfWrite());
+      answered ??= pressWriteOut(pressOfWrite());
     };
     if (document.activeElement === node) arm();
     node.addEventListener("focus", arm);
     return () => {
       node.removeEventListener("focus", arm);
-      readOut?.();
+      answered?.();
     };
   }, [end, isFetchingNextPage]);
 
   const reading: "next-page" | "refresh" | undefined = isFetchingNextPage
     ? "next-page"
-    : isFetching
+    : readOut(read)
       ? "refresh"
       : undefined;
   return {
     after: queryContinuation(queryClient, query, pageOffset, { data, fetchStatus }, (page) =>
       page?.claimWarning === undefined ? "claimed" : "unclaimed"
     ),
+    read,
     reading,
   };
 }

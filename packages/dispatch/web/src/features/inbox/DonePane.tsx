@@ -3,13 +3,15 @@ import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
+import { usePageRead } from "../../api/page-error";
 import { askThreadQuery, issueQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { LabelPill, Pill } from "../../components/Pill";
-import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
@@ -69,13 +71,14 @@ function DoneAskCard({
   const pane = usePaneScroll();
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
+  const read = usePageRead(askThreadQuery(answered.id).queryKey, thread);
   const issueKey = answered.entries[0].owner.issue?.key;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
-  if (thread.isPending || (issueKey !== undefined && !issue.isFetched)) {
+  if (issueKey !== undefined && !issue.isFetched) {
     return <LoadingSkeleton label={WORDS.loadingAsk} />;
   }
-  if (thread.isLoadingError) {
+  if (read.replaced) {
     const [newest] = answered.entries;
     const kindKnown = answered.thread !== undefined || newest.ask_kind === "approval";
     return (
@@ -102,10 +105,12 @@ function DoneAskCard({
                 wholeText
               />
             </div>
-            <QueryError
-              message={`${WORDS.askFailed} ${thread.error.message}`}
-              onRetry={() => void thread.refetch()}
-              retrying={thread.isFetching}
+            <PageError
+              message={[
+                WORDS.askFailed,
+                read.error instanceof Error ? read.error.message : "",
+              ].join(" ")}
+              reads={[read]}
             />
             {children}
           </div>
@@ -113,9 +118,11 @@ function DoneAskCard({
       </div>
     );
   }
+  if (thread.data === undefined) return <LoadingSkeleton label={WORDS.loadingAsk} />;
   const owner = answered.entries[0].owner.document;
   return (
     <div className={pane === null ? undefined : PANE_FILL} data-answer-card={answered.id}>
+      <RefreshFailed className="mb-3" reads={[read]} what="this question" />
       <PressedCard
         ask={thread.data}
         changing={changing}

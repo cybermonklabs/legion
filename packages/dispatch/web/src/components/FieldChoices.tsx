@@ -1,20 +1,14 @@
 import { ListboxAction, useListbox } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-} from "react";
-
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
+import { useFocusHandOff } from "../hooks/useFocusHandOff";
+import { usePeopleList } from "../hooks/usePeopleList";
 import { foldPerson } from "../lib/fold-person";
+import { readFailed } from "../lib/page-read";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
 import { ChoiceRows, FieldClear, FieldFailure, FieldSearch, useKeptFoot } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
+import { RETRYING } from "./QueryError";
 
 const ROW_KEYS: readonly string[] = ["ArrowDown", "ArrowUp", "Enter"];
 
@@ -27,27 +21,22 @@ interface Listed {
   readonly loading: string | undefined;
   readonly normalize: (value: string) => string;
   readonly options: readonly string[];
-  readonly retry: (() => void) | undefined;
+  readonly read: ButtonRead | undefined;
+  readonly retry: () => void;
 }
 
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: rows !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  const { refetch } = people;
-  useEffect(() => {
-    if (rows !== undefined) void refetch({ cancelRefetch: false });
-  }, [refetch, rows]);
+  const people = usePeopleList({ enabled: rows !== undefined, open: rows !== undefined });
+  const failed = readFailed(people);
   if (field.kind === "one") {
     return {
       error: null,
       loading: undefined,
       normalize: fold,
       options: field.options.map(({ value }) => value),
-      retry: undefined,
+      read: undefined,
+      retry: () => undefined,
     };
   }
   if (rows === undefined) {
@@ -56,15 +45,17 @@ function useListed(field: PickManyField | PickOneField): Listed {
       loading: field.loadingMessage,
       normalize: fold,
       options: field.options,
-      retry: undefined,
+      read: undefined,
+      retry: () => undefined,
     };
   }
   return {
-    error: people.isError ? "Could not load the people list." : null,
-    loading: people.isPending ? "Loading people…" : undefined,
+    error: failed ? "Could not load the people list." : null,
+    loading: people.isPending && !failed ? "Loading people…" : undefined,
     normalize: foldPerson,
     options: rows((people.data ?? []).map(({ login }) => login)),
-    retry: () => void refetch(),
+    read: people,
+    retry: () => void people.refetch(),
   };
 }
 
@@ -107,6 +98,13 @@ export function FieldChoices({
   });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const retryLeft = useFocusHandOff(() => input.current ?? list.current);
+  const retry = useReadButton({
+    reads: listed.read === undefined ? [] : [listed.read],
+    ref: retryLeft,
+    start: listed.retry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
   }, []);
@@ -190,12 +188,12 @@ export function FieldChoices({
       {listed.error === null ? null : (
         <>
           <FieldFailure id={errorId} message={listed.error} />
-          {listed.retry === undefined ? null : (
+          {listed.read === undefined ? null : (
             <ListboxAction
               className={`field-control w-full rounded-md px-3 text-left text-sm ${textMutedOnSurfaceMuted}`}
-              onClick={listed.retry}
+              {...retry.props}
             >
-              Retry
+              {retry.label}
             </ListboxAction>
           )}
         </>

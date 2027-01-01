@@ -14,16 +14,18 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
+import { pageMoveAhead } from "../../../components/press-focus";
 import {
   abortOnReaderAct,
   focusForFollowing,
   useDelayedFocus,
 } from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
+import { isPageMainFocus } from "../../../lib/page-main";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
 import { buildIssuePath } from "../../refs/page-routes";
-import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
@@ -249,7 +251,11 @@ function useFollowPress(
     const { preset } = press;
     const watched = abortOnReaderAct(() => follow(preset));
     pressActs.current = watched;
-    return () => watched.abort();
+    const moved = pageMoveAhead(press);
+    return () => {
+      watched.abort();
+      moved();
+    };
   }, [follow, press]);
   return follow;
 }

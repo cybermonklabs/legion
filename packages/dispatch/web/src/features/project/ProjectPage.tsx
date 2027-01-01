@@ -1,30 +1,27 @@
-import { Button, ToolbarButton } from "@legion/design/ui";
+import { ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
-
+import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { ApiError } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
-import { useReadAfterGap } from "../../api/read-after-gap";
 import {
   armAcceptedPress,
   focusLost,
-  focusOnHeldControlLanding,
+  focusNoScroll,
   focusOnMount,
-  pressOfWrite,
-  type WritePress,
+  useFocusLossOwner,
 } from "../../components/focus-place";
-import { useReadPress } from "../../components/held-press";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
-import { useReadAgainFocus } from "../../components/read-again-focus";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -34,12 +31,7 @@ import {
   textMutedOnCanvas,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
-import {
-  dangerText,
-  pressClearance,
-  textPrimaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -49,7 +41,6 @@ import {
   parseProjectPath,
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -91,55 +82,80 @@ export function ProjectPage(): ReactNode {
 }
 
 function FinishedProjectPage({ project }: { project: string }): ReactNode {
-  const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
-  const pageChange = useRef<{ press: WritePress } | null>(null);
-  const heading = useRef<HTMLHeadingElement | null>(null);
-  const focusHeading = useCallback((drawn: HTMLHeadingElement | null) => {
-    heading.current = drawn;
+  const [asked, setAsked] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const [shown, setShown] = useState(asked);
+  const readOf = ({ id, offset }: typeof asked) => {
+    const plans = projectPlansQuery(project, offset);
+    return { ...plans, gcTime: 0, queryKey: [...plans.queryKey, id] };
+  };
+  const { queryKey } = readOf(asked);
+  const query = useQuery(readOf(asked));
+  const last = useQuery({ ...readOf(shown), enabled: false });
+  const page = query.data ?? last.data;
+  const read = usePageRead(queryKey, {
+    data: page,
+    error: query.error,
+    fetchStatus: query.fetchStatus,
+    refetch: query.refetch,
+  });
+  if (query.data !== undefined && shown !== asked) setShown(asked);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const pageChange = useRef<{ readonly from: Element | null } | null>(null);
+  useEffect(() => {
     const change = pageChange.current;
-    if (drawn === null || change === null) return;
-    queueMicrotask(() => {
-      if (!drawn.isConnected || pageChange.current !== change) return;
-      pageChange.current = null;
-      if (focusLost() || focusOnHeldControlLanding(change.press, drawn)) focusOnMount(drawn);
-    });
-  }, []);
-  const options = projectPlansQuery(project, request.offset);
-  const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
+    if (
+      change === null ||
+      query.data === undefined ||
+      query.isFetching ||
+      heading.current === null
+    ) {
+      return;
+    }
+    pageChange.current = null;
+    if (read.replaced) return;
+    if (focusLost() || document.activeElement === change.from) focusOnMount(heading.current);
+  });
   const denied =
-    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
-  useDocumentTitle("Finished · Dispatch", !denied && !query.isFetched);
+    read.replaced &&
+    read.error instanceof ApiError &&
+    (read.error.status === 403 || read.error.status === 404);
+  const loading = page === undefined && !read.replaced;
+  useDocumentTitle("Finished · Dispatch", loading);
   if (denied) {
-    return <NotFoundPage />;
+    return <NotFoundPage reads={[read]} />;
   }
-  if (!query.isFetched) {
+  if (loading) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
+  const step = page !== undefined && asked.offset < page.offset ? "previous" : "next";
   return (
     <ProjectPageContent
       finishedPages={{
-        failed: query.isError
-          ? { retry: () => void query.refetch(), retrying: query.isFetching }
-          : undefined,
-        focus,
-        page: query.data,
-        setOffset: (offset) => {
-          pageChange.current = { press: pressOfWrite() };
-          setRequest({ id: crypto.randomUUID(), offset });
+        page: read.replaced ? undefined : page,
+        read: {
+          ...read,
+          refetch: () => {
+            pageChange.current = { from: document.activeElement };
+            return read.refetch();
+          },
         },
+        setOffset: (offset) => {
+          pageChange.current = { from: document.activeElement };
+          setAsked({ id: crypto.randomUUID(), offset });
+        },
+        step: query.data === undefined ? step : undefined,
       }}
-      focusHeading={focusHeading}
+      headingRef={heading}
     />
   );
 }
 
 function ProjectPageContent({
   finishedPages,
-  focusHeading,
+  headingRef,
 }: {
   finishedPages?: FinishedIssuePage;
-  focusHeading?: (heading: HTMLHeadingElement | null) => void;
+  headingRef?: RefObject<HTMLHeadingElement | null>;
 }): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
@@ -178,16 +194,12 @@ function ProjectPageContent({
         ? "always"
         : true,
   });
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
-  const [listRead] = useReadAfterGap(finishedPages === undefined ? [] : [projectsQuery().queryKey]);
-  const named = listRead === undefined || listRead === "answered";
-  const sources = useQuery({
-    ...projectArchitectureSourcesQuery(projectKey ?? ""),
-    enabled: projectKey !== undefined,
-  });
+  const sourcesQuery = projectArchitectureSourcesQuery(projectKey ?? "");
+  const sources = useQuery({ ...sourcesQuery, enabled: projectKey !== undefined });
+  const sourcesRead = usePageRead(sourcesQuery.queryKey, sources);
   const hasSource = (sources.data?.length ?? 0) > 0;
-  const sourcesFailed = standsFailed(sources) || sources.isError;
-  const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
@@ -211,15 +223,24 @@ function ProjectPageContent({
       when: () => route?.kind === "issues",
     },
   ]);
-  const standaloneAccess = route?.kind === "access" && project === undefined && !projects.isPending;
+  const standaloneAccess =
+    route?.kind === "access" && project === undefined && projectsRead.kind !== "loading";
   useDocumentTitle(
-    project === undefined || route === undefined
+    route === undefined
       ? "Not found · Dispatch"
-      : named
-        ? `${route.project} · ${project.name} · Dispatch`
-        : `${route.project} · Dispatch`,
+      : projects.data === undefined || projectsRead.replaced
+        ? "Dispatch"
+        : project === undefined
+          ? "Not found · Dispatch"
+          : `${route.project} · ${project.name} · Dispatch`,
     !standaloneAccess
   );
+  const navigation = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(navigation, () => {
+    const selected =
+      route === undefined ? null : document.getElementById(tabButtonId("project", route.kind));
+    return selected !== null && focusNoScroll(selected);
+  });
   const retiredTab = retiredProjectTabRedirect(address.pathname);
   if (retiredTab !== undefined) {
     return <AddressRedirect to={retiredTab} />;
@@ -228,32 +249,31 @@ function ProjectPageContent({
     return <NotFoundPage />;
   }
   const sourceError = (
-    <QueryError
+    <PageError
       message="Could not load this project's architecture sources."
-      onRetry={() => sources.refetch()}
-      retrying={sources.isFetching}
+      reads={[sourcesRead]}
     />
   );
   if (standaloneAccess) {
     return <LateAccessPanel key={route.project} project={route.project} standalone />;
   }
+  if (projectsRead.replaced) {
+    return <PageError message="Could not load this project." reads={[projectsRead]} />;
+  }
   if (
-    projects.isPending ||
+    projects.data === undefined ||
     (finishedPages !== undefined && project === undefined && projects.isFetching)
   ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
-  }
-  if (projects.isError) {
-    return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
-    if (sourcesFailed) {
+    if (sourcesRead.replaced) {
       return sourceError;
     }
-    if (sources.isPending) {
+    if (sources.data === undefined) {
       return null;
     }
     if (hasSource) {
@@ -269,10 +289,10 @@ function ProjectPageContent({
     );
   }
   if (route.kind === "architecture") {
-    if (sourcesFailed) {
+    if (sourcesRead.replaced) {
       return sourceError;
     }
-    if (sources.isPending) {
+    if (sources.data === undefined) {
       return null;
     }
     if (!hasSource) {
@@ -287,15 +307,24 @@ function ProjectPageContent({
 
   return (
     <section>
+      <RefreshFailed
+        className="mb-3"
+        reads={[
+          projectsRead,
+          sourcesRead,
+          ...(finishedPages === undefined ? [] : [finishedPages.read]),
+        ]}
+        what="this project"
+      />
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            ref={focusHeading}
-            tabIndex={focusHeading === undefined ? undefined : -1}
-            title={named ? project.name : route.project}
+            ref={headingRef}
+            tabIndex={headingRef === undefined ? undefined : -1}
+            title={project.name}
           >
-            {named ? project.name : route.project}
+            {project.name}
           </h1>
           <Link
             className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
@@ -307,7 +336,7 @@ function ProjectPageContent({
         {}
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
-        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1" ref={navigation}>
           <Tabs
             activeTab={activeTab}
             ariaLabel="Project"
@@ -316,22 +345,20 @@ function ProjectPageContent({
             onSelect={selectTab}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
-          {}
-          {sources.data !== undefined ? null : sourcesFailed ? (
-            <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${pressClearance} ${dangerText}`}
-              role="alert"
-            >
-              Could not check for an architecture.
-              <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
-                Retry
-              </Button>
-            </span>
-          ) : (
+          {sourcesRead.kind === "loading" ? (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>
-          )}
+          ) : sources.data === undefined ? (
+            <div className="any-pointer-coarse:[&_button]:min-h-11 any-pointer-coarse:[&_button]:min-w-11">
+              <QueryError
+                error={sourcesRead.error}
+                message="Could not check for an architecture."
+                onRetry={() => void sourcesRead.refetch()}
+                reads={[sourcesRead]}
+              />
+            </div>
+          ) : null}
         </div>
         {activeTab === "issues" ? (
           <div className="flex flex-wrap items-center gap-2 md:ml-auto">

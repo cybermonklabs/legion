@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, heldField } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, pressClearance } from "../../theme/shell-classes";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -86,6 +86,7 @@ function TitleFields({
             }}
             placeholder="Title"
             ref={titleBox}
+            {...heldField(pending)}
             required
             value={title ?? draft}
           />

@@ -3,6 +3,7 @@ import { inboxRowOf } from "../../features/inbox/list-row";
 import { InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import { InboxItemFocusContext } from "../../features/inbox/useAnswerFormFocus";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { FOCUS_ENDS_WITH_PRESS } from "../focus-place";
 import type { OwnSendHold } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PhoneReadingView } from "./PhoneReadingView";
@@ -81,6 +82,7 @@ export function ListPaneFrame<Row extends ListRow>({
   const section = (
     <section
       {...pressHandlers}
+      {...FOCUS_ENDS_WITH_PRESS}
       aria-label="Inbox"
       className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
         mode === "columns"

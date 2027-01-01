@@ -1,10 +1,11 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { FINAL_REFUSALS } from "../../__tests__/final-refusals";
+import { currentRead, noAnswer, refusal } from "../../__tests__/kept-page";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
@@ -18,6 +19,8 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
+import { artifactQueryOptions } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
 import {
   requestRefusalKey,
@@ -25,17 +28,20 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import {
   ApprovalRequestReview,
-  approvalSubject,
   type RequestDocument,
+  requestHold,
+  useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { answerAskInput } from "./answer-ask";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import { approvalSubject } from "./request-approval-write";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
+import { heldForVersion } from "./version-hold";
 
 pressEachControlAtItsOwnPlace();
 
@@ -67,18 +73,18 @@ function leadDocument(): Artifact {
   };
 }
 
-function approvalRow(): InboxRow {
+function approvalRow(version = 4): InboxRow {
   return {
     answer: null,
     approval: {
       artifact_id: "artifact-1",
       documents: [
-        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version },
         { artifact_id: "artifact-v", name: "verification.md", requested_version: 2, version: 2 },
       ],
       name: "spec.md",
       requested_version: 4,
-      version: 4,
+      version,
     },
     asked_by: { id: "alice", kind: "user" },
     body: "Approve spec.md at version 4?",
@@ -100,7 +106,9 @@ const waitingDocuments = [
   {
     artifact: leadDocument(),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+    read: currentRead,
     state: "awaiting" as const,
+    textRefused: false,
   },
   {
     artifact: { ...leadDocument(), id: "artifact-v", name: "verification.md", primary: false },
@@ -110,9 +118,230 @@ const waitingDocuments = [
       requested_version: 2,
       version: 2,
     },
+    read: currentRead,
     state: "awaiting" as const,
+    textRefused: false,
   },
 ];
+
+function ReviewFromReads({ version }: { version?: number }): ReactNode {
+  const ask = approvalRow(version);
+  const documents = useRequestDocuments(ask, false);
+  const lead = useQuery({ ...artifactQueryOptions("artifact-1"), enabled: false }).data;
+  if (lead === undefined) return null;
+  const drawn = lead.versions?.[0]?.number ?? 0;
+  const hold =
+    requestHold(documents, { artifactId: lead.id, text: "drawn" })?.words ??
+    heldForVersion(ask.approval, { artifact: lead, opened: {}, version: drawn });
+  return (
+    <ApprovalRequestReview
+      artifact={lead}
+      ask={ask}
+      documents={documents}
+      hold={hold}
+      onAnswered={() => undefined}
+      textRead={hold === null ? ["artifact", lead.id, "version", drawn] : undefined}
+    />
+  );
+}
+
+function leadDocumentAt(number: number): Artifact {
+  return {
+    ...leadDocument(),
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-10-01T00:00:00Z",
+        named: false,
+        number,
+        summary: null,
+      },
+    ],
+  };
+}
+
+const UNREAD_DOCUMENTS = [
+  [
+    "of a newer version than the text shown",
+    "artifact-1",
+    3,
+    undefined,
+    "You are reading version 3 of spec.md. This request is for version 4.",
+  ],
+  [
+    "of a document that can no longer be read",
+    "artifact-1",
+    4,
+    refusal,
+    "This document can no longer be read. You can approve it once it can be read again.",
+  ],
+  [
+    "of two documents, whose second one can no longer be read,",
+    "artifact-v",
+    4,
+    refusal,
+    "A document of this request can no longer be read. You can approve the request once it can be read again.",
+  ],
+] as const;
+
+test.each(UNREAD_DOCUMENTS)(
+  "the Inbox's Approve %s sends nothing by pointer or key, nor does the Retry beside it, and both say why",
+  async (_what, unread, version, error, why) => {
+    const user = userEvent.setup();
+    const shown = leadDocumentAt(version);
+    const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const { queryKey } = artifactQueryOptions(unread);
+    queryClient.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
+    queryClient.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
+      ...leadDocumentAt(2),
+      id: "artifact-v",
+    });
+    for (const number of [3, 4]) {
+      queryClient.setQueryData(["artifact", shown.id, "version", number], { markdown: "", number });
+    }
+    const drawn = (requested: number) => (
+      <QueryClientProvider client={queryClient}>
+        <ReviewFromReads version={requested} />
+      </QueryClientProvider>
+    );
+    const view = render(drawn(version));
+    const read = (queryFn: () => Promise<Artifact>) =>
+      act(() => queryClient.fetchQuery({ queryFn, queryKey }).catch(() => undefined));
+    try {
+      const approve = screen.getByRole("button", { name: "Approve" });
+      await user.click(approve);
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+
+      view.rerender(drawn(4));
+
+      if (error !== undefined) await read(() => Promise.reject(error()));
+      for (const button of [approve, retry]) {
+        expect(button).toHaveAccessibleDescription(why);
+        await user.click(button);
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        expect(button).toHaveFocus();
+      }
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+
+      await read(async () => ({ ...leadDocumentAt(4), id: unread }));
+      expect(screen.queryByText(why)).toBeNull();
+      await user.click(retry);
+      expect(answerAsk).toHaveBeenCalledTimes(2);
+    } finally {
+      writesOf(queryClient).clear();
+      view.unmount();
+      queryClient.clear();
+      answerAsk.mockRestore();
+    }
+  }
+);
+
+test.each([
+  {
+    name: "the version that the pane shows while that text may be old",
+    unanswered: "artifact-1",
+  },
+  {
+    name: "two documents while the read of the second one got no answer",
+    unanswered: "artifact-v",
+  },
+  { name: "a second document newer than its last read", unanswered: undefined },
+])("the Inbox's Approve still sends for $name", async ({ unanswered }) => {
+  const user = userEvent.setup();
+  const shown = leadDocumentAt(4);
+  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  queryClient.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
+  queryClient.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
+    ...leadDocumentAt(1),
+    id: "artifact-v",
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ReviewFromReads />
+    </QueryClientProvider>
+  );
+  try {
+    if (unanswered !== undefined) {
+      await act(() =>
+        queryClient
+          .fetchQuery({
+            queryFn: () => Promise.reject(noAnswer()),
+            queryKey: artifactQueryOptions(unanswered).queryKey,
+            staleTime: 0,
+          })
+          .catch(() => undefined)
+      );
+    }
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    queryClient.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test.each([
+  ["its document", "artifact-1"],
+  ["the second document of its request", "artifact-v"],
+])(
+  "the Retry of an approval kept through a reload sends nothing while %s can no longer be read",
+  async (_what, unread) => {
+    const user = userEvent.setup();
+    const ask = approvalRow();
+    const shown = leadDocumentAt(4);
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Approval of spec.md and verification.md",
+      request: answerAskRequest(ask.id, {
+        expected_edited_at: ask.edited_at,
+        selected: ["Approve"],
+      }),
+      subject: `approval:${ask.id}`,
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const { queryKey } = artifactQueryOptions(unread);
+    client.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
+    client.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
+      ...leadDocumentAt(2),
+      id: "artifact-v",
+    });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ReviewFromReads />
+      </QueryClientProvider>
+    );
+    try {
+      const note = await screen.findByText(S3_APPROVAL);
+      await act(() =>
+        client
+          .fetchQuery({ queryFn: () => Promise.reject(refusal()), queryKey, retry: false })
+          .catch(() => undefined)
+      );
+      const retry = within(note.parentElement as HTMLElement).getByRole("button", {
+        name: "Retry",
+      });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => writes.clear());
+      view.unmount();
+      answerAsk.mockRestore();
+    }
+  }
+);
 
 test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sending with Stop trying and no Retry, and leaves it when the approval lands", async () => {
   jest.useFakeTimers();
@@ -858,10 +1087,14 @@ test.each([
   }
 );
 
-const readingDocuments: readonly RequestDocument[] = waitingDocuments.map(({ document }) => ({
-  document,
-  state: "pending",
-}));
+const readingDocuments: readonly RequestDocument[] = waitingDocuments.map(
+  ({ document, textRefused }) => ({
+    document,
+    read: { ...currentRead, fetchStatus: "fetching", kind: "loading" },
+    state: "pending",
+    textRefused,
+  })
+);
 
 async function pointAt(clientX: number, target: Element = document.body): Promise<void> {
   await userOnFakeClock().pointer([

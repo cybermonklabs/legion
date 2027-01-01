@@ -45,7 +45,7 @@ import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
-import type { VersionsRead } from "./version-hold";
+import type { RequestHold, VersionsRead } from "./version-hold";
 
 interface DecisionQuestionPlaceProps {
   readonly slot: HTMLElement | null;
@@ -112,11 +112,14 @@ interface AskCardParts {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
+  approvalHold?: RequestHold | null;
   approvalRead?: VersionsRead | undefined;
+  changesHold?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  documentRefusal?: string | null;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
@@ -126,6 +129,7 @@ interface AskCardParts {
   unread?: ReadonlySet<string>;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
+  threadSaysItsRead?: boolean;
   children?: ReactNode;
 }
 
@@ -150,11 +154,14 @@ export const AskCard = memo(function AskCard({
   documentLoading = false,
   documents,
   approvalFoot,
+  approvalHold = null,
   approvalRead,
+  changesHold = null,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  documentRefusal = null,
   showHighUrgency = false,
   onAnswered,
   mode = "answer",
@@ -164,11 +171,13 @@ export const AskCard = memo(function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  threadSaysItsRead = false,
   children,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    documentRefusal,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,
@@ -178,6 +187,7 @@ export const AskCard = memo(function AskCard({
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
+    approvalHold: approvalFoot === undefined ? null : approvalHold,
     versionsRead: approvalFoot === undefined ? undefined : approvalRead,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -296,6 +306,7 @@ export const AskCard = memo(function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
+        saysItsRead={threadSaysItsRead}
         framed={head !== undefined}
         thread={threadQuery}
         threadOn={threadOn}
@@ -316,6 +327,7 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
+      changesHold={changesHold}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}

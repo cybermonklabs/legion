@@ -274,6 +274,7 @@ test("Load older keeps the focus while the older Activity rows are read, and han
   await page.context().setOffline(true);
   await older.press("Enter");
   await expect(older).toHaveText("Loading…");
+  await expect(older).toHaveAttribute("aria-disabled", "true");
   await expect(older).toBeFocused();
   await expect(created).toHaveCount(0);
   await page.context().setOffline(false);

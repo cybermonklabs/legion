@@ -25,6 +25,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { pressRetryBesideSavingBox, SECOND_SAVES } from "../../__tests__/retry-beside-saving-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
@@ -1288,7 +1289,11 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
       <main>
         <button type="button">Back</button>
         {data === undefined ? null : (
-          <ApprovalSteps entries={data} primaryArtifactId="artifact-spec" />
+          <ApprovalSteps
+            read={["issue", issue.key]}
+            entries={data}
+            primaryArtifactId="artifact-spec"
+          />
         )}
       </main>
     );
@@ -2073,3 +2078,118 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     }
   }
 });
+
+test.each([
+  { name: "Assignee", role: /Assignee/u },
+  { name: "Repository", role: /Repository/u },
+  { name: "Status", role: /Status/u },
+  { name: "Priority", role: /Priority/u },
+])("$name keeps the focus when the press on it saves the title", async ({ role }) => {
+  const people = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
+  const view = renderHeldPatch();
+  await openIssueDetails(view.user);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    act(() => view.q.getByRole("button", { name: "Edit title" }).focus());
+    await view.user.keyboard("{Enter}");
+    await view.user.keyboard(" revised");
+    const control = view.q.getByRole<HTMLButtonElement>("button", { name: role });
+    await view.user.click(control);
+    await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect({
+      ariaDisabled: control.getAttribute("aria-disabled"),
+      disabled: control.disabled,
+      focused: document.activeElement === control,
+    }).toEqual({ ariaDisabled: "true", disabled: false, focused: true });
+  } finally {
+    stopFixup();
+    await view.finish();
+    people.mockRestore();
+  }
+});
+
+const SAVING_BOXES = [
+  {
+    field: "title",
+    type: async (user: UserEvent, value: string) => {
+      await user.click(screen.getByRole("button", { name: "Edit title" }));
+      const title = screen.getByRole("textbox", { name: "Issue title" });
+      await user.clear(title);
+      await user.paste(value);
+    },
+    values: ["The first title", "The second title"],
+  },
+  {
+    field: "due_date",
+    type: async (user: UserEvent, value: string) => {
+      const day = within(await openIssueDetails(user)).getByLabelText(
+        dueDateControlName(issue.key)
+      );
+      await user.click(day);
+      await user.clear(day);
+      await user.paste(value);
+    },
+    values: ["2026-12-10", "2026-12-11"],
+  },
+] as const;
+
+for (const { field, ...box } of SAVING_BOXES) {
+  test.each([
+    ...SECOND_SAVES.map((second) => ["pressed", second] as const),
+    ["pressed", "is refused for good"] as const,
+    ["reached by Tab", "lands"] as const,
+    ["reached by Tab", "meets an issue closed since"] as const,
+    ...(field === "title"
+      ? [
+          ["held with the mouse", "lands"] as const,
+          ["reached by Tab", "is refused for good"] as const,
+        ]
+      : []),
+  ])(
+    `Retry of a refused ${field}, %s with another value in the box, keeps the focus while the box's save is out, and that save %s`,
+    async (reached, second) => {
+      const client = new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      });
+      const patch = answerIssuePatches();
+      const people = spyOn(api, "listUsers").mockResolvedValue([]);
+      const page = (shown: IssueDetails) => (
+        <main>
+          <PendingWritesIndicator />
+          <Header shown={shown} state={unpinnedState} />
+        </main>
+      );
+      const view = renderHeader(client, page(issue));
+      const stopFixup = emulateChromiumFocusFixup();
+      try {
+        await pressRetryBesideSavingBox(
+          {
+            ...box,
+            answer: (input) => patchAnswer(issue, input),
+            client,
+            close: () => view.rerender(page({ ...issue, closed_at: "2026-12-10T00:00:00Z" })),
+            field,
+            line: () => view.q.getByRole("alert"),
+            patch,
+          },
+          second,
+          {
+            "held with the mouse": (user: UserEvent, retry: HTMLElement) =>
+              user.pointer({ keys: "[MouseLeft>]", target: retry }),
+            pressed: undefined,
+            "reached by Tab": async (user: UserEvent, retry: HTMLElement) => {
+              do await user.tab();
+              while (document.activeElement !== retry && document.activeElement !== document.body);
+            },
+          }[reached]
+        );
+      } finally {
+        stopFixup();
+        view.unmount();
+        patch.mockRestore();
+        people.mockRestore();
+      }
+    }
+  );
+}

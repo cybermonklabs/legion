@@ -1,11 +1,12 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { disarm } from "../../__tests__/armed-press";
+import { jump, onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -22,11 +23,15 @@ import {
   answerAskUnsnoozes,
   answerRoute,
 } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, askSnoozeRequest, type MyInboxRead, NetworkError } from "../../api/client";
 import { inboxKey, inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, InboxRow } from "../../api/types";
-import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { ACTION_BOUND_MS, pressLive, pressOfWrite } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
@@ -1162,6 +1167,68 @@ test("a kept snooze made again after a kept un-snooze is a snooze to its own mom
   }
 });
 
+test.each([
+  ["lands", () => Promise.resolve({ snoozed_until: UNTIL }), true],
+  ["gets no answer", () => Promise.reject(new SendStoppedError()), true],
+  [
+    "is refused by Dispatch",
+    () => Promise.reject(new ApiError(400, { code: "SNOOZE_INPUT", error: "too far" })),
+    false,
+  ],
+] as const)(
+  "the press of a Snooze of the marked questions, where each %s, lasts as its own read of the Inbox allows",
+  async (_ends, answer, lasts) => {
+    jest.useFakeTimers();
+    const snoozeAsk = answerAskSnoozes().mockImplementation(answer);
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const rows = [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+    function Bar(): ReactNode {
+      const inbox = useQuery(inboxQuery());
+      const snooze = useAskSnoozeMany();
+      const submit = () => void snooze.submit(["ask-1", "ask-2"], UNTIL);
+      return (
+        <main>
+          <p>{inbox.data?.length}</p>
+          <button {...heldPress(false, submit)} type="button">
+            Snooze
+          </button>
+        </main>
+      );
+    }
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Bar />
+      </QueryClientProvider>
+    );
+    try {
+      await tick(0);
+      getInbox.mockReturnValue(reread.promise);
+      const reads = getInbox.mock.calls.length;
+      act(() => screen.getByRole("button", { name: "Snooze" }).focus());
+      await userOnFakeClock().keyboard("{Enter}");
+      const press = pressOfWrite();
+      expect(pressLive(press)).toBe(true);
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      expect(snoozeAsk).toHaveBeenCalledTimes(2);
+      expect(getInbox.mock.calls.length).toBeGreaterThan(reads);
+      expect(pressLive(press)).toBe(lasts);
+      await act(async () => reread.resolve(rows));
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      disarm();
+      view.unmount();
+      client.clear();
+      getInbox.mockRestore();
+      snoozeAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
 function myInboxOf(rows: readonly InboxRow[]): MyInboxRead {
   return {
     answer: {
@@ -1438,3 +1505,123 @@ test("where two lists of the Inbox hold the ask, the snooze state takes the row 
     getMyInbox.mockRestore();
   }
 });
+
+function SnoozedQuestion(): ReactNode {
+  const until = useQuery(inboxQuery()).data?.[0]?.snoozed_until ?? null;
+  return <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={until} />;
+}
+
+function drawSnoozed(before: string | null) {
+  const served = { rows: [issueAsk({ id: "ask-1", snoozed_until: before })] };
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served.rows);
+  let saved = Promise.withResolvers<AskSnoozeMark>();
+  answerAskSnoozes().mockImplementation(() => saved.promise);
+  answerAskUnsnoozes().mockImplementation(() => saved.promise);
+  const client = signedInClient();
+  client.setQueryData(inboxQuery().queryKey, served.rows);
+  const stopFixup = emulateChromiumFocusFixup();
+  const user = userEvent.setup();
+  const page = render(
+    <main tabIndex={-1}>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <SnoozeWrites>
+            <SnoozedQuestion />
+          </SnoozeWrites>
+        </QueryClientProvider>
+      </MemoryRouter>
+      <button type="button">Elsewhere</button>
+    </main>
+  );
+  const answer = (end: () => void) =>
+    act(async () => {
+      end();
+      saved = Promise.withResolvers<AskSnoozeMark>();
+      await afterFrameAndTasks();
+    });
+  return {
+    end: () => {
+      page.unmount();
+      stopFixup();
+      getInbox.mockRestore();
+    },
+    press: async (control: HTMLElement, keys: readonly string[]) => {
+      act(() => control.focus());
+      for (const key of keys) {
+        await user.keyboard(key);
+        await act(afterFrameAndTasks);
+      }
+    },
+    refuse: () =>
+      answer(() =>
+        saved.reject(new ApiError(422, { code: "SNOOZE_INVALID", error: "this ask is held" }))
+      ),
+    save: (until: string | null) => {
+      served.rows = [issueAsk({ id: "ask-1", snoozed_until: until })];
+      return answer(() => saved.resolve({ snoozed_until: until ?? undefined }));
+    },
+  };
+}
+
+const SNOOZE_PRESSES = [
+  {
+    act: "snooze",
+    after: UNTIL,
+    before: null,
+    keys: ["{Enter}", "Tomorrow", "{Enter}"],
+    name: "Snooze CORE-1",
+    taken: "Un-snooze CORE-1",
+  },
+  {
+    act: "un-snooze",
+    after: null,
+    before: UNTIL,
+    keys: ["{Enter}"],
+    name: "Un-snooze CORE-1",
+    taken: "Snooze CORE-1",
+  },
+];
+
+for (const { act: pressed, keys, name, after, before, taken } of SNOOZE_PRESSES) {
+  test(`after a saved ${pressed}, the control that takes the pressed one's place has its focus, and a focus elsewhere stays`, async () => {
+    const drawn = drawSnoozed(before);
+    try {
+      await drawn.press(screen.getByLabelText(name), keys);
+      await drawn.save(after);
+      expect(await screen.findByLabelText(taken)).toHaveFocus();
+    } finally {
+      drawn.end();
+    }
+    const again = drawSnoozed(before);
+    try {
+      await again.press(screen.getByLabelText(name), keys);
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      await again.save(after);
+      await screen.findByLabelText(taken);
+      expect(elsewhere).toHaveFocus();
+    } finally {
+      again.end();
+    }
+  });
+
+  test.each(["Discard", "Retry"])(
+    `%s of a refused ${pressed} takes its notice away and leaves the focus on a control that stays`,
+    async (button) => {
+      const { end, press, refuse, save } = drawSnoozed(before);
+      try {
+        await press(screen.getByLabelText(name), keys);
+        await refuse();
+        await press(screen.getByRole("button", { name: button }), ["{Enter}"]);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+        if (button === "Discard") return;
+        await save(after);
+        await screen.findByLabelText(taken);
+        expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+      } finally {
+        end();
+      }
+    }
+  );
+}

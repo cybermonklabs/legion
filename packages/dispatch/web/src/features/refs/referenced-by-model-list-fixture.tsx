@@ -84,7 +84,7 @@ function partOf(child: Element): string {
   if (text.startsWith(LINE)) return `the line: ${text}`;
   if (text === "Loading references…") return "the loading line";
   if (text === "Nothing references this yet.") return "the empty line";
-  if (/^(Show more|Loading…)/u.test(text)) return "Show more";
+  if (/^(Show more|Loading…|Loading more)/u.test(text)) return "Show more";
   return `"${text.slice(0, 60)}"`;
 }
 
@@ -185,7 +185,9 @@ class ListDriver implements Driver {
       ...(drawn.empty ? ["the empty line"] : []),
       ...(expected.length > 0 ? ["the rows"] : []),
       ...(footer?.kind === "retry"
-        ? [`${retryAlone ? "the line" : "Retry in Show more's place"}: ${LINE}Retry`]
+        ? [
+            `${retryAlone ? "the line" : "Retry in Show more's place"}: ${LINE}${retryText(footer.busy)}`,
+          ]
         : []),
       ...(footer?.kind === "more" ? ["Show more"] : []),
     ];

@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { usePageRead } from "../../api/page-error";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
@@ -333,12 +335,13 @@ export function DecisionsPanel({
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const view = useQuery(issueDecisionsQuery(issueKey, true));
-  const { data: inTree, isPending: treePending } = useQuery({
-    ...conversationTreeQuery(issueKey),
-    enabled: false,
-    select: questionsOf,
-  });
+  const decisions = issueDecisionsQuery(issueKey, true);
+  const view = useQuery(decisions);
+  const read = usePageRead(decisions.queryKey, view);
+  const treeQuery = conversationTreeQuery(issueKey);
+  const tree = useQuery({ ...treeQuery, enabled: false, select: questionsOf });
+  const treeRead = usePageRead(treeQuery.queryKey, tree);
+  const inTree = treeRead.replaced ? undefined : tree.data;
   const spec = artifacts.find((artifact) => artifact.primary && artifact.kind === "doc");
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
     view.data?.entries
@@ -364,20 +367,16 @@ export function DecisionsPanel({
         shown: withStatementTexts(fromEntry(entry), statementExcerpt),
       }));
   }, [artifacts, entries, issueKey, spec?.id, statementExcerpt]);
-  if (besideTree && (treePending || view.isPending)) return null;
-  if (view.isPending) {
+  if (read.replaced) {
+    return <PageError message="Could not load the decisions." reads={[read]} />;
+  }
+  if (besideTree && (treeRead.kind === "loading" || view.data === undefined)) return null;
+  if (view.data === undefined) {
     return <LoadingSkeleton label="Decisions loading" />;
   }
-  if (view.isError) {
-    return (
-      <QueryError
-        message="Could not load the decisions."
-        onRetry={() => view.refetch()}
-        retrying={view.isFetching}
-      />
-    );
+  if (besideTree && entries.length === 0) {
+    return <RefreshFailed reads={[read]} what="the decisions" />;
   }
-  if (besideTree && entries.length === 0) return null;
   const questions = entries.filter((entry) => entry.answer_state === "open");
   const waiting = rows.filter((row) => row.decision.waiting_review);
   const mine = rows.filter(
@@ -386,6 +385,7 @@ export function DecisionsPanel({
   const replaced = rows.filter((row) => row.decision.replaced);
   return (
     <div className="space-y-4">
+      <RefreshFailed reads={[read]} what="the decisions" />
       {entries.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
           This issue has no decisions yet.

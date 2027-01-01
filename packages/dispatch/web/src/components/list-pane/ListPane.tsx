@@ -223,6 +223,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly pane?: (list: ListPaneState<Row>) => ReactNode;
   readonly paneClassName?: string;
   readonly place?: (list: ListPaneState<Row>) => Placement<Row, Bands>;
+  readonly readableRow: (row: Row) => Row | undefined;
   readonly readsAdopted: boolean;
   readonly ready: boolean;
   readonly refs: {
@@ -271,6 +272,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   pane: paneContent,
   paneClassName,
   place,
+  readableRow,
   readsAdopted,
   ready,
   refs,
@@ -385,8 +387,11 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     onOpenRowLeft,
     openFoldedBand,
     // The selection calls these from its effect or from `showing` below, after both hooks run.
-    ownSendLanded: (id) => ownSend.landed(id),
-    ownSendHeld: (row) => ownSend.held(row),
+    ownSendLanded: (id) => {
+      const retained = paneSelection.retainedRow(id);
+      return (retained !== undefined && readableRow(retained) === undefined) || ownSend.landed(id);
+    },
+    ownSendHeld: (row) => readableRow(row) !== undefined && ownSend.held(row),
     pane: split,
     presented: drawn,
     region: regionRef,
@@ -791,6 +796,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     paneSelection,
     presented: drawn,
     presentedBands: hold.presentedBands,
+    readableRow,
     repliesOut: hold.repliesOut,
     snoozing: acts.snoozing,
     takeLanded: hold.takeLanded,
@@ -805,7 +811,8 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   list.listQuery = listQuery;
   list.replying = replying;
   const placed = place(list);
-  list.subject = paneSelection.showing(placed.listed);
+  const showing = paneSelection.showing(placed.listed);
+  list.subject = showing === undefined ? undefined : readableRow(showing);
   return (
     <>
       {columns ? null : head?.(list)}

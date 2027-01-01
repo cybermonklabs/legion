@@ -3,12 +3,14 @@ import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerRoute, answerVersionReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, type WriteBounds } from "../../api/client";
 import type { Artifact, ArtifactReview } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -130,7 +132,9 @@ function Page({ served }: { readonly served: Dispatch }): ReactNode {
     <>
       <PendingWritesIndicator />
       <div data-latest={data?.approval?.latest_version} data-testid="title">
-        {data === undefined ? null : <ApprovalChip artifact={data} variant="header" />}
+        {data === undefined ? null : (
+          <ApprovalChip artifact={data} read={["artifact", "artifact-1"]} variant="header" />
+        )}
       </div>
     </>
   );
@@ -214,6 +218,12 @@ async function saidInBothPlaces(row: string): Promise<void> {
   expect(corner().queryByRole("button", { name: "Retry" })).toBeNull();
 }
 
+async function saidOnRefusal(action: "Approve" | "Request changes"): Promise<void> {
+  const [at, words] =
+    action === "Approve" ? [title(), READ_THEN_REVIEW] : [dialog(), READ_THEN_REQUEST];
+  expect((await at.findByRole("alert")).textContent).toBe(words);
+}
+
 for (const from of ["the title", "Pending changes"] as const) {
   for (const reloads of [false, true]) {
     test(`a Retry of an unanswered Approve from ${from}${reloads ? " after a reload" : ""} names the version that was approved, and once a newer one is saved it approves nothing and says so until a later review is recorded`, async () => {
@@ -292,6 +302,38 @@ test("Approve on a page that has not drawn a newer version yet approves nothing,
   await title().findByRole("button", { name: "Approved v4" });
   expect(served.sent.map(({ version }) => version)).toEqual([3, 3, 4]);
 });
+
+test.each(["Approve", "Request changes"] as const)(
+  "%s from the keyboard that a newer version refuses keeps the focus where the reader pressed, before and after the document is read again",
+  async (action) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const served = dispatch();
+    served.answers = "all";
+    open(served);
+    await pageShows(3);
+    served.latest = 4;
+    const read = Promise.withResolvers<void>();
+    served.read = read.promise;
+    try {
+      if (action === "Request changes") await requestChanges(user, REASON);
+      const button = (action === "Approve" ? title() : dialog()).getByRole("button", {
+        name: action,
+      });
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await saidOnRefusal(action);
+      await afterFrameAndTasks();
+      expect(button).toHaveFocus();
+      await act(async () => read.resolve());
+      await pageShows(4);
+      await afterFrameAndTasks();
+      expect(button).toHaveFocus();
+    } finally {
+      stopFocusFixup();
+    }
+  }
+);
 
 test("a request for changes names the version its dialog was opened on until the dialog is opened again, and a newer version keeps its reason", async () => {
   const user = userEvent.setup();

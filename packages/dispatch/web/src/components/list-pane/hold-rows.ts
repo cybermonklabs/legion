@@ -72,6 +72,7 @@ export function holdRows<Row extends ListRow>({
   paneSelection,
   presented,
   presentedBands,
+  readableRow,
   repliesOut,
   snoozing,
   takeLanded,
@@ -100,6 +101,7 @@ export function holdRows<Row extends ListRow>({
     readonly layout: string | undefined;
     readonly query: string | undefined;
   }>;
+  readableRow: (row: Row) => Row | undefined;
   repliesOut: ReadonlySet<string>;
   snoozing: ReadonlySet<string>;
   takeLanded: (id: string) => boolean;
@@ -185,7 +187,10 @@ export function holdRows<Row extends ListRow>({
   // theirs: the page says they left, and they draw no control that needs the row listed, as for
   // a row the reading column keeps (`subjectLeft`).
   let cardsLeft: Set<string> | undefined;
-  for (const placed of presented.current) {
+  for (const previous of presented.current) {
+    const row = readableRow(previous.row);
+    if (row === undefined) continue;
+    const placed = row === previous.row ? previous : { ...previous, row };
     const id = idOf(placed.row);
     const listed = byId.get(id);
     // A row whose ask the list draws under another id has moved there (`askMovedTo`), so the hand

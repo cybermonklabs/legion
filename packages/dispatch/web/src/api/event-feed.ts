@@ -1,5 +1,10 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  type QueryClient,
+  type QueryState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import {
@@ -20,6 +25,7 @@ import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import {
+  forgetUndrawnReads,
   type RefreshTarget,
   refreshOnFocus,
   refreshQueries,
@@ -109,6 +115,10 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
   });
 }
 
+function awaitsAnswer(read: QueryState | undefined): boolean {
+  return read?.data === undefined || read.status === "error" || read.fetchStatus !== "idle";
+}
+
 function eventPosition(id: string): bigint | null {
   return /^\d+$/.test(id) ? BigInt(id) : null;
 }
@@ -190,7 +200,6 @@ export function useEventFeed({
 
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
-      // The events missed in a gap may include a loss of access.
       onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
@@ -200,17 +209,18 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          forgetUndrawnReads(queryClient, accessSensitiveReads);
           refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
         } else if (afterGap) {
-          // `onGap` dropped these answers and read them again while Dispatch may have been out of
-          // reach. A read with no answer since then is sent again. A read that has one is not.
+          // `onGap` read these again while Dispatch may have been out of reach. A read that failed
+          // or is still out is sent again, whether or not it kept its earlier answer.
           refreshQueries(
             queryClient,
             accessSensitiveReads.map((target) => ({
               ...target,
               matchesKey: (key) =>
-                target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
+                target.matchesKey?.(key) !== false && awaitsAnswer(queryClient.getQueryState(key)),
             }))
           );
         }
@@ -237,6 +247,7 @@ export function useEventFeed({
         }
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
+          forgetUndrawnReads(queryClient, accessSensitiveReads);
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

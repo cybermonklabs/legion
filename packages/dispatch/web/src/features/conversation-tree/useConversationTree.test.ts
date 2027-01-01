@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, isReadRefusal } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ConversationPage } from "./conversation-wire";
 import { KEY, samplePage } from "./tree-fixtures";
@@ -60,10 +60,15 @@ test("a refused cursor reads the tree again from the first page, and answers eve
   expect(pages.pages.flatMap((page) => [...page.nodes])).toEqual([...samplePage().nodes]);
 });
 
-test("a cursor refused on every read gives up after the last restart and answers the refusal", async () => {
+test("a cursor refused on every read gives up after the last restart, with an error that is no refusal of the tree", async () => {
   const cursors = serve((cursor) => (cursor === null ? first : refused()));
-  const read = readWholeTree("CORE-1", new AbortController().signal);
-  await expect(read).rejects.toMatchObject({ code: "INVALID_QUERY", status: 400 });
+  const error = await readWholeTree("CORE-1", new AbortController().signal).then(
+    () => undefined,
+    (failure: unknown) => failure
+  );
+  expect(error).toMatchObject({ cause: { code: "INVALID_QUERY", status: 400 } });
+  expect(isReadRefusal(error)).toBe(false);
+  expect(treeRetry(0, error as Error)).toBe(false);
   expect(cursors).toHaveLength(2 * (CURSOR_RESTARTS + 1));
 });
 
@@ -110,14 +115,14 @@ for (const kind of ["first", "later"] as const) {
       { wrapper }
     );
     try {
-      await waitFor(() => expect(result.current.loading).toBe(false));
+      await waitFor(() => expect(result.current.page.fetchStatus).toBe("idle"));
       if (kind === "later") {
         failing = 1;
-        act(() => result.current.retry());
+        act(() => void result.current.page.refetch());
         await waitFor(() => expect(failing).toBe(0));
-        await waitFor(() => expect(result.current.retrying).toBe(false));
+        await waitFor(() => expect(result.current.page.fetchStatus).toBe("idle"));
       }
-      expect(result.current.error).toBeNull();
+      expect(result.current.page.kind).toBe("current");
       expect(cursors.length, "the reads that reached the server").toBe(kind === "first" ? 2 : 3);
       expect(result.current.nodes.length).toBe(samplePage().nodes.length);
     } finally {

@@ -280,6 +280,7 @@ test("an approval entry links its document at the version the request asks about
   ];
   const details = draw(
     <ApprovalSteps
+      read={["issue", "CORE-1"]}
       entries={entries}
       primaryArtifactId={SPEC_ID}
       versions={{ asks: [specRequest], issueKey: "CORE-1" }}
@@ -310,6 +311,7 @@ test("an approval entry links its document at the version the request asks about
 
   const header = draw(
     <ApprovalSteps
+      read={["issue", "CORE-1"]}
       actions={false}
       entries={entries}
       primaryArtifactId={SPEC_ID}
@@ -343,6 +345,7 @@ test("an approval entry links a stale document at the version the review approve
   ];
   const details = draw(
     <ApprovalSteps
+      read={["issue", "CORE-1"]}
       entries={entries}
       primaryArtifactId={SPEC_ID}
       versions={{ asks: [specRequest], issueKey: "CORE-1" }}
@@ -361,6 +364,7 @@ test("an approval entry links a stale document at the version the review approve
 
   const header = draw(
     <ApprovalSteps
+      read={["issue", "CORE-1"]}
       actions={false}
       entries={entries}
       primaryArtifactId={SPEC_ID}
@@ -1706,7 +1710,9 @@ function artifactRead(id: string) {
 
 function ReadApprovalChip({ id }: { id: string }): ReactNode {
   const read = useQuery(artifactRead(id));
-  return read.data === undefined ? null : <ApprovalChip artifact={read.data} variant="header" />;
+  return read.data === undefined ? null : (
+    <ApprovalChip read={["artifact", read.data.id]} artifact={read.data} variant="header" />
+  );
 }
 
 function awaitingSpec(): Artifact {
@@ -2374,6 +2380,7 @@ function ReadWaitingApprovalChip({ id }: { id: string }): ReactNode {
   const read = useQuery(artifactRead(id));
   return read.data === undefined ? null : (
     <ApprovalChip
+      read={["artifact", read.data.id]}
       artifact={read.data}
       showActions={read.data.approval?.state === "awaiting"}
       variant="header"

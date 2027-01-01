@@ -863,6 +863,13 @@ async function retryLandsOnPin(
   await user.keyboard("{Enter}");
   await waitFor(() => expect(sent()).toBe(2));
   await afterFrameAndTasks();
+  expect(retry, `${line} Retry, while its write was out again`).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await user.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(sent(), `${line} Retry, pressed again while its write was out`).toBe(2);
   expect(whereFocusIs(), `${line} Retry, while its write was out again`).toBe("button Retry");
   await act(async () => land());
   await waitFor(() => expect(retry).not.toBeInTheDocument());
@@ -3329,6 +3336,42 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
   }
 });
 
+test("a Status picked while the first is saved goes out after it, and the header ends on the second", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const first = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(async () => {
+      api.getIssue = async () => ({ ...issue, status: "testing" });
+      return { ...issue, status: "testing" };
+    });
+  const view = renderHeader();
+  const sent = () => patchIssue.mock.calls.map(([, input]) => input);
+
+  try {
+    const status = await screen.findByRole("combobox", STATUS);
+    await pickIn(user, () => status, "In progress");
+    await waitFor(() => expect(sent()).toEqual([{ status: "in_progress" }]));
+    await pickIn(user, () => status, "Testing");
+    await afterFrameAndTasks();
+    expect(sent(), "the second pick went out while the first was saved").toHaveLength(1);
+    expect(status).toHaveTextContent(/^Testing$/);
+    expect(status).toHaveFocus();
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+
+    first.resolve({ ...issue, status: "in_progress" });
+    await waitFor(() => expect(sent()).toEqual([{ status: "in_progress" }, { status: "testing" }]));
+    await waitFor(() => expect(screen.queryByText("Saving…")).toBeNull());
+    expect(status).toHaveTextContent(/^Testing$/);
+    expect(status).toHaveFocus();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
 test("a letter typed over the closed Status picks the status that starts with it at once", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3453,6 +3496,44 @@ test("a close whose dry run is refused for another reason says why, and the stat
     ).toHaveAttribute("role", "alert");
     expect(status).toHaveTextContent(/^Todo$/);
     expect(patchIssue).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("Close issue says Closing… while its dry run is out, keeps the focus, and a second Enter sends nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issueWithOpenChild);
+  const check = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerStatusChanges().mockImplementation(() => check.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issueWithOpenChild,
+    status: "done",
+  });
+  const view = renderHeader();
+
+  try {
+    const close = await screen.findByRole("button", { name: CONTROL_LABELS.close_issue });
+    close.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+    expect(close).toHaveTextContent(/^Closing…$/);
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    expect(close).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(statusChanges).toHaveBeenCalledTimes(1);
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await act(async () => {
+      check.resolve(fixtureAnswer("dry-run"));
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([{ status: "done" }]);
+    expect(statusChanges).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     patchIssue.mockRestore();

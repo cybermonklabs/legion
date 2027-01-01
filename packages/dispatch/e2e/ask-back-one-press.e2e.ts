@@ -375,7 +375,7 @@ for (const width of WIDTHS) {
   });
 }
 
-test("b on Ask back instead keeps focus through the send and hands it to the ancestor", async ({
+test("b on Ask back instead keeps focus through the send and hands it to a button of the card", async ({
   browser,
 }) => {
   await seedProject();
@@ -385,8 +385,6 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
   try {
     const page = await alice.newPage();
     const card = await openCard(page, "conversation", seeded, seeded.askId, 1280);
-    const ancestor = card.locator("xpath=..").locator("xpath=ancestor-or-self::*[@tabindex][1]");
-    await expect(ancestor).toHaveCount(1);
     await page.route(`**/api/v1/issues/${seeded.issueKey}/comments`, async (route) => {
       if (route.request().method() === "POST") await release.promise;
       await route.continue();
@@ -403,7 +401,7 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
     release.resolve();
     await expectAskedBack(seeded.askId, "How does this fit the release plan?");
     await expect(instead).toHaveCount(0);
-    await expect(ancestor).toBeFocused();
+    await expect(card.getByRole("button", { exact: true, name: "Answer" })).toBeFocused();
   } finally {
     release.resolve();
     await alice.close();

@@ -23,6 +23,7 @@ import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/querie
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import type { ReviewScope } from "../doc/review-write";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import {
   type KeyedPress,
@@ -32,6 +33,7 @@ import {
   useDrawn,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
+import { plainWrite, type WriteKind } from "../writes/write-store";
 import {
   type AskPress,
   type AskRetryRefusals,
@@ -40,6 +42,7 @@ import {
   useAskWrites,
   useInboxSubject,
 } from "./ask-writes";
+import { requestApprovalWrite } from "./request-approval-write";
 
 const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
 
@@ -55,6 +58,7 @@ interface AnswerAttempt {
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
   readonly drawnFor?: string;
   readonly scope?: string;
+  readonly covers?: (variables: TVariables) => ReviewScope;
   readonly label: (variables: TVariables) => string;
   readonly made?: string;
   readonly request: (variables: TVariables) => WriteRequest<TData>;
@@ -97,16 +101,21 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
   surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>,
   drawn: (press: TVariables) => boolean
-): KeyedWriteOptions<TData, TVariables, AnswerAttempt> {
+): KeyedWriteOptions<TData, TVariables, AnswerAttempt, ReviewScope | null> {
   const removes = (press: TVariables) => surfaceOf(press).removesRow?.(press) ?? true;
   return {
     about: (press) => surfaceOf(press).about?.(press),
+    detail: (press) => surfaceOf(press).covers?.(press) ?? null,
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removes(press) ? inboxAsksKeys(queryClient) : [],
     }),
     inline: (press, refusal) =>
       surfaceOf(press).keepsRefusal !== true && (!isSpecFormRefusal(refusal) || drawn(press)),
+    kind: (press) =>
+      (surfaceOf(press).covers === undefined
+        ? plainWrite
+        : requestApprovalWrite) as WriteKind<ReviewScope | null>,
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,

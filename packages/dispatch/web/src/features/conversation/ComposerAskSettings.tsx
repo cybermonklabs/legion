@@ -9,6 +9,7 @@ import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 
 export function ComposerAskSettings({
+  addOptionId,
   children,
   multiple,
   onAddOption,
@@ -18,6 +19,7 @@ export function ComposerAskSettings({
   sending,
   urgency,
 }: {
+  readonly addOptionId: string;
   readonly children: ReactNode;
   readonly multiple: boolean;
   readonly onAddOption: () => void;
@@ -54,7 +56,13 @@ export function ComposerAskSettings({
         <div className="flex flex-wrap items-center justify-between gap-x-3">
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
           <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={onAddOption} variant="link" wrap {...refusedFor(refusal)}>
+            <Button
+              id={addOptionId}
+              onClick={onAddOption}
+              variant="link"
+              wrap
+              {...refusedFor(refusal)}
+            >
               Add option
             </Button>
           </div>

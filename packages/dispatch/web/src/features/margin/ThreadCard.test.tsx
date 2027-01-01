@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { snippetTree } from "../../__tests__/display-trees";
 import {
@@ -20,6 +19,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { seedChunk } from "../../__tests__/registry-states";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -31,12 +31,14 @@ import {
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment, DisplayTree } from "../../api/types";
+import { pressOfWrite } from "../../components/focus-place";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { runningAgent } from "../credentials/agent-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesValues } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2005,6 +2007,82 @@ test("a margin reply a reload interrupted before it went out, under a root delet
   } finally {
     view?.unmount();
     realClock();
+    createComment.mockRestore();
+  }
+});
+
+test("the Retry of a reply under a decided suggestion hands the focus to an error that takes the page's place after its landing", async () => {
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockImplementation(() => landing.promise);
+  const client = signedInAsReader(newQueryClient());
+  const decided = suggestionThread({
+    resolved: true,
+    resolved_at: "2026-09-10T00:02:00Z",
+    resolved_by: { id: "alice", kind: "user" },
+    suggestion: { accepted: true, replace_with: "Replacement" },
+  });
+  answerRequests(
+    http.get(`/api/v2/comments/${root.id}`, () =>
+      Response.json({
+        ...decided,
+        replies: [],
+        suggestion_decision: {
+          actor: { id: "alice", kind: "user" },
+          at: "2026-09-10T00:02:00Z",
+        },
+      })
+    )
+  );
+  const page = (failed: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <main>
+          {failed ? (
+            <ReplacingError label="Back to inbox" />
+          ) : (
+            <EditableCard
+              actionFailure={undefined}
+              artifactSlug="spec"
+              expanded
+              hovered={false}
+              isClosed={false}
+              onAction={() => {}}
+              onEdit={async () => undefined}
+              onRetryAction={() => {}}
+              onToggle={() => {}}
+              owner={{ key: "CORE-1", kind: "issue" }}
+              pendingAction={false}
+              replyMutationKey={replyKey}
+              thread={{ ...decided, resolved: true }}
+              viewerLogin="alice"
+            />
+          )}
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(false));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    act(() => {
+      heldSends(client).send(replyKey, sentRequest("Said again", rootReply));
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    await act(async () => landing.resolve(reply));
+    await waitFor(() => expect(screen.queryByRole("textbox")).not.toBeInTheDocument());
+    await waitFor(() => expect(pressOfWrite()).toBeNull());
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    view.rerender(page(true));
+    expect(screen.getByRole("button", { name: "Back to inbox" })).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    view.unmount();
     createComment.mockRestore();
   }
 });

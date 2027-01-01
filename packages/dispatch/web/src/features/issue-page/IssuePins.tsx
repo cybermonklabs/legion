@@ -3,6 +3,7 @@ import { type InfiniteData, useQueries, useQuery, useQueryClient } from "@tansta
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { usePageRead, usePageReads } from "../../api/page-error";
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -55,29 +56,35 @@ export function IssuePins({
     enabled: false,
     queryKey: historyLogKey(issueKey),
   });
-  const logEvents = eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? []);
+  const logRead = usePageRead(historyLogKey(issueKey), log);
+  const logEvents =
+    eventPins.length === 0 || logRead.replaced ? [] : (log.data?.pages.flat() ?? []);
   const missingEventPins =
     log.data === undefined
       ? []
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
-  const fetchedEventPins = useQueries({
-    queries:
-      missingEventPins.length > 0
-        ? pinnedEventQueries(issueKey, eventPins).map((query) => ({ ...EVENT_FRESH, ...query }))
-        : [],
-    combine: (reads) => ({
-      events: reads.flatMap(({ data }) => data ?? []),
-      fetching: reads.some(({ isFetching }) => isFetching),
-    }),
-  });
-  const readEvents = [...logEvents, ...fetchedEventPins.events];
+  const eventPinQueries =
+    missingEventPins.length > 0
+      ? pinnedEventQueries(issueKey, eventPins).map((query) => ({ ...EVENT_FRESH, ...query }))
+      : [];
+  const eventPinResults = useQueries({ queries: eventPinQueries });
+  const eventPinReads = usePageReads(
+    eventPinQueries.map(({ queryKey }) => queryKey),
+    eventPinResults
+  );
+  const readEvents = [
+    ...logEvents,
+    ...eventPinResults.flatMap(({ data }, at) =>
+      eventPinReads[at]?.replaced === true ? [] : (data ?? [])
+    ),
+  ];
   const events = shownEvents(readEvents);
   const withheld = new Set(
     readEvents
       .filter((one) => (one.type as string) === WITHHELD_EVENT_TYPE)
       .map((one) => String(one.id))
   );
-  const eventsReading = log.isFetching || fetchedEventPins.fetching;
+  const eventsReading = log.isFetching || eventPinResults.some(({ isFetching }) => isFetching);
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);

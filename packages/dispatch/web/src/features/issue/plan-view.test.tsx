@@ -16,6 +16,7 @@ import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
 import { type ConversationNode, conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, KEY, treeNode } from "../conversation-tree/tree-fixtures";
+import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import {
   stepBlock,
   VIEW_IDS,
@@ -545,7 +546,7 @@ test("where the plan's blocks, the steps' names or the tree cannot be read, the 
   }
 });
 
-test("a later read of the plan's blocks that fails takes the steps away with the plan's task list, and the next read that answers brings the new steps once", async () => {
+test("a later read of the plan's blocks that is refused takes the steps away with the plan's task list, and the next read that answers brings the new steps once", async () => {
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
   const page = openPlan();
   const written = await planWords(page);
@@ -554,7 +555,7 @@ test("a later read of the plan's blocks that fails takes the steps away with the
     act(() => page.client.invalidateQueries({ queryKey: artifactBlocksQuery(PLAN.id).queryKey }));
   const { seen, stop } = watchTheScreen();
 
-  readBlocks = async () => new Response(null, REFUSED);
+  readBlocks = async () => new Response(null, { status: 403 });
   await readAgain();
   await waitFor(() => expect(within(written).queryByTestId("plan-error")).not.toBeNull());
   await afterFrameAndTasks();
@@ -578,6 +579,74 @@ test("a later read of the plan's blocks that fails takes the steps away with the
       .getAllByTestId("plan-task")
       .map((task) => task.dataset.planTask)
   ).toEqual(["t2"]);
+});
+
+const MAY_BE_OLD = "Could not refresh this issue. Showing what was last loaded.";
+
+for (const { name, queryKey, fail, answer } of [
+  {
+    name: "the plan's blocks",
+    queryKey: artifactBlocksQuery(PLAN.id).queryKey,
+    fail: () => {
+      readBlocks = async () => new Response(null, REFUSED);
+    },
+    answer: () => {
+      readBlocks = async () => Response.json({ blocks });
+    },
+  },
+  {
+    name: "the tree that holds the requirements",
+    queryKey: conversationTreeKey(KEY),
+    fail: () => {
+      tree = async () => new Response(null, REFUSED);
+    },
+    answer: () => {
+      tree = async () => viewNodes();
+    },
+  },
+]) {
+  test(`a later read of ${name} that gets no answer leaves the requirements, their steps and the plan's task list, and the page's line says that they may be old, with a Retry that takes it away`, async () => {
+    blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+    const page = openPlan();
+    const written = await planWords(page);
+    await waitFor(() => expect(part()?.textContent).toContain(STEP_WORDS.t1));
+    expect(screen.queryByText(MAY_BE_OLD)).toBeNull();
+
+    fail();
+    await act(() => page.client.invalidateQueries({ queryKey }));
+    const line = (await screen.findByText(MAY_BE_OLD)).closest<HTMLElement>('[role="alert"]');
+    if (line === null) throw new Error("the line is no alert");
+    await afterFrameAndTasks();
+    expect(onScreen()).toEqual(["plan", "requirements"]);
+    expect(part()?.textContent).toContain(STEP_WORDS.t1);
+    expect(within(written).queryAllByTestId("plan-task").length).toBe(1);
+    expect(within(written).queryByTestId("plan-error")).toBeNull();
+
+    answer();
+    await userEvent.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(MAY_BE_OLD)).toBeNull());
+    expect(part()?.textContent).toContain(STEP_WORDS.t1);
+  });
+}
+
+test("a tree that Plan does not draw, since no step serves a requirement, gives the page no line when its later read gets no answer", async () => {
+  blocks = [planStep("t1", [SPEC_BLOCK])];
+  const page = openPlan();
+  await planWords(page);
+  const queryKey = conversationTreeKey(KEY);
+  const read = () =>
+    act(async () => {
+      await page.client
+        .fetchQuery({ ...conversationTreeQuery(KEY), staleTime: 0 })
+        .catch(() => undefined);
+    });
+  await read();
+  expect(page.client.getQueryState(queryKey)?.status).toBe("success");
+  tree = async () => new Response(null, REFUSED);
+  await read();
+  expect(page.client.getQueryState(queryKey)?.status).toBe("error");
+  await afterFrameAndTasks();
+  expect(screen.queryByText(MAY_BE_OLD)).toBeNull();
 });
 
 test("a page that goes offline before the tree is read shows the written plan alone", async () => {

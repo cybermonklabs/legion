@@ -4,7 +4,7 @@ import { putTheBoxAt, scrollportTop, whatScrolls, whereTheReaderIs } from "../do
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 
 const FOLLOW_POSITION_TOLERANCE_PX = 1;
-const NEWEST_TURN_SELECTOR = "[data-turn]";
+export const NEWEST_TURN_SELECTOR = "[data-turn]";
 const COMPOSER_SELECTOR = '[aria-label="Comment composer"]';
 
 function whatTheyAreIn(): HTMLElement | null {

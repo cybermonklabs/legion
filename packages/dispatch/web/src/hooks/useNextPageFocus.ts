@@ -9,19 +9,23 @@ import {
   ownStopOf,
   pressLive,
   pressOfWrite,
+  pressWriteOut,
   useFocusLossOwner,
   type WritePress,
 } from "../components/focus-place";
+import { type ButtonRead, usePressOfRead } from "./read-button";
 import { useFocusHandOff } from "./useFocusHandOff";
 
 export function useNextPageFocus({
   hasMore,
   last,
+  page,
   rowAttribute,
   stopIn,
 }: {
   readonly hasMore: boolean;
   readonly last: string | undefined;
+  readonly page: ButtonRead;
   readonly rowAttribute: string;
   readonly stopIn: (row: Element) => HTMLElement | undefined;
 }): {
@@ -32,9 +36,12 @@ export function useNextPageFocus({
   const section = useRef<HTMLElement>(null);
   const lastRowBeforeRead = useRef<string | undefined>(undefined);
   const pagePress = useRef<WritePress>(null);
+  const pressOfPage = usePressOfRead([page]);
   const onPagePress = (control: HTMLButtonElement) => {
     armAcceptedPress(control);
-    pagePress.current = pressOfWrite();
+    const press = pressOfWrite();
+    pagePress.current = press;
+    pressOfPage.begin(press, pressWriteOut(press));
   };
   useLayoutEffect(() => {
     if (hasMore) lastRowBeforeRead.current = last;

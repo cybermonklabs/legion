@@ -8,7 +8,10 @@ import {
   useState,
 } from "react";
 
+import { isHandedFocus } from "../../../components/focus-place";
+import { RETRYING } from "../../../components/QueryError";
 import { useDelayedFocus } from "../../../components/reader-acts";
+import { type ButtonRead, ownRead, useReadButton } from "../../../hooks/read-button";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearanceAround } from "../../../theme/shell-classes";
 import { PageButton } from "../PageButton";
@@ -23,7 +26,7 @@ export function useRetryFocus(following: string) {
   const retry = useCallback(() => {
     acts.current?.abort();
     armedFor.current = following;
-    acts.current = watch(() => false);
+    acts.current = watch(isHandedFocus);
   }, [following, watch]);
   useLayoutEffect(
     () => () => {
@@ -38,21 +41,32 @@ export function useRetryFocus(following: string) {
 }
 
 export interface FailedReadLineProps {
+  error?: unknown;
   failure?: number;
   message: string;
   onRetry: () => void;
+  retryLabel?: string;
   retrying: boolean;
   speaks?: boolean;
+  stateNow?: ButtonRead["stateNow"];
 }
 
 export function FailedReadLine({
+  error,
   failure,
   message,
   onRetry,
+  retryLabel = CONTROL_LABELS.retry,
   retrying,
   speaks = true,
+  stateNow,
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
+  const retry = useReadButton({
+    reads: [ownRead(retrying, error, stateNow)],
+    start: onRetry,
+    words: { busy: RETRYING, idle: retryLabel },
+  });
   const [seen, setSeen] = useState({ failures: 0, retrying });
   let next = seen;
   if (seen.retrying !== retrying) {
@@ -81,8 +95,8 @@ export function FailedReadLine({
       >
         {message}
       </p>
-      <PageButton onClick={() => onRetry()} pending={retrying}>
-        {CONTROL_LABELS.retry}
+      <PageButton {...retry.props} pending={retry.out}>
+        {retry.label}
       </PageButton>
     </div>
   );

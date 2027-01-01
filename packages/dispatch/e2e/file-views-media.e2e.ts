@@ -332,7 +332,7 @@ test("switching media versions releases the previous object @firefox @webkit", a
 });
 
 // SLOW(>=2s): plays a synthetic tone through repeated authenticated version rereads.
-test("repeated successful rereads keep the same playing media @firefox @webkit", async ({
+test("rereads that succeed or get no answer keep the same playing media @firefox @webkit", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -345,9 +345,10 @@ test("repeated successful rereads keep the same playing media @firefox @webkit",
   await withAlice(browser, async (page) => {
     const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
     let reads = 0;
+    let answered = true;
     await page.route(`**${path}`, async (route) => {
       reads += 1;
-      await route.continue();
+      await (answered ? route.continue() : route.abort());
     });
     const traffic = await watchLoad(page);
     await page.goto(filePage(issue.key, file.artifact.slug));
@@ -360,15 +361,8 @@ test("repeated successful rereads keep the same playing media @firefox @webkit",
       Reflect.set(window, "originalMediaElement", element);
     });
     const url = await audio.getAttribute("src");
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const before = await audio.evaluate((element: HTMLAudioElement) => element.currentTime);
-      const refreshed = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === path && response.status() === 200
-      );
-      await focusAfterStale(page);
-      await refreshed;
-      await expectQueriesSettled(page, traffic, async () => {});
-      expect(reads).toBeGreaterThanOrEqual(attempt + 2);
+    const currentTime = () => audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+    const expectSamePlayerPlaying = async (before: number) => {
       expect(
         await page.evaluate(
           () => document.querySelector("audio") === Reflect.get(window, "originalMediaElement")
@@ -376,10 +370,32 @@ test("repeated successful rereads keep the same playing media @firefox @webkit",
       ).toBe(true);
       expect(await audio.getAttribute("src")).toBe(url);
       await expect(audio).toHaveJSProperty("paused", false);
-      await expect
-        .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
-        .toBeGreaterThan(before);
+      await expect.poll(currentTime).toBeGreaterThan(before);
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = await currentTime();
+      const refreshed = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === path && response.status() === 200
+      );
+      await focusAfterStale(page);
+      await refreshed;
+      await expectQueriesSettled(page, traffic, async () => {});
+      expect(reads).toBeGreaterThanOrEqual(attempt + 2);
+      await expectSamePlayerPlaying(before);
     }
+
+    const old = page.getByText("Could not refresh this artifact. Showing what was last loaded.");
+    const beforeLoss = await currentTime();
+    answered = false;
+    await focusAfterStale(page);
+    await expect(old).toBeVisible();
+    await expectSamePlayerPlaying(beforeLoss);
+
+    const beforeRetry = await currentTime();
+    answered = true;
+    await page.getByRole("alert").filter({ has: old }).getByRole("button").click();
+    await expect(old).toHaveCount(0);
+    await expectSamePlayerPlaying(beforeRetry);
   });
 });
 

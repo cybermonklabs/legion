@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,13 +79,19 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
+	standInEventLog(ctx, 0)
 	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, signedInAt(t, linkGeneration)
 }
 
 func startLink(handler http.Handler, method, origin string, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, linkStartTarget, nil)
+	return startLinkFor(handler, method, origin, cookies, headers, "")
+}
+
+func startLinkFor(handler http.Handler, method, origin string, cookies []*http.Cookie, headers map[string]string, person string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, linkStartTarget, strings.NewReader(url.Values{"principal_key": {person}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if origin != "" {
 		request.Header.Set("Origin", origin)
 	}
@@ -242,6 +249,34 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
 	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() || flowCookieOf(response) != nil {
 		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
+	}
+}
+
+func TestBrowserPrincipalTheLinkStartStartsNothingForAPageOfAnotherPerson(t *testing.T) {
+	t.Parallel()
+	handler, cookies := linkRouter(t, linkSettings)
+	request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
+	for _, cookie := range cookies {
+		request.AddCookie(cookie)
+	}
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	var signedIn whoamiAnswer
+	if err := json.Unmarshal(answer.Body.Bytes(), &signedIn); err != nil || signedIn.PrincipalKey == "" {
+		t.Fatalf("whoami answers %d %s (%v), want the signed-in person's principal key", answer.Code, answer.Body.String(), err)
+	}
+
+	own := startLinkFor(handler, http.MethodPost, linkOrigin, cookies, nil, signedIn.PrincipalKey)
+	if location := onwardAddress(t, own, "dispatch.example"); location.Path != "/login/oauth/authorize" || flowCookieOf(own) == nil {
+		t.Errorf("a start from the signed-in person's page goes on to %s with flow cookie %v, want GitHub and a flow", location, flowCookieOf(own))
+	}
+
+	other := startLinkFor(handler, http.MethodPost, linkOrigin, cookies, nil, signedIn.PrincipalKey+"x")
+	if other.Code != http.StatusSeeOther || other.Header().Get("Location") != githubLinkSettingsPage || other.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("a start from another person's page: %d %v, want 303 to %s, not stored", other.Code, other.Header(), githubLinkSettingsPage)
+	}
+	if flowCookieOf(other) != nil || onwardLink.MatchString(other.Body.String()) && strings.Contains(other.Body.String(), linkGitHubOrigin) {
+		t.Errorf("a start from another person's page started a link: flow cookie %v, %s", flowCookieOf(other), other.Body.String())
 	}
 }
 

@@ -755,6 +755,23 @@ test("RepoControl shows a failed project list read with a retry instead of hidin
   }
 });
 
+test("RepoControl's failed project list read goes with a Retry that finds no default repository", async () => {
+  const { queryClient, unmount, user } = renderControl(
+    { repo: null, resolvedRepo: null },
+    projects.map((project) => ({ ...project, default_repo: undefined })),
+    { failFirstRead: true }
+  );
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(queryClient.getQueryState(["projects"])?.status).toBe("success"));
+    await waitFor(() =>
+      expect(screen.queryByText("Could not load projects.")).not.toBeInTheDocument()
+    );
+  } finally {
+    unmount();
+  }
+});
+
 test("RepoControl shows a failed project list read beside a resolved repository", async () => {
   const { unmount } = renderControl({ repo: null, resolvedRepo: "acme/widgets" }, projects, {
     failFirstRead: true,

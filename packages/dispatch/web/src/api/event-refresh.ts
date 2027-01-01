@@ -1345,25 +1345,20 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
 export const accessSensitiveReads: readonly RefreshTarget[] = [
+  // Rows read before an access change may be ones the reader can no longer see, so a document's
+  // issue query drops them, and any answer still in flight, rather than show them until the next read.
   { queryKey: issueQueryListKey, discardData: true },
-  { queryKey: ["project-plans"], discardData: true },
-  { queryKey: ["handoffs"], discardData: true },
-  { queryKey: ["handoff"], discardData: true },
+  { queryKey: ["project-plans"] },
+  { queryKey: ["handoffs"] },
+  { queryKey: ["handoff"] },
   {
     queryKey: ["events"],
     matchesKey: (key) =>
       (key.length === 3 && key[2] === "history") ||
       (key.length === 4 && key[2] === "margin-pinned"),
-    discardData: true,
   },
-  {
-    queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && key[2] === "steps",
-    discardData: true,
-  },
+  { queryKey: ["issue"], matchesKey: (key) => key.length === 3 && key[2] === "steps" },
 ];
 
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {

@@ -1790,6 +1790,10 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
+    await expect(head.getByRole("button", { exact: true, name: "Approve" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
     const held = { ask: 0, inbox: 0 };
     await page.route(inboxRead, async (route) => {
       held.inbox += 1;

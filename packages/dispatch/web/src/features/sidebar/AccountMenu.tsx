@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
+import { useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -106,6 +107,11 @@ export function AccountMenu({
   const trigger = useRef<HTMLButtonElement>(null);
   const [account, setAccount] = useState(CLOSED);
   const handOn = useFocusHandOff(() => trigger.current);
+  const takeLostFocus = useCallback(() => {
+    trigger.current?.focus({ preventScroll: true });
+    return trigger.current !== null && document.activeElement === trigger.current;
+  }, []);
+  useFocusLossOwner(area, takeLostFocus);
   const closeFrom = useCallback(
     (kind: AccountState["kind"]) => setAccount((now) => (now.kind === kind ? CLOSED : now)),
     []

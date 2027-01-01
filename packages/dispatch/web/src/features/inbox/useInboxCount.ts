@@ -15,6 +15,7 @@ import {
   credentialRequestsOf,
 } from "../../api/credential-pending";
 import { INBOX_WAITING_ON_ANYONE } from "../../api/inbox-one-read";
+import { usePageRead } from "../../api/page-error";
 import {
   inboxKey,
   inboxQuery,
@@ -102,8 +103,9 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
     enabled: human && !listDrawn,
     ...reader,
   });
+  const { replaced } = usePageRead(myInboxCountQuery().queryKey, counts);
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
-  return { counts, credentials, viewer };
+  return { counts, credentials, needsYou: replaced ? undefined : counts.data, viewer };
 }
 
 export function useInboxCountReads(): void {
@@ -111,14 +113,14 @@ export function useInboxCountReads(): void {
 }
 
 export function useInboxCount(): number | undefined {
-  const { counts, credentials } = useInboxReads(READER_ONLY);
-  return inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  const { credentials, needsYou } = useInboxReads(READER_ONLY);
+  return inboxCountOf(needsYou, credentialRequestsOf(credentials));
 }
 
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
-  const { viewer, counts, credentials } = useInboxReads(READER_ONLY);
+  const { counts, credentials, needsYou, viewer } = useInboxReads(READER_ONLY);
   const listFetching = useIsFetching({ queryKey: inboxKey }) > 0;
-  const count = inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  const count = inboxCountOf(needsYou, credentialRequestsOf(credentials));
   const pending = viewer.isFetching || counts.isFetching || credentials.isFetching || listFetching;
   return { count, pending };
 }

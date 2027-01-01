@@ -41,20 +41,24 @@ export function referencedByDrawing({
 }: ReferencedByDrawingInput): ReferencedByDrawing {
   const { pressing, window } = state;
   const view = referencedByView(state, pages, count, window);
+  const retries = view.failed || pressing === "retry";
+  const control = pressing ?? (retries ? "retry" : view.more ? "more" : undefined);
   const unavailable =
-    !view.failed &&
+    !retries &&
     (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
       ? { retrying: read.isFetching }
       : undefined;
-  const footer: ReferencedByFooter | undefined = view.failed
-    ? { busy: pressing, kind: "retry" }
-    : view.more
-      ? { disabled: pressing, kind: "more", left: view.left }
-      : undefined;
+  const busy = pressing !== undefined;
+  const footer: ReferencedByFooter | undefined =
+    control === "retry"
+      ? { busy, kind: "retry" }
+      : control === "more"
+        ? { disabled: busy, kind: "more", left: view.left }
+        : undefined;
   return {
     empty: view.empty,
     footer,
-    loading: read.isPending && !view.failed && unavailable === undefined,
+    loading: read.isPending && !retries && unavailable === undefined,
     rows: view.rows,
     unavailable,
   };

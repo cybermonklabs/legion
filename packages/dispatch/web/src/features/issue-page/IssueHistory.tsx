@@ -18,13 +18,14 @@ import {
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { useReadState } from "../../api/page-error";
 import {
   handoffsQuery,
   issueAsksQuery,
+  issueQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { useReadAgainFocus } from "../../components/read-again-focus";
@@ -33,7 +34,6 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { useFailedReadLine } from "../conversation/failed-read-line";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -97,11 +97,12 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
       {...handOff}
-      retrying={read.isFetching}
+      retrying={read.fetchStatus !== "idle"}
     />
   );
 }
@@ -139,12 +140,16 @@ export function IssueHistory({
         signal
       ),
     getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
+    meta: { discardOnAccessRefusal: true },
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(
         current,
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+  const logRead = useReadState(historyLogKey(issueKey));
+  const logRefused = logRead.kind === "refused";
+  const issueFailure = useReadState(issueQuery(issueKey, true).queryKey).error;
   const unreadBoundary = useQuery({
     ...issueUnreadBoundaryQuery(issueKey, visitMark),
     enabled: visitMark > 0 && issue.last_seq > visitMark,
@@ -152,13 +157,13 @@ export function IssueHistory({
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const commentsQuery = issueCommentsQuery(issueKey);
   const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
-  const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
+  const commentsFailed = useReadState(commentsQuery.queryKey).error !== undefined;
   const messagesQuery = issueMessagesQuery(issueKey);
   const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
-  const messagesFailed = useFailedRead(messagesQuery.queryKey) !== undefined;
+  const messagesFailed = useReadState(messagesQuery.queryKey).error !== undefined;
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
-  const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
+  const asksFailed = useReadState(asksQuery.queryKey).error !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   const readableConversations = useMemo(
     () => new Set(runs.data?.conversation_sessions ?? []),
@@ -291,7 +296,8 @@ export function IssueHistory({
   if (log.data !== undefined && !refilling && pagesHeld !== pagesBefore) {
     setPagesBefore(pagesHeld);
   }
-  const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
+  const listDrawn =
+    log.data !== undefined && !logRefused && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -433,6 +439,7 @@ export function IssueHistory({
   };
   const listFocus = useReadAgainFocus({
     attribute: HISTORY_ENTRY_ATTRIBUTE,
+    goneRow: "holder",
     holder: heading,
     land: handTo,
     readingAgain: !listDrawn,
@@ -501,8 +508,7 @@ export function IssueHistory({
     open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
-  const logFailed = standsFailed(log);
-  const refreshFailed = useFailedReadLine("activity", historyLogKey(issueKey), log);
+  const logFailed = logRefused || standsFailed(log);
   const parts = [
     {
       failed: commentsFailed,
@@ -523,37 +529,43 @@ export function IssueHistory({
       unread: STATE_LINES.asks_unreadable,
     },
   ];
-  const saysFailure = logFailed || nextPageFailed;
-  const failed = saysFailure ? (
-    <div ref={failure} {...listFocus}>
-      <DetailsErrorLine
-        error={log.error}
-        failure={pageFailure?.failure ?? log.errorUpdateCount}
-        message={ANSWER_LINES.history_unreadable}
-        onRetry={() => {
-          const active = document.activeElement;
-          if (
-            active !== null &&
-            failure.current?.contains(active) === true &&
-            pressed.held()?.control !== active
-          ) {
-            pressed.start(
-              nextPageFailed
-                ? { before: heldParts(), control: active, kind: "more", reads: true }
-                : { control: active, kind: "retry" },
-              (node) => active.contains(node)
-            );
+  const notRefreshed =
+    !logFailed && !nextPageFailed && logRead.error !== undefined && issueFailure === undefined;
+  const failed =
+    logFailed || nextPageFailed || notRefreshed ? (
+      <div ref={failure} {...listFocus}>
+        <DetailsErrorLine
+          error={log.error}
+          failure={pageFailure?.failure ?? log.errorUpdateCount}
+          message={
+            notRefreshed ? ANSWER_LINES.history_not_refreshed : ANSWER_LINES.history_unreadable
           }
-          keepEntryBeside(nextPageFailed ? "under" : "above");
-          if (nextPageFailed) {
-            setAsked(true);
-            readOlderPage();
-          } else void retryRead(log)();
-        }}
-        retrying={nextPageFailed ? log.isFetchingNextPage : log.isFetching}
-      />
-    </div>
-  ) : null;
+          onRetry={() => {
+            const active = document.activeElement;
+            if (
+              active !== null &&
+              failure.current?.contains(active) === true &&
+              pressed.held()?.control !== active
+            ) {
+              pressed.start(
+                nextPageFailed
+                  ? { before: heldParts(), control: active, kind: "more", reads: true }
+                  : { control: active, kind: "retry" },
+                (node) => active.contains(node)
+              );
+            }
+            keepEntryBeside(nextPageFailed ? "under" : "above");
+            if (nextPageFailed) {
+              setAsked(true);
+              readOlderPage();
+            } else void retryRead(log)();
+          }}
+          retrying={
+            nextPageFailed ? log.isFetchingNextPage || log.isPaused : log.fetchStatus !== "idle"
+          }
+        />
+      </div>
+    ) : null;
   const readsPage = short && !stopped;
 
   return (
@@ -573,7 +585,6 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
-      {log.data === undefined ? null : refreshFailed}
       {parts.map((part) => (
         <HistoryReadLine {...part} heading={heading} key={part.unread} />
       ))}
@@ -639,6 +650,7 @@ export function IssueHistory({
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
         <div className="flex self-start" {...listFocus}>
           <Button
+            data-acts-at-once={undefined}
             onClick={(event) => {
               const control = event.currentTarget;
               if (document.activeElement === control && pressed.held()?.control !== control) {

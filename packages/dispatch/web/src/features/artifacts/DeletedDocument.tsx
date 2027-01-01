@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
+import { usePageRead } from "../../api/page-error";
 import { listAllProjectDocuments } from "../../api/queries";
 import type { Artifact, ArtifactV2 } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { SectionError } from "../../components/SectionError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { UnsavedInput } from "../doc/UnsavedInput";
@@ -62,35 +64,37 @@ export function DeletedDocumentRoute({
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
+  const queryKey =
+    "issue" in owner
+      ? ["artifacts", owner.issue, "include_deleted"]
+      : ["project", owner.project, "artifacts", "include_deleted"];
   const documents = useQuery<readonly (Artifact | ArtifactV2)[]>({
-    queryKey:
-      "issue" in owner
-        ? ["artifacts", owner.issue, "include_deleted"]
-        : ["project", owner.project, "artifacts", "include_deleted"],
+    queryKey,
     queryFn: () =>
       "issue" in owner
         ? api.listArtifacts(owner.issue, { include_deleted: true })
         : listAllProjectDocuments(owner.project, true),
   });
-  if (documents.isPending) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
-  }
-  if (documents.isError) {
+  const read = usePageRead(queryKey, documents);
+  if (read.replaced) {
     return (
-      <QueryError
-        error={documents.error}
-        message="Could not load this document."
-        onRetry={() => documents.refetch()}
-        retrying={documents.isFetching}
-      />
+      <SectionError error={read.error} message="Could not load this document." reads={[read]} />
     );
   }
-  const artifact = artifactAtAddress(documents.data, slug);
-  if (artifact === undefined) {
-    return children;
-  }
-  if (artifact.deleted_at === undefined) {
+  if (documents.data === undefined) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;
   }
-  return <DeletedDocument artifact={artifact} />;
+  const artifact = artifactAtAddress(documents.data, slug);
+  return (
+    <>
+      <RefreshFailed className="mb-4" reads={[read]} what="this document" />
+      {artifact === undefined ? (
+        children
+      ) : artifact.deleted_at === undefined ? (
+        <p className={textMutedOnCanvas}>Loading document…</p>
+      ) : (
+        <DeletedDocument artifact={artifact} />
+      )}
+    </>
+  );
 }

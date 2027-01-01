@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,6 +15,8 @@ import {
 } from "react";
 
 import type { Actor } from "../../api/types";
+import { focusLost, focusNoScroll } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
@@ -35,6 +38,7 @@ import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
+import type { ActKind } from "./useNodeActs";
 
 export type RowAct = "accept" | "edit" | "reject";
 
@@ -80,7 +84,7 @@ export interface TreeRowProps {
   readonly tabStop: boolean;
   readonly mayWrite: boolean;
   readonly maySettle: boolean;
-  readonly pending: boolean;
+  readonly pending: readonly ActKind[] | undefined;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
   readonly editing: boolean;
@@ -199,14 +203,24 @@ function RowActs({
   mayWrite,
   pending,
   unsaved,
+  leaves,
   hands,
 }: {
   readonly id: string;
   readonly mayWrite: boolean;
-  readonly pending: boolean;
+  readonly pending: readonly ActKind[] | undefined;
   readonly unsaved: boolean;
+  readonly leaves: RefObject<boolean>;
   readonly hands: RowHands;
 }): ReactNode {
+  const held = pending !== undefined;
+  const accepting = pending?.includes("accept") === true;
+  const own = useCallback(
+    (button: HTMLButtonElement) => () => {
+      if (document.activeElement === button) leaves.current = true;
+    },
+    [leaves]
+  );
   const shown = (["accept", "edit", "reject"] as const).filter((act) =>
     act === "edit" ? mayWrite : !unsaved
   );
@@ -215,18 +229,17 @@ function RowActs({
       {shown.map((act) => (
         // biome-ignore lint/plugin/native-control: the design Button takes no className, and the approved prototype draws each act with a hairline border in the act's own colour
         <button
-          aria-busy={pending || undefined}
-          aria-disabled={pending || undefined}
+          aria-busy={(act === "accept" && accepting) || undefined}
           className={`${ACT_BOX} cursor-pointer bg-page-paper aria-disabled:cursor-default aria-disabled:opacity-60 ${ACT_LOOK[act]}`}
           data-tree-act={act}
           key={act}
-          onClick={() => {
-            if (!pending) hands.act(id, act);
-          }}
+          onMouseDown={held ? (event) => event.preventDefault() : undefined}
+          ref={own}
           tabIndex={-1}
+          {...heldPress(held, () => hands.act(id, act))}
           type="button"
         >
-          {TREE_WORDS.acts[act]}
+          {act === "accept" && accepting ? TREE_WORDS.accepting : TREE_WORDS.acts[act]}
         </button>
       ))}
     </span>
@@ -517,6 +530,13 @@ function TreeRowView({
   const isNear = useCardNear(near, row.id, selected || editing);
   const words = useRef<HTMLDivElement>(null);
   useAnswersTap(words);
+  const line = useRef<HTMLDivElement>(null);
+  const leaves = useRef(false);
+  useLayoutEffect(() => {
+    if (!leaves.current) return;
+    leaves.current = false;
+    if (line.current !== null && focusLost()) focusNoScroll(line.current);
+  });
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
@@ -524,7 +544,14 @@ function TreeRowView({
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const acts = waits ? (
-    <RowActs hands={hands} id={row.id} mayWrite={mayWrite} pending={pending} unsaved={unsaved} />
+    <RowActs
+      hands={hands}
+      id={row.id}
+      leaves={leaves}
+      mayWrite={mayWrite}
+      pending={pending}
+      unsaved={unsaved}
+    />
   ) : undefined;
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
   const answerable = row.kind === "question" && closed === undefined && mayAnswer;
@@ -546,6 +573,7 @@ function TreeRowView({
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
       id={rowDomId(row.id)}
+      ref={line}
       role="treeitem"
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}

@@ -75,6 +75,7 @@ export function PendingSendStatus({
           </p>
           {retryCanHelp(held.refusal) ? (
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 sends.retry(held);
@@ -85,6 +86,7 @@ export function PendingSendStatus({
             </Button>
           ) : null}
           <Button
+            data-acts-at-once=""
             onClick={(event) => {
               armHeldClick(event);
               sends.discard(held);
@@ -101,6 +103,7 @@ export function PendingSendStatus({
           </p>
           {held.status === "waiting" ? (
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 sends.discard(held);
@@ -117,6 +120,7 @@ export function PendingSendStatus({
             Waiting to send
           </p>
           <Button
+            data-acts-at-once=""
             onClick={(event) => {
               armHeldClick(event);
               sends.discard(held);

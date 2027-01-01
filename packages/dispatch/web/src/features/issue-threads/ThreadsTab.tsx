@@ -1,9 +1,11 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
   memo,
   type ReactNode,
+  type RefCallback,
   type RefObject,
   use,
   useCallback,
@@ -45,12 +47,14 @@ import {
   useListWidth,
 } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
-import { ListMoreControl } from "../../components/ShowMore";
+import { ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
+import { type ButtonRead, useReadButton } from "../../hooks/read-button";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
+import { readsThePage } from "../../lib/page-main";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -79,13 +83,12 @@ import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { stateForIssue } from "../issue/pins";
-import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
-import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
+import { closestMatching, focusedMatching, focusIsLoose, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
@@ -132,8 +135,6 @@ const LIST = "[data-issue-threads-list]";
 
 const PANE = "[data-issue-threads-pane]";
 
-const SHOW_MORE_MARK = Object.freeze({ "data-issue-threads-more": "" });
-
 const AWAY_PX = 48;
 
 function useAwayFromTop(box: HTMLElement | null): readonly [boolean, (away: boolean) => void] {
@@ -160,6 +161,10 @@ function useUnreadFrom(issueKey: string): string | undefined {
 
 function listOf(box: HTMLElement): HTMLElement | null {
   return box.querySelector<HTMLElement>(`${LIST} > ul`) ?? box.querySelector<HTMLElement>(LIST);
+}
+
+function drawnRows(box: HTMLElement | null): HTMLElement[] {
+  return [...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? [])];
 }
 
 function focusFell(): boolean {
@@ -402,7 +407,7 @@ function useSingleView(
       const view = single ? box : box.querySelector<HTMLElement>(PANE);
       const scroller = view?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
       if (view === null || scroller == null) return false;
-      if (single && focusFell()) scroller.focus({ preventScroll: true });
+      if (single && focusIsLoose(box)) scroller.focus({ preventScroll: true });
       if (!focusFell() && !want.waitsAt(document.activeElement)) {
         landing.take();
         return true;
@@ -425,7 +430,9 @@ function useSingleView(
     land: (threadId, target = READING_VIEW_SCROLLER) => {
       const waitsAt = (at: Node | null) => {
         if (!(at instanceof Element)) return false;
-        if (single && at.matches(PANE_SCROLLER_SELECTOR)) return true;
+        if (single && (at.matches(PANE_SCROLLER_SELECTOR) || (box !== null && at.contains(box)))) {
+          return true;
+        }
         const row = closestMatching(at, ROW_SELECTOR);
         return row !== null && row.getAttribute("data-inbox-row") === rowOfNow.current(threadId);
       };
@@ -664,6 +671,47 @@ function emptyWords(view: ThreadsView, more: boolean): string {
   return SECTION_EMPTY[view.section];
 }
 
+function ShowMoreThreads({
+  buttonRef,
+  failed,
+  left,
+  reads,
+  start,
+}: {
+  buttonRef: RefCallback<HTMLElement>;
+  failed: boolean;
+  left: number | undefined;
+  reads: readonly ButtonRead[];
+  start: () => void;
+}): ReactNode {
+  const more = useReadButton({
+    reads,
+    ref: buttonRef,
+    start,
+    words: { busy: "Loading more threads…", idle: SHOW_MORE_WORDS.show_more },
+  });
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="w-full">
+        <Button
+          {...more.props}
+          data-issue-threads-more=""
+          pending={more.out}
+          presentation="show-more"
+          variant="inline"
+        >
+          {more.out ? more.label : <ShowMoreLabel words={SHOW_MORE_WORDS}>{left}</ShowMoreLabel>}
+        </Button>
+      </div>
+      {failed ? (
+        <span className={`text-sm ${dangerText}`} role="alert">
+          Could not load more threads.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 const NEW_THREAD = "new-thread";
 
 export default function ThreadsTab({
@@ -829,6 +877,23 @@ export default function ThreadsTab({
   const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown && phone, "top");
   useFloatEdges(jumpRef, jumpShown && phone);
+  const jumpLeft = useFocusHandOff(() =>
+    box !== null && focusFell() ? (drawnRows(box)[0] ?? listOf(box)) : null
+  );
+  const lastBeforeMore = useRef<string | undefined>(undefined);
+  const moreLeft = useFocusHandOff(() => {
+    if (box === null || !focusFell()) return null;
+    const moved = box.querySelector<HTMLElement>("[data-issue-threads-more]");
+    if (list.loadingMore && moved !== null) return moved;
+    const drawn = drawnRows(box);
+    const last = drawn.findIndex((row) => row.dataset.inboxRow === lastBeforeMore.current);
+    return drawn[last + 1] ?? drawn[last] ?? listOf(box);
+  });
+  useLayoutEffect(() => {
+    if (list.loadingMore) return;
+    const last = shown.at(-1);
+    lastBeforeMore.current = last === undefined ? undefined : threadsRowId(last);
+  });
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -847,6 +912,11 @@ export default function ThreadsTab({
     jumpShown,
     setAway
   );
+  const paneLeft = useFocusHandOff(() => {
+    if (box === null || !focusFell()) return null;
+    const newThread = { control: "bar-action", name: "New thread" };
+    return drawnRows(box)[0] ?? drawnControl(box, newThread) ?? listOf(box);
+  });
   useOneBackPress(box, composing || record !== undefined);
   const [listWidth, setListWidth] = useListWidth();
   const navigate = useNavigate();
@@ -994,7 +1064,7 @@ export default function ThreadsTab({
         when: () =>
           !columns &&
           !(document.activeElement !== null && takesText(document.activeElement)) &&
-          (inOpenPane() || (reading && focusFell())),
+          (inOpenPane() || (reading && readsThePage())),
       },
       leaveSearch: {
         run: () => {
@@ -1094,7 +1164,7 @@ export default function ThreadsTab({
     run: () => focusAnswerField(answerBox()),
     when: () =>
       answerBox() !== null &&
-      (focusFell() ||
+      (readsThePage() ||
         onPaneScroller() ||
         (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
   };
@@ -1157,7 +1227,7 @@ export default function ThreadsTab({
         inOwnCard(openCard(), "[data-ask-option]") !== null),
   };
   useAskCardKeys(
-    () => (tabShown && (focusInList() || focusFell() || onPaneScroller()) ? openCard() : null),
+    () => (tabShown && (focusInList() || readsThePage() || onPaneScroller()) ? openCard() : null),
     [],
     "threads"
   );
@@ -1195,43 +1265,18 @@ export default function ThreadsTab({
     selecting.current = (selectId) => open(recordOf(selectId));
   });
   const select = useCallback((selectId: string) => selecting.current(selectId), []);
-  const firstNew = useFirstNewRow<HTMLUListElement>({
-    busy: list.loadingMore,
-    onShow: () => void list.more?.(),
-    rows: shown.map(threadsRowId),
-    stays: lastRowOf,
-    stopOf: (row) => row,
-  });
-  const firstNewList = firstNew.list;
-  const listRef = useCallback(
-    (element: HTMLUListElement | null) => {
-      setListElement(element);
-      firstNewList.current = element;
-    },
-    [firstNewList]
-  );
   const showMore =
-    list.more === undefined && !list.loadingMore ? null : (
-      <div className="flex flex-col gap-2">
-        <ListMoreControl
-          marks={SHOW_MORE_MARK}
-          more={{
-            held: firstNew.control.busy,
-            left: list.left,
-            onMore: firstNew.control.onShow,
-            words: SHOW_MORE_WORDS,
-          }}
-          ref={firstNew.control.ref}
-        />
-        {list.moreFailed ? (
-          <span className={`text-sm ${dangerText}`} role="alert">
-            Could not load more threads.
-          </span>
-        ) : null}
-      </div>
+    list.more === undefined ? null : (
+      <ShowMoreThreads
+        buttonRef={moreLeft}
+        failed={list.moreFailed}
+        left={list.left}
+        reads={list.moreReads}
+        start={list.more}
+      />
     );
   const rows = (
-    <ul aria-label="Threads" className="flex flex-col gap-3" ref={listRef} tabIndex={-1}>
+    <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
       <HeldHeightOf value={heightOf}>
         {shown.map((row, index) => {
           const id = threadsRowId(row);
@@ -1283,32 +1328,25 @@ export default function ThreadsTab({
       )}
     </div>
   );
+  const failure = list.error
+    ? "Couldn't load this issue's threads."
+    : list.partFailed
+      ? "Couldn't load some of this issue's threads."
+      : list.refreshFailed
+        ? "Couldn't refresh this issue's threads."
+        : list.detailFailed
+          ? "Couldn't load the state of some threads."
+          : undefined;
   const listBody = list.pending ? (
     loadingLine
-  ) : list.error ? (
-    <QueryError
-      message="Couldn't load this issue's threads."
-      onRetry={list.retry}
-      retrying={list.retrying}
-    />
   ) : (
     <>
-      {list.partFailed || list.refreshFailed || list.detailFailed ? (
+      {failure === undefined ? null : (
         <div className="mb-3">
-          <QueryError
-            message={
-              list.partFailed
-                ? "Couldn't load some of this issue's threads."
-                : list.refreshFailed
-                  ? "Couldn't refresh this issue's threads."
-                  : "Couldn't load the state of some threads."
-            }
-            onRetry={list.retry}
-            retrying={list.retrying}
-          />
+          <QueryError {...list.retry} message={failure} />
         </div>
-      ) : null}
-      {listRows}
+      )}
+      {list.error ? null : listRows}
       {jumpShown || (jumpFits && !phone) ? (
         <div
           className={
@@ -1319,21 +1357,21 @@ export default function ThreadsTab({
           ref={jumpRef}
           style={jumpShown ? undefined : { visibility: "hidden" }}
         >
-          <JumpToLatest
-            fresh={fresh}
-            jump={() => {
-              const drawn = [
-                ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
-              ];
-              const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
-              if (newest === undefined || newest === drawn[0]) {
-                box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
-                return drawn[0] ?? null;
-              }
-              newest.focus();
-              return newest;
-            }}
-          />
+          <div key={jumpShown ? "shown" : "hidden"} ref={jumpLeft}>
+            <JumpToLatest
+              fresh={fresh}
+              jump={() => {
+                const drawn = drawnRows(box);
+                const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
+                if (newest === undefined || newest === drawn[0]) {
+                  box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
+                  return drawn[0] ?? null;
+                }
+                newest.focus();
+                return newest;
+              }}
+            />
+          </div>
         </div>
       ) : null}
     </>
@@ -1360,7 +1398,9 @@ export default function ThreadsTab({
       issueKey={issueKey}
       onClose={() => setComposing(false)}
       onSent={(threadId) => {
-        if (threadId !== undefined) open(threadId, true);
+        if (threadId === undefined) return;
+        if (!columns) single.land(threadId);
+        open(threadId, true);
       }}
     />
   ) : record === undefined ||
@@ -1418,6 +1458,7 @@ export default function ThreadsTab({
                   <div
                     className="col-start-3 row-start-3 min-h-0 min-w-0"
                     data-issue-threads-pane=""
+                    ref={paneLeft}
                     onFocusCapture={(event) => {
                       if (
                         automatic &&

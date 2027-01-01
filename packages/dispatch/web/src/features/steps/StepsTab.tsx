@@ -1,7 +1,7 @@
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
-
+import { useReadState } from "../../api/page-error";
 import { issueStepsQuery } from "../../api/queries";
 import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -359,12 +359,13 @@ export function StepReadNotice({
   issueKey: string;
   query: UseQueryResult<IssueSteps>;
 }): ReactNode {
-  if (query.isError) {
+  const { error } = useReadState(issueStepsQuery(issueKey).queryKey);
+  if (error !== undefined) {
     return (
       <QueryError
-        message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-        onRetry={() => query.refetch()}
-        retrying={query.isFetching}
+        message={`Couldn't load the steps of ${issueKey}: ${(error as Error).message}`}
+        onRetry={() => void query.refetch()}
+        reads={[query]}
       />
     );
   }

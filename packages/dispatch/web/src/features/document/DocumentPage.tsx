@@ -3,8 +3,11 @@ import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { useFilePageReads } from "../../api/file-bytes";
+import { usePageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { usePageAddress } from "../../lib/page-address";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
@@ -21,13 +24,14 @@ import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { FileContent, FilePage } from "./FilePage";
-import { useProjectArtifact } from "./useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
+  const subscribersRead = usePageRead(["subscribers", artifact.id], subscribers);
   const unsubscribe = useUnsubscribe(
     subscribedDocument(artifact.id, artifact.name),
     subscribers.data
@@ -38,15 +42,14 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       <SubscribedAgents
         onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        subscribers={subscribersRead.replaced ? [] : (subscribers.data ?? [])}
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
-      {subscribers.isError ? (
-        <QueryError
+      {subscribersRead.replaced ? (
+        <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          reads={[subscribersRead]}
         />
       ) : null}
       {unsubscribe.isError ? (
@@ -65,47 +68,51 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   const navigate = useNavigate();
   const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const artifact = useProjectArtifact(route);
+  const readKey = projectArtifactQuery(route).queryKey;
+  const read = usePageRead(readKey, artifact);
+  const reads = useFilePageReads(artifact.data, route.version, read);
   usePageReadsPending(artifact.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
   const shownToolbar = artifact.data?.kind === "doc" ? toolbar : undefined;
   const comparison = useComparison(artifact.data, version, shownToolbar?.versions);
   useDocumentTitle(
-    artifact.data === undefined
-      ? "Document · Dispatch"
+    artifact.data === undefined || reads.some(({ kind }) => kind === "refused")
+      ? "Dispatch"
       : `${artifact.data.name} · ${project} · Dispatch`
   );
 
-  if (artifact.isPending || artifact.isError) {
+  if (artifact.data === undefined || read.replaced) {
     const missing = (
       <ArtifactNotFound
         label="Document not found"
         linkText={`Back to ${project} documents`}
+        reads={[read]}
         to={buildProjectPath({ kind: "documents", project })}
       >
         <KeptEditsNotFound owner={{ project }} slug={slug} />
       </ArtifactNotFound>
     );
-    if (isArtifactDeleted(artifact.error)) {
+    if (isArtifactDeleted(read.error)) {
       return (
         <DeletedDocumentRoute owner={{ project }} slug={slug}>
           {missing}
         </DeletedDocumentRoute>
       );
     }
-    if (artifact.error instanceof ApiError && artifact.error.status === 404) return missing;
+    if (read.error instanceof ApiError && read.error.status === 404) return missing;
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
-        query={artifact}
+        query={read}
       />
     );
   }
 
   const file = { artifact: artifact.data, comparison, version };
   return (
-    <FilePage {...file} toolbar={shownToolbar}>
+    <FilePage {...file} read={readKey} reads={reads} toolbar={shownToolbar} what="this document">
       <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
       <FileContent {...file}>
         {artifact.data.kind === "doc" ? (

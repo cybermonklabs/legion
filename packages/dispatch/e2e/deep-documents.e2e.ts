@@ -91,10 +91,7 @@ const SEED_TEXT = "Seed paragraph.";
 const SEED_TITLE = "Seed paragraph";
 const TYPED = "q";
 
-const VERSION_REFUSALS = [
-  "This version could not be rendered",
-  "Could not load this document version.",
-] as const;
+const VERSION_REFUSALS = ["This version could not be rendered", "Could not load version"] as const;
 const DESCRIPTION_REFUSALS = ["This description could not be drawn"] as const;
 const FALLBACK_LINES = [
   "This document could not load",

@@ -1,10 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -73,6 +74,7 @@ function renderRelated(
     </MemoryRouter>
   );
   return {
+    queryClient,
     relatedItems,
     unmount: () => {
       view.unmount();
@@ -150,6 +152,31 @@ test("a failed check says so and offers Retry", async () => {
   try {
     await screen.findByText("Could not check for related items.");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the related items stay when a later check gets no answer, and go when Dispatch refuses it", async () => {
+  let failure: Error | undefined;
+  const view = renderRelated(async () => {
+    if (failure !== undefined) throw failure;
+    return { outcome: "found", related: [issueItem], search: "meaning_and_keywords" };
+  });
+  const checkAgain = (error: Error) => {
+    failure = error;
+    return act(() => view.queryClient.refetchQueries({ queryKey: ["related"] }));
+  };
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-12 Broadcast send order" });
+    await checkAgain(noAnswer());
+    expect(view.relatedItems).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("link", { name: "CORE-12 Broadcast send order" })).toBe(link);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await checkAgain(refusal());
+    expect(link).not.toBeInTheDocument();
+    expect(screen.getByText("Could not check for related items.")).toBeInTheDocument();
   } finally {
     view.unmount();
   }

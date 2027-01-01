@@ -24,7 +24,7 @@ const LANE_CELLS = priorityLanes.flatMap((lane) =>
   issueStatuses.map((status) => ({ status, lane }))
 );
 
-const addressSet = (scope: BoardReadScope): readonly BoardCellAddress[] =>
+export const boardCells = (scope: BoardReadScope): readonly BoardCellAddress[] =>
   scope.lanes ? LANE_CELLS : COLUMN_CELLS;
 
 const belongsIn = ({ status, lane }: BoardCellAddress, card: IssueSummary) =>
@@ -36,7 +36,7 @@ interface CellCards {
 }
 
 function cellCards(client: QueryClient, scope: BoardReadScope): CellCards[] {
-  return addressSet(scope).map((cell) => ({
+  return boardCells(scope).map((cell) => ({
     cell,
     cards: cardsInPages(
       client.getQueryData<BoardPages>(boardPageQuery(scope.project, scope.filters, cell).queryKey)
@@ -121,7 +121,7 @@ interface BoardProjection {
 function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   const { project, filters } = scope;
   const cache = client.getQueryCache();
-  const cells = addressSet(scope).map((cell) => ({
+  const cells = boardCells(scope).map((cell) => ({
     id: boardCellId(cell),
     count: hashKey(boardCountQuery(project, filters, cell).queryKey),
     page: hashKey(boardPageQuery(project, filters, cell).queryKey),

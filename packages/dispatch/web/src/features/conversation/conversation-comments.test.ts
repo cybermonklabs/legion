@@ -349,7 +349,7 @@ test("an open thread keeps its reply field across a page boundary and a failed n
     expect(document.activeElement).toBe(field);
 
     await act(async () => {
-      nextPage.reject(new ApiError(400, { error: "The next page was refused" }));
+      nextPage.reject(new ApiError(503, { error: "The next page got no answer" }));
     });
     await screen.findByText("Could not load 1 older comment thread.");
     expect(screen.queryByText(/the comments\./)).toBeNull();
@@ -422,7 +422,7 @@ test("a carried-only thread receives corrections and loses deleted words even wh
     expect(document.activeElement).toBe(field);
     expect(field.isConnected).toBe(true);
 
-    read.mockRejectedValue(new ApiError(400, { error: "The refresh was refused" }));
+    read.mockRejectedValue(new ApiError(503, { code: "DATABASE_BUSY" }));
     act(() => markCorrectedPost(client, correction("comment", root.id, false)));
     await waitFor(() => expect(card.textContent).not.toContain(root.body));
     expect(field.isConnected).toBe(false);

@@ -12,6 +12,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type { Subscriber } from "../../api/types";
+import * as focusPlace from "../../components/focus-place";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { AskRecipients } from "../inbox/AskRecipients";
@@ -586,7 +587,7 @@ function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   );
 }
 
-test("a Retry whose read failed again is answered: a read that answers on its own and takes the line away leaves the focus on the page's body", async () => {
+test("a Retry whose read failed again keeps its press for the next answer: a read that answers on its own and takes the line away hands the focus on", async () => {
   const restore = chromiumLayout();
   const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
   const read = () => {
@@ -615,7 +616,9 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     await act(async () => reads[2]?.resolve("The row"));
     await settled();
     expect(retry.isConnected, "the read that answered left the line").toBe(false);
-    expect(focusName(), "a read the reader did not press for took Retry away").toBe(PAGE);
+    expect(focusName(), "the answer that Retry had asked for left the focus on the page").toBe(
+      "Copy link"
+    );
   } finally {
     box.unmount();
     client.clear();
@@ -1422,3 +1425,44 @@ test("Details' own drawer keeps the focus inside it when the control that held i
     restore();
   }
 });
+
+test.each(["write", "read"] as const)(
+  "recovery beside a Details Retry that starts a %s chooses a safe control",
+  async (kind) => {
+    const user = userEvent.setup();
+    const restore = chromiumLayout(inPageOrder);
+    let asked = 0;
+    const view = render(
+      <main>
+        <button type="button">Back</button>
+        <DetailsErrorLine
+          message="The operation failed."
+          onRetry={() => {
+            asked += 1;
+          }}
+          retrying={kind === "read" ? false : undefined}
+        />
+      </main>
+    );
+    try {
+      const retry = screen.getByRole("button", { name: "Retry" });
+      const notice = document.createElement("button");
+      notice.textContent = "Retry read";
+      retry.parentElement?.append(notice);
+      focusPlace.errorGoes(notice);
+      const recover = focusPlace.returnFromPlaceOf(notice);
+      act(() => {
+        notice.focus();
+        notice.remove();
+        recover();
+      });
+      expect(kind === "read" ? retry : screen.getByRole("button", { name: "Back" })).toHaveFocus();
+      expect(asked).toBe(0);
+      await user.click(retry);
+      expect(asked).toBe(1);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);

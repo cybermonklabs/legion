@@ -257,7 +257,7 @@ test("the Agents page and the project List keep the keyboard focus when a press 
     await expect(clear).toHaveCount(0);
     await after(`Agents page at ${at}`, "Enter on Clear selection");
 
-    const tableRecord = "dispatch.project-table.CORE";
+    const tableRecord = "dispatch.project-table.CORE:alice";
     const interruptedNotice = async (id: string) => {
       await page.goto("/projects/CORE/issues");
       await page.evaluate(
@@ -2578,9 +2578,11 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   const sidebar = page.getByRole("navigation", { name: "Navigation" }).getByRole("link", {
     name: /^Inbox/,
   });
-  await expect(sidebar, "the sidebar's Inbox entry draws no number").toHaveText(/\d/);
-  const sidebarCount = Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0");
-  expect(sidebarCount, "the sidebar's number does not add the unread thread").toBeGreaterThan(4);
+  await expect
+    .poll(async () => Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0"), {
+      message: "the sidebar's number does not add the unread thread",
+    })
+    .toBeGreaterThan(4);
 
   await page.goto(
     "/?assignee=bob&type=question&priority=P2&urgency=med&project=CORE&q=lease&sort=urgency&group=waiting-on&show=inbox"
@@ -3097,14 +3099,19 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): an issue's references read answered, failed over its answer and retried, at each
+// SLOW(>=2s): an issue's references read answered, unanswered, refused and retried, at each
 // If this test fails because it is brittle, delete it.
 test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
-  const reads = { held: [] as Route[], mode: "answer" as "answer" | "fail" | "hold", path: "" };
+  const reads = {
+    failed: 0,
+    held: [] as Route[],
+    mode: "answer" as "answer" | "fail" | "hold" | "refuse",
+    path: "",
+  };
   await page.route(
     (url) => url.pathname === reads.path,
     async (route) => {
@@ -3114,11 +3121,16 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
         return;
       }
       if (reads.mode === "answer") return route.continue();
+      const refused = reads.mode === "refuse";
       await route.fulfill({
-        body: JSON.stringify({ code: "INTERNAL", error: "The references read failed." }),
+        body: JSON.stringify({
+          code: refused ? "FORBIDDEN" : "INTERNAL",
+          error: refused ? "The references are refused." : "The references read failed.",
+        }),
         contentType: "application/json",
-        status: 500,
+        status: refused ? 403 : 500,
       });
+      if (!refused) reads.failed += 1;
     }
   );
   const wrong: string[] = [];
@@ -3134,12 +3146,21 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.mode = "answer";
     reads.path = `/api/v1/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
-    await expect(
-      page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ })
-    ).toBeVisible();
-    reads.mode = "fail";
-    await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
+    const references = page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ });
+    await expect(references).toBeVisible();
     const alert = page.getByRole("alert").filter({ hasText: "References unavailable" });
+    reads.mode = "fail";
+    reads.failed = 0;
+    await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
+    await expect
+      .poll(() => reads.failed, `${where}: the page never gave the failed read up`)
+      .toBeGreaterThanOrEqual(3);
+    await nextFrames(page);
+    await nextFrames(page);
+    await expect(references, `${where}: a read with no answer took the references`).toBeVisible();
+    await expect(alert, `${where}: a read with no answer shows an error`).toHaveCount(0);
+    reads.mode = "refuse";
+    await createMessage(source.key, { body: `Once more dispatch://${issue.key}.` });
     await expect(alert).toBeVisible();
     await alert.getByRole("button", { exact: true, name: "Retry" }).focus();
     reads.mode = "hold";
@@ -3568,6 +3589,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           .filter((name) => /, \d+ rows?$/u.test(name))
           .map((name) => `thread read ${how}: the Type list offers "${name}"`)
       );
+      await page.goto("about:blank");
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
     await page.goto("/");

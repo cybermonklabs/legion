@@ -6,16 +6,20 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api, isReadRefusal } from "../../api/client";
+import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { usePageRead } from "../../api/page-error";
+import { failedRead } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
-import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+import { nextPageRead, retryPages } from "../../hooks/read-button";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
@@ -125,6 +129,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();
   const query = activityQuery(issueKey);
   const log = useInfiniteQuery(query);
+  const read = usePageRead(query.queryKey, {
+    data: log.data,
+    error: log.error,
+    fetchStatus: log.fetchStatus,
+    refetch: retryPages(log, queryClient, query.queryKey),
+  });
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   const agentText = useAgentText(events);
@@ -149,22 +159,16 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const { onPagePress, pageControlRef, section } = useNextPageFocus({
     hasMore: after.cursor !== undefined,
     last: events.at(-1)?.seq.toString(),
+    page: nextPageRead(log),
     rowAttribute: "data-event-seq",
     stopIn: (row) => focusableIn(row).at(-1),
   });
 
-  if (log.isPending) {
+  if (read.kind === "loading") {
     return <LoadingLine>Loading activity…</LoadingLine>;
   }
-  if (log.isError && (log.data === undefined || (log.isRefetchError && isReadRefusal(log.error)))) {
-    return (
-      <QueryError
-        error={log.error}
-        message="Could not load the activity."
-        onRetry={() => log.refetch()}
-        retrying={log.fetchStatus !== "idle"}
-      />
-    );
+  if (read.replaced) {
+    return <PageError message="Could not load the activity." reads={[read]} />;
   }
 
   const firstRow = items.find(
@@ -173,15 +177,11 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
 
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8" ref={section}>
-      {log.isRefetchError ? (
-        <QueryError
-          error={log.error}
-          message="Could not refresh the activity."
-          onRetry={() => log.refetch()}
-          retryLabel="Retry refresh"
-          retrying={log.fetchStatus !== "idle"}
-        />
-      ) : null}
+      <RefreshFailed
+        drawn={failedRead(queryClient, query.queryKey)?.nextPage !== true}
+        reads={[read]}
+        what="the activity"
+      />
       <RowWindow
         after={after}
         as="ol"

@@ -3,10 +3,12 @@ import { ChipText, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { usePageRead } from "../../api/page-error";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -62,10 +64,11 @@ export function PriorityPage(): ReactNode {
 
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  const read = usePageRead(prioritiesQuery().queryKey, priorities);
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useListingRead(listing, true, id !== "");
   useKeymapScope("project");
-  const workRows = work.allIn ? work.data : undefined;
+  const workRows = work.allIn && !work.replaced ? work.data : undefined;
   const byProject = useMemo(() => {
     if (workRows === undefined) return undefined;
     const grouped = new Map<string, string[]>();
@@ -87,18 +90,11 @@ function PriorityView({ id }: { id: string }): ReactNode {
   }, [priorities.data, id]);
   const { engine, failed } = useLoadedEngine();
 
-  if (priorities.isPending || (engine === undefined && !failed)) {
+  if (read.kind === "loading" || (engine === undefined && !failed)) {
     return <LoadingSkeleton label="Loading the priority" />;
   }
-  if (priorities.isError)
-    return (
-      <QueryError
-        error={priorities.error}
-        message="Could not load the priority."
-        onRetry={() => priorities.refetch()}
-        retrying={priorities.isFetching}
-      />
-    );
+  if (read.replaced)
+    return <PageError error={read.error} message="Could not load the priority." reads={[read]} />;
   if (item === undefined)
     return (
       <EmptyState label="Priority empty state" message="No priority of that id is written.">
@@ -106,14 +102,17 @@ function PriorityView({ id }: { id: string }): ReactNode {
       </EmptyState>
     );
   return (
-    <PriorityShown
-      byProject={byProject}
-      item={item}
-      listing={listing}
-      owners={owners}
-      titles={titles}
-      work={work}
-    />
+    <>
+      <RefreshFailed className="mb-3" reads={[read]} what="this priority" />
+      <PriorityShown
+        byProject={byProject}
+        item={item}
+        listing={listing}
+        owners={owners}
+        titles={titles}
+        work={work}
+      />
+    </>
   );
 }
 

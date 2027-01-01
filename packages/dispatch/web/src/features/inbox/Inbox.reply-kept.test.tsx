@@ -1,11 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { Link } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { focusedName } from "../../__tests__/held-press";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
@@ -13,25 +16,38 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
+import { markPendingAskThreadInvalidation } from "../../api/ask-thread-freshness";
 import { ApiError, api } from "../../api/client";
+import {
+  dismissedThreadsQuery,
+  inboxQuery,
+  inboxThreadsQuery,
+  myAnswersQuery,
+} from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  Artifact,
   Ask,
+  AskRead,
   Comment,
   GraphReferences,
   InboxRow,
+  MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { answersPage } from "./done-fixture";
+import { answerEntry, answersPage } from "./done-fixture";
 import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
   mockCommentThreadReads,
+  postedComment,
 } from "./inbox-fixture";
 import {
   address,
@@ -122,6 +138,7 @@ function threadAboveAsk() {
       await settle(client);
     },
     createComment,
+    listMyReplies,
     land: async (client: QueryClient, words: string) => {
       await act(async () => {
         sent.resolve({
@@ -707,7 +724,6 @@ function doneThreads() {
   };
 }
 
-// Below 1280 px an opened item's controls stand in the menu of its strip, beside the pane and not in it.
 const STRIP_VIEW = "[data-inbox-reading-row]";
 
 test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
@@ -1510,3 +1526,529 @@ test("beside the list, an answered question's own row whose Change answer Save D
     for (const mock of mocks) mock.mockRestore();
   }
 });
+
+const REPLY_READ_WAIT = { onTimeout: (error: Error) => error };
+
+function replyReadPage(done = false) {
+  const ask = inboxIssue(NEXT, "CORE-2", "Which format?");
+  const replies: MyRepliesResponse = {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 50,
+    offset: 0,
+    rows: [replyRow("private-reply", done ? { dismissed_at: "2026-10-12T01:00:00Z" } : {})],
+    total: 1,
+  };
+  const answers = answersPage([answerEntry({ ask_id: "private-answer" })]);
+  let readReplies = () => Promise.resolve(replies);
+  let readAnswers = () => Promise.resolve(answers);
+  let replyReads = 0;
+  let answerReads = 0;
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(done ? [] : [ask]);
+  const mocks = [
+    getInbox,
+    mockAskReads([ask]),
+    mockIssueReads(),
+    mockCommentThreadReads([]),
+    spyOn(api, "listMyReplies").mockImplementation((page) => {
+      if (page.state !== (done ? "dismissed" : "inbox")) {
+        return Promise.resolve({ ...replies, rows: [], total: 0 });
+      }
+      replyReads += 1;
+      return readReplies();
+    }),
+    spyOn(api, "listMyAnswers").mockImplementation(() => {
+      answerReads += 1;
+      return readAnswers();
+    }),
+    spyOn(api, "listMyAgreements").mockResolvedValue({
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+  ];
+  const width = widenToReadingPane();
+  const laid = done ? layDismissedRows("inbox-list", false) : undefined;
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = renderInbox(
+    done ? "/?show=done&group=none" : `/?item=${NEXT}&assignee=everyone&group=none`,
+    { client, main: true }
+  );
+  return {
+    ...page,
+    answers,
+    getInbox,
+    reads: (source: "answers" | "replies") => (source === "answers" ? answerReads : replyReads),
+    replies,
+    setAnswers: (read: () => Promise<MyAnswersResponse>) => {
+      readAnswers = read;
+    },
+    setReplies: (read: () => Promise<MyRepliesResponse>) => {
+      readReplies = read;
+    },
+    restore: () => {
+      page.unmount();
+      client.clear();
+      laid?.();
+      width();
+      for (const mock of mocks) mock.mockRestore();
+    },
+  };
+}
+
+function replyFailureLine(words: string): HTMLElement {
+  const line = screen.queryAllByRole("alert").find((alert) => alert.textContent?.includes(words));
+  if (line === undefined) throw new Error(`No reply read alert says ${words}`);
+  return line;
+}
+
+test.each([
+  ["current questions", "refusal", false, true],
+  ["unanswered questions", "refusal", true, true],
+  ["current questions", "no answer", false, false],
+  ["unanswered questions", "no answer", true, false],
+] as const)(
+  "reply access: %s and %s keep the correct rows through Retry and recovery",
+  async (_questions, _ending, asksDown, refused) => {
+    const page = replyReadPage();
+    const user = userEvent.setup();
+    try {
+      await waitFor(
+        () => expect(rowIds().includes("reply:private-reply")).toBe(true),
+        REPLY_READ_WAIT
+      );
+      page.setReplies(() => Promise.reject(refused ? refusal() : noAnswer()));
+      await act(() => page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+      if (asksDown) {
+        page.getInbox.mockRejectedValue(noAnswer());
+        await act(() => page.queryClient.refetchQueries({ queryKey: inboxQuery().queryKey }));
+      }
+      expect({
+        failed: screen
+          .queryAllByRole("alert")
+          .some((line) =>
+            line.textContent?.includes(
+              refused ? "Could not load your inbox." : "Could not refresh your inbox."
+            )
+          ),
+        privateRow: rowIds().includes("reply:private-reply"),
+      }).toEqual({ failed: true, privateRow: !refused });
+      expect(rowIds().includes(NEXT)).toBe(!refused);
+      if (refused) {
+        page.setReplies(() => Promise.reject(noAnswer()));
+        await act(() =>
+          page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey })
+        );
+        expect(rowIds()).toEqual([]);
+      } else {
+        expect(screen.queryAllByText("Could not load your replies.").length).toBe(0);
+      }
+      const words = refused ? "Could not load your inbox." : "Could not refresh your inbox.";
+      const retry = within(replyFailureLine(words)).queryByRole("button", { name: "Retry" });
+      expect(retry !== null).toBe(true);
+      if (retry === null) throw new Error("The replies read has no Retry");
+      const recovery = Promise.withResolvers<MyRepliesResponse>();
+      const questions = Promise.withResolvers<InboxRow[]>();
+      page.setReplies(() => recovery.promise);
+      if (asksDown || refused) page.getInbox.mockReturnValue(questions.promise);
+      const before = page.reads("replies");
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.reads("replies")).toBe(before + 1), REPLY_READ_WAIT);
+      expect({
+        held: retry.getAttribute("aria-disabled"),
+        disabled: retry.hasAttribute("disabled"),
+        focused: document.activeElement === retry,
+        words: retry.textContent,
+      }).toEqual({ held: "true", disabled: false, focused: true, words: "Retrying…" });
+      await user.keyboard("{Enter}");
+      expect(page.reads("replies")).toBe(before + 1);
+      await act(async () => recovery.resolve(page.replies));
+      if (asksDown && !refused) {
+        expect(retry.isConnected).toBe(true);
+        expect(document.activeElement === retry).toBe(true);
+      }
+      await act(async () => questions.resolve([inboxIssue(NEXT, "CORE-2", "Which format?")]));
+      await waitFor(
+        () => expect(rowIds().includes("reply:private-reply")).toBe(true),
+        REPLY_READ_WAIT
+      );
+      await waitFor(() => expect(retry.isConnected).toBe(false), REPLY_READ_WAIT);
+      expect(rowIds().includes(NEXT)).toBe(true);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("reply access: a refused loaded row cannot survive the pointer press that holds its old position", async () => {
+  const page = replyReadPage();
+  const user = userEvent.setup();
+  try {
+    await waitFor(
+      () => expect(rowIds().includes("reply:private-reply")).toBe(true),
+      REPLY_READ_WAIT
+    );
+    const row = shortRow("reply:private-reply");
+    await user.pointer({ keys: "[MouseLeft>]", target: row });
+    page.setReplies(() => Promise.reject(refusal()));
+    await act(() => page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    expect(rowIds()).toEqual([]);
+    await user.pointer({ keys: "[/MouseLeft]", target: document.body });
+    expect(rowIds()).toEqual([]);
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  ["Blocked on you", "button", /^Blocked on you/, ["Retry", "All"]],
+  ["one agent's questions", "link", "One agent", ["Every agent"]],
+  ["Done", "button", "Done", ["Done"]],
+] as const)(
+  "reply access: a thread kept beside the list while the reader chooses %s leaves the column once its refresh is refused, and the typed reply is there when access returns",
+  async (_filter, role, narrowed, back) => {
+    const user = userEvent.setup();
+    const width = widenToReadingPane();
+    const reads = threadAboveAsk();
+    const client = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const { unmount } = renderInbox("/", {
+      beside: (
+        <>
+          <Link to={buildInboxPath({ agent: "session-1", item: THREAD })}>One agent</Link>
+          <Link to={buildInboxPath({ item: THREAD })}>Every agent</Link>
+        </>
+      ),
+      client,
+      main: true,
+    });
+    const drawn = () => ({
+      box: screen.queryAllByRole("textbox", { name: "Reply" }).length,
+      send: screen.queryAllByRole("button", { name: "Send" }).length,
+      text: screen.queryAllByText("The retry budget is too small.").length,
+    });
+    try {
+      const box = await reads.open(user);
+      await user.click(box);
+      await user.keyboard("Raise it");
+      const refresh = Promise.withResolvers<MyRepliesResponse>();
+      reads.listMyReplies.mockReturnValueOnce(refresh.promise);
+      act(() => void client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+
+      await user.click(screen.getByRole(role, { name: narrowed }));
+      await waitFor(() => expect(rowIds()).not.toContain(THREAD));
+      expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
+      expect(box).toHaveValue("Raise it");
+
+      await act(async () => refresh.reject(refusal()));
+      await afterFrameAndTasks();
+      expect(drawn()).toEqual({ box: 0, send: 0, text: 0 });
+
+      for (const name of back) await user.click(await screen.findByRole(role, { name }));
+      const again = await reads.open(user);
+      expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
+      expect(again).toHaveValue("Raise it");
+    } finally {
+      unmount();
+      client.clear();
+      width();
+      reads.restore();
+    }
+  }
+);
+
+test.each([
+  ["answers", "refusal", true],
+  ["dismissed", "refusal", true],
+  ["answers", "no answer", false],
+  ["dismissed", "no answer", false],
+] as const)(
+  "Done reply access: %s with %s keeps only readable source rows and recovers through Retry",
+  async (source, _ending, refused) => {
+    const page = replyReadPage(true);
+    const user = userEvent.setup();
+    const failedId = source === "answers" ? "private-answer" : "reply:private-reply";
+    const otherId = source === "answers" ? "reply:private-reply" : "private-answer";
+    const queryKey =
+      source === "answers" ? myAnswersQuery().queryKey : dismissedThreadsQuery().queryKey;
+    const reads = source === "answers" ? "answers" : "replies";
+    const fail = () => Promise.reject(refused ? refusal() : noAnswer());
+    try {
+      await waitFor(
+        () => expect([...rowIds()].sort()).toEqual(["private-answer", "reply:private-reply"]),
+        REPLY_READ_WAIT
+      );
+      if (source === "answers") page.setAnswers(fail);
+      else page.setReplies(fail);
+      await act(() => page.queryClient.refetchQueries({ queryKey }));
+      expect(rowIds().includes(failedId)).toBe(!refused);
+      expect(rowIds().includes(otherId)).toBe(true);
+      const words = refused
+        ? source === "answers"
+          ? "Could not load your answers"
+          : "Could not load your dismissed threads"
+        : "Could not refresh your inbox.";
+      expect(screen.queryAllByRole("alert").some((line) => line.textContent?.includes(words))).toBe(
+        true
+      );
+      if (refused) {
+        if (source === "answers") page.setAnswers(() => Promise.reject(noAnswer()));
+        else page.setReplies(() => Promise.reject(noAnswer()));
+        await act(() => page.queryClient.refetchQueries({ queryKey }));
+        expect(rowIds().includes(failedId)).toBe(false);
+      }
+      const retry = within(replyFailureLine(words)).queryByRole("button", { name: "Retry" });
+      expect(retry !== null).toBe(true);
+      if (retry === null) throw new Error("The Done source read has no Retry");
+      const recovery = Promise.withResolvers<void>();
+      if (source === "answers") {
+        page.setAnswers(async () => {
+          await recovery.promise;
+          return page.answers;
+        });
+      } else {
+        page.setReplies(async () => {
+          await recovery.promise;
+          return page.replies;
+        });
+      }
+      const before = page.reads(reads);
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.reads(reads)).toBe(before + 1), REPLY_READ_WAIT);
+      expect({
+        held: retry.getAttribute("aria-disabled"),
+        disabled: retry.hasAttribute("disabled"),
+        focused: document.activeElement === retry,
+      }).toEqual({ held: "true", disabled: false, focused: true });
+      await user.keyboard("{Enter}");
+      expect(page.reads(reads)).toBe(before + 1);
+      await act(async () => recovery.resolve());
+      await waitFor(
+        () => expect([...rowIds()].sort()).toEqual(["private-answer", "reply:private-reply"]),
+        REPLY_READ_WAIT
+      );
+      await waitFor(() => expect(retry.isConnected).toBe(false), REPLY_READ_WAIT);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const EARLIER_REPLY = "The orders table needs it.";
+const SENT_REPLY = "Which migration needs the extra week?";
+
+const OPTIONS: Partial<InboxRow> = { options: [{ label: "Ship" }, { label: "Hold" }] };
+const APPROVAL: Partial<InboxRow> = {
+  approval: {
+    artifact_id: "artifact-1",
+    documents: null,
+    name: "spec.md",
+    requested_version: 4,
+    version: 4,
+  },
+  approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+  kind: "approval",
+};
+
+const INLINE_REPLIES = [
+  {
+    place: "a question in the reading pane",
+    box: "Ask a question back",
+    of: OPTIONS,
+    pane: true,
+    send: "Ask back",
+  },
+  {
+    place: "an approval request in the reading pane",
+    box: "Note (optional)",
+    of: APPROVAL,
+    pane: true,
+    send: "Reply",
+  },
+  {
+    place: "a question's card in the drawer",
+    box: "Ask a question back",
+    of: OPTIONS,
+    pane: false,
+    send: "Ask back",
+  },
+];
+
+const INLINE_REPLY_ENDINGS = [
+  { ends: "gets no answer", ending: noAnswer },
+  { ends: "is refused", ending: refusal },
+];
+
+function inlineReplies({
+  earlier,
+  of,
+  pane,
+  readAtOnce = false,
+}: {
+  earlier: readonly string[];
+  of: Partial<InboxRow>;
+  pane: boolean;
+  readAtOnce?: boolean;
+}) {
+  const row = inboxIssue("ask-a", "CORE-1", "Which approach?", of);
+  const threadOf = (bodies: readonly string[]) => ({
+    ...row.thread,
+    replies: bodies.map((body) => ({ ...postedComment("CORE-1", row.id, body), id: body })),
+  });
+  const ask = { ...row, thread: threadOf(earlier) };
+  let read: () => Promise<AskRead> = () => Promise.reject(noAnswer());
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const getAsk = spyOn(api, "getAsk").mockImplementation(() => read());
+  const mocks = [
+    getAsk,
+    spyOn(api, "getInbox").mockImplementation(async () => {
+      if (readAtOnce) markPendingAskThreadInvalidation(client, ask.id);
+      return [ask];
+    }),
+    spyOn(api, "getArtifactWithVersions").mockReturnValue(
+      Promise.withResolvers<Artifact>().promise
+    ),
+    mockIssueReads(),
+    answerIssueComments().mockResolvedValue(postedComment("CORE-1", ask.id, SENT_REPLY)),
+  ];
+  const width = pane ? widenToReadingPane() : undefined;
+  const stopFixup = emulateChromiumFocusFixup();
+  const drawn = () => ({
+    earlier: screen.queryAllByText(EARLIER_REPLY).length,
+    failed: screen.queryAllByText("Could not load the replies.").length,
+    old: screen.queryAllByText("Could not refresh the replies. Showing what was last loaded.")
+      .length,
+    sent: screen.queryAllByText(SENT_REPLY).length,
+  });
+  const settled = async () => {
+    await waitFor(
+      () =>
+        expect(client.getQueryState(["ask-thread", ask.id])).toMatchObject({
+          fetchStatus: "idle",
+          status: "error",
+        }),
+      REPLY_READ_WAIT
+    );
+    await afterFrameAndTasks();
+  };
+  return {
+    drawn,
+    failWith: (ending: () => ApiError) => {
+      read = () => Promise.reject(ending());
+    },
+    open: async () => {
+      renderInbox("/?group=none", { client, main: true, pane });
+      await waitFor(() => expect(rowIds()).toEqual([ask.id]));
+      return pane ? await screen.findByTestId("inbox-pane") : shortRow(ask.id);
+    },
+    restore: () => {
+      cleanup();
+      client.clear();
+      stopFixup();
+      width?.();
+      for (const mock of mocks) mock.mockRestore();
+    },
+    retryInVain: async (user: UserEvent, words: string) => {
+      const retry = within(replyFailureLine(words)).getByRole("button", { name: "Retry" });
+      const before = getAsk.mock.calls.length;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(getAsk).toHaveBeenCalledTimes(before + 1), REPLY_READ_WAIT);
+      await settled();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+    },
+    retryUntilRead: async (
+      user: UserEvent,
+      place: HTMLElement,
+      words: string,
+      bodies: readonly string[]
+    ) => {
+      const retry = within(replyFailureLine(words)).getByRole("button", { name: "Retry" });
+      const recovery = Promise.withResolvers<AskRead>();
+      read = () => recovery.promise;
+      const before = getAsk.mock.calls.length;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect({
+        focused: focusedName(retry, "Retry"),
+        held: retry.getAttribute("aria-disabled"),
+        words: retry.textContent,
+      }).toEqual({ focused: "Retry", held: "true", words: "Retrying…" });
+      await user.keyboard("{Enter}");
+      expect(getAsk).toHaveBeenCalledTimes(before + 1);
+      await act(async () => recovery.resolve({ ask: row, ...threadOf(bodies) }));
+      await afterFrameAndTasks();
+      expect(retry.isConnected).toBe(false);
+      expect(place.contains(document.activeElement), document.activeElement?.tagName).toBe(true);
+    },
+    settled,
+  };
+}
+
+test.each(
+  INLINE_REPLIES.flatMap((inline) =>
+    INLINE_REPLY_ENDINGS.flatMap((read) => [
+      { ...inline, ...read, earlier: [EARLIER_REPLY], held: "replies" },
+      { ...inline, ...read, earlier: [], held: "no replies" },
+    ])
+  )
+)(
+  "inline replies: $place with $held says so in one line with a Retry when the read after a send $ends, until a read answers",
+  async ({ box, earlier, ending, of, pane, send }) => {
+    const user = userEvent.setup();
+    const page = inlineReplies({ earlier, of, pane });
+    try {
+      const place = await page.open();
+      await user.click(await within(place).findByRole("textbox", { name: box }));
+      await user.paste(SENT_REPLY);
+      expect(page.drawn().earlier).toBe(earlier.length);
+      page.failWith(ending);
+      await user.click(within(place).getByRole("button", { name: send }));
+      await page.settled();
+      const failed =
+        ending === refusal
+          ? { earlier: 0, failed: 1, old: 0, sent: 0 }
+          : { earlier: earlier.length, failed: 0, old: 1, sent: 0 };
+      expect(page.drawn()).toEqual(failed);
+
+      const words =
+        ending === refusal ? "Could not load the replies." : "Could not refresh the replies.";
+      page.failWith(noAnswer);
+      await page.retryInVain(user, words);
+      expect(page.drawn()).toEqual(failed);
+
+      await page.retryUntilRead(user, place, words, [...earlier, SENT_REPLY]);
+      expect(page.drawn()).toEqual({ earlier: earlier.length, failed: 0, old: 0, sent: 1 });
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(
+  INLINE_REPLIES.flatMap((inline) => INLINE_REPLY_ENDINGS.map((read) => ({ ...inline, ...read })))
+)(
+  "inline replies: $place whose first read $ends shows the error with a Retry in place of its replies, until a read answers",
+  async ({ ending, of, pane }) => {
+    const user = userEvent.setup();
+    const page = inlineReplies({ earlier: [EARLIER_REPLY], of, pane, readAtOnce: true });
+    page.failWith(ending);
+    try {
+      const place = await page.open();
+      await page.settled();
+      expect(page.drawn()).toEqual({ earlier: 0, failed: 1, old: 0, sent: 0 });
+      await page.retryUntilRead(user, place, "Could not load the replies.", [EARLIER_REPLY]);
+      expect(page.drawn()).toEqual({ earlier: 1, failed: 0, old: 0, sent: 0 });
+    } finally {
+      page.restore();
+    }
+  }
+);

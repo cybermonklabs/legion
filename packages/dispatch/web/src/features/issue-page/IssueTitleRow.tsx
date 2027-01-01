@@ -2,6 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { InlineTextarea } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { armAcceptedPress } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useTextareaHistory } from "../../hooks/textarea-history";
 import { takeNormalized } from "../../lib/textarea-edit";
@@ -152,6 +153,7 @@ export function IssueTitleRow({
               }
               if (event.key === "Enter") {
                 event.preventDefault();
+                armAcceptedPress(event.currentTarget);
                 returning.current = true;
                 event.currentTarget.blur();
               }
