@@ -1,4 +1,5 @@
-// Package waya replays the traces of the way-A model, module wayA of tests/models/way-a/way_a.qnt, against real code.
+// Package waya replays the traces of the way-A model, module wayA of tests/models/way-a/way_a.qnt and the modules that
+// join two of its cases, against real code.
 package waya
 
 import (
@@ -11,22 +12,28 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// Trace is one run of the model: the state it starts from and its steps in order.
-type Trace struct {
+// TraceOf is one run of a model with the state S: the state it starts from and its steps in order.
+type TraceOf[S any] struct {
 	Name  string
-	Start State
-	Steps []Step
+	Start S
+	Steps []StepOf[S]
 }
 
-// Step is one action of the model with the states before and after it.
-type Step struct {
+// StepOf is one action of a model with the states before and after it.
+type StepOf[S any] struct {
 	Index         int
 	Action        string
 	Picks         modelreplay.Record
-	Before, After State
+	Before, After S
 }
 
-// State holds every variable of the model.
+// Trace is one run of module wayA.
+type Trace = TraceOf[State]
+
+// Step is one action of module wayA.
+type Step = StepOf[State]
+
+// State holds every variable of module wayA.
 type State struct {
 	Env      Env                `model:"env"`
 	Log      Log                `model:"log"`
@@ -380,23 +387,26 @@ func Read(r io.Reader) (Trace, error) {
 	return Decode(raw)
 }
 
-// Decode gives each variable of each state its Go type, and refuses a state whose variables or fields are not the model's.
-func Decode(raw modelreplay.Trace) (Trace, error) {
+// Decode decodes a trace of module wayA.
+func Decode(raw modelreplay.Trace) (Trace, error) { return DecodeAs[State](raw) }
+
+// DecodeAs gives each variable of each state its Go type, and refuses a state whose variables or fields are not those of S.
+func DecodeAs[S any](raw modelreplay.Trace) (TraceOf[S], error) {
 	if len(raw.States) == 0 {
-		return Trace{}, errors.New("the trace has no states")
+		return TraceOf[S]{}, errors.New("the trace has no states")
 	}
-	trace := Trace{Name: raw.Name, Steps: make([]Step, 0, len(raw.States)-1)}
+	trace := TraceOf[S]{Name: raw.Name, Steps: make([]StepOf[S], 0, len(raw.States)-1)}
 	before := &trace.Start
 	for i, state := range raw.States {
-		var after State
+		var after S
 		if err := decode(state.Vars, reflect.ValueOf(&after).Elem()); err != nil {
-			return Trace{}, fmt.Errorf("state %d (%s): %w", state.Index, state.Action, err)
+			return TraceOf[S]{}, fmt.Errorf("state %d (%s): %w", state.Index, state.Action, err)
 		}
 		if i == 0 {
 			trace.Start = after
 			continue
 		}
-		trace.Steps = append(trace.Steps, Step{
+		trace.Steps = append(trace.Steps, StepOf[S]{
 			Index: state.Index, Action: state.Action, Picks: state.NondetPicks, Before: *before, After: after,
 		})
 		before = &trace.Steps[i-1].After
@@ -405,7 +415,7 @@ func Decode(raw modelreplay.Trace) (Trace, error) {
 }
 
 // Pick reads what the model chose for name in this step.
-func Pick[T any](step Step, name string) (T, error) {
+func Pick[T, S any](step StepOf[S], name string) (T, error) {
 	var picked T
 	variant, ok := step.Picks[name].(modelreplay.Variant)
 	if !ok || variant.Tag != "Some" {
