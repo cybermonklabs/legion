@@ -38,10 +38,27 @@ const (
 	namedAtTheLaunch = "named-at-the-launch"
 )
 
-// namesHeldElsewhere answers that another claim holds each session name while taken is true.
+// namesHeldElsewhere answers that another claim holds each session name while taken is true. While away is true, it
+// neither writes nor reads a claim.
 type namesHeldElsewhere struct {
 	*outboxClaimStore
-	taken atomic.Bool
+	taken, away atomic.Bool
+}
+
+var errStoreAway = errors.New("the store is away")
+
+func (s *namesHeldElsewhere) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	if s.away.Load() {
+		return false, errStoreAway
+	}
+	return s.outboxClaimStore.PutClaim(ctx, c)
+}
+
+func (s *namesHeldElsewhere) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if s.away.Load() {
+		return supervise.Claim{}, false, errStoreAway
+	}
+	return s.outboxClaimStore.ReadClaim(ctx, token)
 }
 
 func (s *namesHeldElsewhere) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
@@ -368,15 +385,20 @@ func TestARestartedDaemonRegistersWhatTheLauncherTellsAgain(t *testing.T) {
 	}
 }
 
+// After a write that failed, the machine refuses each request until it has read the claim again. A repeat must not make
+// such a refusal the start failure of a session that is registered.
 func TestARegisteredSessionThatIsToldAgainIsLeftAsItIs(t *testing.T) {
 	t.Parallel()
 	r := newOpenedRig(t, claim.RoleImplementer)
 	r.tells(openedPod, 1, "", "")
 	secret := r.plugin(conversation)
-	r.names.refuse(errors.New("the store is away"))
+	r.names.away.Store(true)
 	r.tells(openedPod, 1, conversation, "turn-1")
 	r.tells(openedPod, 1, conversation, "turn-1")
-	r.names.refuse(nil)
+	r.names.away.Store(false)
+	if err := r.machine.Handle(t.Context(), supervise.RequestReady{Claim: r.token, Generation: 1, Session: conversation}); err == nil {
+		t.Fatal("the machine takes requests, so this test does not show what a repeat does while it takes none")
+	}
 	c := r.tells(openedPod, 1, conversation, "turn-1")
 	if c.Session != conversation || c.LastStartFailure != "" || !bytes.Equal(c.CapabilityHash, secret) {
 		t.Errorf("the claim has the session %q, the start failure %q and the plugin's secret: %t; want the plugin's registration as it was",
