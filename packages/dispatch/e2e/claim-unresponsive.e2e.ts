@@ -219,7 +219,7 @@ test("a route to an unresponsive session, and to a role it holds, reads holder_u
       await expect(marker).toBeVisible();
       await expect(marker).toContainText("Unresponsive, still reached");
       await expect(marker).toHaveAttribute("title", /waits until it answers/);
-      await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
+      await expect(page.getByTestId("issue-details-route-unreachable")).toHaveCount(0);
       await expect(page.getByTestId("issue-route-unknown")).toHaveCount(0);
       await page.close();
     }

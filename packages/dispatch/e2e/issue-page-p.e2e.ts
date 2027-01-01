@@ -424,9 +424,9 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await openDetails(page);
     await expect(detailsLabels(page)).toHaveText(["dispatch"]);
     await expect(assigneeTrigger(page, seeded.key), "Details draws no assignee").toBeVisible();
-    await expect(detailsGroup(page, "people").getByTestId("issue-route-unreachable")).toHaveCount(
-      0
-    );
+    await expect(
+      detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
+    ).toHaveCount(0);
 
     await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
@@ -444,9 +444,13 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
     const review = await openReview(page);
-    await expect(detailsGroup(page, "people").getByTestId("issue-route-unreachable")).toHaveCount(
-      1
-    );
+    await expect(
+      detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
+    ).toHaveCount(1);
+    await expect(
+      detailsGroup(page, "people").getByText("Nobody holds it right now", { exact: true }),
+      "People does not say once that nobody holds the route"
+    ).toHaveCount(1);
     await expect(review).toContainText(CONTROL_LABELS.not_requested);
     await expect(review.getByRole("button", { name: "Approve" })).toHaveCount(0);
     await expect(detailsLabels(page)).toHaveText(["dispatch"]);
