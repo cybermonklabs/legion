@@ -114,7 +114,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		}
 		return compactResult{}, err
 	}
-	if _, err := p.owners.Judge(ctx, pool, room); err != nil {
+	if _, err := p.judgeCompaction(ctx, pool, room); err != nil {
 		return refused(err)
 	}
 	folded, ended, err := p.readCompaction(ctx, pool, room, rule)
@@ -129,10 +129,10 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	}
 	var held roomowner.Held
 	if folded.misread == nil {
-		if held, err = p.takeRoom(ctx, pool, room); err != nil {
+		if held, err = p.takeCompactionRoom(ctx, pool, room); err != nil {
 			return refused(err)
 		}
-		defer p.giveUpUnlessOpen(pool, room)
+		defer p.giveUpCompactedUnlessOpen(pool, room)
 	}
 	p.persistenceSeams.onCompactionFold(room)
 	if folded.misread != nil {
@@ -144,6 +144,46 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		p.forgetUnfoldable(room)
 	}
 	return result, err
+}
+
+func (p *PgVersioned) judgeCompaction(ctx context.Context, pool store.SeparatePool, room string) (roomowner.Claim, error) {
+	var standing roomowner.Standing
+	if err := runBackgroundTx(ctx, "read the owner of a document to compact", pool.Begin, func(ctx context.Context, tx pgx.Tx) (err error) {
+		standing, err = roomowner.Read(ctx, tx, room)
+		return err
+	}); err != nil {
+		return roomowner.Claim{}, err
+	}
+	return p.owners.JudgeStanding(ctx, standing)
+}
+
+func (p *PgVersioned) takeCompactionRoom(ctx context.Context, pool store.SeparatePool, room string) (roomowner.Held, error) {
+	claim, err := p.judgeCompaction(ctx, pool, room)
+	if err != nil {
+		return roomowner.Held{}, err
+	}
+	var held roomowner.Held
+	if err := runBackgroundTx(ctx, "take a document to compact", pool.Begin, func(ctx context.Context, tx pgx.Tx) (err error) {
+		held, err = p.owners.Take(ctx, tx, claim)
+		return err
+	}); err != nil {
+		p.owners.ForgetTake(held)
+		return roomowner.Held{}, err
+	}
+	return held, nil
+}
+
+func (p *PgVersioned) giveUpCompactedUnlessOpen(pool store.SeparatePool, room string) {
+	if p.openHere != nil && p.openHere(room) {
+		return
+	}
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	if err := runBackgroundTx(ctx, "give up a compacted document", pool.Begin, func(ctx context.Context, tx pgx.Tx) error {
+		return p.owners.Release(ctx, tx, room)
+	}); err != nil {
+		p.log().Warn("dispatch: give up a document that no room holds open", "room", room, "error", err)
+	}
 }
 
 func (p *PgVersioned) passRoomLock(ctx context.Context, pool store.SeparatePool, room string, wait bool) error {

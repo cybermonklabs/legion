@@ -104,6 +104,12 @@ func (o *Owners) Judge(ctx context.Context, q store.Queryer, room string) (Claim
 	return o.judge(ctx, standing, o.probe)
 }
 
+// JudgeStanding judges a row that Read returned, as Judge does, so the caller can end the read's
+// transaction before the judgement asks the owner.
+func (o *Owners) JudgeStanding(ctx context.Context, standing Standing) (Claim, error) {
+	return o.judge(ctx, standing, o.probe)
+}
+
 func (o *Owners) judge(ctx context.Context, standing Standing, probe func(context.Context, string) error) (Claim, error) {
 	if standing.Owner != o.process {
 		o.forget(standing.Room, standing.Fence)
