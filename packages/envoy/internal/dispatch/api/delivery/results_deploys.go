@@ -47,10 +47,6 @@ type DeployInput struct {
 	ApplyReceipt      *applyReceiptInput `json:"apply_receipt"`
 }
 
-type deployResponse struct {
-	Deploy model.Deploy `json:"deploy"`
-}
-
 type deploysResponse struct {
 	Repo    string         `json:"repo"`
 	Deploys []model.Deploy `json:"deploys"`
@@ -161,24 +157,6 @@ func ParseDeployRecorderRows(value string) (core.DeployRecorderRows, error) {
 		rows[row] = core.DeployRecorderOwner{Service: fields[0], Session: fields[1]}
 	}
 	return rows, nil
-}
-
-func (s *Server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	var input DeployInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		core.WriteError(w, r, apicode.DeployInput, err.Error())
-		return
-	}
-	deploy, created, err := s.recordDeploy(r, actor, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
 }
 
 func (s *Server) createDeployV2(w http.ResponseWriter, r *http.Request) {

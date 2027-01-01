@@ -638,6 +638,7 @@ func copyArtifacts(t *testing.T, database *store.Store, sources, names []string)
 	type rows struct{ table, ofTheSource, changed string }
 	copied := []rows{
 		{"artifacts", `held.id = source.id`, `'slug', made.slug, 'name', made.name`},
+		{"refs", `held.from_kind = 'artifact' and held.from_id = source.id::text`, ``},
 		{"graph_nodes", `split_part(held.id, '#', 1) = source.ref_key`, ``},
 		{"graph_tuples", `split_part(held.from_id, '#', 1) = source.ref_key`, `'seq', nextval('graph_tuples_seq_seq')`},
 	}
@@ -648,10 +649,9 @@ func copyArtifacts(t *testing.T, database *store.Store, sources, names []string)
 		}
 		listed, err := tx.Query(ctx, `
 			select attrelid::regclass::text from pg_attribute join pg_class on pg_class.oid = attrelid
-			where relkind = 'r' and relnamespace = 'public'::regnamespace
-			group by attrelid
-			having bool_or(attname = 'artifact_id' and atttypid = 'uuid'::regtype)
-				and not bool_or(attgenerated <> '' or attname = 'id' and atttypid = 'bigint'::regtype)`)
+			where relkind in ('r', 'p') and not relispartition and relnamespace = 'public'::regnamespace
+				and attname = 'artifact_id' and atttypid = 'uuid'::regtype
+				and relname <> all ('{events,search_term_queue,user_threads}')`)
 		if err != nil {
 			return err
 		}

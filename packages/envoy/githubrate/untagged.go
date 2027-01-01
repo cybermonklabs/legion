@@ -73,6 +73,7 @@ func callerSource() string {
 		name := frame.Function
 		if strings.HasSuffix(frame.File, "_test.go") ||
 			strings.HasPrefix(name, "github.com/sjawhar/envoy/githubrate.") ||
+			strings.HasPrefix(name, "github.com/sjawhar/envoy/roundtrip.") ||
 			strings.HasPrefix(name, "github.com/sjawhar/envoy/internal/dispatch/githubapp.") ||
 			strings.HasPrefix(name, "github.com/sjawhar/legion/daemon/internal/githubrest.") {
 			continue
