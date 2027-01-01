@@ -119,6 +119,7 @@ func TestPR1sParts2(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Printf("SCAN_DONE at %v\n", time.Since(debugStarted).Round(time.Second))
+	censusFlow(flow)
 	maxTexts, maxAt := 0, ""
 	for _, sink := range flow.sinks {
 		texts := 0
@@ -204,43 +205,5 @@ func TestPR1sParts2(t *testing.T) {
 		fmt.Printf("TARGET_DONE %s %s %q found=%d\n", target.file, target.fn, target.expr, found)
 		os.Stdout.Sync()
 	}
-	// ESCAPE: each escaping expression whose lists reach a list of interest; UNKNOWNWRITE: the
-	// writes whose base holds an unknown value, which mark every escaping list.
-	interest := []string{"podsafety/podsafety.go:", "daemon/bootgate.go:11", "shim/config.go:", "capabilities/overlays.go:", "cmd/legion/probe_image.go:", "capabilities/image.go:"}
-	interesting := func(at string) bool {
-		for _, s := range interest {
-			if strings.Contains(at, s) {
-				return true
-			}
-		}
-		return false
-	}
-	shown := 0
-	for _, e := range flow.escaping {
-		for o := range flow.reachable(flow.eval(e, nil)) {
-			at := flow.program.position(o.node.Pos())
-			if interesting(at) && shown < 200 {
-				shown++
-				fmt.Printf("ESCAPE expr=%s at=%s list=%s line=%q\n", types.ExprString(e), flow.program.position(e.Pos()), at, partLine(flow, code.files, o.node.Pos()))
-			}
-		}
-	}
-	unknowns := 0
-	for _, w := range flow.writes {
-		if w.fresh {
-			continue
-		}
-		values := flow.eval(w.base, nil)
-		if w.deep {
-			values = flow.reachable(values)
-		}
-		for _, o := range values.sorted() {
-			if o.kind == unknownOrigin && unknowns < 40 {
-				unknowns++
-				fmt.Printf("UNKNOWNWRITE at=%s base=%s why=%q whyat=%s line=%q\n", flow.program.position(w.pos), types.ExprString(w.base), o.text, flow.program.position(o.pos), partLine(flow, code.files, w.pos))
-				break
-			}
-		}
-	}
-	fmt.Printf("ESCAPES_DONE shown=%d unknownwrites=%d\n", shown, unknowns)
+	fmt.Printf("TARGETS_DONE at %v\n", time.Since(debugStarted).Round(time.Second))
 }

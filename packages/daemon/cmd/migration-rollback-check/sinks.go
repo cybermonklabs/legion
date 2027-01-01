@@ -11,12 +11,14 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unique"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
 )
@@ -279,9 +281,34 @@ type origin struct {
 	loose  bool
 }
 
-type originSet map[origin]struct{}
+// originSet holds each value once, by the handle unique gives it: a set holds 8 bytes for each
+// value, and the values themselves once for the whole scan.
+type originSet map[unique.Handle[origin]]struct{}
 
-func one(o origin) originSet { return originSet{o: {}} }
+func one(o origin) originSet { return originSet{unique.Make(o): {}} }
+
+// put adds a value to the set.
+func (set originSet) put(o origin) { set[unique.Make(o)] = struct{}{} }
+
+// has says whether the set holds a value.
+func (set originSet) has(o origin) bool {
+	_, ok := set[unique.Make(o)]
+	return ok
+}
+
+// drop takes a value out of the set.
+func (set originSet) drop(o origin) { delete(set, unique.Make(o)) }
+
+// all gives the set's values, in no defined order.
+func (set originSet) all() iter.Seq[origin] {
+	return func(yield func(origin) bool) {
+		for h := range set {
+			if !yield(h.Value()) {
+				return
+			}
+		}
+	}
+}
 
 func unknownAt(why string, pos token.Pos) originSet {
 	return one(origin{kind: unknownOrigin, text: why, pos: pos})
@@ -292,8 +319,8 @@ func textAt(text string, pos token.Pos) origin {
 }
 
 func (set originSet) add(more originSet) {
-	for o := range more {
-		set[o] = struct{}{}
+	for h := range more {
+		set[h] = struct{}{}
 	}
 }
 
@@ -306,7 +333,10 @@ func union(sets ...originSet) originSet {
 }
 
 func (set originSet) sorted() []origin {
-	sorted := slices.Collect(maps.Keys(set))
+	sorted := make([]origin, 0, len(set))
+	for h := range set {
+		sorted = append(sorted, h.Value())
+	}
 	slices.SortFunc(sorted, func(a, b origin) int {
 		if a.pos != b.pos {
 			return int(a.pos) - int(b.pos)
