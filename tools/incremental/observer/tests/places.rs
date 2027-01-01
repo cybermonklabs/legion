@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::copy;
+use common::copy_program;
 use observer::{Ask, Seen, Settings, Way};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -100,7 +100,7 @@ fn a_link_of_the_work_into_proc_tells_where_the_root_is() {
 /// program by that path, and is named. So is the program then, since a shell tells each where it is, in `PWD`.
 #[test]
 fn the_start_of_the_work_names_no_program() {
-    let t = |place: &Path| copy("/bin/true", &place.join("t"));
+    let t = |place: &Path| copy_program("/bin/true", &place.join("t"));
     for way in ways() {
         let (_, seen, _) = run_with(&["{d}/t"], way, false, "/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::new(), "{way:?}: given by its whole path");

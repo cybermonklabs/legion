@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Map, Scratch, engine_program, program, time};
+use common::{Map, Scratch, copy_program, engine_program, program, time};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -682,7 +682,7 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     set_mode(&project, "script", 0o755);
     for dir in ["kit", "tools"] {
         fs::create_dir(project.scratch.path(dir)).unwrap();
-        fs::copy("/bin/cat", project.scratch.path(&format!("{dir}/cat"))).unwrap();
+        copy_program("/bin/cat", &project.scratch.path(&format!("{dir}/cat")));
     }
     project.run();
     project.run();
@@ -773,7 +773,7 @@ fn all_that_the_memory_of_a_program_had_counts_for_a_unit_that_looked_at_the_fil
 /// `other` is the same file.
 fn with_program(units: &[&'static str]) -> Project {
     let project = Project::new(units, &["--watch"]);
-    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_marked-plugin"), &project.scratch.path("prog"));
     symlink("prog", project.scratch.path("alias")).unwrap();
     fs::hard_link(project.scratch.path("prog"), project.scratch.path("other")).unwrap();
     project
@@ -816,7 +816,7 @@ fn ran_in(project: &mut Project, dir: &str) -> BTreeMap<String, String> {
     let (at, own) = (format!("{dir}/prog"), format!("{dir}/own/prog"));
     fs::create_dir_all(project.scratch.path(dir).join("own")).unwrap();
     for copy in [&at, &own] {
-        fs::copy(project.scratch.path("prog"), project.scratch.path(copy)).unwrap();
+        copy_program(project.scratch.path("prog"), &project.scratch.path(copy));
     }
     let does = [
         ("again", "again"),
@@ -843,7 +843,7 @@ fn ran_in(project: &mut Project, dir: &str) -> BTreeMap<String, String> {
 #[test]
 fn what_stands_for_the_bytes_of_a_program_counts_for_a_unit_that_used_them_after_its_start() {
     let mut project = Project::new(&[], &["--watch", "--accept", "plug-in"]);
-    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_marked-plugin"), &project.scratch.path("prog"));
     let after_edit = ["again", "cat", "child", "exe", "never", "read", "swaps"];
     // One never said that its start was over, and one put another file there.
     let whole = ["never", "swaps"];
@@ -874,7 +874,7 @@ fn a_memory_counts_where_only_something_else_stands_for_the_bytes_of_its_program
     let project = Project::new(&["uses=after:one/prog:memory"], &["--watch", "--accept", "plug-in"]);
     project.scratch.write("store/x", "one");
     fs::create_dir(project.scratch.path("one")).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("one/prog")).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_marked-plugin"), &project.scratch.path("one/prog"));
     project.run();
     assert_eq!(project.ran(), NONE);
     let record = project.records("uses")[0].to_string();
@@ -1090,7 +1090,7 @@ fn in_another_checkout(units: &[&str], given: &dyn Fn(&Path) -> Vec<(&str, Strin
         // The program that a unit `start:` or `startby:` starts. The same bytes in both checkouts.
         if units.iter().any(|unit| unit.contains("=startby:") || unit.contains("=start:")) {
             let prog = scratch.path(&format!("{checkout}/prog"));
-            fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), &prog).unwrap();
+            copy_program(env!("CARGO_BIN_EXE_marked-plugin"), &prog);
         }
     }
     let store = scratch.store_dir();
