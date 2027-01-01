@@ -158,7 +158,8 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
+	rig.Exec(t, `update check_states set state = 'yes', reason = '' where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
+	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1`, rig.Issue)
 	rig.Exec(t, `create sequence refused_check_state_writes`)
 	rig.Exec(t, `
 		create function refuse_check_states() returns trigger language plpgsql as $$
@@ -211,16 +212,17 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
-	unpublished := func() int64 {
+	outdated := func() int64 {
 		t.Helper()
 		var n int64
 		if err := rig.Database.Pool.QueryRow(context.Background(),
-			`select count(*) from check_states where issue_key = $1 and event_seq = 0`, rig.Issue).Scan(&n); err != nil {
-			t.Fatalf("count the unpublished states: %v", err)
+			`select count(*) from check_states where issue_key = $1 and state = 'yes'`, rig.Issue).Scan(&n); err != nil {
+			t.Fatalf("count the outdated states: %v", err)
 		}
 		return n
 	}
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
+	rig.Exec(t, `update check_states set state = 'yes', reason = '' where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
+	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1`, rig.Issue)
 	rig.Exec(t, `
 		create function refuse_check_states() returns trigger language plpgsql as $$
 		begin
@@ -236,13 +238,14 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	rig.Exec(t, `drop trigger refuse_check_states on check_states`)
 	rig.Owe(t, rig.Issue)
 	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	if n := unpublished(); n != 0 {
-		t.Fatalf("a marked settle once Postgres takes the rows left %d unpublished states of %s, want 0", n, rig.Issue)
+	if n := outdated(); n != 0 {
+		t.Fatalf("a marked settle once Postgres takes the rows left %d outdated states of %s, want 0", n, rig.Issue)
 	}
 
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
+	rig.Exec(t, `update check_states set state = 'yes', reason = '' where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
+	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1`, rig.Issue)
 	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	if n := unpublished(); n != 0 {
-		t.Fatalf("a pass with no mark after %s's settle stored left %d unpublished states, want 0: the store did not release it", rig.Issue, n)
+	if n := outdated(); n != 0 {
+		t.Fatalf("a pass with no mark after %s's settle stored left %d outdated states, want 0: the store did not release it", rig.Issue, n)
 	}
 }
