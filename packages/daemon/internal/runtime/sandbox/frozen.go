@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -78,6 +79,14 @@ func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc ru
 func (r *Runtime) lostToAStart(pod *corev1.Pod) bool {
 	return frozen(pod) || unanswered(pod) &&
 		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
+}
+
+// lostToASearch is lostToAStart for a daemon that did not see the start of the pod. No launcher is connected
+// right after the daemon's own start, and an older launcher never answers the probe, also while it works. So
+// a pod that never answered is lost only when none of its launchers connects in the time that a start has.
+func (r *Runtime) lostToASearch(pod *corev1.Pod) bool {
+	return frozen(pod) || r.lostToAStart(pod) && r.now().Sub(r.startedAt) >= r.bootTimeout &&
+		!slices.ContainsFunc(r.launchers.Sessions(), func(s *launcherconn.Session) bool { return s.PodUID == string(pod.UID) && s.Ready() })
 }
 
 // endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer.

@@ -232,6 +232,61 @@ func TestASearchForAnUnrecordedProcessEndsAFrozenPodAndFindsNoneInIt(t *testing.
 	}
 }
 
+// An older launcher never answers the probe, and no launcher is connected right after the daemon's start.
+func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		otherWorks bool
+		daemonRuns time.Duration
+		ended      bool
+	}{
+		{name: "the daemon has just started", daemonRuns: testRigBootTimeout - time.Second},
+		{name: "another agent's launcher is connected", daemonRuns: testRigBootTimeout, otherWorks: true},
+		{name: "no launcher connected in the time of a start", daemonRuns: testRigBootTimeout, ended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			g.suspendDelay.Store(int64(time.Hour))
+			spec, other := workerSpec(t), rootSpec(t)
+			loc := g.spawn(spec)
+			name := loc.Sandbox.Name
+			if at := g.spawn(other); at.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("the two agents are in pods %s and %s, want one pod", at.Sandbox.PodUID, loc.Sandbox.PodUID)
+			}
+			dropLauncher(t, g, spec.Claim)
+			if !tc.otherWorks {
+				dropLauncher(t, g, other.Claim)
+			}
+			g.update(g.pod(name), func(p *corev1.Pod) {
+				frozenNow(p)
+				p.Status.Conditions[len(p.Status.Conditions)-1].LastTransitionTime = containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt
+			})
+			g.eventually("the pod store to hold a pod that never answered", func() bool {
+				pod := g.r.storedPod(name)
+				return unanswered(pod) && !frozen(pod)
+			})
+			now := g.r.startedAt.Add(tc.daemonRuns)
+			g.now.Store(&now)
+
+			_, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
+
+			if err == nil || found {
+				t.Fatalf("the search found a process %t with error %v, want an error while the pod is there", found, err)
+			}
+			if said := strings.Contains(err.Error(), "the daemon is ending the pod"); said != tc.ended {
+				t.Fatalf("the search said %q; want it to end the pod: %t", err, tc.ended)
+			}
+			if tc.ended {
+				g.eventually("the pod to be ended", func() bool { return g.endedAsFrozen(name) })
+			} else if mode := g.sandbox(name).mode(); mode != modeRunning {
+				t.Errorf("the Sandbox is %s, want the pod to stay", mode)
+			}
+		})
+	}
+}
+
 func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 	t.Parallel()
 	told := make(chan runtime.PodFailure, 4)

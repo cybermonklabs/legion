@@ -78,8 +78,8 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	case connected:
 	case endAskedFor(s, loc):
 		return runtime.Locator{}, false, nil
-	case r.lostToAStart(pod):
-		r.endIf(ctx, r.lostToAStart, loc)
+	case r.lostToASearch(pod):
+		r.endIf(ctx, r.lostToASearch, loc)
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
 	default:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)

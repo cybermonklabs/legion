@@ -18,6 +18,8 @@ When a node stops reporting to Kubernetes, only the pod is marked, so the pods o
 
 A container that was not ready since its present start is not frozen.
 Only a start of an agent that waits for it ends its pod, when the container has run for longer than `worker_boot_timeout_seconds`.
+After a restart, the daemon does not know whether such a start made a process.
+It then ends the pod when no launcher of the pod connects to it within `worker_boot_timeout_seconds` after its own start.
 
 A pod that already runs when this release starts has no probe until it is replaced.
 On a node older than Kubernetes 1.35, a restart of the kubelet marks each container with a readiness probe as not ready until its next answer.
