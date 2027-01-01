@@ -1,7 +1,6 @@
 export type ChoiceType = "checkbox" | "radio";
 
-const ON_PAPER =
-  "checked:[print-color-adjust:exact] data-[checked]:[print-color-adjust:exact] data-[indeterminate]:[print-color-adjust:exact]";
+const ON_PAPER = "[&:is(:checked,[data-checked],[data-indeterminate])]:[print-color-adjust:exact]";
 
 const FACE = `${ON_PAPER} shrink-0 border border-border-choice bg-bg checked:border-primary data-[checked]:border-primary aria-disabled:cursor-default`;
 
