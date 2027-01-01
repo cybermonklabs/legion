@@ -74,7 +74,6 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /me/inbox/read-by-type":              keptNoProject,
 	"PATCH /me/marks":                          keptMarks,
 	"PATCH /me/marks/{kind}/{id}":              keptMarks,
-	"DELETE /members/{email}":                  keptNoProject,
 	"PUT /members/{email}":                     keptNoProject,
 	"PATCH /people/{email}":                    keptNoProject,
 	"POST /priorities":                         keptNoProject,
