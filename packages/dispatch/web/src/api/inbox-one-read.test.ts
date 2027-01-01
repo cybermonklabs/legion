@@ -33,6 +33,7 @@ function answerOf(
         ask: ask as unknown as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
+        labels: [],
         type: "question",
       })
     ),
@@ -40,6 +41,7 @@ function answerOf(
       (thread): MeInboxEntry => ({
         at: thread.reply?.created_at ?? "",
         kind: "thread",
+        labels: [],
         thread: thread as unknown as MeInboxEntry["thread"],
         type: "thread",
       })

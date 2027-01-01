@@ -104,6 +104,7 @@ export function inboxFilterType(type: string): string {
 export const INBOX_FILTER_VOCABULARY: Readonly<
   Record<InboxFilterField, readonly string[] | undefined>
 > = {
+  label: undefined,
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
   type: INBOX_TYPE_VALUES,
