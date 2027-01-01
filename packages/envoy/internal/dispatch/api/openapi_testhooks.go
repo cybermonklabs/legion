@@ -3,8 +3,14 @@
 package api
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"io"
+	"reflect"
+	"runtime"
 	"slices"
+	"strings"
+	"sync"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
@@ -66,4 +72,132 @@ func markTestHooks(spec *openapi31.Spec) {
 			}
 		}
 	}
+}
+
+// servedOpenAPIs holds each /api/v2 document that a server of the test build's process rendered,
+// by what the render reads (servedOpenAPIKey). A test server renders its document once for the
+// process and not once for each server: each test world that reads /api/v2/openapi paid seconds
+// for its own render. A server of another route or declaration renders its own.
+var servedOpenAPIs struct {
+	mu   sync.Mutex
+	made map[[sha256.Size]byte]*servedOpenAPIRender
+}
+
+type servedOpenAPIRender struct {
+	once        sync.Once
+	plain, gzip openAPIRepresentation
+	err         error
+}
+
+func servedOpenAPIRepresentations(routes []core.ApiRoute, invocationsDeclared bool) (plain, compressed openAPIRepresentation, err error) {
+	key := servedOpenAPIKey(routes, invocationsDeclared)
+	servedOpenAPIs.mu.Lock()
+	if servedOpenAPIs.made == nil {
+		servedOpenAPIs.made = map[[sha256.Size]byte]*servedOpenAPIRender{}
+	}
+	render := servedOpenAPIs.made[key]
+	if render == nil {
+		render = &servedOpenAPIRender{}
+		servedOpenAPIs.made[key] = render
+	}
+	servedOpenAPIs.mu.Unlock()
+	render.once.Do(func() { render.plain, render.gzip, render.err = renderServedOpenAPI(routes, invocationsDeclared) })
+	return render.plain, render.gzip, render.err
+}
+
+// servedOpenAPIKey is the digest of the declaration and of every value the routes hold
+// (writeOpenAPIKey), which are all that the render reads beside the package's own tables.
+func servedOpenAPIKey(routes []core.ApiRoute, invocationsDeclared bool) [sha256.Size]byte {
+	digest := sha256.New()
+	fmt.Fprintf(digest, "x-dispatch-invocations %t\n", invocationsDeclared)
+	writeOpenAPIKey(digest, reflect.ValueOf(routes), 0)
+	var key [sha256.Size]byte
+	digest.Sum(key[:0])
+	return key
+}
+
+// writeOpenAPIKey writes v with its type: a func by the name of its code, since a handler is a
+// closure of its own server and the render calls none; a pointer or an interface by what it holds;
+// a map in the order of its entries' writes; and a channel or an unsafe pointer by its address, so
+// that two servers that hold one are never taken for each other. It stops 64 values deep.
+func writeOpenAPIKey(w io.Writer, v reflect.Value, depth int) {
+	if depth > 64 {
+		_, _ = io.WriteString(w, "deeper;")
+		return
+	}
+	if !v.IsValid() {
+		_, _ = io.WriteString(w, "invalid;")
+		return
+	}
+	fmt.Fprintf(w, "%s:", v.Type())
+	switch v.Kind() {
+	case reflect.Func:
+		if v.IsNil() {
+			_, _ = io.WriteString(w, "nil;")
+			return
+		}
+		fmt.Fprintf(w, "%s;", runtime.FuncForPC(v.Pointer()).Name())
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			_, _ = io.WriteString(w, "nil;")
+			return
+		}
+		writeOpenAPIKey(w, v.Elem(), depth+1)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			fmt.Fprintf(w, "%s=", v.Type().Field(i).Name)
+			writeOpenAPIKey(w, v.Field(i), depth+1)
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.IsNil() {
+			_, _ = io.WriteString(w, "nil;")
+			return
+		}
+		fmt.Fprintf(w, "%d[", v.Len())
+		for i := range v.Len() {
+			writeOpenAPIKey(w, v.Index(i), depth+1)
+		}
+		_, _ = io.WriteString(w, "]")
+	case reflect.Map:
+		if v.IsNil() {
+			_, _ = io.WriteString(w, "nil;")
+			return
+		}
+		entries := make([]string, 0, v.Len())
+		for entry := v.MapRange(); entry.Next(); {
+			var written strings.Builder
+			writeOpenAPIKey(&written, entry.Key(), depth+1)
+			writeOpenAPIKey(&written, entry.Value(), depth+1)
+			entries = append(entries, written.String())
+		}
+		slices.Sort(entries)
+		fmt.Fprintf(w, "%d{%s}", len(entries), strings.Join(entries, ""))
+	case reflect.String:
+		fmt.Fprintf(w, "%q;", v.String())
+	case reflect.Bool:
+		fmt.Fprintf(w, "%t;", v.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		fmt.Fprintf(w, "%d;", v.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		fmt.Fprintf(w, "%d;", v.Uint())
+	case reflect.Float32, reflect.Float64:
+		fmt.Fprintf(w, "%v;", v.Float())
+	case reflect.Complex64, reflect.Complex128:
+		fmt.Fprintf(w, "%v;", v.Complex())
+	default:
+		fmt.Fprintf(w, "%#x;", v.Pointer())
+	}
+}
+
+// ServerOpenAPIRoutesForTest is the routes the server renders its /api/v2 document from, until it
+// loads the document and drops them.
+func ServerOpenAPIRoutesForTest(v *server) []core.ApiRoute { return v.openAPI.routes }
+
+var OpenAPIKeyForTest = servedOpenAPIKey
+
+// ServerServedOpenAPIForTest loads the server's /api/v2 document, as its first request for it
+// does, and answers the JSON bytes it serves.
+func ServerServedOpenAPIForTest(v *server) ([]byte, error) {
+	err := v.openAPI.load()
+	return v.openAPI.plain.body, err
 }
