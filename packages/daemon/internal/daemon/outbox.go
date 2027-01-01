@@ -2829,12 +2829,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	var heldBy int64
 	var recipientRole claim.Role
 	if r.supervisor != nil {
-		var older bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, check, row.ID, cmp.Or(launch.Session, target.Session))
-			return err
-		}); err != nil {
+		older, err := r.olderRoleMessageQueued(ctx, row, payload.Role, check, cmp.Or(launch.Session, target.Session))
+		if err != nil {
 			return err
 		}
 		if older {
@@ -2926,6 +2922,23 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return finishTaskNotice(row, target)
 	}
 	return nil
+}
+
+func (r *outbox) olderRoleMessageQueued(ctx context.Context, row record.OutboxRow, role string, check *record.TaskCheckFailure, session string) (bool, error) {
+	read := func(session string) (bool, error) {
+		return store.ReadOnly(ctx, r.pool, "read the older role messages", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, role, check, row.ID, session)
+		})
+	}
+	older, err := read(session)
+	if err != nil || !older || session != "" {
+		return older, err
+	}
+	holder, err := r.notices.RoleHolder(ctx, role)
+	if err != nil || holder.Session == "" || holder.Gone {
+		return older, err
+	}
+	return read(holder.Session)
 }
 
 func (r *outbox) pinnedNoticeSessionExists(ctx context.Context, target record.TaskNoticeTarget) (bool, error) {

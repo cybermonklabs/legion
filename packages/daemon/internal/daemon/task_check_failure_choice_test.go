@@ -55,6 +55,7 @@ type ciFailureChoiceCase struct {
 	vacant, genericOnly, lost, storeFault, olderDispatch, oldPublish bool
 	cancelTester, crash, gone, runningRetro                          bool
 	briefMarkFault, briefWriteFault, briefWithoutCheck               bool
+	handover                                                         bool
 }
 
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
@@ -83,6 +84,10 @@ func TestACIFailureRecoversAfterACrashBeforeTheFirstRequest(t *testing.T) {
 	t.Run("replacement holds the role", func(t *testing.T) {
 		testCIFailureChoice(t, ciFailureChoiceCase{crash: true, gone: true})
 	})
+}
+
+func TestACIFailureWaitingForItsHolderLetsLaterRoleMessagesThrough(t *testing.T) {
+	testCIFailureChoice(t, ciFailureChoiceCase{crash: true, handover: true})
 }
 
 func TestACIFailureKeepsItsFirstGenericRecipientAfterALostReply(t *testing.T) {
@@ -351,11 +356,69 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 				}
 				return publisher.Publish(ctx, topic, message, payload, key)
 			}}}
+		queueRoleMessage := func(message string) int64 {
+			t.Helper()
+			enqueueOutbox(t, st.Pool(), runner.records, mustOutboxRow(t, issue, record.RoleMessage{Role: string(generic), Body: message}, now))
+			var id int64
+			if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and payload->>'body' = $2`, issue, message).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
 		following := "A later message for the same role."
-		enqueueOutbox(t, st.Pool(), runner.records, mustOutboxRow(t, issue, record.RoleMessage{Role: string(generic), Body: following}, now))
-		var followingID int64
-		if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and payload->>'body' = $2`, issue, following).Scan(&followingID); err != nil {
-			t.Fatal(err)
+		followingID := queueRoleMessage(following)
+		if tc.handover {
+			releaseCIFailureClaim(t, sessions, genericSession)
+			replacement := sessions.startController("replacement-checker-"+randomSuffix(t), true)
+			register(replacement, generic)
+			row = claimedRow(t, after, rowID)
+			answer := after.execute(ctx, row)
+			after.settle(ctx, row, answer)
+			if _, pending := outboxRowOf(t, st.Pool(), rowID); !pending || !wait.OnlyRoutine(answer) {
+				t.Fatalf("notice pending=%t while B holds the role, answer=%v", pending, answer)
+			}
+			later := claimedRow(t, after, followingID)
+			answer = after.execute(ctx, later)
+			after.settle(ctx, later, answer)
+			if _, pending := outboxRowOf(t, st.Pool(), followingID); pending || answer != nil {
+				t.Errorf("B's ordinary message pending=%t, answer=%v", pending, answer)
+			}
+			receivers := []*idleRigController{genericSession, replacement}
+			assertCIFailureChoiceReceipts(t, publisher, following, receivers, []int{0, 1})
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, 0})
+			if _, pending := outboxRowOf(t, st.Pool(), rowID); !pending {
+				t.Fatal("the notice settled before A returned")
+			}
+			if t.Failed() {
+				return
+			}
+			releaseCIFailureClaim(t, sessions, replacement)
+			register(genericSession, generic)
+			forReturningHolder := "A later message for the returning holder."
+			returningID := queueRoleMessage(forReturningHolder)
+			returning := claimedRow(t, after, returningID)
+			answer = after.execute(ctx, returning)
+			after.settle(ctx, returning, answer)
+			if _, pending := outboxRowOf(t, st.Pool(), returningID); !pending || !wait.OnlyRoutine(answer) {
+				t.Fatalf("A's ordinary message did not wait for A's notice: pending=%t, answer=%v", pending, answer)
+			}
+			assertCIFailureChoiceReceipts(t, publisher, forReturningHolder, receivers, []int{0, 0})
+			now = now.Add(time.Hour)
+			row = claimedRow(t, after, rowID)
+			after.settle(ctx, row, after.execute(ctx, row))
+			if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
+				t.Fatal("the notice stayed queued after A returned")
+			}
+			returning = claimedRow(t, after, returningID)
+			answer = after.execute(ctx, returning)
+			after.settle(ctx, returning, answer)
+			if _, pending := outboxRowOf(t, st.Pool(), returningID); pending || answer != nil {
+				t.Fatalf("A's ordinary message stayed queued after A's notice settled: pending=%t, answer=%v", pending, answer)
+			}
+			assertCIFailureChoiceReceipts(t, publisher, forReturningHolder, receivers, []int{1, 0})
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{1, 0})
+			assertCIFailureChoiceReceipts(t, publisher, following, receivers, []int{0, 1})
+			return
 		}
 		for range 2 {
 			row = claimedRow(t, after, rowID)
