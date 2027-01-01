@@ -9,7 +9,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { type CredentialCapabilities, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import type { CredentialCapabilities } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";

@@ -1238,7 +1238,6 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       const aliceRestLines = await expectBothAnswers(
         page.context(),
         aliceSource,
-        1,
         "none",
         "Alice beside her empty REST bucket"
       );
@@ -1352,7 +1351,6 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       await expectBoth(
         page.context(),
         aliceSource,
-        2,
         "lines",
         "Alice once her buckets are full again"
       );
@@ -1388,7 +1386,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   const warmLines = await expectBothAnswers(
     page.context(),
     warm,
-    1,
     "lines",
     "Alice with her buckets full"
   );
@@ -1403,7 +1400,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   const exhaustedLines = await expectBothAnswers(
     page.context(),
     exhausted,
-    1,
     "none",
     "Alice under a successor token, her user's buckets empty"
   );
@@ -1465,7 +1461,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
     const bobLines = await expectBothAnswers(
       bobBrowser,
       later,
-      2,
       "lines",
       "Bob, whose numeric user has its own buckets"
     );

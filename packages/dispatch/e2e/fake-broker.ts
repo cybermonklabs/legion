@@ -1,7 +1,7 @@
-import { awaitsDecision, type DismissResponse } from "@legion/contracts";
+import { awaitsDecision } from "@legion/contracts";
+import type { DismissResponse } from "@legion/contracts/dispatch-api-v2";
 import type {
   ApproverGrantResp,
-  ApproverGrantsResponse,
   CredentialPendingResponse,
   CredentialPendingRow,
   DecisionResponse,
@@ -336,7 +336,7 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/v1/grants") {
       const approver = url.searchParams.get("approver");
-      const body: ApproverGrantsResponse = {
+      const body: { grants: ApproverGrantResp[] } = {
         grants: state.grants
           .filter((row) => row.listedFor === approver)
           .map(({ listedFor: _, ...row }) => row),
