@@ -1447,8 +1447,8 @@ type fenceRouteWrite struct {
 // write_id and the issue's current sequence. The outage join and the handoff write also run under
 // an Idempotency-Key, which keeps no row either. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each route that the daemon's client
-// writes to (daemonClientWrites) has a row. Each other write moves the request
+// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
+// documentedCalls lists in place (daemonClientWrites) has a row. Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
 // transactions that wrote, refused at its step. The rows of a group share a server and a database
 // and run in order, so a row can rest on what the one before it stored: a row with an admitted check
@@ -1498,13 +1498,17 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
 			rig, memory, rows := group.rows(t)
-			listed <- driven{api.ServerRoutesForTest(rig.Served), rows}
+			served, patterns := api.ServerRoutesForTest(rig.Served), http.NewServeMux()
+			for _, route := range served {
+				patterns.Handle(route.Method+" "+route.Pattern, http.NotFoundHandler())
+			}
+			listed <- driven{served, rows}
 			for _, write := range rows {
 				name := write.route
 				if write.also != "" {
 					name += ", " + write.also
 				}
-				t.Run(name, func(t *testing.T) { rig.requireARaiseRefusesWrite(t, memory, name, write) })
+				t.Run(name, func(t *testing.T) { rig.requireARaiseRefusesWrite(t, memory, patterns, name, write) })
 			}
 		})
 	}
@@ -1731,7 +1735,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 	}
 }
 
-func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.Memory, name string, write fenceRouteWrite) {
+func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.Memory, patterns *http.ServeMux, name string, write fenceRouteWrite) {
 	t.Helper()
 	apitest.SeedExec(t, rig.Database, "FENCEA's fence back at 2", `update legion_fences set epoch = 2 where project_key = $1`, fenceTestProject)
 	if write.before != nil {
@@ -1741,6 +1745,9 @@ func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.M
 	checks, objects := rig.checkCounts(t), memory.Len()
 	reached, release := rig.check.arm(t)
 	request := write.request(t)
+	if _, sent := patterns.Handler(request); sent != write.route {
+		t.Errorf("the row of %s sends %s %s, a request of the route %q", name, request.Method, request.URL.Path, sent)
+	}
 	if write.key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
 	}
