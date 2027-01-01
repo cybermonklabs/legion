@@ -6,10 +6,20 @@ import (
 	"strings"
 )
 
+// PairReads keeps what ReadBackBlockPair found out about rows and children, by their nodes, so that
+// in a batch of edits it reads again only the ones that the next edit changed. The zero value is
+// ready for use, on one goroutine.
+type PairReads struct {
+	spanned, lineEnds, padded map[*Node]bool
+	colons                    map[*Node]int
+}
+
 // ReadBackBlockPair is ReadBackBlock of before and of after, which are one block before and after
 // an edit. Of two tables that differ only in some rows it reads the header and those rows, so what
 // it costs follows the edit and not the length of the table. In the Block of such an answer each
-// row that the edit left alone is the table's own node, whether it was read or not.
+// row that the edit left alone is the table's own node, whether it was read or not. Of two typed
+// containers it reads the first, the last and the changed children, and answers so only where both
+// come back as they were written. Such an answer has no Block. A nil kept keeps nothing.
 //
 // Both answers are those of the whole tables where a row that it reads comes back otherwise than it
 // was written, before the edit or after it, and where a row that it does not read can be written on
@@ -19,22 +29,76 @@ import (
 // edit left alone, so SettleDerived may be given them only for the tables of TablePairs. Those of
 // the whole blocks are what readBack answers for each. Such an answer holds alone, so a caller can
 // keep it for the next edit of the same block.
-func ReadBackBlockPair(before, after *Node, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
+func ReadBackBlockPair(before, after *Node, kept *PairReads, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
+	if was, now, ok := unchangedRows(before, after, kept); ok && kept.oneLineEach(before, was) {
 		readBefore, beforeOK := readBackRows(before, was, now)
 		readAfter, afterOK := readBackRows(after, now, was)
 		if beforeOK && afterOK {
 			return readBefore, readAfter
 		}
 	}
+	if was, now, ok := kept.changedChildren(before, after); ok && readsBackAsWritten(was) && readsBackAsWritten(now) {
+		return BlockReadBack{}, BlockReadBack{}
+	}
 	return readBack(before), readBack(after)
 }
 
-func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
-	if !plainTable(before) || !plainTable(after) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
+func readsBackAsWritten(block *Node) bool {
+	back := ReadBackBlock(block)
+	return back.Read == nil && back.Shape == nil
+}
+
+func (kept *PairReads) changedChildren(before, after *Node) (was, now *Node, ok bool) {
+	old, next, ok := childrenToRead(before, after)
+	if !ok || len(next) == len(after.Children) {
 		return nil, nil, false
 	}
-	was, now = keptInOrder(before.Children, after.Children)
+	for child, read := 0, next; child < len(after.Children); child++ {
+		if len(read) > 0 && read[0] == child {
+			read = read[1:]
+		} else if kept.pads(after.Children[child]) {
+			return nil, nil, false
+		}
+	}
+	was, now = containerOfChildren(before, old), containerOfChildren(after, next)
+	fence := kept.fence(after)
+	return was, now, fence == kept.fence(before) && fence == kept.fence(was) && fence == kept.fence(now)
+}
+
+func (kept *PairReads) pads(child *Node) bool {
+	read := func(child *Node) bool {
+		padded := false
+		Walk(child, func(node *Node) bool {
+			padded = node.Type == "table" && !plainTable(node, nil)
+			return !padded
+		})
+		return padded
+	}
+	if kept == nil {
+		return read(child)
+	}
+	return keptRead(&kept.padded, child, read)
+}
+
+func (kept *PairReads) fence(container *Node) int {
+	if kept == nil {
+		return typedFence(container, 0)
+	}
+	colons := 0
+	for _, child := range container.Children {
+		colons = max(colons, keptRead(&kept.colons, child, func(child *Node) int {
+			countTreeWork(1)
+			return closingColonsIn(child, 0)
+		}))
+	}
+	return fenceAbove(colons)
+}
+
+func unchangedRows(before, after *Node, kept *PairReads) (was, now []bool, ok bool) {
+	if !plainTable(before, kept) || !plainTable(after, kept) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
+		return nil, nil, false
+	}
+	was, now = keptInOrder(before.Children, after.Children, (*Node).EqualWithBlockIDs)
 	return was, now, true
 }
 
@@ -56,17 +120,28 @@ func rowPairs(was, now []bool) iter.Seq2[int, int] {
 	}
 }
 
-func plainTable(table *Node) bool {
+func plainTable(table *Node, kept *PairReads) bool {
 	if table == nil || table.Type != "table" || len(table.Children) < 2 || table.Children[0].Type != "table_header_row" {
 		return false
 	}
 	columns := len(table.Children[0].Children)
 	return columns > 0 && !slices.ContainsFunc(table.Children, func(row *Node) bool {
-		return len(row.Children) != columns || slices.ContainsFunc(row.Children, func(cell *Node) bool {
+		return len(row.Children) != columns || kept.spans(row)
+	})
+}
+
+func (kept *PairReads) spans(row *Node) bool {
+	read := func(row *Node) bool {
+		countTreeWork(len(row.Children))
+		return slices.ContainsFunc(row.Children, func(cell *Node) bool {
 			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
 			return IntOr(spans.Colspan, 1) != 1 || IntOr(spans.Rowspan, 1) != 1
 		})
-	})
+	}
+	if kept == nil {
+		return read(row)
+	}
+	return keptRead(&kept.spanned, row, read)
 }
 
 func rowsToRead(kept, other []bool) []int {
@@ -82,13 +157,20 @@ func rowsToRead(kept, other []bool) []int {
 	return rows
 }
 
-func keepsOneLineEach(table *Node, kept []bool) bool {
+func (kept *PairReads) oneLineEach(table *Node, unread []bool) bool {
 	for index, row := range table.Children {
-		if kept[index] && holdsLineEnd(row) {
+		if unread[index] && kept.endsALine(row) {
 			return false
 		}
 	}
 	return true
+}
+
+func (kept *PairReads) endsALine(row *Node) bool {
+	if kept == nil {
+		return holdsLineEnd(row)
+	}
+	return keptRead(&kept.lineEnds, row, holdsLineEnd)
 }
 
 func holdsLineEnd(row *Node) bool {
@@ -188,7 +270,7 @@ func rowLines(table documentText) []string {
 }
 
 func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]string {
-	was, now, ok := unchangedRows(before, after)
+	was, now, ok := unchangedRows(before, after, nil)
 	if !ok {
 		return nil
 	}

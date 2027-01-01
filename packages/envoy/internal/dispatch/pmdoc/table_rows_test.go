@@ -26,7 +26,7 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 		}
 		name := fmt.Sprintf("seed %d, %s", seed, edit)
 
-		shortBefore, shortAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+		shortBefore, shortAfter := pmdoc.ReadBackBlockPair(before, after, nil, pmdoc.ReadBackBlock)
 		wholeBefore, wholeAfter := pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)
 		if holdsOwnRow(before, shortBefore.Block) || holdsOwnRow(after, shortAfter.Block) {
 			short++
@@ -164,7 +164,7 @@ func TestADeletedRowLeavesTheRowBesideItAsItWas(t *testing.T) {
 	beside.Attrs.Core = core
 	after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Delete(slices.Clone(before.Children), 1, 2)}
 
-	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, nil, pmdoc.ReadBackBlock)
 	if !holdsOwnRow(after, readAfter.Block) {
 		t.Fatal("the pair read the whole table, want the row beside the gap alone")
 	}
@@ -202,7 +202,7 @@ func TestATableWithARowOnTwoLinesReadsBackWhole(t *testing.T) {
 		if wholeBefore.Shape == nil || wholeAfter.Shape == nil {
 			t.Errorf("node %d of LineEnds (%s) leaves its row on one line", index, split.Type)
 		}
-		readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+		readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, nil, pmdoc.ReadBackBlock)
 		if readBefore.Shape == nil || readAfter.Shape == nil || holdsOwnRow(after, readAfter.Block) {
 			t.Errorf("node %d of LineEnds (%s): the pair reads the changed row alone beside a row on two lines", index, split.Type)
 		}
@@ -247,7 +247,7 @@ func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
 	if whole.EqualWithBlockIDs(after) {
 		t.Fatal("the whole tables settle nothing, so this edit shows no difference")
 	}
-	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, nil, pmdoc.ReadBackBlock)
 	if !holdsOwnRow(after, readAfter.Block) {
 		t.Fatal("the pair read the whole table, want its changed rows alone")
 	}
@@ -275,7 +275,7 @@ func TestTablePairsSettleAsTheWholeTables(t *testing.T) {
 				t.Errorf("the tables to read by their changed rows are %v where the ids are known to be distinct, want %v", pairs, whole)
 			}
 			for _, pair := range pairs {
-				backs[pair.Before], backs[pair.After] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, pmdoc.ReadBackBlock)
+				backs[pair.Before], backs[pair.After] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, nil, pmdoc.ReadBackBlock)
 			}
 			if len(pairs) != test.Pairs {
 				t.Errorf("%d tables may be read by their changed rows, want %d", len(pairs), test.Pairs)

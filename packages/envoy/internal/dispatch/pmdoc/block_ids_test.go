@@ -467,6 +467,11 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 				named = test.next
 			}
 			err := RepeatedBlockID(test.live, test.next, named)
+			if test.live != nil {
+				if got := fmt.Sprint(validOf(t, test.live).RepeatedBlockID(test.next, named)); got != fmt.Sprint(err) {
+					t.Errorf("the edited document's RepeatedBlockID = %s, want %v", got, err)
+				}
+			}
 			if test.want == "" {
 				if err != nil {
 					t.Fatalf("RepeatedBlockID = %v, want nil", err)

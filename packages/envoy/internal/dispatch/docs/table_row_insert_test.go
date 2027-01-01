@@ -228,7 +228,7 @@ func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDelet
 			if test.known {
 				start.rendered = renderingThatReadsBack(t, valid)
 			}
-			first, err := runBatch(start, ops[:1], nil, blockReadBacks{}, notInTransaction)
+			first, err := runBatch(start, ops[:1], nil, newBlockReadBacks(), notInTransaction)
 			if err != nil {
 				t.Fatalf("the first operation is refused: %v", err)
 			}
@@ -236,7 +236,7 @@ func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDelet
 				t.Fatalf("the first operation read the whole document: %t, want %t", whole, !test.known)
 			}
 
-			_, err = runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+			_, err = runBatch(start, ops, nil, newBlockReadBacks(), notInTransaction)
 
 			var invalid *ErrInvalidOp
 			if !errors.As(err, &invalid) || invalid.operation == nil || *invalid.operation != 1 || invalid.Field != "markdown" || !strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()) {

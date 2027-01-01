@@ -761,34 +761,35 @@ func elementsSince(doc *Node, counts func(Element) bool) int {
 // whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
-		if node == nil {
-			continue
+		if node != nil && (!m.ownElements(node, yield) || !m.eachElement(node.Children, yield)) {
+			return false
 		}
-		if typ, typed := m.types[node.Type]; typed {
-			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
-				return false
-			}
-			for _, name := range slices.Sorted(maps.Keys(node.Attrs.Block)) {
-				if !eachAttributeElement(typ, name, node.Attrs.Block[name], yield) {
-					return false
-				}
-			}
-		} else {
-			if !yield(Element{Kind: NodeElement, Name: node.Type}) {
-				return false
-			}
-			for _, name := range m.nodeAttributes[node.Type] {
-				if holdsNodeAttribute(node, name) && !yield(Element{Kind: NodeAttributeElement, Block: node.Type, Name: name}) {
-					return false
-				}
-			}
+	}
+	return true
+}
+
+func (m *compiledManifest) ownElements(node *Node, yield func(Element) bool) bool {
+	if typ, typed := m.types[node.Type]; typed {
+		if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
+			return false
 		}
-		for _, mark := range node.Marks {
-			if !yield(Element{Kind: MarkElement, Name: mark.Type}) {
+		for _, name := range slices.Sorted(maps.Keys(node.Attrs.Block)) {
+			if !eachAttributeElement(typ, name, node.Attrs.Block[name], yield) {
 				return false
 			}
 		}
-		if !m.eachElement(node.Children, yield) {
+	} else {
+		if !yield(Element{Kind: NodeElement, Name: node.Type}) {
+			return false
+		}
+		for _, name := range m.nodeAttributes[node.Type] {
+			if holdsNodeAttribute(node, name) && !yield(Element{Kind: NodeAttributeElement, Block: node.Type, Name: name}) {
+				return false
+			}
+		}
+	}
+	for _, mark := range node.Marks {
+		if !yield(Element{Kind: MarkElement, Name: mark.Type}) {
 			return false
 		}
 	}
@@ -856,7 +857,12 @@ func unknownBeside(doc *Node, err error) error {
 // called only when nodes hold an element or a value to compare; the one that reads a document
 // (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, true)
+	return refuseUncreatableIn(eachNode(nodes), nodes, held)
+}
+
+func refuseUncreatableChange(out, held *Node) error {
+	made := func(visit func(*Node)) { eachChangedNode(held.Children, out.Children, func(*Node) {}, visit) }
+	return refuseUncreatableIn(made, out.Children, func() *Node { return held })
 }
 
 // refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
@@ -864,7 +870,7 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 // (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
 // and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
 func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, false)
+	return refuseUncreatableIn(eachNode(nodes), nil, held)
 }
 
 // RefuseUncreatable is what a write that puts written into held's document is refused for
@@ -873,31 +879,39 @@ func RefuseUncreatable(written, held *Node) error {
 	return refuseUncreatableFragment([]*Node{written}, func() *Node { return held })
 }
 
-// refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
-// is true, and refuseUncreatableFragment otherwise.
-func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
-	if err := refuseSetMinutes(nodes, held, whole); err != nil {
+func eachNode(nodes []*Node) func(visit func(*Node)) {
+	return func(visit func(*Node)) {
+		for _, node := range nodes {
+			visitAll(node, visit)
+		}
+	}
+}
+
+func refuseUncreatableIn(made func(visit func(*Node)), written []*Node, held func() *Node) error {
+	if err := refuseSetMinutes(made, written, held); err != nil {
 		return err
 	}
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
 	}
-	var made []Element
+	var uncreatable []Element
 	seen := make(map[Element]bool)
-	manifest.eachElement(nodes, func(element Element) bool {
-		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
-		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
-			seen[element] = true
-			made = append(made, element)
-		}
-		return true
+	made(func(node *Node) {
+		manifest.ownElements(node, func(element Element) bool {
+			// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
+			// off the snapshot loaded above.
+			if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
+				seen[element] = true
+				uncreatable = append(uncreatable, element)
+			}
+			return true
+		})
 	})
-	if len(made) == 0 {
+	if len(uncreatable) == 0 {
 		return nil
 	}
-	present := make(map[Element]bool, len(made))
+	present := make(map[Element]bool, len(uncreatable))
 	if held != nil {
 		if source := held(); source != nil {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
@@ -908,7 +922,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 			})
 		}
 	}
-	for _, element := range made {
+	for _, element := range uncreatable {
 		if !present[element] {
 			return uncreatableRefusal(element, manifest.versions[element].CreatableSince)
 		}

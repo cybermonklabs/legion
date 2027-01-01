@@ -249,7 +249,7 @@ func labelsBut(labels, own []string) []string {
 
 func changedPartOf(window changedWindow, from, to laidOut) changedPart {
 	old, next := map[int]documentText{}, map[int]documentText{}
-	for _, parted := range partedBlocks(window, from.tree.Children, to.tree.Children) {
+	for _, parted := range partedBlocks(window, from.tree.Children, to.tree.Children, nil) {
 		before, left, ok := from.partOf(parted.was, parted.old)
 		if !ok {
 			continue
@@ -266,7 +266,7 @@ type partedBlock struct {
 	old, next []int
 }
 
-func partedBlocks(window changedWindow, before, after []*Node) []partedBlock {
+func partedBlocks(window changedWindow, before, after []*Node, kept *PairReads) []partedBlock {
 	places := map[string]int{}
 	for block := window.old.first; block < window.old.end; block++ {
 		if readsInParts(before[block]) {
@@ -280,7 +280,7 @@ func partedBlocks(window changedWindow, before, after []*Node) []partedBlock {
 			continue
 		}
 		delete(places, after[block].ID())
-		if old, next, ok := partsToRead(before[was], after[block]); ok {
+		if old, next, ok := partsToRead(before[was], after[block], kept); ok {
 			parted = append(parted, partedBlock{was: was, now: block, old: old, next: next})
 		}
 	}
@@ -292,9 +292,9 @@ func readsInParts(block *Node) bool {
 	return typed || block.Type == "table"
 }
 
-func partsToRead(before, after *Node) (old, next []int, ok bool) {
+func partsToRead(before, after *Node, kept *PairReads) (old, next []int, ok bool) {
 	if after.Type == "table" {
-		was, now, ok := unchangedRows(before, after)
+		was, now, ok := unchangedRows(before, after, kept)
 		if !ok {
 			return nil, nil, false
 		}
@@ -391,12 +391,12 @@ func (d laidOut) halfStandsIn(parts []documentText) bool {
 	return 2*read >= len(d.markdown)
 }
 
-func (d laidOut) changedParts(windows []changedWindow, blocks []*Node) []documentText {
+func (d laidOut) changedParts(windows []changedWindow, blocks []*Node, kept *PairReads) []documentText {
 	parts := make([]documentText, len(windows))
 	for index, window := range windows {
 		old := map[int]documentText{}
-		for _, parted := range partedBlocks(window, d.tree.Children, blocks) {
-			if !sharesFence(d.tree.Children[parted.was], blocks[parted.now]) {
+		for _, parted := range partedBlocks(window, d.tree.Children, blocks, kept) {
+			if !kept.sharesFence(d.tree.Children[parted.was], blocks[parted.now]) {
 				continue
 			}
 			if part, _, ok := d.partOf(parted.was, parted.old); ok {

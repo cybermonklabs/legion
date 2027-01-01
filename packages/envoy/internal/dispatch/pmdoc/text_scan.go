@@ -16,6 +16,9 @@ const (
 
 type scannedPiece struct {
 	textblock *Node
+	within    *Node
+	above     [2]*Node
+	at        int
 	block     int
 	start     int
 }
@@ -24,6 +27,7 @@ type heldText struct {
 	textblocks []scannedPiece
 	blocks     []blockSpan
 	across     bool
+	pastText   bool
 }
 
 type shownRuns struct {
@@ -108,7 +112,9 @@ type textScan struct {
 func newTextScan(form textForm, needle string) *textScan {
 	s := &textScan{needle: []byte(needle), borders: bordersOf([]byte(needle))}
 	s.runs = shownRuns{form: form, run: s.run, textblock: func(textblock *Node) {
-		s.enter(scannedPiece{textblock: textblock, block: s.piece.block})
+		piece := s.piece
+		piece.textblock = textblock
+		s.enter(piece)
 	}}
 	return s
 }
@@ -186,11 +192,16 @@ func (s *textScan) hold() {
 	}
 	if first.textblock == nil || first.start != last.start {
 		held.across = true
+		held.pastText = held.pastText || s.needle[len(s.needle)-1] == ' ' && first.textblock != nil && !endsInText(first.textblock)
 		return
 	}
 	if at := len(held.textblocks) - 1; at < 0 || held.textblocks[at].start != first.start {
 		held.textblocks = append(held.textblocks, first)
 	}
+}
+
+func endsInText(textblock *Node) bool {
+	return textblock.Children[len(textblock.Children)-1].Type == "text"
 }
 
 func shownText(value string) string {
