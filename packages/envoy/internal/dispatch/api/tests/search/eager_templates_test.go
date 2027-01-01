@@ -46,6 +46,7 @@ var (
 	}
 	filteredBaseUsers = []string{
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",
+		"TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines",
 		"TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
 		"TestFilteredFallbackCannotRefreshItsAllowance",
@@ -53,6 +54,7 @@ var (
 		"TestFilteredSearchAdmissionCoversBothKindsAndReleases",
 		"TestFilteredSliceUsesRemainingDeadlineShare",
 		"TestFilteredSlicesShareOnePreparationPass",
+		"TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList",
 		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",

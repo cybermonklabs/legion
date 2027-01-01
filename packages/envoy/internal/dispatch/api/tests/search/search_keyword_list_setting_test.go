@@ -174,7 +174,7 @@ func TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting(t *testing.
 		"no index over every kind": {store.SearchRead{Missing: missingSearchIndex(t, core.SearchBM25IndexForTest)}, kindLists},
 		"no index of the comments": {store.SearchRead{Missing: missingSearchIndex(t, core.SearchBM25KindIndexForTest("comment"))}, oneList},
 	} {
-		if got := core.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read, core.SearchParametersForTest{}); got != state.want {
+		if got := core.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read); got != state.want {
 			t.Errorf("%s: the server ranks by the lists %d, want %d", name, got, state.want)
 		}
 	}
