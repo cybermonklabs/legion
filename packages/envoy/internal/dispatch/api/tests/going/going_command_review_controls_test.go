@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -39,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -227,59 +227,24 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				if err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("remove only the run owner's project access: %s (%v)", tag, err)
 				}
-				hidden := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
-				apitest.RequireCommandStatus(t, "the canonical plan read hides the private target", hidden, http.StatusNotFound)
-				checkNoPrivateData(t, hidden)
-				if code, _ := testserver.RefusalOf(t, hidden); code != apicode.GoingPlanNotFound.Name() {
-					t.Fatalf("the canonical plan read returned the wrong refusal: %s", hidden.Body)
-				}
-				run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
-				apitest.RequireCommandStatus(t, "the same cookie still reads its own run", run, http.StatusOK)
-				checkNoPrivateData(t, run)
-				owned := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, run)
-				if owned.Run.ID != plan.Run || owned.Plan != nil {
-					t.Fatalf("the signed-in owner must still see the run without its private plan: %s", run.Body)
-				}
-				if route == "reversal" {
-					live := apitest.ReverseCommand(w.Alice, path)
-					apitest.RequireCommandStatus(t, "the unkeyed reversal hides the saved receipt", live, http.StatusOK)
-					if undo := apitest.DecodeBody[goingplan.Undo](t, live); undo.Run != plan.Run || len(undo.Lines) != 0 {
-						t.Fatalf("unkeyed reversal did not hide the private receipt: %s", live.Body)
+				refused := func(what string, res *httptest.ResponseRecorder) {
+					t.Helper()
+					apitest.RequireCommandStatus(t, what, res, http.StatusNotFound)
+					checkNoPrivateData(t, res)
+					if code, _ := testserver.RefusalOf(t, res); code != apicode.GoingRunNotFound.Name() || apitest.Replayed(res) {
+						t.Errorf("%s: %s (replayed=%t), want the refusal of somebody else's run", what, res.Body, apitest.Replayed(res))
 					}
 				}
-
-				again := send(t, w.Alice)
-				checkNoPrivateData(t, again)
-				if apitest.Replayed(again) {
-					t.Error("the refusal sent a stored replay header")
-				}
+				refused("the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""))
+				refused("the run", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""))
+				refused("the same write under its key", send(t, w.Alice))
 				if route == "reversal" {
-					apitest.RequireCommandStatus(t, "the keyed reversal refuses the private receipt", again, http.StatusNotFound)
-					if code, _ := testserver.RefusalOf(t, again); code != apicode.GoingRunNotFound.Name() {
-						t.Fatalf("reversal did not give the opaque run refusal: %s", again.Body)
-					}
+					refused("a reversal without a key", apitest.ReverseCommand(w.Alice, path))
 					req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-					req.Header.Set(contracts.IdempotencyKeyHeader, key+"-empty")
-					empty := httptest.NewRecorder()
-					w.Alice.ServeHTTP(empty, req)
-					apitest.RequireCommandStatus(t, "fresh key keeps only an empty receipt", empty, http.StatusOK)
-					if undo := apitest.DecodeBody[goingplan.Undo](t, empty); undo.Run != plan.Run || len(undo.Lines) != 0 {
-						t.Fatalf("fresh key returned the hidden receipt: %s", empty.Body)
-					}
-					repeat := httptest.NewRecorder()
-					w.Alice.ServeHTTP(repeat, req.Clone(t.Context()))
-					apitest.RequireCommandStatus(t, "replay an empty receipt without disclosing the hidden effect", repeat, http.StatusOK)
-					if !apitest.Replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), empty.Body.Bytes()) {
-						t.Fatalf("empty receipt did not replay unchanged: %s", repeat.Body)
-					}
-					return
-				}
-				switch again.Code {
-				case http.StatusForbidden, http.StatusNotFound:
-				case http.StatusOK:
-					t.Errorf("revoked plan review replay succeeded: HTTP %d (replayed=%t)", again.Code, apitest.Replayed(again))
-				default:
-					t.Errorf("revoked replay did not give an access refusal: HTTP %d %s", again.Code, again.Body)
+					req.Header.Set(contracts.IdempotencyKeyHeader, key+"-fresh")
+					fresh := httptest.NewRecorder()
+					w.Alice.ServeHTTP(fresh, req)
+					refused("a reversal under a fresh key", fresh)
 				}
 			})
 			if after := snapshot(t); after != before {
@@ -376,20 +341,25 @@ func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
 func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, field string
-		hideFirst   bool
-		want        int
+		name, field        string
+		cleared, hideFirst bool
 	}{
-		{name: "unrelated_hidden_row", field: "title", hideFirst: true, want: http.StatusOK},
-		{name: "visible_row_does_not_mask_hidden_row", field: "title", want: http.StatusNotFound},
-		{name: "hidden_parent_on_visible_row", field: "parent", want: http.StatusNotFound},
-		{name: "hidden_blocker_on_visible_row", field: "blocked_by", want: http.StatusNotFound},
+		{name: "unrelated_hidden_row", field: "title", hideFirst: true},
+		{name: "visible_row_does_not_mask_hidden_row", field: "title"},
+		{name: "hidden_parent_on_visible_row", field: "parent"},
+		{name: "hidden_source_parent", field: "parent", cleared: true},
+		{name: "hidden_blocker_on_visible_row", field: "blocked_by"},
+		{name: "hidden_blocker_on_visible_row_of_a_plan_kept_with_needs", field: "needs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const project = "VAULT"
 			w := testserver.NewCommandWitness(t)
 			private := testserver.CreateTestIssue(t, w.Bob, project, "Private target")
 			public := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Public target")
+			if tc.cleared {
+				apitest.RequireCommandStatus(t, "seed the parent edge before restricting its project", apitest.DispatchRequest(
+					t, w.Alice, http.MethodPatch, "/api/v2/issues/"+public, map[string]string{"parent": private}, ""), http.StatusOK)
+			}
 			apitest.SeedExec(t, w.Db, "make the target private", `update projects set owner=$1, visibility='private' where key=$2`,
 				apitest.CommandWitnessBob, project)
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
@@ -399,17 +369,26 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 			ticks := []apitest.CommandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}}
 			switch tc.field {
 			case "parent":
-				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_update",
-					Arguments: apitest.CommandJSON(t, map[string]string{"issue": public, "parent": private})}}
+				edit := map[string]any{"issue": public, "parent": private}
+				if tc.cleared {
+					edit["parent"] = nil
+				}
+				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, edit)}}
 				rows, ticks = rows[:1], ticks[:1]
-			case "blocked_by":
+			case "blocked_by", "needs":
 				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_blocker_add",
 					Arguments: apitest.CommandJSON(t, map[string]any{"issue": public, "blocked_by": []string{private}})}}
 				rows, ticks = rows[:1], ticks[:1]
 			}
 			path, client := w.Propose(t, "Change the targets", changes...)
 			plan := w.ReadPlan(t, path)
+			if tc.field == "needs" {
+				keepPlanWithNeeds(t, w.Db, plan.Run)
+			}
 			apitest.RequireCommandStatus(t, "approve the real edits", w.Review(t, path, plan, ticks...), http.StatusOK)
+			if tc.field == "needs" {
+				keepPlanWithNeeds(t, w.Db, plan.Run)
+			}
 			apitest.ApplyCommandRows(t, client, plan.Run, rows)
 
 			revoke := func() {
@@ -420,8 +399,13 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 					t.Fatalf("revoke the run owner's private project access: %s (%v)", tag, err)
 				}
 			}
-			if tc.hideFirst {
-				revoke()
+			refused := func(what string, res *httptest.ResponseRecorder) {
+				t.Helper()
+				apitest.RequireCommandStatus(t, what, res, http.StatusNotFound)
+				if code, _ := testserver.RefusalOf(t, res); code != apicode.GoingRunNotFound.Name() || apitest.Replayed(res) ||
+					bytes.Contains(res.Body.Bytes(), []byte(private)) {
+					t.Errorf("%s: %s (replayed=%t), want the refusal of somebody else's run", what, res.Body, apitest.Replayed(res))
+				}
 			}
 			send := func() *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
@@ -430,163 +414,95 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 				w.Alice.ServeHTTP(res, req)
 				return res
 			}
+			if tc.hideFirst {
+				before := w.Issues(t)
+				revoke()
+				refused("a first reversal after the private target became hidden", send())
+				w.Unchanged(t, before)
+				return
+			}
 			first := send()
 			apitest.RequireCommandStatus(t, "first reversal", first, http.StatusOK)
 			undone := apitest.DecodeBody[goingplan.Undo](t, first)
-			wantRows := 1
-			if tc.field == "title" && !tc.hideFirst {
-				wantRows = 2
-			}
-			if undone.Run != plan.Run || len(undone.Lines) != wantRows {
-				t.Fatalf("first reversal did not return %d rows: %s", wantRows, first.Body)
+			if undone.Run != plan.Run || len(undone.Lines) != len(rows) {
+				t.Fatalf("first reversal did not return %d rows: %s", len(rows), first.Body)
 			}
 			for i, line := range undone.Lines {
-				if line.Row != wantRows-1-i || len(line.Fields) != 1 || line.Fields[0].Field != tc.field || !line.Fields[0].OK {
+				if line.Row != len(rows)-1-i || len(line.Fields) != 1 || line.Fields[0].Field != tc.field || !line.Fields[0].OK {
 					t.Fatalf("first reversal did not return the succeeded rows newest first: %s", first.Body)
 				}
 			}
-			if !tc.hideFirst {
-				revoke()
-			}
+			revoke()
 			apitest.RequireCommandStatus(t, "the source issue is still visible", apitest.DispatchRequest(
 				t, w.Alice, http.MethodGet, "/api/v2/issues/"+public, nil, ""), http.StatusOK)
-			hidden := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
-			apitest.RequireCommandStatus(t, "the live plan refuses its hidden target", hidden, http.StatusNotFound)
-			if code, _ := testserver.RefusalOf(t, hidden); code != apicode.GoingPlanNotFound.Name() ||
-				bytes.Contains(hidden.Body.Bytes(), []byte(private)) {
-				t.Fatalf("the live plan did not hide the private target: %s", hidden.Body)
-			}
-			repeat := send()
-			apitest.RequireCommandStatus(t, "replay after the private target became hidden", repeat, tc.want)
-			if tc.want == http.StatusNotFound {
-				if apitest.Replayed(repeat) || bytes.Contains(repeat.Body.Bytes(), []byte(private)) {
-					t.Fatalf("refusal exposed the stored receipt: %s", repeat.Body)
-				}
-			} else {
-				if !apitest.Replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), first.Body.Bytes()) {
-					t.Fatalf("the already-reversed public row did not replay unchanged: %s", repeat.Body)
-				}
-			}
+			refused("the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""))
+			refused("the run", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""))
+			refused("the same reversal under its key", send())
 		})
 	}
 }
 
 func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		revoke, mixed bool
-	}{
-		{name: "hidden_source_parent", revoke: true},
-		{name: "visible_source_parent"},
-		{name: "hidden_source_parent_with_visible_row", revoke: true, mixed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const project = "VAULT"
-			const key = "reverse-cleared-parent"
-			w := testserver.NewCommandWitness(t)
-			parent := testserver.CreateTestIssue(t, w.Bob, project, "Private parent")
-			child := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Public child")
-			apitest.RequireCommandStatus(t, "seed the parent edge before restricting its project", apitest.DispatchRequest(
-				t, w.Alice, http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"parent": parent}, ""), http.StatusOK)
-			apitest.SeedExec(t, w.Db, "make the parent private", `update projects set owner=$1, visibility='private' where key=$2`,
-				apitest.CommandWitnessBob, project)
-			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
+	const project, unread = "VAULT", "HIDDEN"
+	const key = "reverse-cleared-parent"
+	w := testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Bob, project, "Private parent")
+	child := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Public child")
+	apitest.RequireCommandStatus(t, "seed the parent edge before restricting its project", apitest.DispatchRequest(
+		t, w.Alice, http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"parent": parent}, ""), http.StatusOK)
+	testserver.CreateTestIssue(t, w.Bob, unread, "An issue that the run doesn't read")
+	apitest.SeedExec(t, w.Db, "make the parent and the unread issue private", `update projects set owner=$1, visibility='private' where key in ($2, $3)`,
+		apitest.CommandWitnessBob, project, unread)
+	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
 
-			changes := []agentwire.PlanChange{{
-				Tool:      "dispatch_issue_update",
-				Arguments: apitest.CommandJSON(t, map[string]any{"issue": child, "parent": nil}),
-			}}
-			ticks := []apitest.CommandTick{{Row: 0, Tick: true}}
-			rows := []int{0}
-			var sibling string
-			if tc.mixed {
-				sibling = w.NewChild(t, "Public sibling", "")
-				changes = append(changes, apitest.E4Rename(t, sibling, "Renamed sibling"))
-				ticks = append(ticks, apitest.CommandTick{Row: 1, Tick: true})
-				rows = append(rows, 1)
-			}
-			path, client := w.Propose(t, "Update the public child", changes...)
-			plan := w.ReadPlan(t, path)
-			if len(plan.Rows) != len(changes) || !bytes.Contains(plan.Rows[0].Observation.Before, []byte(parent)) {
-				t.Fatalf("the approved row must start with the visible parent: %+v", plan.Rows)
-			}
-			apitest.RequireCommandStatus(t, "approve the edits", w.Review(t, path, plan, ticks...), http.StatusOK)
-			apitest.ApplyCommandRows(t, client, plan.Run, rows)
-			var original, applied *string
-			if err := w.Db.Pool.QueryRow(t.Context(), `select effect->'before'->>'parent', effect->'after'->>'parent'
-				from going_plan_landings where run_id=$1::uuid and plan=$2 and row=0`, plan.Run, plan.Number).
-				Scan(&original, &applied); err != nil || original == nil || *original != parent || applied != nil {
-				t.Fatalf("the landed row did not record clearing parent %s: before=%v, after=%v (%v)", parent, original, applied, err)
-			}
-			before := w.Issues(t)
-			if len(before) != len(changes) || before[0].Key != child || before[0].Parent != "" {
-				t.Fatalf("the landed edit did not clear the child's parent: %+v", before)
-			}
-			if tc.revoke {
-				tag, err := w.Db.Pool.Exec(t.Context(), `delete from project_access
-					where project_key=$1 and principal_kind='person' and principal=$2`, project, apitest.CommandWitnessAlice)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("revoke only the run owner's private project access: %s (%v)", tag, err)
-				}
-				res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
-				apitest.RequireCommandStatus(t, "the live plan still shows the public issue", res, http.StatusOK)
-				shown := apitest.DecodeBody[goingplan.Plan](t, res)
-				if len(shown.Rows) != len(changes) || shown.Rows[0].Observation.Issue != child ||
-					!bytes.Contains(shown.Rows[0].Observation.Before, []byte(`"parent":null`)) ||
-					bytes.Contains(res.Body.Bytes(), []byte(parent)) {
-					t.Fatalf("the live plan did not redact the source-only parent: %s", res.Body)
-				}
-			}
-			apitest.RequireCommandStatus(t, "the same signed-in owner can still read the run",
-				apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""), http.StatusOK)
-
-			send := func() *httptest.ResponseRecorder {
-				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-				req.Header.Set(contracts.IdempotencyKeyHeader, key)
-				res := httptest.NewRecorder()
-				w.Alice.ServeHTTP(res, req)
-				return res
-			}
-			first := send()
-			afterFirst := w.Issues(t)
-			repeat := send()
-			if first.Code != http.StatusOK || repeat.Code != http.StatusOK ||
-				!bytes.Equal(first.Body.Bytes(), repeat.Body.Bytes()) || apitest.Replayed(first) || !apitest.Replayed(repeat) ||
-				first.Header().Get(contracts.IdempotencyKeyHeader) != key || repeat.Header().Get(contracts.IdempotencyKeyHeader) != key {
-				t.Fatalf("first and same-key Undo did not agree: first HTTP %d %s; repeat HTTP %d %s",
-					first.Code, first.Body, repeat.Code, repeat.Body)
-			}
-			undo := apitest.DecodeBody[goingplan.Undo](t, first)
-			if undo.Run != plan.Run {
-				t.Fatalf("Undo returned a receipt for the wrong run: %s", first.Body)
-			}
-			if tc.mixed {
-				if len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 1 ||
-					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "title" || !undo.Lines[0].Fields[0].OK {
-					t.Fatalf("Undo did not keep only the visible title reversal: %s", first.Body)
-				}
-				if len(afterFirst) != 2 || afterFirst[0].Key != child || afterFirst[0].Parent != "" {
-					t.Fatalf("Undo did not restore the title without the hidden parent: %+v", afterFirst)
-				}
-				apitest.E4IssueTitle(t, w.Alice, sibling, "", "Public sibling")
-			} else if tc.revoke {
-				if len(undo.Lines) != 0 {
-					t.Fatalf("Undo returned a row whose source-only parent is hidden: %s", first.Body)
-				}
-				w.Unchanged(t, before)
-			} else {
-				if len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 0 ||
-					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "parent" || !undo.Lines[0].Fields[0].OK {
-					t.Fatalf("Undo did not report restoring the visible parent: %s", first.Body)
-				}
-				if len(afterFirst) != 1 || afterFirst[0].Key != child || afterFirst[0].Parent != parent {
-					t.Fatalf("Undo did not restore the visible parent: %+v", afterFirst)
-				}
-			}
-			w.Unchanged(t, afterFirst)
-		})
+	path, client := w.Propose(t, "Update the public child", agentwire.PlanChange{
+		Tool:      "dispatch_issue_update",
+		Arguments: apitest.CommandJSON(t, map[string]any{"issue": child, "parent": nil}),
+	})
+	plan := w.ReadPlan(t, path)
+	if len(plan.Rows) != 1 || !bytes.Contains(plan.Rows[0].Observation.Before, []byte(parent)) {
+		t.Fatalf("the approved row must start with the visible parent: %+v", plan.Rows)
 	}
+	apitest.RequireCommandStatus(t, "approve the edit", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	var original, applied *string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select effect->'before'->>'parent', effect->'after'->>'parent'
+		from going_plan_landings where run_id=$1::uuid and plan=$2 and row=0`, plan.Run, plan.Number).
+		Scan(&original, &applied); err != nil || original == nil || *original != parent || applied != nil {
+		t.Fatalf("the landed row did not record clearing parent %s: before=%v, after=%v (%v)", parent, original, applied, err)
+	}
+	if before := w.Issues(t); len(before) != 1 || before[0].Key != child || before[0].Parent != "" {
+		t.Fatalf("the landed edit did not clear the child's parent: %+v", before)
+	}
+	apitest.RequireCommandStatus(t, "the run's owner reads the run",
+		apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""), http.StatusOK)
+
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		res := httptest.NewRecorder()
+		w.Alice.ServeHTTP(res, req)
+		return res
+	}
+	first := send()
+	afterFirst := w.Issues(t)
+	repeat := send()
+	if first.Code != http.StatusOK || repeat.Code != http.StatusOK ||
+		!bytes.Equal(first.Body.Bytes(), repeat.Body.Bytes()) || apitest.Replayed(first) || !apitest.Replayed(repeat) ||
+		first.Header().Get(contracts.IdempotencyKeyHeader) != key || repeat.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Fatalf("first and same-key Undo did not agree: first HTTP %d %s; repeat HTTP %d %s",
+			first.Code, first.Body, repeat.Code, repeat.Body)
+	}
+	undo := apitest.DecodeBody[goingplan.Undo](t, first)
+	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 0 ||
+		len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "parent" || !undo.Lines[0].Fields[0].OK {
+		t.Fatalf("Undo did not report restoring the visible parent: %s", first.Body)
+	}
+	if len(afterFirst) != 1 || afterFirst[0].Key != child || afterFirst[0].Parent != parent {
+		t.Fatalf("Undo did not restore the visible parent: %+v", afterFirst)
+	}
+	w.Unchanged(t, afterFirst)
 }
 
 func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
@@ -1211,7 +1127,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 	}
 	live := headerRun(apitest.CommandWitnessAlice, "A live header run.")
 	expired := headerRun(apitest.CommandWitnessAlice, "An expired header run.")
-	apitest.SeedExec(t, f.Db, "expire the header run", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
+	facts.Exec(t, f.Db.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
 	other := headerRun(apitest.CommandWitnessBob, "Another person's header run.")
 
 	send := func(signIn func(*http.Request), key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []string) {
@@ -1348,7 +1264,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	}
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < ends_at from going_requests")
+		return strings.Contains(data.SQL, "select author, now() < ends_at from going_request_facts")
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

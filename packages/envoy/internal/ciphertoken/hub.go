@@ -21,8 +21,7 @@ var (
 // the token was asked about, is another (Exhausted). The hub's auth service and the broker's word of a
 // listener that serves a session both ask it, so that a listener keeps no path for a session that the
 // hub would turn away. A token whose entry leaves the hub out is not live to the hub, which so never
-// comes to ask this. The word full of a person who is limited by now is no reason here: the hub refuses
-// that token too before it asks for the path, but the session goes on with its next token.
+// comes to ask this.
 func HubRefusal(answer Introspection, took time.Duration) error {
 	switch {
 	case answer.ExpiresAt <= 0:

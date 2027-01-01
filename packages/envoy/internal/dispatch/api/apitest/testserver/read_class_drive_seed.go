@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -404,7 +405,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
 	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
-		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
+		"holders": []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
@@ -596,13 +597,11 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		t.Fatalf("encode the writer's actor: %v", err)
 	}
 	var going string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
+	facts.Row(t, w.Raw.Pool, &going, `
 		insert into going_requests (author, project, words, created_at, ends_at)
 		values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 		returning id::text
-	`, author).Scan(&going); err != nil {
-		t.Fatalf("write a going run past its deadline: %v", err)
-	}
+	`, author)
 	w.Values["going"] = going
 }
 

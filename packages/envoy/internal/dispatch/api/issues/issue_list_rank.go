@@ -3,12 +3,14 @@ package issues
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 )
 
 var (
-	rankListingsV1, rankListingsV1Limited               = rankListingTextsOf(rankEveryProject, false), rankListingTextsOf(rankEveryProject, true)
-	rankProjectListingsV1, rankProjectListingsV1Limited = rankListingTextsOf(rankOneProject, false), rankListingTextsOf(rankOneProject, true)
+	rankListingsV1, rankListingsV1Limited                 = rankListingTextsOf(rankEveryProject, false), rankListingTextsOf(rankEveryProject, true)
+	rankProjectListingsV1, rankProjectListingsV1Limited   = rankListingTextsOf(rankOneProject, false), rankListingTextsOf(rankOneProject, true)
+	rankProjectsListingsV1, rankProjectsListingsV1Limited = rankListingTextsOf(core.IssueListProjectsFilter, false), rankListingTextsOf(core.IssueListProjectsFilter, true)
 )
 
 const (

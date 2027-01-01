@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -696,8 +697,7 @@ func missingReport(ctx context.Context, writer core.IssueWriter, project string)
 
 func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueWriter, target core.RunReportTarget) (string, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	var project string
-	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project)
+	project, err := issues.ProjectOf(ctx, q, target.Issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -1106,7 +1106,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	ctx := write.request.Context()
 	var imported bool
 	err := write.tx.QueryRow(ctx, `select exists (
-		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(i.contents->'attempts') a
+		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) a
 		join lateral jsonb_array_elements(a->'launches') l on true
 		where i.issue_key = $1 and a->>'id' = $2 and a->>'legacy_task' <> ''
 		  and a->>'legacy_place' <> '0' and coalesce(a->>'role', '') in ('', 'reviewer')
