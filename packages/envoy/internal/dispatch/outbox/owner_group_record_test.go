@@ -31,12 +31,17 @@ import (
 type recordTrace struct {
 	statementTracer
 	backend atomic.Uint32
+	// recording is called before each record goes to the database, with its place among the records.
+	recording func(record int)
 }
 
 func (r *recordTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
 	if slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
 		r.backend.Store(conn.PgConn().PID())
+		if r.recording != nil {
+			r.recording(len(r.matching(batchRecord)))
+		}
 	}
 	return ctx
 }
@@ -54,6 +59,42 @@ func (p *heldTopics) PublishAsync(item contracts.Envelope) <-chan error {
 	if answer, held := p.held[item.Topic]; held {
 		return answer
 	}
+	return answered(nil)
+}
+
+type wholeBatches struct {
+	publishOnly
+	stored  func(batches int)
+	mu      sync.Mutex
+	batches [][]string
+	singles []string
+}
+
+func (p *wholeBatches) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+func (p *wholeBatches) PublishBatchAsync(_ context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	batch := make([]string, len(items))
+	for index, item := range items {
+		batch[index] = item.Subject + " " + item.MsgID
+	}
+	p.mu.Lock()
+	p.batches = append(p.batches, batch)
+	batches := len(p.batches)
+	p.mu.Unlock()
+	if p.stored != nil {
+		p.stored(batches)
+	}
+	outcome := make(chan envoybustest.BatchOutcome, 1)
+	outcome <- envoybustest.BatchOutcome{Sent: len(items), Stored: len(items)}
+	return envoybustest.FanOutBatch(len(items), outcome)
+}
+
+func (p *wholeBatches) PublishAsync(item contracts.Envelope) <-chan error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.singles = append(p.singles, item.Topic+" "+envoybustest.StoredMsgID(item))
 	return answered(nil)
 }
 
@@ -202,6 +243,15 @@ func (g *ownerGroup) requireWakes(t *testing.T, want ...earlyWake) {
 	t.Helper()
 	if !reflect.DeepEqual(g.wakes, want) {
 		t.Fatalf("the lanes given back early woke the scan with %+v left in flight and recorded, want %+v", g.wakes, want)
+	}
+}
+
+func (g *ownerGroup) requireMayBeSent(t *testing.T, want bool, written ...model.Event) {
+	t.Helper()
+	for _, event := range written {
+		if got := g.deps.prior.mayInclude(event.ID); got != want {
+			t.Fatalf("event %d counts as one that may have been sent: %t, want %t", event.ID, got, want)
+		}
 	}
 }
 
@@ -536,6 +586,35 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 	}
 }
 
+func TestARefusedOwnersSessionCopiesAloneAreKeptAsLate(t *testing.T) {
+	t.Parallel()
+	group := newOwnerGroup(t, 3, &countingPublisher{})
+	group.deps.late = &lateCopies{store: group.database, kept: map[lateCopyKey]lateCopy{}}
+	if _, err := group.database.Pool.Exec(t.Context(), `update issues set route = 'session:s-' || number`); err != nil {
+		t.Fatal(err)
+	}
+	written := group.messages(t, 1, 2, 3)
+	group.refuseRecords(t, 2, pgerrcode.RaiseException)
+
+	end := group.scan(t)
+	if !store.ReadSQLState(end.err).Is(pgerrcode.RaiseException) || end.result.fenced || end.result.published != 2 {
+		t.Fatalf("the batch came to %+v and %v, want the refusal and the two other owners' events published", end.result, end.err)
+	}
+	ids := eventNumbers(written)
+	group.requireRecords(t, ids, ids[:1], ids[1:2], ids[2:])
+	group.requirePublished(t, false, written[1])
+	for _, number := range []int{1, 3} {
+		copied := contracts.LegacyAgentSubject(fmt.Sprintf("s-%d", number))
+		if row := readEventRow(t, group.database, ids[number-1]); row.publishedAt == nil || !slices.Contains(row.destinations, copied) {
+			t.Fatalf("the event of issue %d reads %+v, want it published and its session's copy, %s, recorded", number, row, copied)
+		}
+	}
+	want := []lateCopyKey{{event: ids[1], session: "s-2"}}
+	if kept := slices.Collect(maps.Keys(group.deps.late.kept)); !slices.Equal(kept, want) {
+		t.Fatalf("the copies %+v are kept to be recorded late, want the refused owner's alone, %+v", kept, want)
+	}
+}
+
 func TestARecordRefusedAtTheBatchsEndLeavesOnlyItsOwnerUnrecorded(t *testing.T) {
 	t.Parallel()
 	unanswered := fmt.Errorf("bus: %w", envoybustest.ErrNotAcknowledged)
@@ -674,6 +753,86 @@ func TestAHoldLostAtAGroupsRecordFencesTheBatchAndGivesNoLaneBackEarly(t *testin
 	}
 	group.requireRecords(t, []int64{written[0].ID, written[1].ID})
 	group.requireWakes(t)
+}
+
+func TestAHoldLostAtTheRecordOfFastBatchesLeavesEachEventToGoAloneUnderItsID(t *testing.T) {
+	t.Parallel()
+	publisher, taker := &wholeBatches{}, uuid.New()
+	group := newOwnerGroup(t, 2, publisher)
+	group.deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
+	written := group.messages(t, 1, 1, 2, 2)
+	publisher.stored = func(batches int) {
+		if batches != 2 {
+			return
+		}
+		if err := writePublisherHold(t.Context(), group.database, taker); err != nil {
+			t.Errorf("give the hold to another process: %v", err)
+		}
+	}
+
+	end := group.scan(t)
+	if end.err != nil || !end.result.fenced || end.result.published != 0 {
+		t.Fatalf("the batch whose hold was lost came to %+v and %v, want it fenced with nothing counted", end.result, end.err)
+	}
+	if len(publisher.batches) != 2 || len(publisher.singles) != 0 {
+		t.Fatalf("setup: the owners' events went in the fast batches %v and alone as %v, want one fast batch for each owner", publisher.batches, publisher.singles)
+	}
+	group.requireRecords(t, eventNumbers(written))
+	group.requireWakes(t)
+	group.requirePublished(t, false, written...)
+	group.requireMayBeSent(t, true, written...)
+
+	lapseHold(t, group.database, taker)
+	again := &wholeBatches{}
+	next := New(Deps{Store: group.database, Publisher: again, Broker: events.NewBroker()})
+	hold := takeHold(t, next)
+	if ended := next.readPriorSends(t.Context()); ended != "" {
+		t.Fatalf("the next holder's read of the events before its take ended %q", ended)
+	}
+	if ended := next.scan(t.Context(), hold); ended != (scanEnd{}) {
+		t.Fatalf("the next holder's scan ended %+v", ended)
+	}
+	group.requirePublished(t, true, written...)
+	first := slices.Sorted(slices.Values(slices.Concat(publisher.batches...)))
+	alone := slices.Sorted(slices.Values(again.singles))
+	if len(again.batches) != 0 || !slices.Equal(alone, first) {
+		t.Fatalf("the next holder sent the fast batches %v and alone %v, want alone each send of the first batches, %v", again.batches, alone, first)
+	}
+}
+
+func TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheOthers(t *testing.T) {
+	t.Parallel()
+	publisher := &wholeBatches{}
+	group := newOwnerGroup(t, 4, publisher)
+	group.deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
+	written := group.messages(t, 1, 1, 2, 2, 3, 3, 4, 4)
+	group.refuseRecords(t, 2, pgerrcode.RaiseException)
+	group.trace.recording = func(record int) {
+		if record != 4 {
+			return
+		}
+		if err := writePublisherHold(t.Context(), group.database, uuid.New()); err != nil {
+			t.Errorf("give the hold to another process: %v", err)
+		}
+	}
+
+	end := group.scan(t)
+	if !store.ReadSQLState(end.err).Is(pgerrcode.RaiseException) || !end.result.fenced {
+		t.Fatalf("the batch came to %+v and %v, want it fenced, with the refusal", end.result, end.err)
+	}
+	if len(publisher.batches) != 4 || len(publisher.singles) != 0 {
+		t.Fatalf("setup: the owners' events went in the fast batches %v and alone as %v, want one fast batch for each owner", publisher.batches, publisher.singles)
+	}
+	ids := eventNumbers(written)
+	group.requireRecords(t, ids, ids[:2], ids[2:4], ids[4:6])
+	group.requireWakes(t)
+	group.requirePublished(t, true, written[:2]...)
+	group.requirePublished(t, false, written[2:]...)
+	group.requireMayBeSent(t, false, written[:2]...)
+	group.requireMayBeSent(t, true, written[2:]...)
+	if left := len(group.deps.lanes.inFlight); left != 0 {
+		t.Fatalf("%d lanes are in flight after the batch, want none", left)
+	}
 }
 
 func TestAnOwnersHeldEventIsSettledBehindItsFailedOneInAGroup(t *testing.T) {

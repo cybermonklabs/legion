@@ -120,10 +120,13 @@ SMALL_PARTS = {
     ],
     "outbox_owner_groups_test": [
         "TestAHoldLostAtAGroupsRecordFencesTheBatchAndGivesNoLaneBackEarly",
+        "TestAHoldLostAtTheRecordOfFastBatchesLeavesEachEventToGoAloneUnderItsID",
+        "TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheOthers",
         "TestAHundredIssuesWhoseAnswersAreAllInAreRecordedByOneStatement",
         "TestARecordRefusedAtTheBatchsEndLeavesOnlyItsOwnerUnrecorded",
         "TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs",
         "TestARecordThatRunsOutOfTimeIsNotTriedOwnerByOwner",
+        "TestARefusedOwnersSessionCopiesAloneAreKeptAsLate",
         "TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup",
         "TestAnEventThatItsRecordLeavesOpenIsNeitherCountedNorKeepsItsOwnersLane",
         "TestAnOwnerNotReachedInTimeStaysUnrecorded",
