@@ -542,6 +542,9 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 	if deleted.Deleted {
 		s.forgetEnd(endOf{sessionID: sessionID})
 	}
+	if deleted.Info != nil {
+		answer.CreatedAt = deleted.Info.Created
+	}
 	if deleted.Deleted && deleted.Info != nil {
 		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)
 	}

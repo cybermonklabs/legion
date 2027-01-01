@@ -14,10 +14,12 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -119,6 +121,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		}
 	}
 	headers := func(length int64) {
+		httpanswer.Declare(w, httpanswer.Download)
 		w.Header().Set("Content-Type", answerType)
 		if tagged {
 			w.Header().Set("ETag", etag)

@@ -117,7 +117,7 @@ func runDispatch(startup *startupState) {
 	}()
 	startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, func() { waitAll(startup.intakeStops) })
+		defer stopIntakesOnExit(startup.cancel, startup.intakes)
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)

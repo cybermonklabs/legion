@@ -44,19 +44,22 @@ func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Vie
 
 // ClaimHolderInAnswer is ClaimHolderFor the caller of r, whose handler holds no transaction open.
 func (s *Server) ClaimHolderInAnswer(r *http.Request, holder model.Actor, liveTitle string) string {
-	if holder.Kind == "session" && !s.callerSeesHolder(r, holder.ID) {
+	if !s.callerSeesHolder(r, holder) {
 		holder.Origin, liveTitle = nil, ""
 	}
 	return ClaimHolder(holder, liveTitle)
 }
 
-func (s *Server) callerSeesHolder(r *http.Request, session string) bool {
+func (s *Server) callerSeesHolder(r *http.Request, holder model.Actor) bool {
+	if holder.Kind != "session" {
+		return true
+	}
 	r, viewer, resolved, err := s.RequestViewerOf(r)
 	if err != nil {
 		s.logUnjudgedHolder(r.Context(), err)
 		return false
 	}
-	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, session)
+	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, holder.ID)
 }
 
 func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
@@ -68,7 +71,7 @@ func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer,
 }
 
 func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
-	s.Log().WarnContext(ctx, "dispatch: the refusal of a claim leaves without its holder's title, since it could not be read whether its caller sees that agent",
+	s.Log().WarnContext(ctx, "dispatch: the refusal of a claim leaves without its holder's title and state, since it could not be read whether its caller sees that agent",
 		append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 }
 
@@ -79,9 +82,9 @@ func (s *Server) withoutHiddenHolder(r *http.Request, body []byte) ([]byte, erro
 		Code  string            `json:"code"`
 		Claim *model.IssueClaim `json:"claim"`
 	}
-	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil || refused.Claim.Actor.Kind != "session" ||
+	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil ||
 		!slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) ||
-		s.callerSeesHolder(r, refused.Claim.Actor.ID) {
+		s.callerSeesHolder(r, refused.Claim.Actor) {
 		return body, nil
 	}
 	body, err := replaceMember(body, "error", func([]byte) ([]byte, error) { return json.Marshal(keptRefusalText) })
@@ -101,11 +104,11 @@ type claimConflict struct {
 }
 
 func (c *claimConflict) Error() string {
-	return c.saidOf(ClaimHolder(c.claim.Actor, c.liveTitle))
+	return c.said(false)
 }
 
-func (c *claimConflict) saidOf(holder string) string {
-	at := c.claim.At.UTC().Format(time.RFC3339)
+func (c *claimConflict) said(holderHidden bool) string {
+	holder, at := ClaimHolder(c.claim.Actor, c.liveTitle), c.claim.At.UTC().Format(time.RFC3339)
 	alternative := "or any human can"
 	if c.forcible {
 		alternative = "or a human can force the claim"
@@ -113,6 +116,10 @@ func (c *claimConflict) saidOf(holder string) string {
 	if c.claim.Actor.Kind != "session" {
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
 			holder, at, c.claim.Actor.ID, alternative)
+	}
+	if holderHidden {
+		return fmt.Sprintf("session %s claimed this issue at %s and still holds it; ask that session to release it, %s",
+			c.claim.Actor.ID, at, alternative)
 	}
 	switch {
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
