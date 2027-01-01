@@ -305,6 +305,34 @@ func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 	return "", &mergebot.MergeRefusal{Reason: "stack is no longer mergeable"}
 }
 
+type lowerMergedBeforeStackCall struct{ *landingGitHub }
+
+func (g lowerMergedBeforeStackCall) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	g.pushMain()
+	g.mergeOutside(2)
+	return g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows)
+}
+
+// TestMergeBotCountsNoLowerLayerMergedOutsideAfterTheLastStackReadAsItsOwn: where main moves and a
+// lower layer of a staged GitHub stack merges outside the landing after the bot's last read of the
+// stack, so the merge call on the top layer goes out, the check after the merge finds that lower
+// layer's merge on another parent: the bot refuses the merge as one outside the landing, posts its
+// failure, and the landing does not land.
+func TestMergeBotCountsNoLowerLayerMergedOutsideAfterTheLastStackReadAsItsOwn(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lowerMergedBeforeStackCall{g}
+	r.landSteps(t, g, 4)
+	if got := g.merges(); !slices.Contains(got, "merge-async #3 head-3") {
+		t.Fatalf("merges = %v; want the merge call on #3 sent after #2 merged outside", got)
+	}
+	if a := refusedRow(t, r, 2, mergebot.RefusedMergedOutside); !strings.Contains(a.Refused, "is not one commit on") {
+		t.Fatalf("the stack merge's refusal is %q, want one naming #2's merge on another parent", a.Refused)
+	}
+	if landed(t, r) {
+		t.Fatalf("the landing landed after #2 merged outside it: staging=%+v", r.first(t))
+	}
+}
+
 func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("main moved before the merge %t", moved), func(t *testing.T) {
