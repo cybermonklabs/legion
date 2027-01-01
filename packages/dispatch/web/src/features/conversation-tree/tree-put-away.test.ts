@@ -6,7 +6,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { keptLinesEntry, keptLinesSignedOut } from "./kept-lines";
-import { KEY, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -32,7 +32,8 @@ const FIRST = "Not for others.";
 const LAST = "The last words.";
 
 const MADE_ENTRY = `${keptLinesEntry("alice", KEY)}:made`;
-const SAVED = "saved";
+const MADE = nodeId(0);
+const SAVED = nodeId(99);
 const NEW = "line:new";
 
 interface Op {
@@ -91,7 +92,7 @@ afterEach(() => {
 const wordsOf = ({ body, ops = [], question }: SentBody): string =>
   body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
 
-const parent = treeNode({ id: "r", kind: "requirement", text: "The log keeps its order." });
+const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
 
 function issueServer() {
   const rows = new Map<string, Row>();
@@ -107,7 +108,7 @@ function issueServer() {
     const kind = ops[0]?.kind ?? (path.endsWith("/asks") ? "ask" : "comment");
     const isCreate = method === "POST" && (ops.length === 0 || ops[0]?.op === "create");
     const named = (ops[0]?.node ?? path).split("/");
-    const id = isCreate ? `n${rows.size}` : (named.find((each) => rows.has(each)) ?? "");
+    const id = isCreate ? nodeId(rows.size) : (named.find((each) => rows.has(each)) ?? "");
     const row = rows.get(id) ?? { kind, negative: "", revision: 0, text: "", was: [] };
     if (!isCreate && ops.some(({ revision }) => revision !== String(row.revision))) {
       const current_revision = String(row.revision);
@@ -238,7 +239,7 @@ const beginNew = (tab: Tab, kind: LineKind): string => {
     after: null,
     key: NEW,
     kind,
-    parent: "requirement/r",
+    parent: `requirement/${IDS.r1}`,
     text: "",
     ...(kind === "check" ? { negative: "N0" } : {}),
   });
@@ -617,11 +618,11 @@ for (const kind of KINDS) {
           expect(order(), "the open field was closed or moved").toEqual([key, "line:beside"]);
           expect(first.line(key)).toMatchObject({
             guess: { text: "Begun. M" },
-            stored: { id: "n0", kind: STORED[kind] },
+            stored: { id: MADE, kind: STORED[kind] },
             text: "Begun. M",
           });
           expect(first.line(key)?.failed).toBeUndefined();
-          expect(first.created).toEqual(ending === "is answered" ? ["n0"] : []);
+          expect(first.created).toEqual(ending === "is answered" ? [MADE] : []);
 
           first.read();
           first.write(key, "Begun. More.");
@@ -1087,7 +1088,7 @@ function beginOf(kind: LineKind): Partial<Line> {
   return {
     after: null,
     kind,
-    parent: "requirement/r",
+    parent: `requirement/${IDS.r1}`,
     text: "",
     ...(kind === "check" ? { negative: "N0" } : {}),
   };
@@ -1264,7 +1265,9 @@ for (const kind of KINDS) {
         for (const each of [first, second]) each.read();
         await tick(RETRIES_MS);
         const isNode = kind === "requirement" || kind === "check";
-        const row = isNode ? `dispatch://${kind}/n0` : `dispatch://${KEY}/${STORED[kind]}/n0`;
+        const row = isNode
+          ? `dispatch://${kind}/${MADE}`
+          : `dispatch://${KEY}/${STORED[kind]}/${MADE}`;
         expect(placesOf(server.sent, "A reply.")).toEqual([row]);
         expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun.", "A reply."]);
       }));

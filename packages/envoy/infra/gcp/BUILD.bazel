@@ -1,5 +1,23 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+_PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        }],
+        "command": "envoy-dispatch",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+        }],
+        "command": "envoy-infra",
+    },
+])}
 
 # gazelle:build_tags gcpautomation
 # gazelle:build_tags hubkind
@@ -7,6 +25,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude clusteredhub_config_automation_test.go
 # gazelle:exclude clusteredhub_file_automation_test.go
 # gazelle:exclude clusteredhub_file_kind_test.go
+# gazelle:exclude dispatch_migrate_job_automation_test.go
 
 go_library(
     name = "gcp",
@@ -71,6 +90,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/searchbound",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
@@ -119,6 +139,8 @@ go_library(
     ],
 )
 
+_STATIC_USER_CASES = ["TestNoStaticUserReachesFanout"]
+
 go_test(
     name = "gcp_test",
     size = "small",  # keep
@@ -130,6 +152,7 @@ go_test(
         "clusteredhub_config_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_fanout_test.go",
         "clusteredhub_file_test.go",
         "clusteredhub_held_render_test.go",
         "clusteredhub_kube_test.go",
@@ -189,6 +212,7 @@ go_test(
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
         "dispatch_regional_network_test.go",
+        "dispatch_rerank_test.go",
         "dispatch_role_delivery_test.go",
         "dispatch_roles_test.go",
         "dispatch_sandbox_test.go",
@@ -230,7 +254,12 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
         "user_kind_test.go",
+        "websocket_tls_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_STATIC_USER_CASES),
+    ],  # keep
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch",  # keep
@@ -240,22 +269,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-            }],
-            "command": "envoy-dispatch",
-        },
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
-            }],
-            "command": "envoy-infra",
-        },
-    ])},  # keep
+    env = _PROGRAMS_ENV,  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
@@ -282,6 +296,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/searchbound",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
@@ -459,6 +474,7 @@ exports_files(
 _GCPAUTOMATION_SRCS = [
     "clusteredhub_config_automation_test.go",
     "clusteredhub_file_automation_test.go",
+    "dispatch_migrate_job_automation_test.go",
     "export_test.go",
     "shell_test.go",
 ]
@@ -476,10 +492,12 @@ _GCPAUTOMATION_DEPS = [
     "//packages/envoy/natsversion",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/meta/v1:meta",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optrefresh",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
     "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
@@ -492,6 +510,7 @@ _GCPAUTOMATION_DEPS = [
 _GCPAUTOMATION_PARTS = {
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
     "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+    "gcp_gcpautomation_migrate_job_test": "TestTheMigrateJobIsReplacedOnAnyChange",
 }
 
 # keep
@@ -512,6 +531,7 @@ go_tagged_test(
         "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
+    shared_inner = True,
     tag = "gcpautomation",
     tags = [
         "cpu:4",
@@ -530,6 +550,7 @@ go_tagged_test(
             "-test.run",
             anchored([test]),
         ],
+        shared = True,
         tools = ["pulumi"],
     )
     for name, test in _GCPAUTOMATION_PARTS.items()
@@ -539,7 +560,10 @@ go_tagged_test(
 go_tagged_test(
     name = "gcp_hubkind_test",
     size = "small",
-    srcs = _GCPAUTOMATION_SRCS + ["clusteredhub_file_kind_test.go"],
+    srcs = _GCPAUTOMATION_SRCS + [
+        "clusteredhub_file_kind_test.go",
+        "websocket_tls_test.go",
+    ],
     of = "gcp_test",
     data = [],
     env = {},
@@ -559,4 +583,60 @@ build_test(
     name = "gcp_hubkind_build_test",
     size = "small",
     targets = [":gcp_hubkind_test"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_static_user_test",
+    size = "small",
+    of = "gcp_test",
+    args = [
+        "-test.run",
+        anchored(_STATIC_USER_CASES),
+    ],
+    shared = True,
+    tags = [],
+)
+
+# keep
+go_control_run_test(
+    name = "control_static_user_without_denies",
+    size = "small",
+    timeout = "short",
+    env = _PROGRAMS_ENV,
+    filter = "TestNoStaticUserReachesFanout",
+    library = "//packages/envoy/infra/core",
+    message = "fanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps",
+    patch = "faults/static-user-without-denies.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":gcp_static_user_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_step_down_refused",
+    size = "small",
+    timeout = "short",
+    env = _PROGRAMS_ENV,
+    filter = "TestNoStaticUserReachesFanout",
+    library = "//packages/envoy/natsgrant",
+    message = "fanout-static-user: CLIENTS: static/static-step-down: a static user may change what fan-out keeps",
+    patch = "faults/step-down-refused.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":gcp_static_user_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/gcp/faults/"],
+    runs = [
+        ":control_static_user_without_denies",
+        ":control_step_down_refused",
+    ],
 )

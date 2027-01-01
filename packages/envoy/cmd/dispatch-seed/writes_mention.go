@@ -18,9 +18,9 @@ func (p *mentionProbe) Issues([]string) (map[string]bool, error) {
 	return nil, nil
 }
 
-func (p *mentionProbe) Questions() (map[string]text.Ref, error) {
+func (p *mentionProbe) Questions() (mentions.Questions, error) {
 	p.asked = true
-	return nil, nil
+	return mentions.Questions{}, nil
 }
 
 func (p *mentionProbe) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

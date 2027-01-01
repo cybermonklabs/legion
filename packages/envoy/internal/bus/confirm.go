@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -24,6 +25,10 @@ import (
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
+
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error { return e.error }
 
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
@@ -71,12 +76,23 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
+	_, err := c.publishConfirmedNoting(ctx, requestCtx, watch, msg)
+	return err
+}
+
+func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (wentOut bool, err error) {
 	c.beforeConfirmedPublishForTest(requestCtx)
-	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
-		return publishUnder(requestCtx, watch.conn, msg)
+	sent, watched := ctx.Value(requestSentKey{}).(*atomic.Bool)
+	err = c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		err := publishUnder(requestCtx, watch.conn, msg)
+		wentOut = err == nil || mayHaveGoneOut(err)
+		if watched && wentOut {
+			sent.Store(true)
+		}
+		return err
 	})
 	if errors.Is(err, errHeldStateUnread) {
-		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+		return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
@@ -86,21 +102,21 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 	}
 	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
-		return err
+		return wentOut, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if unsent || (flushed && errors.Is(err, nats.ErrConnectionClosed)) {
-			return fmt.Errorf("%w: %w", ctxErr, err)
+			return wentOut, fmt.Errorf("%w: %w", ctxErr, err)
 		}
-		return err
+		return wentOut, err
 	}
 	if unsent {
-		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
+		return wentOut, c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
 	if !lost && !watch.closedUnder(err) {
-		return err
+		return wentOut, err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {
@@ -164,9 +180,13 @@ func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
 	return err
 }
 
-func errWindowElapsed(subject string) error {
-	return fmt.Errorf("bus: window elapsed before the publish to %q was flushed", subject)
+type windowElapsed struct{ subject string }
+
+func (e windowElapsed) Error() string {
+	return fmt.Sprintf("bus: window elapsed before the publish to %q was flushed", e.subject)
 }
+
+func errWindowElapsed(subject string) error { return windowElapsed{subject} }
 
 type connState struct {
 	at         time.Time

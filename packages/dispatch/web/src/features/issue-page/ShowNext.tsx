@@ -5,18 +5,18 @@ import { authorText, pressLine } from "./page-structure";
 import { DASHBOARD_WORDS } from "./page-words";
 
 export function ShowNext({
-  busy = false,
+  busy,
   label,
   left,
   onShow,
   ref,
   variant,
 }: {
-  readonly busy?: boolean;
+  readonly busy: boolean;
   readonly label: string;
   readonly left: number;
   readonly onShow: () => void;
-  readonly ref?: Ref<HTMLButtonElement>;
+  readonly ref: Ref<HTMLButtonElement>;
   readonly variant: "secondary" | "secondary-small";
 }): ReactNode {
   if (left <= 0) return null;

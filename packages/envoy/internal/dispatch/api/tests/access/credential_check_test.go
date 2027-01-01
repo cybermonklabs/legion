@@ -1400,10 +1400,10 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 // the token, which its 4 s of life end, and whose check refuses it. The upgrade is then refused 401
 // TOKEN_EXPIRED, what a request with the token is answered, while the read still waits.
 //
-// Controls, each a planted edit: the sight gate wrapping the checks' loop (documentSocketHandler
-// handing holdUntilPrivate whileCallerResolves over seenDocumentSocket), so the checks start after
+// Controls, each a planted edit: the sight gate wrapping the checks' loop (DocumentSocketHandler
+// handing holdUntilPrivate WhileCallerResolves over seenDocumentSocket), so the checks start after
 // the viewer read, arms no check while the read waits, and the row gives up waiting for the first;
-// the gate refusing with the read's own error (writeSocketRefusal without the check's end) answers 500
+// the gate refusing with the read's own error (WriteSocketRefusal without the check's end) answers 500
 // INTERNAL.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWaits(t *testing.T) {
 	t.Parallel()
@@ -1411,7 +1411,7 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 }
 
 // A personal token's document upgrade is checked too while its admission reads the room's
-// document's project (seenDocumentSocket's roomReadBy), after the sight gate: the row holds that
+// document's project (seenDocumentSocket's RoomReadBy), after the sight gate: the row holds that
 // read on artifacts, which callerReadsRoom's artifactProject reads and neither the caller's
 // resolution nor the viewer read does, and the token expires while it waits. The check at the end of
 // B's entry for the token refuses it and cancels the read, and the upgrade is refused 401

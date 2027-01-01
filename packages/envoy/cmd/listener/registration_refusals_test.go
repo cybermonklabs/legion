@@ -4,25 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestEveryFaultOnlyRefusalIsACause(t *testing.T) {
-	t.Parallel()
-	for _, cause := range faultOnlyRefusals {
-		if !slices.Contains(registrationRefusalCauses, cause) {
-			t.Errorf("cause %s is marked fault-only and is no cause of registrationRefusalCauses", cause)
-		}
-	}
-}
 
 // A refusal of another route, by the startup gate or the auth middleware that serve every /v1
 // route, counts nothing: the writers count the registration route's refusals alone, and the route
@@ -32,14 +22,28 @@ func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 	met := metrics.New()
 	refusals := newRegistrationRefusals(met)
 	for _, target := range []string{"/v1/interests/unsubscribe", "/v1/messages/send", "/v1/interests%2Fsubscribe", subscribeRoute} {
-		refusals.writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, target, nil), refusedUnauthorized, http.StatusUnauthorized, "unauthorized")
+		refusals.writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, target, nil), refusal.Unauthorized, http.StatusUnauthorized, "unauthorized")
 	}
 	counts := refusalCounts(t, chainMetrics(met)(t))
 	for cause, count := range counts {
-		if want := map[registrationRefusal]int64{refusedUnauthorized: 1}[cause]; count != want {
+		if want := map[string]int64{refusal.Unauthorized.String(): 1}[cause]; count != want {
 			t.Errorf("%s{cause=%q} reads %d after one refusal of the registration route and three of others, want %d", registrationsRefusedMetric, cause, count, want)
 		}
 	}
+}
+
+func (rig *sessionConsumerRig) relaysItsSessions() {
+	relayed := func(entry session.SessionEntry) bool { return entry.MachineID == rig.harness.config.machineID }
+	looks := &consumerLooks{relayed: relayed, write: func([]relayRecreation) {}}
+	looks.relays = func(sessionID string) (bool, relayCancelReason, uint64) {
+		_, order, err := rig.harness.sessions.GetOrdered(sessionID)
+		if err != nil {
+			return false, relayCancelSessionGone, order
+		}
+		return true, relayCancelUnknown, order
+	}
+	looks.restarted = func(reason string) { rig.deps.consumers.consumerCounts.restarted(reason) }
+	rig.deps.consumers.looks = looks
 }
 
 // The repair that follows a registration's entry makes the session's consumer again where the
@@ -51,6 +55,7 @@ func TestARepairedConsumerIsCountedARepairRestart(t *testing.T) {
 	rig := newSessionConsumerRig(t)
 	met := metrics.New()
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	rig.relaysItsSessions()
 	const sessionID = "ses_repaired_consumer"
 	name, _ := bus.SessionConsumerName(sessionID)
 	var once sync.Once
@@ -105,22 +110,18 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 		close(read)
 		testwait.Receive(t, "the missing discovery's context read to continue", release)
 	}}
-	relays := &sessionRelays{delivery: &sessionDelivery{consumerCounts: counts}, logger: logging.NewWithWriter("test", &strings.Builder{})}
-	done := make(chan relayOutcome, 1)
+	relays := &sessionRelays{delivery: &sessionDelivery{consumerCounts: counts}}
+	done := make(chan struct{})
 	go func() {
-		_, _, outcome := relays.restartFailed(held, &relayRun{sessionID: stopped}, bus.ErrSessionConsumerNotFound)
-		done <- outcome
+		defer close(done)
+		relays.looked(held, &relayRun{sessionID: stopped}, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
 	}()
-	testwait.Receive(t, "restartFailed to read an uncanceled run", read)
+	testwait.Receive(t, "the discovery to read an uncanceled run", read)
 	cancel()
-	counts.left(stopped)
+	counts.clear(stopped)
 	unhold()
-	if outcome := testwait.Receive(t, "the stopped missing discovery to return", done); outcome != relayEnded {
-		t.Fatalf("the stopped restart answered %v, want relayEnded", outcome)
-	}
+	testwait.Receive(t, "the stopped missing discovery to return", done)
 	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 2})
-	counts.registered(stopped, true)
-	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
-	counts.registered(genuine, true)
-	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerRestartsMetric + `{reason="lost"}`: 1})
+	counts.clear(genuine)
+	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 }

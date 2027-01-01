@@ -19,29 +19,6 @@ import (
 
 const maxWaitingIDs = 50
 
-type waitingForPerson struct {
-	pairs      map[string]WaitingPair
-	ids        []string
-	checked    bool
-	membership error
-}
-
-func populateWaiting(people map[string]*waitingForPerson, pairs []WaitingPair) {
-	for _, pair := range pairs {
-		if p := people[pair.Login]; p != nil {
-			p.pairs[pair.AskID] = pair
-		}
-	}
-	for _, p := range people {
-		p.ids = make([]string, 0, len(p.pairs))
-		for id := range p.pairs {
-			p.ids = append(p.ids, id)
-		}
-		slices.Sort(p.ids)
-		p.ids = p.ids[:min(len(p.ids), maxWaitingIDs)]
-	}
-}
-
 type notification struct {
 	Title    string           `json:"title"`
 	Body     string           `json:"body"`
@@ -69,7 +46,7 @@ type message struct {
 	AppBadge     int          `json:"app_badge"`
 }
 
-func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin string, found time.Time) ([]byte, error) {
+func (s *Sender) payload(pair WaitingPair, waiting []WaitingPair, origin string, found time.Time) ([]byte, error) {
 	if !slices.Contains(s.cfg.ServedOrigins, origin) || slices.Contains(s.cfg.FormerOrigins, origin) {
 		origin = s.cfg.CanonicalOrigin
 	}
@@ -88,10 +65,16 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	default:
 		return nil, errors.New("push ask has no notification address")
 	}
-	m := message{WebPush: 8030, Mutable: true, AppBadge: len(person.pairs),
+	ids := make([]string, len(waiting))
+	for i := range waiting {
+		ids[i] = waiting[i].AskID
+	}
+	slices.Sort(ids)
+	ids = ids[:min(len(ids), maxWaitingIDs)]
+	m := message{WebPush: 8030, Mutable: true, AppBadge: len(waiting),
 		Notification: notification{
 			Title: firstRunes(title, 200), Body: plainQuestion(pair.Question), Navigate: navigate, Tag: "ask-" + pair.AskID, Lang: "en", Mutable: true,
-			Data: notificationData{AskID: pair.AskID, Waiting: person.ids, Complete: len(person.ids) == len(person.pairs),
+			Data: notificationData{AskID: pair.AskID, Waiting: ids, Complete: len(ids) == len(waiting),
 				AsOf: pair.AsOf.UTC().Format("2006-01-02T15:04:05.000Z07:00"), FoundAt: found.UTC().Format(time.RFC3339Nano), Navigate: navigate},
 		}}
 	payload, err := json.Marshal(m)

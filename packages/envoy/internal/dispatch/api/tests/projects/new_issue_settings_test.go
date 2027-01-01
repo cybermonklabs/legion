@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,7 +73,7 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
 			if tc.method == http.MethodPut {
-				request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{
+				request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{
 					Body: issues.PutNewIssueSettingsInputForTest{Label: "intake", Session: ""}, BodyRead: true,
 					Members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
 				}))
@@ -101,7 +102,7 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			request.SetPathValue("key", "CORE")
 			request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
-			request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{
+			request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{
 				Body: tc.body, BodyRead: true,
 				Members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
 			}))

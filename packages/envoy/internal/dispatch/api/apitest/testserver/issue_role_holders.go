@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,12 +41,12 @@ func ReadRoleHolders(t *testing.T, handler http.Handler, issueKey string) issues
 
 func RequireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
-	got, err := core.ReadIssueActorRoleForTest(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
+	got, err := legionkit.ReadIssueActorRoleForTest(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
 	if err != nil {
 		t.Fatalf("read the role %s holds on %s: %v", session, issueKey, err)
 	}
-	if core.IssueActorRoleRoleForTest(&got) != want {
-		t.Fatalf("session %q holds %q on %s, want %q", session, core.IssueActorRoleRoleForTest(&got), issueKey, want)
+	if legionkit.IssueActorRoleRoleForTest(&got) != want {
+		t.Fatalf("session %q holds %q on %s, want %q", session, legionkit.IssueActorRoleRoleForTest(&got), issueKey, want)
 	}
 }
 

@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -133,7 +134,7 @@ func (f *namedPersonFixture) MarkdownMentionResponse(t *testing.T, version strin
 		document := f.Send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 			map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, apitest.AccessOwner)
 		apitest.NamedPersonStatus(t, "seed mention target document", document, http.StatusCreated)
-		id = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID
+		id = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID
 	case strings.HasPrefix(route.Path, "/asks/"):
 		id = f.OpenAsk(t, id)
 	}
@@ -157,7 +158,7 @@ func (f namedPersonFixture) SeedTargets(t *testing.T) apitest.NamedPersonTargets
 	document := f.Send(t, http.MethodPost, "/api/v1/projects/"+apitest.NamedPersonProject+"/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create project document", document, http.StatusCreated)
-	docID := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID
+	docID := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID
 	var linkedID string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, f.Issue).Scan(&linkedID); err != nil {
 		t.Fatalf("read the issue's linked document: %v", err)
