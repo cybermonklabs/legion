@@ -109,6 +109,7 @@ import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
 import {
   closeDetails,
+  detailsControl,
   gotoIssue,
   iconRail,
   issuePage,
@@ -3662,7 +3663,10 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await closeDetails(page);
       await expect(marginShell(page)).toBeHidden();
-      await expectOpeningLanded(page);
+      await expect(
+        detailsControl(page),
+        "closing Details left the focus off the control that opens it"
+      ).toBeFocused();
       await focusThePage(page);
       await page.keyboard.press("t");
       await page.keyboard.press("o");
@@ -4316,7 +4320,7 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
   const { context, page } = await afterTo(
     browser,
     key,
-    { height: 1600, width: 1440 },
+    { height: 1800, width: 1440 },
     { log: log.promise, titles: titles.promise },
     "whole"
   );
