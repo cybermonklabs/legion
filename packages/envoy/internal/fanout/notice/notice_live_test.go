@@ -44,6 +44,12 @@ func (s *liveSlice) note(to *[]string, session string) {
 	*to = append(*to, session)
 }
 
+func (s *liveSlice) End(_ context.Context, mailbox string) (string, error) { return mailbox, nil }
+
+func (s *liveSlice) Unread(_ context.Context, mailbox string) (string, bool, error) {
+	return mailbox, true, nil
+}
+
 func (s *liveSlice) Project(session string) (string, bool, error) {
 	if session == "ses_private" {
 		return "SECRET", true, nil
