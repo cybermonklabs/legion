@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
@@ -27,7 +27,7 @@ const checkIn = {
   thread_id: "comment-1",
 } as const;
 
-function shownCheckInWrite() {
+function shownCheckInWrite(observeCheckIn = false) {
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -36,11 +36,17 @@ function shownCheckInWrite() {
   const checkInKey = issueCheckInQuery(issue.key).queryKey;
   client.setQueryData(issueKey, issue);
   client.setQueryData(checkInKey, { check_in: checkIn });
-  const hook = renderHook(() => useCheckInWrite(issue.key), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const hook = renderHook(
+    () => {
+      useQuery({ ...issueCheckInQuery(issue.key), enabled: observeCheckIn });
+      return useCheckInWrite(issue.key);
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   return { checkInKey, client, hook, issueKey };
 }
 
@@ -112,31 +118,41 @@ test.each(["a later read", "access eviction"] as const)(
   }
 );
 
-test("a refused check-in press leaves both caches untouched and keeps its refusal on the check-in", async () => {
+test("an ownership refusal rereads the check-in and offers no Retry", async () => {
   const sent: unknown[] = [];
+  const reads: (string | null)[] = [];
+  const changed = { ...checkIn, owner: "bob" };
   answerRequests(
     http.patch(`/api/v2/issues/${issue.key}`, async ({ request }) => {
       sent.push(await request.json());
       return Response.json(
-        { code: "ISSUE_CLOSED", error: "This issue is closed." },
-        { status: 409 }
+        { code: "CHECK_IN_NOT_OWNER", error: "Only the owner can change this check-in." },
+        { status: 403 }
       );
+    }),
+    http.get(`/api/v2/issues/${issue.key}`, ({ request }) => {
+      reads.push(new URL(request.url).searchParams.get("include"));
+      return Response.json({ ...issue, check_in: changed });
     })
   );
-  const { checkInKey, client, hook, issueKey } = shownCheckInWrite();
+  const { checkInKey, client, hook, issueKey } = shownCheckInWrite(true);
   try {
     await act(async () => {
       await expect(
         hook.result.current.mutateAsync({ change: { state: "active" }, kind: "resume" })
-      ).rejects.toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
+      ).rejects.toMatchObject({ code: "CHECK_IN_NOT_OWNER", status: 403 });
     });
     expect(sent).toEqual([{ check_in: { state: "active" } }]);
-    expect(hook.result.current.error).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
+    expect(hook.result.current.error).toMatchObject({ code: "CHECK_IN_NOT_OWNER", status: 403 });
     const refused = writesOf(client)
       .rows()
       .find((row) => row.label === "Check-in resumed");
     expect(refused).toMatchObject({ claimed: false, issue: issue.key, status: "refused" });
-    expect(client.getQueryData<IssueCheckInPart>(checkInKey)).toEqual({ check_in: checkIn });
+    expect({
+      checkIn: client.getQueryData<IssueCheckInPart>(checkInKey),
+      reads,
+      retry: hook.result.current.retry,
+    }).toEqual({ checkIn: { check_in: changed }, reads: ["check_in"], retry: undefined });
     expect(client.getQueryData<typeof issue>(issueKey)).toEqual(issue);
     expect(client.getQueryState(issueKey)?.isInvalidated).toBe(false);
   } finally {
