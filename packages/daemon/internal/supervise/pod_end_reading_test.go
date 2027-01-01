@@ -136,9 +136,11 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThi
 			h.observePodEnd(runtime.Gone, "")
 
 			h.wantState(StateFailed)
-			if got := h.claim(); got.Budgets.Deaths != limit || got.FailureCause != CauseDied {
-				t.Fatalf("the failed claim carries %d deaths and cause %q, want the limit %d and %q",
-					got.Budgets.Deaths, got.FailureCause, limit, CauseDied)
+			// The third death fails the claim on its deaths before its relaunch charges a third launch failure.
+			if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 2, Deaths: 3}) || got.FailureCause != CauseDied ||
+				got.Failure != "deaths with work outstanding ran out" {
+				t.Fatalf("the failed claim carries budgets %+v, cause %q and failure %q, want budgets %+v, cause %q and failure %q",
+					got.Budgets, got.FailureCause, got.Failure, Budgets{LaunchFailures: 2, Deaths: 3}, CauseDied, "deaths with work outstanding ran out")
 			}
 		})
 		t.Run(kind.name+"/a disruption target", func(t *testing.T) {

@@ -122,6 +122,7 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
+        "held_refresh_hold_end_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
         "judged_death_test.go",
