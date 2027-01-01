@@ -105,6 +105,8 @@ func stores() []store {
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
+	rows = append(rows, store{topology.KeptNoticesStream, StoreAccount, noCalls})
+	rows = append(rows, store{topology.ControllerFeedReceiptsStream, StoreAccount, noCalls})
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
 	for _, stream := range catchupStores() {
@@ -284,7 +286,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, read := range natsgrant.TransferReads() {
 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
+		marked := topology.KeptNoticesStream + "." + topology.MarkedExpiryDurable
+		b.service(holder(topology.KeptNoticesStream), ClientsAccount, jsAPI+"CONSUMER.INFO."+marked, Response{})
+		b.service(holder(topology.KeptNoticesStream), ClientsAccount, jsAPI+"CONSUMER.MSG.NEXT."+marked, streamedResponse)
+		b.service(holder(topology.KeptNoticesStream), ClientsAccount, jsAck+marked+".>", Response{})
+		b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream, Response{})
 	}
+	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.MarkedExpirySubject, Response{})
+	b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, topology.ControllerFeedReceiptSubjects, Response{Type: ResponseSingleton})
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
@@ -516,7 +525,8 @@ func clientsFamilies() []string {
 		switch subject {
 		case bus.PrivateLegionWakeSubjects():
 		case bus.KeptTopicPrefix + ">":
-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
+				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
 			families = append(families,
 				bus.LegionWakeTopic,
@@ -594,7 +604,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
-		natsgrant.KindConsumerDrill,
+		natsgrant.KindConsumerDrill, natsgrant.KindCutoverOperator,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
