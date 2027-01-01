@@ -40,6 +40,7 @@ import { ListFrame } from "../../components/list/ListFrame";
 import { holdRows } from "../../components/list-pane/hold-rows";
 import { changeEndAfterKeep } from "../../components/list-pane/keep-start";
 import { ListPaneFrame } from "../../components/list-pane/ListPaneFrame";
+import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
 import { usePaneSelection } from "../../components/list-pane/pane-selection";
 import {
   PANE_SCROLLER_SELECTOR,
@@ -209,7 +210,6 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { useInboxOwnSend } from "./own-send-landing";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneBackButton } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";

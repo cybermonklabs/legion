@@ -42,6 +42,7 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -61,7 +62,6 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { useInboxOwnSend } from "./own-send-landing";
 import { InboxOwnSendContext } from "./send-form-landing";
 import { threadSendKey } from "./ThreadBody";
 

@@ -3,13 +3,13 @@ import { type RowDismiss, RowDismissContext } from "../../features/inbox/Dismiss
 import { type DoneView, DoneViewContext } from "../../features/inbox/DoneControls";
 import { inboxEntryState } from "../../features/inbox/entry-state";
 import { type InboxListRow, rowId } from "../../features/inbox/list-row";
-import type { useInboxOwnSend } from "../../features/inbox/own-send-landing";
 import { RowsLeftContext } from "../../features/inbox/rows-left";
 import { BulkSnoozingContext } from "../../features/inbox/SnoozeControl";
 import { InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import { InboxItemFocusContext } from "../../features/inbox/useAnswerFormFocus";
 import type { InboxShow } from "../../features/refs/routes";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import type { useInboxOwnSend } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PhoneReadingView } from "./PhoneReadingView";
 import type { PaneSelection } from "./pane-selection";

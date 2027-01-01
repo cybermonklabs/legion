@@ -2,26 +2,26 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { type Context, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { useReadBound } from "../../api/read-bound";
-import type { WritePress } from "../../components/focus-place";
-import type { PlacedRow } from "../../components/list-pane/selection-place";
-import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
-import { type AskPress, useInboxWrites } from "./ask-writes";
+import { useHeldSendOutcomes, useHeldSendsUnder } from "../../features/conversation/held-sends";
+import { type AskPress, useInboxWrites } from "../../features/inbox/ask-writes";
 import {
   INBOX_PANE_SELECTOR,
   INBOX_THREAD_SEND,
   inboxThreadSentBy,
   ROW_ATTRIBUTE,
   ROW_SELECTOR,
-} from "./inbox-row";
-import { type InboxListRow, rowId } from "./list-row";
+} from "../../features/inbox/inbox-row";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
   AskDeclineWritesContext,
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
-} from "./outstanding-answers";
-import { type InboxOwnSend, InboxOwnSendContext } from "./send-form-landing";
+} from "../../features/inbox/outstanding-answers";
+import { type InboxOwnSend, InboxOwnSendContext } from "../../features/inbox/send-form-landing";
+import type { WritePress } from "../focus-place";
+import type { PlacedRow } from "./selection-place";
 
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
