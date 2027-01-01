@@ -2,10 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { ApiError } from "../../api/client";
+import { useFilePageReads } from "../../api/file-bytes";
 import { usePageRead } from "../../api/page-error";
 import { usePageAddress } from "../../lib/page-address";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
-import { useFilePageReads } from "../artifacts/useFileBytes";
 import { useComparison } from "../artifacts/VersionComparison";
 import { agentArtifactQuery } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";

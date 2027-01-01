@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { useFilePageReads } from "../../api/file-bytes";
 import { usePageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -11,7 +12,6 @@ import { usePageAddress } from "../../lib/page-address";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
-import { useFilePageReads } from "../artifacts/useFileBytes";
 import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";

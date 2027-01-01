@@ -20,9 +20,9 @@ import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
-import { nextPageRead, retryPages } from "../../components/read-button";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
+import { nextPageRead, retryPages } from "../../hooks/read-button";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {

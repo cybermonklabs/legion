@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { type Location, useLocation } from "react-router-dom";
 
-import { focusPageMain, readPageFrom, takesFocus } from "../features/shell/roving";
+import { focusPageMain, readPageFrom, takesFocus } from "../lib/page-main";
 import { afterComponents } from "./after-components";
 import {
   actsAtOnce,

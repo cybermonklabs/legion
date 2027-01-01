@@ -1,6 +1,6 @@
 import { type ReactNode, type RefCallback, useCallback, useLayoutEffect, useRef } from "react";
 
-import type { PageRead, ReadState } from "../api/page-error";
+import type { PageRead, ReadState } from "../lib/page-read";
 import {
   errorGoes,
   giveFocusBack,

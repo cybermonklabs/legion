@@ -11,7 +11,7 @@ import {
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { readOut } from "../../../components/read-button";
+import { readOut } from "../../../hooks/read-button";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,

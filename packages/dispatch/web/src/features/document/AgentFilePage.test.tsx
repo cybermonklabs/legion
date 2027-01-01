@@ -10,10 +10,10 @@ import { ApiError, api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactVersionContent, ArtifactWithTrees } from "../../api/types";
-import { DocumentPage } from "../document/DocumentPage";
-import { AgentFilePage } from "./AgentFilePage";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { FileView } from "../artifacts/FileView";
+import { DocumentPage } from "../document/DocumentPage";
+import { AgentFilePage } from "./AgentFilePage";
 
 const artifact: ArtifactWithTrees = {
   created_at: "2026-12-01T00:00:00Z",
@@ -113,9 +113,10 @@ test("a text file whose read is asked again shows its text, also where the list 
     </MemoryRouter>
   );
   try {
-    const all = await screen.findByRole("button", { name: "Show all versions" });
+    const menu = await screen.findByRole("button", { name: /^Version\b/u });
     await waitFor(() => expect(getArtifactVersion).toHaveBeenCalledTimes(1));
-    act(() => all.click());
+    act(() => menu.click());
+    expect(screen.getByRole("option", { name: /^Version 1\b/u })).toBeInTheDocument();
     await act(async () => first.reject(noAnswer()));
     expect(await screen.findByText("hello")).toBeInTheDocument();
   } finally {

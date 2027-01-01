@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { PageRead, ReadState } from "../api/page-error";
+import type { PageRead, ReadState } from "../lib/page-read";
 import { useErrorControl } from "./PageError";
 import { QueryError } from "./QueryError";
 

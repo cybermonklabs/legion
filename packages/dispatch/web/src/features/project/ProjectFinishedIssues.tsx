@@ -11,7 +11,6 @@ import { Link } from "react-router-dom";
 import type { PageRead } from "../../api/page-error";
 import { PageError } from "../../components/PageError";
 import { ReadStepButton } from "../../components/ReadStepButton";
-import { readOut } from "../../components/read-button";
 import {
   TableBody,
   TableCell,
@@ -21,6 +20,7 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { readOut } from "../../hooks/read-button";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 

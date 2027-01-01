@@ -57,6 +57,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { focusPageMain } from "../../lib/page-main";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import {
   answeredWithErrorGuidance,
@@ -76,7 +77,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";

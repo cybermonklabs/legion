@@ -65,6 +65,7 @@ import type {
 } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusPageMain } from "../../lib/page-main";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -81,7 +82,6 @@ import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {

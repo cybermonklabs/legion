@@ -2,7 +2,7 @@ import { Button, CONTROL_GAP, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import type { PageRead } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
-import { useReadButton } from "../../components/read-button";
+import { useReadButton } from "../../hooks/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../shell/userPreference";
 

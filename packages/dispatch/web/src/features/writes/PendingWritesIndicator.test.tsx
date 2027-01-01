@@ -31,10 +31,10 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import { useFocusAfterPress } from "../../components/press-focus";
+import { readsThePage } from "../../lib/page-main";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { readsThePage } from "../shell/roving";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";

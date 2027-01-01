@@ -2,8 +2,8 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import type { Artifact, Version } from "../../api/types";
 import { PageError } from "../../components/PageError";
+import { nameExtension, storedType } from "../../lib/file-kind";
 import { FileLine } from "./FileLine";
-import { nameExtension, storedType } from "./file-kind";
 import { loading, unplayable } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 

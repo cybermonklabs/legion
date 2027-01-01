@@ -10,9 +10,8 @@ import {
   useState,
 } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { focusPageMain } from "../../../lib/page-main";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { focusPageMain } from "../../shell/roving";
 import { landOnRow } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { framesByHand } from "../outline-fixtures";

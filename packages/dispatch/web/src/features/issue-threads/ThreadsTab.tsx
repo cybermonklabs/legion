@@ -47,13 +47,14 @@ import {
   useListWidth,
 } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
-import { type ButtonRead, useReadButton } from "../../components/read-button";
 import { ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
+import { type ButtonRead, useReadButton } from "../../hooks/read-button";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
+import { readsThePage } from "../../lib/page-main";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -87,13 +88,7 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
-import {
-  closestMatching,
-  focusedMatching,
-  focusIsLoose,
-  readsThePage,
-  roveIndex,
-} from "../shell/roving";
+import { closestMatching, focusedMatching, focusIsLoose, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";

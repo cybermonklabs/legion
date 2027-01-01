@@ -50,7 +50,6 @@ import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
 import { focusGoesTo, useFocusAfterPress } from "./components/press-focus";
 import { RETRYING } from "./components/QueryError";
-import { type ButtonRead, useReadButton } from "./components/read-button";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -124,7 +123,6 @@ import {
 } from "./features/shell/keymap";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
-import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
 import {
   reloadForAnotherPerson,
@@ -158,6 +156,8 @@ import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { type ButtonRead, useReadButton } from "./hooks/read-button";
+import { focusPageMain } from "./lib/page-main";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";

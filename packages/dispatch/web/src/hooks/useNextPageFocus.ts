@@ -13,7 +13,7 @@ import {
   useFocusLossOwner,
   type WritePress,
 } from "../components/focus-place";
-import { type ButtonRead, usePressOfRead } from "../components/read-button";
+import { type ButtonRead, usePressOfRead } from "./read-button";
 import { useFocusHandOff } from "./useFocusHandOff";
 
 export function useNextPageFocus({

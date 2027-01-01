@@ -10,11 +10,11 @@ import { ApiError } from "../api/client";
 import { oneTaskNotifications } from "../api/notify-scheduler";
 import { type PageRead, usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
+import { ACTION_BOUND_MS, pressOfWrite, pressSaveOut } from "../components/focus-place";
+import { heldPress } from "../components/held-press";
+import { PageError } from "../components/PageError";
+import { QueryError } from "../components/QueryError";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { ACTION_BOUND_MS, pressOfWrite, pressSaveOut } from "./focus-place";
-import { heldPress } from "./held-press";
-import { PageError } from "./PageError";
-import { QueryError } from "./QueryError";
 import { type ButtonRead, readOut, useReadButton } from "./read-button";
 
 const IDLE: ButtonRead = { fetchStatus: "idle" };

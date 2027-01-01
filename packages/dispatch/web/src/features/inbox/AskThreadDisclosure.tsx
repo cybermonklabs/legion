@@ -5,9 +5,8 @@ import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
 import { useErrorControl } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { useReadButton } from "../../components/read-button";
-
 import { useTooltips } from "../../components/tooltips";
+import { useReadButton } from "../../hooks/read-button";
 import { dangerText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";

@@ -24,7 +24,7 @@ import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../components/read-button";
+import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../hooks/read-button";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";

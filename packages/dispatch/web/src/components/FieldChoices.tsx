@@ -1,21 +1,11 @@
 import { ListboxAction } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-
-import { readFailed } from "../api/page-error";
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
 import { useFocusHandOff } from "../hooks/useFocusHandOff";
+import { usePeopleList } from "../hooks/usePeopleList";
 import { foldPerson } from "../lib/fold-person";
+import { readFailed } from "../lib/page-read";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
 import {
   ChoiceRows,
@@ -27,7 +17,6 @@ import {
 } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
 import { RETRYING } from "./QueryError";
-import { type ButtonRead, useReadButton } from "./read-button";
 
 function fold(value: string): string {
   return value.trim().toLocaleLowerCase();
@@ -44,16 +33,8 @@ interface Listed {
 
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: rows !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
+  const people = usePeopleList({ enabled: rows !== undefined, open: rows !== undefined });
   const failed = readFailed(people);
-  const { refetch } = people;
-  useEffect(() => {
-    if (rows !== undefined) void refetch({ cancelRefetch: false });
-  }, [refetch, rows]);
   if (field.kind === "one") {
     return {
       error: null,
@@ -80,7 +61,7 @@ function useListed(field: PickManyField | PickOneField): Listed {
     normalize: foldPerson,
     options: rows((people.data ?? []).map(({ login }) => login)),
     read: people,
-    retry: () => void refetch(),
+    retry: () => void people.refetch(),
   };
 }
 

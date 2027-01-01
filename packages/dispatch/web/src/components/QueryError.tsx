@@ -1,11 +1,11 @@
 import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { useLastError } from "../api/page-error";
+import { attach, type ButtonRead, ownRead, useReadButton } from "../hooks/read-button";
+import { useLastError } from "../hooks/useLastError";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { errorGoes } from "./focus-place";
 import { useRefusal } from "./RefusableButton";
-import { attach, type ButtonRead, ownRead, useReadButton } from "./read-button";
 
 export interface QueryErrorProps {
   alert?: boolean;

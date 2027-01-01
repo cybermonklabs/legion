@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { type ButtonRead, useReadButton } from "./read-button";
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
 
 export function ReadStepButton({
   busy,

@@ -16,8 +16,8 @@ import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-la
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { readOut } from "../../components/read-button";
 import { StripMeasure } from "../../components/strip-measure";
+import { readOut } from "../../hooks/read-button";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
