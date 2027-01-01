@@ -1,10 +1,10 @@
 package fixtureenv_test
 
 import (
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,21 +16,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var deadlineBeforeGuard struct {
-	end    string
-	budget string
+var beforeRun struct {
+	end           string
+	budget        string
+	timeout       time.Duration
+	timeoutReadAt time.Time
 }
 
 func TestMain(m *testing.M) {
-	deadlineBeforeGuard.end = os.Getenv("LEGION_DEADLINE_END")
-	deadlineBeforeGuard.budget = os.Getenv("LEGION_DEADLINE_BUDGET")
+	beforeRun.end = os.Getenv("LEGION_DEADLINE_END")
+	beforeRun.budget = os.Getenv("LEGION_DEADLINE_BUDGET")
 	fixtureenv.MustGuard()
+	flag.Parse()
+	beforeRun.timeout = flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
+	beforeRun.timeoutReadAt = time.Now()
 	os.Exit(testwait.Run(m))
 }
 
 const deadlineScript = "bazel/sh/deadline.sh"
-
-const timeoutPastTheDeadline = "-test.timeout=1h"
 
 const allowancePastTheDeadline = 10 * time.Second
 
@@ -97,13 +100,13 @@ func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 		t.Skipf("not under Bazel: //packages/daemon/internal/fixtureenv:fixtureenv_test runs this test under %s", deadlineScript)
 	}
 	target := os.Getenv("TEST_TARGET")
-	seconds, err := strconv.ParseInt(deadlineBeforeGuard.end, 10, 64)
+	seconds, err := strconv.ParseInt(beforeRun.end, 10, 64)
 	if err != nil {
-		t.Fatalf("%s has a deadline, so %s gives it LEGION_DEADLINE_END in epoch seconds before TestMain's Guard; TestMain read %q", target, deadlineScript, deadlineBeforeGuard.end)
+		t.Fatalf("%s has a deadline, so %s gives it LEGION_DEADLINE_END in epoch seconds before TestMain's Guard; TestMain read %q", target, deadlineScript, beforeRun.end)
 	}
-	budget, err := strconv.ParseInt(deadlineBeforeGuard.budget, 10, 32)
+	budget, err := strconv.ParseInt(beforeRun.budget, 10, 32)
 	if err != nil || budget <= 0 {
-		t.Fatalf("%s has a deadline, so %s gives it LEGION_DEADLINE_BUDGET in whole seconds above 0 before TestMain's Guard; TestMain read %q", target, deadlineScript, deadlineBeforeGuard.budget)
+		t.Fatalf("%s has a deadline, so %s gives it LEGION_DEADLINE_BUDGET in whole seconds above 0 before TestMain's Guard; TestMain read %q", target, deadlineScript, beforeRun.budget)
 	}
 	fixtureenv.RequireGuarded(t)
 	want := time.Unix(seconds, 0)
@@ -113,10 +116,10 @@ func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 	if got, bounded := shared.OuterBudget(); !bounded || got != time.Duration(budget)*time.Second {
 		t.Errorf("after TestMain's Guard, testwait.OuterBudget() = %s, %t; want LEGION_DEADLINE_BUDGET's %ds, true", got, bounded, budget)
 	}
-	if !slices.Contains(os.Args, timeoutPastTheDeadline) {
-		t.Fatalf("%s passes no %s, so its Go timeout ends before LEGION_DEADLINE_END without testwait.Run's cut, and this test cannot see the cut; the binary's arguments: %q", target, timeoutPastTheDeadline, os.Args)
+	if left := want.Sub(beforeRun.timeoutReadAt); beforeRun.timeout > 0 && beforeRun.timeout <= left+allowancePastTheDeadline {
+		t.Fatalf("before testwait.Run, -test.timeout was %s with %s left until LEGION_DEADLINE_END, so without testwait.Run's cut go test's alarm could come within %s past it, and this test could not see the cut: %s must pass -test.timeout=1h as its last -test.timeout; the binary's arguments: %q", beforeRun.timeout, left.Round(time.Millisecond), allowancePastTheDeadline, target, os.Args)
 	}
 	if got, bounded := t.Deadline(); !bounded || got.After(want.Add(allowancePastTheDeadline)) {
-		t.Errorf("t.Deadline() = %s, %t; want at most %s, %s past LEGION_DEADLINE_END: %s passes %s, and testwait.Run cuts the Go timeout to what is left until LEGION_DEADLINE_END", got, bounded, want.Add(allowancePastTheDeadline), allowancePastTheDeadline, target, timeoutPastTheDeadline)
+		t.Errorf("t.Deadline() = %s, %t; want at most %s, %s past LEGION_DEADLINE_END: testwait.Run cuts the Go timeout to what is left until LEGION_DEADLINE_END", got, bounded, want.Add(allowancePastTheDeadline), allowancePastTheDeadline)
 	}
 }
