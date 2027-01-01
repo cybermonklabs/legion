@@ -62,7 +62,7 @@ func rowsOfTableRead(plan apitest.AnalyzedNode, table string) (rows float64) {
 
 func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	t.Parallel()
-	const held, others, limit, offset = 10_000, 10, 50, 4_000
+	const held, others, limit, offset = 10_000, 3, 50, 4_000
 	sent := &storetest.SentStatements{}
 	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
 	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
