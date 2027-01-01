@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -375,6 +376,83 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 			return a.Previous == m.work && a.ID != released.CIFailures[0].Fix
 		}) {
 		t.Fatalf("the late return changed the one fix: %+v", after.CIFailures)
+	}
+}
+
+func TestAnEndedRetrospectiveReleasesOnlyACurrentCIFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, end string
+		passes    bool
+	}{
+		{name: "report with a standing failure", end: "report"},
+		{name: "retire with a standing failure", end: "retire"},
+		{name: "release with a standing failure", end: "release"},
+		{name: "report after a passing rerun", end: "report", passes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+			slots := generatedRoleSlots(m.Workflow(t), "work", "review")
+			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool {
+				return slot.Role == "retro" && slot.Ready
+			})
+			if at < 0 {
+				t.Fatalf("the reviewed work has no ready retrospective: %+v", slots)
+			}
+			retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, slots[at])
+			worker := m.Worker(t, "session-retrospective")
+			binding := m.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead)
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			if slots := generatedRoleSlots(m.Workflow(t), "work", "review"); slices.ContainsFunc(slots, func(slot workflowstore.TaskSlot) bool {
+				return slot.Role == "merger" && (slot.Attempt != "" || slot.Ready)
+			}) {
+				t.Fatalf("the merger can hold the work while the check fails: %+v", slots)
+			}
+			if tc.passes {
+				m.publish("yes", "", "success")
+				if !slices.ContainsFunc(m.Workflow(t).Checks, func(set workflowstore.TaskCheckSet) bool {
+					return set.Current && set.Repository == apitest.SettlementRepo && set.Head == apitest.TaskWorkflowHead &&
+						slices.ContainsFunc(set.Checks, func(check workflowstore.TaskCheck) bool {
+							return check.ID == "startup" && check.State == "yes" && check.CI == "success" && check.Cursor > 0
+						})
+				}) {
+					t.Fatal("the rerun did not replace the current failure before the retrospective ended")
+				}
+			}
+			switch tc.end {
+			case "report":
+				m.ReportFor(t, retro, binding, worker, report.Facts{Summary: "Reviewed the workflow of the change."})
+				if attempt := apitest.TaskAttemptIn(t, m.Workflow(t), retro); attempt.Report == nil || attempt.Decision != report.TaskPass {
+					t.Fatalf("the retrospective did not record a pass: %+v", attempt)
+				}
+			case "retire":
+				apitest.WantStatus(t, "retire the retrospective launch without a report",
+					m.Call(t, http.MethodDelete, "/runs/"+retro+"/launches/1", m.Daemon, nil), http.StatusOK)
+				if attempt := apitest.TaskAttemptIn(t, m.Workflow(t), retro); attempt.Report != nil || !attempt.Launches[0].Retired {
+					t.Fatalf("the retrospective did not retire without a report: %+v", attempt)
+				}
+			case "release":
+				closed := m.closeTask(t, retro)
+				m.requireHeldFailure(t)
+				apitest.WantStatus(t, "open the retrospective task with its launch's end proof", m.Call(t, http.MethodPost,
+					"/tasks/"+url.PathEscape(closed.Task)+"/release/open", m.Daemon, report.TaskOpenInput{
+						TeamRun: m.Team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: retro, Number: 1, BindingID: binding}},
+					}), http.StatusOK)
+			}
+			if tc.passes {
+				m.requireNoFix(t, "after the retrospective reported on a passing head")
+				return
+			}
+			m.requireOneFixStarted(t)
+			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+			m.publish("no", "fail", "failure")
+			m.requireOneFixStarted(t)
+			if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != fix {
+				t.Fatalf("the repeated failure replaced the fix %s with %s", fix, current)
+			}
+		})
 	}
 }
 

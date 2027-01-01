@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const unsavedTurns = 100
@@ -285,6 +286,7 @@ func (r *runner) saveNext() (more bool, err error) {
 	if over && !t.told {
 		t.told = true
 		r.hub.TurnEnded(t.id, t.messageID(), t.stopReason())
+		r.worksNoMore(t.stopReason())
 	}
 	r.mu.Unlock()
 	if !over {
@@ -307,6 +309,7 @@ func (r *runner) saveStart(t *turn) error {
 		r.came()
 	}
 	r.hub.TurnStarted(t.id, t.messageID())
+	r.works(shimwire.TypeAgentStart)
 	r.announce()
 	return nil
 }

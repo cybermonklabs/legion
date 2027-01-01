@@ -179,8 +179,8 @@ func searchBM25DocumentVector() string {
 	return `(select case when ` + searchNameFits("w.search", "n.name") + ` then n.name || w.search else w.search end
         from (select setweight(s.search, 'D', '{}'::text[]) as search offset 0) w,
              (select to_tsvector('english', a.name)
-                     || coalesce(` + core.SearchBM25NameGap + ` || to_tsvector('english', nullif(` + store.SearchDocumentNameStemSQL("a.name") + `, a.name)), '')
-                     || ` + core.SearchBM25NameGap + ` as name
+                     || coalesce(` + SearchBM25NameGap + ` || to_tsvector('english', nullif(` + store.SearchDocumentNameStemSQL("a.name") + `, a.name)), '')
+                     || ` + SearchBM25NameGap + ` as name
                 from artifacts a where a.id = ` + store.CastableUUID("s.id") + `) n)`
 }
 
@@ -256,7 +256,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), "null::float8", contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
@@ -365,11 +365,11 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 
 func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, depths searchBM25Depths) (condition, scan string) {
 	return searchBM25ConditionMatches(kind, anyWord, filters, must, depths.candidates, strconv.Itoa(depths.cutoff+1)),
-		core.SearchBM25MatchesOrScan("condition_"+kind, searchBM25ConditionGate(must, depths.candidates), ordered, depths.cutoff)
+		SearchBM25MatchesOrScan("condition_"+kind, searchBM25ConditionGate(must, depths.candidates), ordered, depths.cutoff)
 }
 
 func searchBM25ConditionMatches(kind, anyWord, filters, must string, candidates int, limit string) string {
-	return core.SearchBM25Matching("condition_"+kind, searchBM25ConditionGate(must, candidates)+"\n     and "+searchBM25CandidatesOf(kind), kind, anyWord, filters, limit)
+	return SearchBM25Matching("condition_"+kind, searchBM25ConditionGate(must, candidates)+"\n     and "+searchBM25CandidatesOf(kind), kind, anyWord, filters, limit)
 }
 
 const searchBM25ConditionCandidatesName = "condition_candidates"
@@ -434,11 +434,11 @@ func searchBM25KindScore(scored []string) string {
 }
 
 func searchBM25TextScore(index string) string {
-	return searchBM25TextScoreOf(core.SearchBM25CandidateText, index)
+	return searchBM25TextScoreOf(SearchBM25CandidateText, index)
 }
 
 func searchBM25TextScoreOf(text, index string) string {
-	return core.SearchBM25TextScoreIn(text, store.QuoteLiteral(index))
+	return SearchBM25TextScoreIn(text, store.QuoteLiteral(index))
 }
 
 const (
@@ -498,7 +498,7 @@ func searchBM25ProbeOf(indexName string) string {
             from probe_config) as stamp
     from probe_words probe_query cross join probe_avgdl left join probe_solved on probe_solved.lexeme = probe_query.lexeme`,
 		score("probe_debug.token", "probe_debug.token"),
-		score("probe_token.token || repeat(' "+core.SearchBM25ProbePadding+"', 39)", "probe_token.token"),
+		score("probe_token.token || repeat(' "+SearchBM25ProbePadding+"', 39)", "probe_token.token"),
 		factor("1", "1"), factor("probe_piece.n", "probe_token.length"), factor("probe_own.n", "probe_token.length"),
 		store.QuoteLiteral("public."+indexName))
 }
@@ -529,7 +529,7 @@ func searchBM25TitleScans(kind, label string, p searchBM25Params, rankedFilters,
 	if kind == "document" {
 		vector := searchBM25DocumentVector()
 		return []string{
-			core.SearchBM25ConditionAfter(searchBM25RankedTitleScan(kind, label, rankedFilters(""), name, ranked), searchBM25Condition(p, vector)),
+			SearchBM25ConditionAfter(searchBM25RankedTitleScan(kind, label, rankedFilters(""), name, ranked), searchBM25Condition(p, vector)),
 			searchBM25FewTitlesScan(kind, label, fewFilters(vector), name, few),
 		}
 	}
@@ -969,8 +969,8 @@ type searchEngine struct {
 	untitled            bool
 }
 
-func (e searchEngine) parts() core.SearchQueryParts {
-	return core.SearchQueryParts{Words: e.conditions == "" || e.ranked != "", Conditions: e.conditions != ""}
+func (e searchEngine) parts() SearchQueryParts {
+	return SearchQueryParts{Words: e.conditions == "" || e.ranked != "", Conditions: e.conditions != ""}
 }
 
 func (e searchEngine) broadened() (broadened searchEngine, ok bool) {
@@ -1004,6 +1004,7 @@ func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, 
 	if len(projects) == 0 {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var engine searchEngine
 	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, access.VisibilityArgument(parameters.Viewer)).
 		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {
@@ -1168,8 +1169,8 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 	return path, read, names, nil
 }
 
-func (p SearchParameters) bm25Read(path searchBM25Path, parts core.SearchQueryParts) (read string, names bool) {
-	if p.lists == SearchOneKeywordList && (parts != core.SearchWordsAlone || p.listDepths != nil) {
+func (p SearchParameters) bm25Read(path searchBM25Path, parts SearchQueryParts) (read string, names bool) {
+	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil || p.liveMean) {
 		return p.keywordListRead(path, p.keywordListDepths(), parts)
 	}
 	statements := p.statements()

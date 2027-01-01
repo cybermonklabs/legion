@@ -421,8 +421,9 @@ for ended pods and lets it in.
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
 new link of it, the operator's end of a pod or an account (below), the loss of a project, of which
-Dispatch tells the broker, or the revocation of a token, a machine login, a person's sign-in or an
-agent's binding. A machine login that a new one replaces ends in the same way: its sessions lose their
+Dispatch tells the broker, the revocation of a token, a machine login or a person's sign-in, or the
+move of a registered session to another instance ("Accept an OIDC workload issuer", below). A
+machine login that a new one replaces ends in the same way: its sessions lose their
 connections at once and come back with a new token. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
@@ -436,7 +437,7 @@ either: its connections stay until their logins end, 10 minutes at most.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
   `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
-  `binding_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  `session_moved`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
@@ -1131,12 +1132,15 @@ could register a pod whose token it holds for a session name of its choice.
 whitespace-separated `<registrar account>=<pod account>` entries, one entry per pair, for example
 `BROKER_POD_REGISTRARS=system:serviceaccount:legion-system:legion-daemon-legion=system:serviceaccount:legion:legion-worker`.
 The registrar is the account the caller logs in as, and the pod account is the subject of the pod
-token in the request's body. Each account is a ServiceAccount subject,
+token in the request's body. The registrar is a ServiceAccount subject,
 `system:serviceaccount:<namespace>:<name>`, named exactly, as `BROKER_SERVICE_LOGINS` names its
-accounts. An entry names no issuer: the registrar's own token is held to the issuers its
-`BROKER_SERVICE_LOGINS` entry names, and the pod token may come from any issuer
-`BROKER_K8S_OIDC_ISSUER` names, so a daemon registers the pods it starts in each cluster the
-broker trusts. The route admits a registration only where an entry pairs the two accounts, and
+accounts. The pod account is one too, or the account of an OIDC issuer's workload,
+`oidc:<issuer name>:<account claim value>`, which a `BROKER_OIDC_ACCOUNTS` entry must list
+([Accept an OIDC workload issuer](#accept-an-oidc-workload-issuer)). An entry names no issuer: the
+registrar's own token is held to the issuers its `BROKER_SERVICE_LOGINS` entry names, a pod token
+may come from any issuer `BROKER_K8S_OIDC_ISSUER` names, so a daemon registers the pods it starts
+in each cluster the broker trusts, and an OIDC workload's token comes from the issuer its account
+names. The route admits a registration only where an entry pairs the two accounts, and
 refuses every other one `403 POD_REGISTRAR_NOT_LISTED`, naming both accounts. A registrar may
 have several pod accounts, a pod account may have several registrars, and an entry may pair an
 account with itself, for a daemon that registers the sibling pods of its own account.
@@ -1216,7 +1220,7 @@ session or thumbprint and a negative generation among them; a machine the list d
 renewal tries again; a machine whose exchange entry names no person or gives a job list
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
 another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
-entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
+entry fixes (the machine's own or another machine's), `400 SESSION_INVALID`,
 since a pane that traded under it would act as that caller. The route reads who holds a name, for
 the `409` below, only after these checks, so a name an exchange entry fixes is refused `400` and
 never `409`.
@@ -2181,8 +2185,7 @@ account as a VM service. The remaining fleet settings are optional, subject to t
 - `BROKER_NATS_HOLD_READERS`: comma-separated `google:<service account email>` entries. Each one
   may read the NATS writer hold's row with its Google identity token for
   `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
-  hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
-  refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
+  hold's signing keys verify. It gets no other broker route, no write and no NATS grant.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a
@@ -2367,7 +2370,14 @@ which identity this machine proves: `metadata` with `AGENT_SECRETS_MACHINE_AUDIE
 Engine machine's own token from its metadata server, which is the fleet above; `kubernetes` with
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`, a pod's projected service-account token, which `agent-secrets`
 refuses (exit 2) since the broker mints no launcher credential for it, so no session could be
-registered under it; `github-actions` with `ACTIONS_ID_TOKEN_REQUEST_URL`,
+registered under it; `oidc` with `AGENT_SECRETS_MACHINE_TOKEN_FILE`, a JWT that one of the
+broker's configured OIDC issuers signs, such as an Agent Substrate actor's token, which a
+refresher keeps fresh in that file: the client reads the file again at every trade, presents the
+token as RFC 8693's `urn:ietf:params:oauth:token-type:jwt`, and, where `AGENT_SECRETS_KEY_DIR` is
+set, proves the role's own `key.pem` in that directory as a `kubernetes` role does, so its trade
+meets a registration bound to that key; `agent-secrets` refuses it in the same way, since the
+broker mints no launcher credential for it either; `github-actions` with
+`ACTIONS_ID_TOKEN_REQUEST_URL`,
 `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `AGENT_SECRETS_MACHINE_AUDIENCE`, a GitHub Actions run's
 token (above), which `agent-secrets` refuses in the same way; or `pool`, a token
 minted through a workload identity pool, which takes all four of
@@ -2422,12 +2432,12 @@ TOKEN=$(kubectl create token example-operator --namespace example-ns --audience 
 
 1. Block the person's sign-in with Google: suspend their account in your Google Workspace.
    Otherwise they can sign in again at once with `agent-secrets login`, also while Dispatch is away.
-   A Google token from before the block still signs them in until it expires, which is an hour at most, so do step 2 again after an hour.
+   A Google token from before the block still signs them in until it expires, which is an hour at most, so do step 2 again after an hour, with a new token for the operator.
 2. End their sign-ins with Google.
    List them, and end each one by its `signin_id`:
 
    ```sh
-   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/person-signins?person=ada@example.com"
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -G -H @- --data-urlencode "person=ada@example.com" "$AGENT_SECRETS_URL/v1/person-signins"
    printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"person":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/person-signins/<signin_id>/revoke"
    ```
 
@@ -2435,18 +2445,21 @@ TOKEN=$(kubectl create token example-operator --namespace example-ns --audience 
    Then list their machine logins, and end each one by its `credential_id`:
 
    ```sh
-   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/launcher-credentials?approver=ada@example.com"
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -G -H @- --data-urlencode "approver=ada@example.com" "$AGENT_SECRETS_URL/v1/launcher-credentials"
    printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"approver":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/launcher-credentials/<credential_id>/revoke-by-approver"
    ```
 
    The operator gets the logins of the person's own machines and pods alone.
    The id of a service's login, or of another person's, is `404 NOT_FOUND` to it.
+
+   List the machine logins once more after an hour, with a new token for the operator, and end each one that is new.
+   For an account in `BROKER_POD_OPERATORS`, the broker does not ask the cluster whether the pod is still there, so whoever copied the pod's token can log in with it until it expires, which is an hour at most.
 4. End their browser sessions on the broker's approval page with [`end-sessions`](#ending-a-persons-sessions), which does not need Dispatch.
    Until then they can approve requests for secrets there, for up to 24 hours after they signed in.
 
 What ends with a sign-in or a machine login is the same as when the person clicks **Revoke** in Dispatch.
 The audit record names `operator:<account>` as the one who ended it, and not the person.
-Give the operator another account than Dispatch: one Google account for both, with one audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's.
+Give the operator another account than Dispatch: one Google account for both, with the same audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's, and Dispatch would no longer list any service's login or be able to end one.
 The refusal of an operator whose own pod or account was ended carries its name, `service_ended`, in the field `error`; each other refusal of these routes carries its name in `code`.
 
 If you cannot block the person's sign-in with Google, only the last answer that the broker keeps from Dispatch about them can stop a new sign-in: one that says that they are held, or one that is too old to use.
@@ -2458,35 +2471,93 @@ These steps leave open:
 - the person's browser sessions and personal agent tokens in Dispatch, which count again when Dispatch is back: end them there;
 - each secret value that a session of theirs has already read: change the secret.
 
-## Bind the actor pilot
+## Accept an OIDC workload issuer
 
-Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
-The value `subject` is the account ID in Google's signed `sub` claim.
-Give the registrar a service login.
-The value `owner` is 1 to 64 lower-case letters, digits and `-`; the broker refuses to start with another one.
-The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
-Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
-Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
-The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
-The broker also refuses pane registrations and trades under the pilot's session, even if no live
-hold exists or an older pane registration still exists.
-If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
+`BROKER_OIDC_ISSUERS` (optional) lists the OIDC issuers whose workload tokens the broker takes, at
+the token exchange and at `POST /v1/oauth/exchange/pod-sessions`. Its entries are
+whitespace-separated, each five fields joined by `=`:
 
-The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation`, `thumbprint` and the grant: `person`, `project_scope` and `projects`.
-The grant must be the setting's person and project, with `project_scope` `named`. The broker refuses a grant of another person, another or a second project, or another scope with `403 ACTOR_GRANT_BEYOND_AUTHORITY`.
-The binding stores the grant, and each token that the binding issues or renews carries that grant.
-In the same transaction, the broker holds the session name for the pilot account alone, including
-on a retry of a valid registration. It refuses other identities' trades under that name and logs
-when registration takes the name from a live holder. Tokens already issued to that holder keep
-their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
-The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
-The answer carries `binding_id`, `owner` and `binding_generation`.
-To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
+```text
+BROKER_OIDC_ISSUERS=actors=https://actors.example=https://broker.example=/actor.example/space=/actor.example/uid
+BROKER_OIDC_ACCOUNTS=oidc:actors:team-a=EXAMPLE=ada@example.com
+BROKER_POD_REGISTRARS=system:serviceaccount:legion-system:legion-daemon-legion=oidc:actors:team-a
+```
 
-To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
-End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
-A change of the configured person or project does not change a live binding's grant. To change the grant, end the binding and register the next generation.
-Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
+- The name is a DNS label: lowercase letters, digits and hyphens, at most 63. An account of the
+  issuer is written `oidc:<name>:<account claim value>`.
+- The issuer URL is an `https` origin, `https://<host>[:<port>]`, with no path. A token's `iss`
+  must equal it exactly, and its discovery document names the keys the token is checked against.
+  The broker also takes `http` on the literal addresses `127.0.0.1` and `[::1]`, for a test's local
+  issuer only: no deployed issuer listens there.
+- The audience is an `https` origin with no path, query or fragment. A token of the issuer carries
+  it in `aud`, at the exchange and at the registration route alike.
+- The account claim and the instance claim are RFC 6901 JSON Pointers into the token's verified
+  claims. Each must point at a string of 1 to 256 printable bytes with no white space. They differ:
+  the instance tells apart the workloads of one account.
+
+`BROKER_OIDC_ACCOUNTS` maps those accounts, whitespace-separated
+`<oidc account>=<project>=<person>[=<session>]` entries, read as a Kubernetes account's
+`BROKER_EXCHANGE_ACCOUNTS` entry is, with no issuer field, since the account names its issuer.
+
+The broker refuses to start, naming the setting and the entry's place but never its URL, on an
+entry of another form, a name or an issuer URL two entries give, `BROKER_OIDC_ACCOUNTS` set with
+no issuer, an account of an issuer `BROKER_OIDC_ISSUERS` does not name, an account listed twice, a
+project with no person, and a fixed `legion-daemon:` session. It also refuses to start, naming the
+two kinds of issuer, on an issuer URL that `BROKER_K8S_OIDC_ISSUER` names too. At startup it logs
+one `broker: oidc issuer` line for each issuer ([Health and logs](#health-and-logs)), and
+`token exchange state=on` counts `oidc_issuers` and `oidc_accounts`.
+
+A workload trades its token with `subject_token_type` `urn:ietf:params:oauth:token-type:jwt`, which
+the exchange permits only while `BROKER_OIDC_ISSUERS` names an issuer. Its token must name an
+instance: one that names none is refused at the exchange and at the route (`400 POD_NOT_BOUND`),
+since it proves only that its account exists. The instance stands where a pod's uid stands. Its
+registrar registers it at `POST /v1/oauth/exchange/pod-sessions` with the workload's token as
+`pod_token`, and the route holds the registration to the rules of a pod's: the
+`BROKER_POD_REGISTRARS` pair, an account an entry lists (`403 POD_ACCOUNT_NOT_LISTED`), an entry
+that fixes no session (`409 SESSION_FIXED`), and a session name a pod may be registered for
+(`400 SESSION_INVALID` for a `legion-daemon:` or `pod/` name). Unlike a pod's, the registration
+must name `thumbprint`, the key the session proves, else `400 THUMBPRINT_REQUIRED`: the workload's
+token names no session, so only that key tells two sessions of one instance apart. The exchange of
+an entry that fixes no session mints a token only for a session a registration names for that
+instance, and refuses every other `invalid_grant` with `pod_session_not_registered:`. Every
+instance of one account is one holder of a session name, so the registration is what keeps each
+instance to its own sessions.
+
+A registration moves its session when the workload's account, or the account that the session's
+last registration verified, is an OIDC workload's: from one instance to another, and between a
+Kubernetes pod and a workload in either direction. Every registration of a session, and its
+release, first takes the session name's binding, so the writes of one session take turns. A move is
+refused `409 GENERATION_SUPERSEDED`, and writes nothing, while the registrar's live registration of
+the session for another instance has a higher `generation`, so a late registration of the instance
+the session left does not bring the session back. An equal generation is not refused. An applied
+move releases in the same transaction the session's registrations for every other instance whose
+`generation` is not above its own. It also ends every access token that a registration of the
+session for another instance admitted, a pod's or a workload's, whoever released that registration
+and when, and writes an `ended_rights` row for each, so their connections at the hub end within 10
+seconds (cause `session_moved`). A trade of the old instance that is still open at the move holds
+its registration, so the move waits for that trade and then ends its token. So the instance that the
+session left is refused before the new one can trade. The first trade of the new instance takes the
+session name from the account of the instance that it replaced, when one of the two is a Kubernetes
+account and the other an OIDC workload's account, and both map to the same person and projects. A
+registration of one Kubernetes pod after another, as a relaunch is, releases nothing.
+
+Where the trade or the registration is an OIDC workload's, the exchange also holds the trade to the
+registration's account: the registration must have verified the trade's own account, a workload's
+registration also the `iss` of its token and the key that it proves. The exchange refuses every
+other such trade `invalid_grant` with `pod_session_not_registered:`. An instance claim is its
+issuer's to sign, so this keeps a workload whose instance names a pod's uid from that pod's
+registration, and a pod from a workload's.
+
+Introspection of such a token names `instance`, and Dispatch holds the token to the session's
+current move as it holds a person's pod's token, with the instance in place of the Sandbox uid.
+Dispatch also refuses an instance's token while no move assigns its session
+(`401 BROKER_TOKEN_NOT_A_SESSION`). The broker takes any printable instance, but Dispatch compares
+it with the workload of the session's move, which it keeps in a `uuid` column, so Dispatch admits
+only an instance that is a UUID in its lowercase hyphenated form. Set `BROKER_OIDC_ISSUERS` only once every copy of the
+broker runs this release: a copy of an earlier release answers introspection without `instance`,
+and Dispatch then does not check the session's move. An entry that fixes a session needs no
+registration and its tokens name no instance. A workload's account and instance come from its
+verified token alone; the broker asks Google Workspace nothing about them.
 
 ## Registered-session delegation
 
@@ -2516,6 +2587,7 @@ project.
 The permanent registration must belong to that account, and its verified pod account must have
 a current exchange entry for the same project.
 That entry must name the issuer that verified the registered pod token, as the pod's own trade requires of its token: the same account name in another cluster is another ServiceAccount.
+For an OIDC workload, the verified account is its `oidc:` account and the issuer is the URL `BROKER_OIDC_ISSUERS` gave its issuer when it registered; a URL that the setting no longer gives that issuer is `DELEGATION_SUBJECT_ISSUER_NOT_NAMED`.
 As for the subject pod's own trade, Dispatch must not hold the subject's person, that person must
 see the project, and a current entry that fixes a session must fix the subject's name.
 The broker claims the session name for that subject account under the ordinary reservation,
@@ -4332,6 +4404,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
+| `broker: oidc issuer name=<name> url=<issuer URL> read=<true or false>` | At startup, one line for each issuer of `BROKER_OIDC_ISSUERS`, after one try to read each, all at once: `read=true` when its discovery document was read, `read=false` when it was not, and the broker then reads it in the background. No issuer refuses the start. A broker with no issuer writes no such line. |
+| `broker: oidc issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer of `BROKER_OIDC_ISSUERS` that could not be read, when it can be read again. |
 | `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after), and its TLS port, where the deployment has one (`airlock TLS proxy listening addr=<host:port>`, after that); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
@@ -4369,9 +4443,9 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: an ordinary grade roster could not read some rows from GitHub error=… rows=…` | At WARN, once for a roster of [ordinary Linux grades](#ordinary-linux-grades), and only when that roster answers `200`, although the broker could not read some of its rows, or GitHub's rate for them, from GitHub, or the ticket check refused them: `error` is the cause of the first failure, such as the class of the secret store's failure (never its message), the App secret's fault, GitHub's status for the App's key or for a read, or a transport failure. `rows` counts the rows whose read or ticket failed, not the rows the roster returned; when the rate read failed, it counts the rows the roster selected, which it returns with no ticket. A roster that fails as a whole, also after such failures, writes only `broker: <operation> failed`. |
 | `broker: mint failed name=<NAME> type=<type> class=<class> attempts=<attempts> error=…` | At ERROR, for each release of a type secret its minter could not make, but one whose caller went away first and whose stored value the minter did not refuse. A `google-session` secret writes it at grant creation too, where the check runs its minter without signing, so one of these lines can name a request that reached no release. `class` says whose fix it is: `stored-value`, the secret's value is not a key or login the type takes, so its owner stores a new one; `binding`, a `google-service-account`, `anthropic-federation` or `userdata` secret the deployment binds to no account, or to an account its stored value does not name, a `github-app-kms` secret it binds to no Cloud KMS key version, or to another than its stored value names, or a `tailscale-federation` secret it does not bind, or binds to another client id than its stored value names, so the operator fixes `BROKER_SERVICE_ACCOUNT_SECRETS`, `BROKER_KMS_APP_SECRETS` or `BROKER_TAILSCALE_FEDERATION_SECRET`, or a `google-session` secret the deployment binds to no Cloud KMS key version, or to another than its stored `kms_key_version` names, so the operator fixes `BROKER_GOOGLE_SESSION_SECRETS` — this one is not the secret's owner to fix by storing a new value, and the mint is refused before any call reaches Google or Tailscale; `refused`, GitHub, Google, Anthropic or the cluster's Kubernetes API answered and refused, such as a Google login that needs a new sign-in, a GitHub App with no installation on a listed account, or Anthropic's `401 authentication_error` when no federation rule admits the account's token (its Console's authentication history names why). For GitHub, Google or Anthropic, the secret's owner signs in again, fixes the App or fixes the rule. For a Kubernetes `401` or `403`, the operator checks the broker pod's ServiceAccount token and its Role in `cipher-azure`; `upstream`, GitHub, Google, Anthropic or the cluster's Kubernetes API could not be asked, did not answer before the release reached the broker's bound on it ([Request bounds](#request-bounds)), answered no usable reply or rate limited the call, or answered a narrowed GitHub token holding more than the narrowing asked, which the broker revokes at GitHub, so check the broker's egress and the upstream's status. A signature Cloud KMS refuses, fails or does not give within 10 seconds is `upstream` too, so check `roles/cloudkms.signer` on the key as well. For an `azure-login` mint, `refused` also means that the configured secret is below human tier, the stored name is no ServiceAccount name, the issuer is unset or no Kubernetes caller is configured. Check the secret's name and tier and the broker's Azure settings. An unreadable, malformed or expired projected token, an unavailable cluster address, pod token or CA, or an unusable or wrong-issuer TokenRequest token is `upstream`: check the broker's mounted files, cluster access and `BROKER_AZURE_ISSUER`. For a `tailscale-federation` mint, `refused` means that Tailscale refused the exchange, so check that the projected token is fresh and check the federated identity's issuer, subject and audience, or that `BROKER_TAILSCALE_TOKEN_FILE` and `BROKER_TAILSCALE_FEDERATION_SECRET` are unset (`attempts=0`). A token file that the broker cannot read or that holds no JSON Web Token is `upstream`, and so is an answer from Tailscale with no access token, one with white space around it, the broker's own projected token in its place, no lifetime, or a lifetime past 9223372036 seconds. For an `anthropic-federation` mint, a failure to mint the identity token at Google is `upstream`, with Google's own reason in the error, and so is an answer from Anthropic whose token does not start `sk-ant-oat01-` or names no lifetime. For a `google-session` mint, `refused` also means that the enrolled session has no name, or one that holds anything but ASCII letters, digits and hyphens, that the person's or the service's name in the assertion's subject holds anything but lowercase letters, digits, `.`, `_` and `-`, that the whole subject is longer than 127 bytes, that the enrolled session proved no runtime account, that the stored policy lists no account for the service its runtime proved, or not the account of that runtime, that its person is outside the broker's sign-in domain, or that its grant has no time left or names no end; each of those is the request's own and not the secret's. For a `userdata` mint, `refused` also means that the releasing session acts for no person, or that its person's address is not of the value's domain or holds a character a prefix cannot name; neither is a fault of the secret, and the session's person, or a session that acts for one, asks instead. For a `github-installations` secret, a token its minter stored with 20 minutes or less left is `upstream`, naming the token's `expires_at`: check the minter, whose next write serves again. `attempts` is how many times the broker sent the call the mint failed at, `1` to `3` ([the mint retry](#the-mint-retry)), and `0` for any other failure, such as a stored value the minter could not read or a signature Cloud KMS did not give. An `upstream` failure of a call that could be retried names fewer than `3` when the time left before the release's bound did not hold the next wait and a whole 5-second attempt after it, so the broker made no further attempt. An `anthropic-federation` exchange is sent once and never again (`attempts=1`): the identity token it carries may be good for one exchange only, so the next release mints a new one and asks again. A `tailscale-federation` exchange is sent once too (`attempts=1`), since Tailscale does not document whether it takes one projected token twice; the next release asks again with the token the file holds then. A `stored-value` failure also refuses the secret as `value-malformed`, so its grants release nothing until a value that decodes is stored. The minter refuses the value before any call, so a `stored-value` failure writes this line and refuses the secret whoever waits: a release whose caller went away meanwhile does both. A narrowing the caller got wrong is never this line: see `broker: narrowing refused`. A mint of any other class whose caller went away first, at a release or at a `google-session` grant's creation, is never this line either: a retried call it cut short is counted `cancelled` in `broker_mint_attempts_total` (a `google-session` mint makes none), the route answers `503 REQUEST_ENDED` (the line above), and nothing of the secret changes. The error never holds the stored value, a token or a value from GitHub's answer. A session's release is answered `502 MINT_FAILED` with the same error. A call through the airlock's proxy is answered `403 MINT_FAILED` with the same error, or, for the class `upstream`, `503 GRANT_UNREADABLE`, which names nothing of it. |
 | `github_quota_refusal resource=… class=… observed_timestamp_seconds=… installation=… app=… request_id=…` | At WARN, once for each answer GitHub gives that refuses for a rate limit, to a call the broker makes itself or to an App operation it relays, each attempt of a retried call its own line: an App's installations listing, a mint's and a metadata read's alike, a token request, a revoke, a give-back's among them, the read of the App a Cloud KMS key version signs for, a scope token's check, and each App operation. `installation` is `app-<id>` for a call the App's JSON Web Token signs, the installation's id for one an installation's token signs, and `unknown` where the broker knows neither, as for the give-back of a value token. `app` is the id of the GitHub App whose mint the call is part of, or that an App operation runs as, and is absent where the call is part of no App's mint, as for a scope token's check. `class` follows the refusal rule Dispatch and the airlock follow too. A `429` is always a refusal, and a `403` is one unless its body's message is `Resource not accessible by integration` or `Must have admin rights`, whatever its headers say. The class is `primary` for `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's message names (`API rate limit exceeded` or `API rate limit already exceeded` is `primary`; `You have exceeded a secondary rate limit` or `You have triggered an abuse detection mechanism` is `secondary`), else `unclassified`, which a reader of the refusals counts as unknown. `request_id` is GitHub's, where it sent one. A body cut off, past what the broker reads of it, or longer than 64 KiB is not read, so that answer is classed from its headers alone and writes `github_quota_inspection_gap` as well; an App operation's answer cut off or past the relay limit is classed the same way. These two lines count each such answer: `broker_mint_attempts_total` counts no attempt of a metadata read's listing or of a scope token's check, and a series of it can start above 0 ([Metrics](#metrics)). |
-| `airlock proxy: a grant could not be read read=<connection, enrollment, values or azure access placeholder> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each watch read of a grant that carried calls depend on, once for all of them ([The watch of carried calls](#the-watch-of-carried-calls)); `enrollment`, the other live grants of its enrollment that bind the host; `values`, the grant's values, which is the release itself; and `azure access placeholder`, the placeholder of an access token the proxy exchanged for. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone. The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts; those of each watch read end 25 seconds after the watch read starts ([Request bounds](#request-bounds)). So a store that stalls writes this line, once for each read and not once for each carried call. A read whose command went away first writes the line below instead. |
+| `airlock proxy: a grant could not be read read=<connection, enrollment, values or azure access placeholder> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each watch read of a grant that carried calls depend on, once for all of them ([The watch of carried calls](#the-watch-of-carried-calls)); `enrollment`, the other live grants of its enrollment that bind the host; `values`, the grant's values, which is the release itself; and `azure access placeholder`, the placeholder of an access token the proxy exchanged for. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone. The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts; a watch's read of the grant ends 3 seconds after it starts, and its read of the values 25 seconds after it starts ([Request bounds](#request-bounds)). So a store that stalls writes this line, once for each read and not once for each carried call. A read whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before a grant could be read read=… error=…` | At INFO, in place of the line above, for a grant read whose command went away before it answered: the command closed its connection or ended its request, the last call the proxy carried for the grant ended before the watch's read answered, or the watch ended the call that the read was for. It says nothing of the store. Where the command still reads, it is answered `503 GRANT_UNREADABLE`; that answer is counted `cancelled`, not `failed` ([Metrics](#metrics)), and a carried call is left alone. A call that the watch ended is answered with why. |
-| `airlock proxy: whether Dispatch holds a person could not be read person=<email> error=…` | At ERROR, for each check of the hold on the airlock's proxy port that decided nothing: Dispatch refused the broker's own account, Dispatch could not be asked and its last answer could not be read from the broker's store, the person's last not-held answer has passed its deadline, or, on a new connection or request, Dispatch holds the person by an answer the broker could not keep. A new connection or request is answered `503 HOLD_UNCHECKABLE`, counted `failed` ([Metrics](#metrics)); a carried call is ended for a passed deadline and otherwise left alone. The check runs under the proxy's 25-second bound on its grant reads ([Request bounds](#request-bounds)). A check whose command went away first writes the line below instead. |
+| `airlock proxy: whether Dispatch holds a person could not be read person=<email> error=…` | At ERROR, for each check of the hold on the airlock's proxy port that decided nothing: Dispatch refused the broker's own account, Dispatch could not be asked and its last answer could not be read from the broker's store, the person's last not-held answer has passed its deadline, or, on a new connection or request, Dispatch holds the person by an answer the broker could not keep. A new connection or request is answered `503 HOLD_UNCHECKABLE`, counted `failed` ([Metrics](#metrics)); a carried call is ended for a passed deadline and otherwise left alone. A request's check runs under the proxy's 25-second bound on its grant reads, and a watch's check has 3 seconds ([Request bounds](#request-bounds)). A check whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before whether Dispatch holds a person could be read person=<email> error=…` | At INFO, in place of the line above, for a check of the hold whose command went away before it answered, or whose grant's last carried call ended first. It says nothing of Dispatch or of the store. The answer, and a carried call's end, are the line above's, but the answer is counted `cancelled`, not `failed` ([Metrics](#metrics)). |
 | `proxy: the grant of a placeholder left after the swap could not be read error=…` | At ERROR, for a request on a bound connection that still carried a whole placeholder after the swap, whose refusal, `403 PLACEHOLDER_NOT_SWAPPED`, would name the grant that placeholder was minted for, when that read of the grant did not happen: the store did not answer, or did not answer within the read's 25 seconds. The read takes them from its own start, not the request's, since it comes after the proxy may have read the command's body, a Limited name's Slack post or an AWS call's ([Request bounds](#request-bounds)). The request is refused all the same, and its refusal line names no `placeholder_grant`. A read whose command went away first writes the line below instead. |
 | `proxy: the caller ended before the grant of a placeholder left after the swap could be read error=…` | At INFO, in place of the line above, for that read when the command went away, or the watch ended the call, before it answered. It says nothing of the store. The request is refused all the same, and its refusal line names no `placeholder_grant`. |
@@ -4461,7 +4535,7 @@ below its caller's timeout too (the last row).
 | `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/access-losses` | 15 seconds | 20 seconds: Dispatch, its one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
-| The airlock's grant reads and hold check: those of each request on its proxy port, and those of each watch read of a grant that carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
+| The airlock's grant reads and hold check: those of each request on its proxy port, and a watch's read of a grant's values ([The watch of carried calls](#the-watch-of-carried-calls)), whose read of the grant and hold check have 3 seconds | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
 | `GET /v1/linux/ordinary/installs` with no query, the roster of [ordinary Linux grades](#ordinary-linux-grades): its row reads, and its rate reads when the stored budget is unverified | Row reads: 15 seconds after the roster starts; the tickets of the rows read by then and the answer follow. First rate read: 8 seconds for its installation token and 8 seconds for `/rate_limit`, about 16 seconds at most, counted in the row reads' 15 seconds, so a first rate read of 15 seconds or more leaves no time for row reads. A rate read through a later repository, after GitHub refused the first one's repository, starts only inside the 15 seconds and ends with them | 25 seconds: the ordinary grade writer, its one caller |
 
 A route's bound covers its authentication, its hold check and its handler, on the edge as on the
@@ -4504,16 +4578,15 @@ request the bound ended.
 On `POST /v1/grants/{id}/values` the reads of whether a session that does not hold the grant may
 see its projects end 3 seconds before the route's 25, so that session gets its refusal,
 `403 NOT_YOURS` where the kept answers show it the projects, rather than a failure at the bound.
-The airlock's read of the channels a private project's credential may post to ends 2 seconds
-before its grant read's 25, which leaves the release the time to record its use; a read cut short
-limits the Slack token to no channel, as during an outage of Dispatch.
+While Dispatch does not answer which channels a private project's credential may post to, the airlock's proxy answers a new request `503 GRANT_UNREADABLE`, and an open call goes on until its grant could not be read for ten minutes ([The watch of carried calls](#the-watch-of-carried-calls)).
 
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
 check take the release route's bound, since what the proxy reads is that same release: those of
-one request end 25 seconds after its handler starts, and those of each watch read of a grant that
-carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) 25 seconds
-after the read starts. Two reads of a request take 25 seconds of their own from their
+one request end 25 seconds after its handler starts, those that it makes once more directly before it
+leaves 25 seconds after they start, and a watch's read of a grant's values 25 seconds after that read
+starts. A watch's read of the grant itself and its hold check have 3 seconds
+([The watch of carried calls](#the-watch-of-carried-calls)). Two reads of a request take 25 seconds of their own from their
 own start, since each comes after the proxy has read the command's body or called an upstream,
 which takes as long as the command or the upstream does: the read of the grant a leftover
 placeholder was minted for, and the read of an access token's placeholder after an Azure
@@ -5108,20 +5181,24 @@ A metric sample shows that the gauge exists, but its arrival time is no evidence
 
 ### The watch of carried calls
 
-The airlock's proxy carries each call to a bound host for as long as the service answers.
-Some calls run for a long time: a WebSocket that the proxy joined, a streamed answer, a long poll or an upload.
-The proxy reads no later request on such a call, so a watch reads the call's grant again every 13 seconds.
+The airlock's proxy carries a call for as long as the service answers.
+Some calls run for a long time: a WebSocket that the proxy joined, a streamed answer, a long poll, an upload, a tunnel, or a plain HTTP request to a host that no grant binds.
+The proxy reads no later request on such a call, so a watch reads the call's grant again every 4 seconds.
 The watch ends the call when the grant no longer carries it.
+The watch holds a tunnel from before the proxy opens its connection to the service, and closes both of its ends together.
 The proxy reads the body of some calls before it hands them on, such as a Slack post, a call signed for AWS or a GitHub GraphQL call.
 The watch holds such a call from before the proxy reads its body.
 The proxy answers an Azure token request itself, after it makes the exchange.
 The watch holds that call too, from before the proxy reads its form.
 
 Each pod keeps one watch for each grant that at least one of its carried calls depends on.
-The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 13 seconds later.
+The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 4 seconds after the check that let this call in began.
 Later calls of that grant on that pod join the same watch.
-At each 13-second moment, the watch reads the grant once, whatever the number of its calls.
-It reads the grant's values only while one of those calls carries one: a call to GitHub that carries no placeholder of the grant carries none.
+A call can wait between its check and the watch, for its secret's value for example.
+Where the watch has started a read in that time, its next read comes earlier: 4 seconds after the call's check began, and the watch goes on every 4 seconds from there.
+Each time, the watch reads the grant once, whatever the number of its calls, and asks whether Dispatch holds the grant's person.
+The two run beside each other, have 3 seconds, and each ends calls by itself as soon as it has its answer.
+The watch reads the grant's values beside them, and only while one of those calls carries one: a call to GitHub that carries no placeholder of the grant carries none, and neither does a tunnel or a plain HTTP request.
 Where the values the pod holds for the grant are spent by their time alone, a minted value within five minutes of its expiry or past it or a stored value ten minutes after its read, the watch runs the grant's release checks with no value read, and mints nothing.
 It then reads on from the values it holds, and checks the grant that way again ten minutes later.
 The next request that uses a value reads the grant's values, and that read mints the value's next token.
@@ -5131,17 +5208,18 @@ A check that fails leaves the held values, so the watch's next read is a check a
 Then it checks each call against that one read, in memory, for the call's own name and slot.
 A request can be handled for another live grant of its connection's session.
 The call of such a request depends on both grants, joins the watch of each grant, and is checked against the reads of both.
-A watch begins at most one read in each of its 13-second intervals.
-When a read still runs at the watch's next 13-second moment, the next read begins as soon as that read ends, once for all the moments that passed.
-The later reads stay at the watch's 13-second moments.
+No read waits for an earlier one, so a read that is slow or stuck delays no end that the next read finds.
 When the last call of a grant on a pod ends, the watch of that grant stops.
 
-So the next watch read begins at most 13 seconds after a revocation commits, also when the revocation commits just after a read.
-The revoked grant's calls then end within 15 seconds of the commit while that read, its hold check, any values it reads and the end of the calls finish within 2 seconds of the read's start.
-A slower read ends the calls when it finishes.
-Where a read already runs when the revocation commits, and still runs at the watch's next 13-second moment, the next read begins when it ends, up to 25 seconds after its start.
-The calls can then end later than those 15 seconds.
+So a call ends within 8 seconds of the commit that revokes its grant, while the database answers: at most 4 seconds until the next read begins, 3 seconds for that read and 1 second for the close.
+A person who loses a project or becomes a limited member, and a project that turns private, end the calls within ten seconds of the change in Dispatch, which tells the broker of it.
+A hold ends them within about 40 seconds: Dispatch sends the broker no note of a hold yet, and the broker goes by an answer about a person for up to 30 seconds.
+With such a note, a hold will end them within ten seconds too.
+The close does not wait for a command that reads nothing: the proxy closes the connection 1 second after it has ended the call.
+
 A read that fails ends no call, so a database failover cuts no call that the proxy carries, and the next read decides.
+A call ends ten minutes after the start of the last read of its grant that answered, with `503 GRANT_UNREADABLE` when its service has not answered yet.
+A grant that is paused because a group of its `requesters` tag has no recent read has still been read.
 
 A watch read ends calls as follows:
 
@@ -5149,20 +5227,30 @@ A watch read ends calls as follows:
 - A grant whose release the broker now refuses with `407` or `403` ends each call that carries a value of that grant, with that status. A release refused with `409`, because a token of its Google account is live or being minted, ends no call at that read. For a live token the broker ends the grant, so the next read ends its calls.
 - A person that Dispatch holds, or whose last not-held answer has passed its deadline, ends each call of the grant.
 - A name that the grant no longer holds, or a slot that the broker no longer releases, ends only the calls of that name or slot.
+- A limit to the Slack channels of a private project that the name did not have when the call began ends the calls of that name. A call whose request has not left is answered `503 GRANT_UNREADABLE`, and the command can send it again. A call whose request may have left ends with `403 CHANNEL_NOT_ALLOWED`.
+- A Slack post whose channel the grant no longer allows ends with `403 CHANNEL_NOT_ALLOWED`.
 - A read that did not happen ends no call. Examples are a store that did not answer and a mint whose upstream failed. The broker writes one `airlock proxy: a grant could not be read` line for that read, not one line for each call.
 
 A call that the watch ends before its service answered gets the watch's status as its answer.
 Over HTTP/1.1 that answer carries `Connection: close`, so the command's next request opens a new connection to the proxy.
-The proxy closes a joined connection or a streamed answer that the watch ends.
+The proxy closes a joined connection, a tunnel or a streamed answer that the watch ends.
+An HTTP/2 connection to the proxy stays open for its other calls when one of them ends, unless the grant of the connection's own password has ended.
+
+The proxy writes one line at INFO for each call that the watch ends, with the status and the reason: `airlock proxy: a carried call its grant no longer carries`, `airlock proxy: a joined connection its grant no longer carries`, `airlock proxy: a tunnel its grant no longer carries` or `airlock proxy: a plain forward its grant no longer carries`.
+The line of a tunnel or a plain forward names the host and no path.
+
+A request can wait before it leaves for its service, for its body or for its secret's value.
+Directly before it leaves, the proxy reads its grant once more where the last read of it began more than 4 seconds ago, and asks Dispatch once more whether it holds the grant's person where the request asked that more than 5 seconds ago.
+It refuses the request as it refuses a new one.
 
 A watch read is no answer for a request.
 Each request on a connection reads its grant for itself, so the proxy refuses a revoked grant's placeholder at the next request.
 A watch read that did not happen does not refuse or serve a request either.
 
 `broker_airlock_carried_calls` counts the calls that a pod carries now ([Metrics](#metrics)).
-Each call to a bound host counts while it runs, so the gauge includes the requests in flight.
+Each call to a bound host counts while it runs, so the gauge includes the requests in flight, and so do each tunnel and each plain HTTP request.
 `broker_airlock_carried_grants` counts the grants that those calls depend on.
-Each of those grants has one watch, which begins at most one read of the grant in each of its 13-second intervals.
+Each of those grants has one watch, which begins at most one read of the grant in each of its 4-second intervals.
 A call handled for another grant of its session counts once in the calls gauge, and once for each of its two grants in the grants gauge.
 
 ### The value read
@@ -5326,8 +5414,8 @@ own listing, and a profile's name only from the profiles file.
 | `broker_scope_token_checks_total` | counter | `result` | Each check of a scope's token after GitHub answered 401 to a call the proxy carried with it, one `GET /installation/repositories?per_page=1` to GitHub each, which no proxy call line records. `result` is `live` (GitHub honours the token), `ended` (GitHub refused it too, and the broker dropped it) or `error` (any other answer, or none). A check GitHub refuses for a rate limit is an `error` here and writes a `github_quota_refusal` line, and also a `github_quota_inspection_gap` line where the broker could not read the body ([Health and logs](#health-and-logs)). |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles, nor the ordinary grades' GitHub App secret while it has the shape the broker reads it in: no `owner` tag, no `tier` tag, a GitHub App type and a current value ([Ordinary Linux grades](#ordinary-linux-grades)). |
 | `broker_airlock_value_entries` | gauge | | The grant entries whose real values the airlock's proxy holds on this pod now ([The airlock's value cache](#the-airlocks-value-cache)). An access token the proxy exchanged for an `azure-login` name is part of its grant's entry and does not count on its own. It falls by the count each `Cipher-Proxy-Values-Removed` header of this pod reports, and it is 0 on a pod that holds no grant's values. A broker with no airlock proxy port exports no such gauge. |
-| `broker_airlock_carried_calls` | gauge | | The calls to a bound host that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
-| `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which begins at most one read of its grant in each of its 13-second intervals for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
+| `broker_airlock_carried_calls` | gauge | | The calls that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call to a bound host while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them, and each tunnel and plain HTTP request to a host no grant binds. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
+| `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which begins at most one read of its grant in each of its 4-second intervals for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod sent to the GitHub API host and that GitHub answered, a `304` among them: each call it forwarded, and each owner lookup (`GET /repositories/{id}`) it sent to forward one; a lookup the owner cache answered sent nothing and counts nothing ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the call carried, from the value generation the proxy selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for, and for an owner lookup that of the call it was sent for. `repeat` is `true` for a `GITHUB_READ` REST `GET`, an owner lookup for a `GITHUB_READ` call among them, that GitHub answered `304`, or of a URL that GitHub already answered a `GITHUB_READ` REST `GET` of the same grant for on this pod in the same UTC hour, the hour each answer arrived in, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
 | `broker_unusable_stored_session_names` | gauge | | Distinct invalid session names counted at startup, once per storage column. While the database of the NATS login's own tables is away, it counts the broker's own tables alone. No sample before the count completes or if the read fails. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
