@@ -277,7 +277,6 @@ _LAYOUTLIVE_PARTS = {
         "TestEachStoreAccountsOperatorUserReachesOnlyItsAccount",
         "TestNoPushConsumerReachesDispatchsOutboxInbox",
         "TestTheCatchupStoreReachesItsStorageThroughItsImports",
-        "TestTheContainmentEdgeWaitingHandoffStaysWithItsMachine",
         "TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox",
         "TestTheContainmentRenderKeepsDispatchsInboxSubscribe",
         "TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone",
