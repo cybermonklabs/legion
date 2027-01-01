@@ -20,11 +20,13 @@ import type {
 import { conversationPage, sampleNodes } from "../conversation-tree/tree-fixtures";
 import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
+import { Tiles } from "../dashboard/ProgressTiles";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import type { IssueTab } from "../refs/page-routes";
 import { NewIssueTabs } from "./NewIssueTabs";
+import { DASHBOARD_WORDS } from "./page-words";
 
 const { happyDOM, innerWidth } = window as unknown as {
   happyDOM: { setViewport(size: { width: number }): void };
@@ -40,6 +42,13 @@ const planned: IssueDetails = {
   plan_artifact_id: PLAN.id,
 };
 const block = (id: string, type: string) => ({ id, type }) as unknown as ArtifactBlock;
+
+const COVERAGE = {
+  requirements: Array.from({ length: 10 }, (_, index) => ({ block_id: `r-${index}` })),
+} as unknown as IssueCoverage;
+const RESULTS = {
+  checks: Array.from({ length: 20 }, (_, index) => ({ id: `c-${index}` })),
+} as unknown as IssueCheckResults;
 
 function drawRow(
   width: number,
@@ -65,12 +74,8 @@ function drawRow(
     pageParams: [null],
     pages: [conversationPage(sampleNodes())],
   });
-  client.setQueryData(issueCoverageQuery("CORE-1").queryKey, {
-    requirements: Array.from({ length: 10 }, (_, index) => ({ block_id: `r-${index}` })),
-  } as unknown as IssueCoverage);
-  client.setQueryData(standingResultsQuery("CORE-1", false).queryKey, {
-    checks: Array.from({ length: 20 }, (_, index) => ({ id: `c-${index}` })),
-  } as unknown as IssueCheckResults);
+  client.setQueryData(issueCoverageQuery("CORE-1").queryKey, COVERAGE);
+  client.setQueryData(standingResultsQuery("CORE-1", false).queryKey, RESULTS);
   client.setQueryData(issueDecisionsQuery("CORE-1", true).queryKey, {
     entries: Array.from({ length: 4 }, (_, index) => ({ ref: `d-${index}` })),
   } as unknown as IssueDecisions);
@@ -87,6 +92,14 @@ function drawRow(
         onBeforeTabChange={() => {}}
         onSelect={onSelect}
         page={{ threads: true, tree: true, views, works: true, written: views !== "tree" }}
+      />
+      <Tiles
+        asks={[]}
+        coverage={COVERAGE}
+        issue={planned}
+        results={RESULTS}
+        viewer="alice"
+        views={views}
       />
     </QueryClientProvider>
   );
@@ -132,11 +145,18 @@ test("at 1024 px one control reads the open tab and holds every tab", async () =
 });
 
 test.each([
-  ["the tree", "tree", ["Spec 3", "Verification 2"]],
-  ["the written documents", "today", ["Spec 10", "Verification 20"]],
-  ["both", "both", ["Spec 13", "Verification 22"]],
-  ["a view it does not know yet", "wait", ["Spec", "Verification"]],
-] as const)("Spec and Verification count the entries of %s", (_, views, counted) => {
-  drawRow(1025, { views });
-  expect(inTheRow().slice(2, 4)).toEqual([...counted]);
-});
+  ["the tree", "tree", ["Spec 3", "Verification 2"], ["3", "2"]],
+  ["the written documents", "today", ["Spec 10", "Verification 20"], ["10", "20"]],
+  ["both", "both", ["Spec 13", "Verification 22"], ["13", "22"]],
+  ["a view it does not know yet", "wait", ["Spec", "Verification"], ["0", "0"]],
+] as const)(
+  "Spec and Verification, and Dashboard's tiles of them, count the entries of %s",
+  (_, views, counted, whole) => {
+    drawRow(1025, { views });
+    expect(inTheRow().slice(2, 4)).toEqual([...counted]);
+    const { met, passed } = DASHBOARD_WORDS.tiles;
+    expect(
+      [met, passed].map((name) => screen.getByRole("meter", { name }).getAttribute("aria-valuemax"))
+    ).toEqual([...whole]);
+  }
+);

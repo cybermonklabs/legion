@@ -13,6 +13,7 @@ import {
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
+import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
@@ -32,6 +33,7 @@ export interface DashboardTabProps {
   readonly active?: boolean;
   readonly issueKey: string;
   readonly page: DashboardPage;
+  readonly views?: TreeViewsDrawn;
 }
 
 function threadReads(
@@ -50,6 +52,7 @@ export default function DashboardTab({
   active = true,
   issueKey,
   page,
+  views = "today",
 }: DashboardTabProps): ReactNode {
   const trees = page === "new";
   const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH });
@@ -156,6 +159,7 @@ export default function DashboardTab({
                 issue={readableIssue}
                 results={results.data}
                 viewer={viewer.data?.login}
+                views={views}
               />
             )}
             <Agents legion={legion} />

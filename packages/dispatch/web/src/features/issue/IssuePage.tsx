@@ -607,7 +607,12 @@ function IssueDetail({
       >
         {activatedTabs.dashboard ? (
           <React.Suspense fallback={null}>
-            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page={dashboard} />
+            <DashboardTab
+              active={activeTab === "dashboard"}
+              issueKey={issueKey}
+              page={dashboard}
+              views={treeViews}
+            />
           </React.Suspense>
         ) : null}
       </KeptPanel>
