@@ -1,11 +1,19 @@
 import type { ProxyConfig } from "./config.ts";
+import type { DispatchItem } from "./dispatch-request.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
 import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
+import {
+  dailyApprovalEventMatches,
+  dailyApprovalFollowups,
+  pendingDailyApproval,
+  recordedDailyApprovalReadFailure,
+} from "./learning-daily-approval-attribution.ts";
 import { holdDailyApprovals } from "./learning-daily-approval-holds.ts";
 import { recoverDailyAsk, savedDailyAskId } from "./learning-daily-asks.ts";
 import { batchRows, type DailyPlan, dailyBatches } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
+import { specRef } from "./learning-daily-followups-native.ts";
 import {
   type DailyFactRead,
   type DailyReadConfig,
@@ -221,6 +229,42 @@ export async function isOwnLearningAsk(
     if (pending.id === id) return true;
   }
   return possibleDailyAsk(candidates)(item);
+}
+
+export async function isOwnLearningApproval(
+  config: Pick<ProxyConfig, "owner">,
+  records: readonly ProxyEntry[],
+  item: DispatchItem
+): Promise<boolean> {
+  if (item.kind !== "approvals" || !item.artifact) return false;
+  const id = reviewAskId(item.item);
+  if (!id) return false;
+  const owner = config.owner.email.toLowerCase();
+  const { groups, held } = dailyApprovalFollowups(records, () =>
+    dailyPublications(records, owner, dayPlans(records, owner))
+  );
+  if (held.has(id)) return true;
+
+  const [document] = item.documents;
+  if (!document || item.documents.length !== 1) return false;
+  for (const [key, group] of groups) {
+    const pending = pendingDailyApproval(group);
+    if (
+      !pending ||
+      document.artifact_id !== pending.artifact ||
+      document.version < pending.version ||
+      (group.edit && group.edit.project !== item.project)
+    )
+      continue;
+    const ref = group.edit
+      ? specRef(group.edit)
+      : `dispatch://${item.project}/artifact/${pending.artifact}`;
+    if (recordedDailyApprovalReadFailure(records, owner, ref, key, pending.artifact)) return true;
+    for await (const match of dailyApprovalEventMatches(pending, ref)) {
+      if (match.id === id && match.project === item.project) return true;
+    }
+  }
+  return false;
 }
 
 export async function holdUnreceiptedLearningAsks(

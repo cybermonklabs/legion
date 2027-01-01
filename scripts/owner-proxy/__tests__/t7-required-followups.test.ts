@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import type { DispatchItem } from "../../../skills/owner-proxy/scripts/lib/dispatch-request.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { holdDailyApprovals } from "../../../skills/owner-proxy/scripts/lib/learning-daily-approval-holds.ts";
 import {
@@ -14,6 +15,7 @@ import type { DailyEdit } from "../../../skills/owner-proxy/scripts/lib/learning
 import type { AppliedSpecEdit } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups.ts";
 import { approvalFollowupKey } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups-native.ts";
 import { specNotice } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups-notices.ts";
+import { isOwnLearningApproval } from "../../../skills/owner-proxy/scripts/lib/learning-daily-schedule.ts";
 import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
 import { withDailyLearningFixture } from "./fixtures/t7-daily-learning-native.ts";
 
@@ -545,3 +547,131 @@ test.each([eventHead(root), eventPage(root, 2)])(
     }
   }
 );
+
+const standaloneConfig = { owner: { email: owner, github: "fixture-owner" } };
+const approvalWriter = "approval-writer";
+const approvalId = "20000000-0000-4000-8000-000000000001";
+const otherApprovalId = "20000000-0000-4000-8000-000000000002";
+const wrongVersionId = "20000000-0000-4000-8000-000000000003";
+const beforeSendId = "20000000-0000-4000-8000-000000000004";
+
+function standaloneApproval(id: string, version = 2): DispatchItem {
+  return {
+    kind: "approvals",
+    item: `${spec}/ask/${id}`,
+    id,
+    artifact: "spec-service-md",
+    project: "CASE",
+    arrived: at,
+    revision: { documents: [{ artifact_id: artifact, version }] },
+    documents: [{ artifact_id: artifact, name: "spec-service.md", version }],
+  };
+}
+
+function approvalFollowup(fields: Record<string, unknown>) {
+  return newEntry({
+    kind: "proxy",
+    actor: `agent:${approvalWriter}`,
+    session: approvalWriter,
+    type: "learning_spec_followup",
+    followup_key: approvalFollowupKey({ artifact, version: 2 }),
+    write_operation: "learning_daily_approval",
+    artifact_id: artifact,
+    approval_version: 2,
+    ...fields,
+  });
+}
+
+test("standalone daily approval ownership checks the validated receipt even after renewal", async () => {
+  const rows = [
+    approvalFollowup({ state: "receipt", receipt_id: approvalId, opened_event_id: 906 }),
+    approvalFollowup({
+      state: "receipt",
+      receipt_id: otherApprovalId,
+      opened_event_id: 904,
+      artifact_id: otherArtifact,
+    }),
+  ];
+  expect(
+    await isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(approvalId, 3))
+  ).toBe(true);
+  expect(
+    await isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(otherApprovalId))
+  ).toBe(false);
+});
+
+test("standalone daily approval ownership proves an unreceipted send with its native event", async () => {
+  const writer = { kind: "session", id: approvalWriter, proven: true };
+  const person = { kind: "person", id: owner, proven: true };
+  function event(id: string, seq: number, actor = writer, version = 2) {
+    return {
+      id: 900 + seq,
+      seq,
+      type: "ask.opened",
+      project: "CASE",
+      artifact_id: artifact,
+      issue_key: null,
+      actor,
+      payload: {
+        id,
+        kind: "approval",
+        author: actor,
+        artifact_id: artifact,
+        issue_key: null,
+        approval: { documents: [{ artifact_id: artifact, version, requested_version: version }] },
+      },
+    };
+  }
+  const beforeSend = event(beforeSendId, 3);
+  const independent = event(otherApprovalId, 4, person);
+  const wrongVersion = event(wrongVersionId, 5, writer, 3);
+  const own = event(approvalId, 6);
+  const events = [beforeSend, independent, wrongVersion, own];
+  const rows = [
+    approvalFollowup({
+      state: "sending",
+      message: addedText,
+      after_seq: 2,
+      session: "previous-writer",
+    }),
+    approvalFollowup({ state: "sending", message: addedText, after_seq: 4 }),
+  ];
+  const spawn = Bun.spawn;
+  let unavailable = false;
+  try {
+    Bun.spawn = ((options: { cmd: string[] }) => {
+      const path = options.cmd[3];
+      expect(options.cmd).toEqual(["dispatch", "api", "--path", path]);
+      expect([eventHead(root), eventPage(root, 2)]).toContain(path);
+      const missing = unavailable && path === eventPage(root, 2);
+      return {
+        stdout: new Response(
+          JSON.stringify(
+            missing ? { code: "NOT_FOUND" } : path === eventHead(root) ? [own] : events
+          )
+        ).body,
+        stderr: new Response(missing ? "dispatch: status: 404" : "").body,
+        exited: Promise.resolve(missing ? 1 : 0),
+        kill() {},
+      };
+    }) as typeof Bun.spawn;
+    expect(
+      await isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(approvalId))
+    ).toBe(true);
+    expect(
+      await isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(otherApprovalId))
+    ).toBe(false);
+    expect(
+      await isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(wrongVersionId, 3))
+    ).toBe(false);
+    expect(
+      await isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(beforeSendId))
+    ).toBe(false);
+    unavailable = true;
+    await expect(
+      isOwnLearningApproval(standaloneConfig, rows, standaloneApproval(approvalId))
+    ).rejects.toThrow();
+  } finally {
+    Bun.spawn = spawn;
+  }
+});
