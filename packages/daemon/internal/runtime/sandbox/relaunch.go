@@ -782,7 +782,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
 		}
-		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable && noProcess {
+		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable && (noProcess || prepared.PreparedOn != nil) {
+			if !noProcess {
+				err = errors.Join(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
+			}
 			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))

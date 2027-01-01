@@ -540,7 +540,9 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null,
+			ended_at = case when l.checkout_refusal_generation = l.process_generation and l.session = '' then now() end,
+			checkout_refusal_generation = null
 			where l.claim_token = $1 and l.process_generation = $2 and $2 > 0 and l.issue = $3
 			  and l.process_locator is null and l.ended_at is null
 			  and (($4 and l.prepared_pod is null)
@@ -1080,9 +1082,17 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 				return false, err
 			}
 		}
+		if binding := supervise.UnprovedTaskCheckoutBinding(ctx, c.Generation); binding != "" {
+			if _, err := tx.Exec(ctx, `update task_agent_launches l set checkout_refusal_generation = $2
+				where l.claim_token = $1 and l.process_generation = $2 and $2 > 0 and l.issue = $3
+				  and l.binding_id = $4::uuid and l.process_locator is null and l.prepared_pod is not null
+				  and l.ended_at is null and l.session = ''`, c.Token, c.Generation, c.Issue, binding); err != nil {
+				return false, err
+			}
+		}
 		return over, nil
 	}
-	tag, err := tx.Exec(ctx, `update task_agent_launches l set process_locator = $3::jsonb, prepared_pod = null
+	tag, err := tx.Exec(ctx, `update task_agent_launches l set process_locator = $3::jsonb, prepared_pod = null, checkout_refusal_generation = null
 		where claim_token = $1 and process_generation = $2 and process_locator is null and ended_at is null
 		  and (nullif($4::jsonb, 'null'::jsonb) is null or coalesce(l.prepared_pod, 'null'::jsonb) = ($4::jsonb -> (l.binding_id::text)))`,
 		c.Token, c.Generation, c.Locator, adopting)
@@ -1224,8 +1234,8 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		}
 		var session string
 		err = tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
-			process_generation = case when $12 and session = '' then 0 else process_generation end,
-			process_locator = $6::jsonb, prepared_pod = null
+			process_generation = case when ($12 or checkout_refusal_generation = process_generation) and session = '' then 0 else process_generation end,
+			process_locator = $6::jsonb, prepared_pod = null, checkout_refusal_generation = null
 			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid
 			  and process_generation = $5 and task_key = $8 and team_run = $9::uuid and claim_token = $10
 			  and ((process_locator is null and prepared_pod = $11::jsonb)

@@ -887,6 +887,161 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 	cluster.requireServed(t)
 }
 
+func TestOldLauncherCheckoutRefusalWaitsForScopeProofAcrossDaemonRestart(t *testing.T) {
+	t.Parallel()
+	for _, scopeEnded := range []bool{false, true} {
+		name := "without proof"
+		if scopeEnded {
+			name = "with proof"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkOldLauncherCheckoutRefusal(t, scopeEnded)
+		})
+	}
+}
+
+func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
+	t.Helper()
+	ctx := t.Context()
+	const missingHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const presentHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	repo := ghrepo.MustParse("acme/widgets")
+	definition := dispatch.WorkflowTask{ID: "build", Agent: "implementer", Role: "implementer",
+		Type: "production", Repository: repo.String(), PullRequest: 41}
+	p := newPacedLaunchRig(t, definition, func(snapshot *dispatch.WorkflowSnapshot) {
+		snapshot.PullRequests = []dispatch.WorkflowPull{{
+			Repository: repo.String(), Number: 41, State: "open", Head: missingHead, Merge: missingHead,
+		}}
+	})
+	if _, err := p.st.OpenTreeLifecycle(ctx, p.project, p.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	board := &oldLauncherCheckoutDispatch{pacedLaunchDispatch: p.dispatch}
+	board.change(func() { board.worktree = true })
+	run := func(rig *issueRig, pods *sandbox.Runtime) error {
+		rig.sup.store, rig.sup.deps.Store = p.st, p.st
+		rig.sup.deps.Runtime, rig.sup.deps.Specs = pods, recoveredTaskSpecs(t, p.project, repo)
+		w := &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, dispatch: board, dispatchProject: "LEGION",
+			projectID: p.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+		snapshot, err := board.WorkflowSnapshot(ctx, p.issue)
+		if err != nil {
+			return err
+		}
+		return w.launchSelectedTask(ctx, snapshot, snapshot.Tasks[0])
+	}
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	podName := sandbox.SandboxName(worker)
+	cluster := newIssueSandboxAPI(suspendedTaskSandbox(podName, "original-sandbox", p.issue))
+	cluster.reportSuspensions()
+	url := cluster.serve(t)
+	opts := issueSandboxOptions(t, p.st, quietLogger())
+	opts.BootTimeout, opts.TerminationGrace = 5*time.Second, 100*time.Millisecond
+	oldCtx, stopOld := context.WithCancel(ctx)
+	defer stopOld()
+	pods, err := sandbox.New(oldCtx, sandboxRESTConfig(url), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := make(chan shimwire.LauncherStart, 3)
+	cluster.onPodReady = func(name, uid string, roles map[string]string) {
+		if key := roles[string(claim.RoleImplementer)]; key != "" {
+			go func() {
+				_ = serveImplementerOrders(oldCtx, pods, name, uid, key, starts, implementerOrderPeer{
+					refuse: 1, checkoutUnavailable: true, taskWorktrees: true,
+				})
+			}()
+		}
+	}
+	cluster.run(t)
+	if err := run(p.issueRig, pods); err == nil || errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("the old launcher's checkout refusal returned %v, want a failed Start without absence proof", err)
+	}
+	first := testwait.Receive(t, "the refused Start", starts)
+	before := p.launch()
+	if head := shimwire.EnvValue(first.Env, workspace.TaskWorktreeHeadVariable); head != missingHead ||
+		first.Generation != 1 || before.ProcessGeneration != 1 || before.PreparedPod == nil ||
+		before.EndedAt != nil || before.ProcessLocator != nil || len(board.ended) != 0 {
+		t.Fatalf("first Start had head %q and left launch %+v, retirements %v", head, before, board.ended)
+	}
+	saved, found, err := p.st.ReadClaim(ctx, worker)
+	if err != nil || !found || saved.Budgets.LaunchFailures != 1 {
+		t.Fatalf("the refusal charged %d launch failures, found claim %t, error %v, want one charge", saved.Budgets.LaunchFailures, found, err)
+	}
+	stopOld()
+	board.change(func() {
+		pull := &board.snapshot.PullRequests[0]
+		pull.Head, pull.Merge = presentHead, presentHead
+	})
+	restarted, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster.mu.Lock()
+	cluster.onPodReady = nil
+	key := cluster.launcherTokensLocked(podName)[string(claim.RoleImplementer)]
+	cluster.mu.Unlock()
+	proofs := make(chan uint64, 2)
+	go func() {
+		_ = serveImplementerOrders(ctx, restarted, podName, before.PreparedPod.Sandbox.PodUID, key, starts, implementerOrderPeer{
+			unprovedScope: !scopeEnded, proofs: proofs, taskWorktrees: true,
+		})
+	}()
+	testwait.Eventually(t, "the launcher to reconnect to the restarted daemon with an empty account", func() bool {
+		_, found, err := restarted.FindTaskProcess(ctx, worker, first.Generation)
+		return !found && err == nil
+	})
+	retryErr := run(newIssueRig(t), restarted)
+	if generation := testwait.Receive(t, "the restarted daemon to ask for scope proof", proofs); generation != first.Generation {
+		t.Fatalf("scope proof named generation %d, want %d", generation, first.Generation)
+	}
+	after := p.launch()
+	current, found, err := p.st.ReadClaim(ctx, worker)
+	if err != nil || !found || current.Budgets.LaunchFailures != 1 {
+		t.Fatalf("recovery charged %d launch failures, found claim %t, error %v, want one charge", current.Budgets.LaunchFailures, found, err)
+	}
+	if !scopeEnded {
+		if retryErr == nil || after.BindingID != before.BindingID || after.ProcessGeneration != first.Generation ||
+			after.EndedAt != nil || after.PreparedPod == nil || after.ProcessLocator != nil || len(starts) != 0 || len(board.ended) != 0 {
+			t.Fatalf("without proof, recovery returned %v and left launch %+v, sent %d Starts and retired %v",
+				retryErr, after, len(starts), board.ended)
+		}
+		cluster.requireServed(t)
+		return
+	}
+	if retryErr != nil || len(starts) != 1 {
+		t.Fatalf("after proof, recovery returned %v and sent %d Starts, want one successor", retryErr, len(starts))
+	}
+	next := <-starts
+	if head := shimwire.EnvValue(next.Env, workspace.TaskWorktreeHeadVariable); head != presentHead ||
+		next.Generation != first.Generation+1 || after.Launch != before.Launch+1 || after.BindingID == before.BindingID ||
+		after.ProcessGeneration != next.Generation || after.ProcessLocator == nil ||
+		len(board.ended) != 1 || board.ended[0] != before.TaskLaunchProof {
+		t.Fatalf("after proof, generation %d started at %q under launch %+v, retirements %v; want one retirement of the old binding and one successor at %s",
+			next.Generation, head, after, board.ended, presentHead)
+	}
+	cluster.requireServed(t)
+}
+
+type oldLauncherCheckoutDispatch struct {
+	*pacedLaunchDispatch
+	dispatch.RunReports
+	ended []claim.TaskLaunchProof
+}
+
+func (d *oldLauncherCheckoutDispatch) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof) (report.Retirement, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a := &d.snapshot.Attempts[0]
+	if launch.Issue != d.snapshot.Issue || launch.Task != a.TaskKey || launch.Attempt != a.ID || proof.TeamRun != a.TeamRun ||
+		len(a.Launches) != 1 || a.Launches[0].Number != launch.Launch || a.Launches[0].BindingID != proof.BindingID {
+		return report.Retirement{}, fmt.Errorf("unexpected checkout mismatch for %+v with proof %+v", launch, proof)
+	}
+	a.Launches[0].Retired = true
+	d.ended = append(d.ended, proof)
+	return report.Retirement{}, nil
+}
+
 func suspendedTaskSandbox(name, uid, issue string) map[string]any {
 	object := issueSandbox(name, uid, issue, issue)
 	object["spec"].(map[string]any)["operatingMode"] = "Suspended"
@@ -911,18 +1066,19 @@ func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, 
 }
 
 type implementerOrderPeer struct {
-	launcherID    string
-	state         shimwire.LauncherState
-	loseReply     uint64
-	refuse        uint64
-	refusal       shimwire.StartDisposition
-	refuseOnStop  uint64
-	stopped       chan<- uint64
-	unprovedScope bool
-	proofs        chan<- uint64
-	onStart       func() error
-	onConnect     func(*shimwire.Writer)
-	taskWorktrees bool
+	launcherID          string
+	state               shimwire.LauncherState
+	loseReply           uint64
+	refuse              uint64
+	refusal             shimwire.StartDisposition
+	checkoutUnavailable bool
+	refuseOnStop        uint64
+	stopped             chan<- uint64
+	unprovedScope       bool
+	proofs              chan<- uint64
+	onStart             func() error
+	onConnect           func(*shimwire.Writer)
+	taskWorktrees       bool
 }
 
 func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart, options implementerOrderPeer) error {
@@ -989,7 +1145,8 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 				continue
 			}
 			if command.Generation == options.refuse {
-				if err := write.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, Error: "could not finish Start", Disposition: options.refusal}); err != nil {
+				if err := write.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, Error: "could not finish Start",
+					Disposition: options.refusal, CheckoutUnavailable: options.checkoutUnavailable}); err != nil {
 					return err
 				}
 				continue

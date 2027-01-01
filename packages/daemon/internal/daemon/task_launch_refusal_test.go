@@ -57,6 +57,7 @@ type pacedLaunchDispatch struct {
 	team     func() (dispatch.WorkflowSnapshot, error)
 	unread   error
 	refuse   func(sent report.Binding) error
+	worktree bool
 	sent     []report.Binding
 }
 
@@ -89,6 +90,10 @@ func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 		return report.Confirmation{}, unknownLaunch
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: sent.Repository, PullRequest: sent.PullRequest, Revision: sent.Revision}
+	if d.worktree {
+		placement.Workspace = "worktree"
+		placement.PlaceKey = claim.TaskBranch(issue, d.snapshot.Attempts[at].TaskKey)
+	}
 	launches := slices.Clone(d.snapshot.Attempts[at].Launches)
 	row := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number })
 	if row < 0 {

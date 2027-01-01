@@ -17,8 +17,9 @@ type owedClaimWrite struct {
 }
 
 type taskStartRefusal struct {
-	binding    string
-	generation uint64
+	binding                 string
+	generation              uint64
+	checkoutNeedsScopeProof bool
 }
 
 func (m *Machine) withOwedTaskStartRefusal(ctx context.Context) context.Context {

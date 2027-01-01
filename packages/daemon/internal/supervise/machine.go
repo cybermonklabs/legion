@@ -1167,7 +1167,16 @@ type refusedTaskStart struct{}
 
 func RefusedTaskStartBinding(ctx context.Context, generation uint64) string {
 	refusal, _ := ctx.Value(refusedTaskStart{}).(taskStartRefusal)
-	if refusal.generation != generation {
+	if refusal.generation != generation || refusal.checkoutNeedsScopeProof {
+		return ""
+	}
+	return refusal.binding
+}
+
+// UnprovedTaskCheckoutBinding identifies the checkout refusal of a prepared start that still needs scope proof.
+func UnprovedTaskCheckoutBinding(ctx context.Context, generation uint64) string {
+	refusal, _ := ctx.Value(refusedTaskStart{}).(taskStartRefusal)
+	if refusal.generation != generation || !refusal.checkoutNeedsScopeProof {
 		return ""
 	}
 	return refusal.binding
@@ -1348,10 +1357,16 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation)
 	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted)
+	checkoutNeedsScopeProof := binding != "" && errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
+	refusal := taskStartRefusal{binding: binding, generation: m.claim.Generation, checkoutNeedsScopeProof: checkoutNeedsScopeProof}
 	if starting.Err() != nil {
 		m.recordCutStartWithoutProcess(starting, err)
 		if binding == "" || errors.Is(context.Cause(starting), ErrStartCutShort) ||
 			!preparationRefused && !noProcessStarted {
+			if checkoutNeedsScopeProof {
+				recording := context.WithValue(context.WithoutCancel(starting), refusedTaskStart{}, refusal)
+				return errors.Join(err, m.persist(recording))
+			}
 			return err
 		}
 		preparationRefused = true
@@ -1362,8 +1377,8 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	if held {
 		ctx = starting
 	}
-	if binding != "" && (preparationRefused || noProcessStarted) {
-		ctx = context.WithValue(ctx, refusedTaskStart{}, taskStartRefusal{binding: binding, generation: m.claim.Generation})
+	if binding != "" && (preparationRefused || noProcessStarted || checkoutNeedsScopeProof) {
+		ctx = context.WithValue(ctx, refusedTaskStart{}, refusal)
 	}
 	if held {
 		m.claim.State = StateQueued

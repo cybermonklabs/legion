@@ -664,6 +664,9 @@ var ErrProcessStartStopped = errors.New("the issue stopped before process creati
 // run before saved. Only the login of that run can send it, and the next run ends that login.
 var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
 
+// ErrPreparedCheckoutNeedsScopeProof marks a prepared Start whose checkout failed and whose scope may still run.
+var ErrPreparedCheckoutNeedsScopeProof = errors.New("the prepared task start could not open its checkout and needs scope-end proof")
+
 var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
 
 type noProcessStarted struct{ error }
