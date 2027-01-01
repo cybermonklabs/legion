@@ -693,7 +693,7 @@ func (s *Service) runMargin(op *liveOperation, markID string, plain any) (*pmdoc
 		return nil, err
 	}
 	if outsideSchema != nil {
-		return nil, outsideSchema
+		return nil, errors.New(outsideSchema.Error())
 	}
 	if err := margin.refusal(); err != nil {
 		return nil, err
