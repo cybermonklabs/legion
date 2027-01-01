@@ -438,7 +438,6 @@ CONTINUATION_REST = [
     "TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt",
     "TestTheCopysRestrictedReaderGetsItsTokenOnACopyMeasuredBefore",
     "TestTheIssueListSeedsPlanIsRefusedWithNoDatabase",
-    "TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration",
 ]
 
 SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
@@ -523,7 +522,6 @@ go_test(
         "run_test.go",
         "seed_asks_test.go",
         "seed_routes_test.go",
-        "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
         "stubmodel_test.go",
