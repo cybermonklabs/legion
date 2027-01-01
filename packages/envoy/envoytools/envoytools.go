@@ -270,7 +270,7 @@ func checkUnsubscribe(a arguments) []string {
 func checkBroadcast(a arguments) []string {
 	var problems []string
 	if a.text("machine") != "" && a.flag("all_machines") {
-		problems = append(problems, "choose machine or all_machines, not both")
+		problems = append(problems, "Choose machine or all_machines.")
 	}
 	if !a.flag("dry_run") && strings.TrimSpace(a.text("message")) == "" {
 		problems = append(problems, "message is required unless dry_run is true")
