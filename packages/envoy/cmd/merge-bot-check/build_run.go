@@ -325,6 +325,9 @@ type bepRead struct {
 	BaseMetadata bool `json:"base_metadata,omitempty"`
 	// The forms in which the stream named its base.
 	baseAsMetadata, baseAsOption bool
+	// BuildFailed lists the targets whose build failed: Bazel completed them without success and
+	// not as aborted. A target in Failed and not here was aborted: Bazel kept it from running.
+	BuildFailed []string `json:"build_failed,omitempty"`
 }
 
 type bepTest struct {
@@ -1557,7 +1560,7 @@ func (bep *bepRead) nameBase(base string, metadata bool) error {
 
 func readBEP(r io.Reader) (bepRead, error) {
 	bep := bepRead{Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
-	built := map[string]bool{}
+	built, buildFailed := map[string]bool{}, map[string]bool{}
 	events := map[string]*bepLabelEvents{}
 	of := func(label string) *bepLabelEvents {
 		if events[label] == nil {
@@ -1618,7 +1621,7 @@ func readBEP(r io.Reader) (bepRead, error) {
 			if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
 				failure = detail.Message
 			}
-			bep.Failed[label] = failure
+			bep.Failed[label], buildFailed[label] = failure, true
 			of(label).builds[e.ID.Completed.Configuration.ID]++
 		}
 		return nil
@@ -1627,6 +1630,9 @@ func readBEP(r io.Reader) (bepRead, error) {
 		return bep, err
 	}
 	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, append([]string{}, slices.Sorted(maps.Keys(built))...)
+	if len(buildFailed) > 0 {
+		bep.BuildFailed = slices.Sorted(maps.Keys(buildFailed))
+	}
 	for label, test := range bep.Tests {
 		bep.Tests[label] = events[label].judge(test)
 	}
