@@ -13,7 +13,7 @@ type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
 type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
 type Thread = Row<Result<"/api/v1/issues/{key}/messages", "get">>;
 type Checks = Result<"/api/v1/issues/{key}/results", "get">;
-type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
+type DocumentRead = Result<"/api/v2/artifacts/{id}", "get">;
 type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
 type Projects = Result<"/api/v1/projects", "get">;
 
@@ -65,11 +65,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string): Promise<T> {
+async function prod<T>(path: string, api: "v1" | "v2" = "v1"): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v1/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${api}/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -220,8 +220,11 @@ async function anchorOn(
     places.push(at);
   if (places.length === 0) return undefined;
   if (places.length === 1) return { artifact: copyDocument, quote };
-  const blocks = await prod<Blocks>(`artifacts/${source.anchor?.artifact_id}/blocks`);
-  const kind = blocks.find((block) => block.id === source.anchor?.block_id)?.type;
+  const { blocks } = await prod<DocumentRead>(
+    `artifacts/${source.anchor?.artifact_id}?include=blocks`,
+    "v2"
+  );
+  const kind = blocks?.find((block) => block.id === source.anchor?.block_id)?.type;
   const heading = (at: number) =>
     /^#{1,6}\s/.test(markdown.slice(markdown.lastIndexOf("\n", at) + 1));
   const fitting = places

@@ -34,14 +34,13 @@ test("keystrokes typed into a room whose process slept through its document's re
   await expect(editor).toHaveAttribute("contenteditable", "true");
   await expect(connectedDot(page)).toBeVisible();
   const origin = new URL(page.url()).origin;
-  const artifactUrl = `${origin}/api/v1/artifacts/${id}`;
   await editor.click();
-  await awaitQuiet(page, `${artifactUrl}/text`);
+  await awaitQuiet(page, `${origin}/api/v1/artifacts/${id}/text`);
 
   const frozen = await freezeDispatchAWithoutOwnerLock(issue.key);
   let removed = 0;
   try {
-    const answer = await page.request.delete(artifactUrl, {
+    const answer = await page.request.delete(`${origin}/api/v2/artifacts/${id}`, {
       headers: { Origin: origin, ...pinnedTo("b") },
     });
     removed = answer.status();

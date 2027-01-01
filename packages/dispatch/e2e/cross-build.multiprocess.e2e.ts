@@ -1391,11 +1391,11 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
     const answers: string[] = [];
     for (const [method, path] of [
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
+      ["DELETE", `/api/v2/artifacts/${spare.artifact.id}`],
       ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
       ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
       ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
+      ["DELETE", `/api/v2/artifacts/${spare.artifact.id}`],
     ] as const) {
       const answer = await fetch(new URL(path, baseUrl), {
         body: method === "POST" ? "{}" : undefined,

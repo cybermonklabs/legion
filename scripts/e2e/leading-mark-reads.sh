@@ -400,9 +400,9 @@ def main():
     before = {artifact: seed(artifact, markdown) for artifact, markdown in seeds.items()}
     counts = {}
     for artifact in before:
-        status, answer = call("GET", f"/api/v1/artifacts/{artifact}")
+        status, answer = call("GET", f"/api/v2/artifacts/{artifact}")
         check(f"document read of {artifact[:8]} answers 200", status == 200, str(status))
-        counts[artifact] = len((answer or {}).get("versions") or [])
+        counts[artifact] = (answer or {}).get("version_count")
         status, answer = call("GET", f"/api/v1/artifacts/{artifact}/versions/1", trees=True)
         check(f"version read of {artifact[:8]} answers 200 with the stored bytes",
               status == 200 and (answer or {}).get("markdown") == seeds[artifact], f"{status} {str(answer)[:160]}")
@@ -421,7 +421,7 @@ def main():
                   lr[block["from"]:block["to"]].rstrip("\n") == want_callout_lf, repr(lr[block["from"]:block["to"]][:120]))
         check("version blocks read: the rendering it answers holds no mark", MARK not in lr, repr(lr[:12]))
 
-    status, text = call("GET", f"/api/v1/artifacts/{doc}/text?blocks=true", trees=True)
+    status, text = call("GET", f"/api/v2/artifacts/{doc}?include=text,blocks", trees=True)
     check("text read answers 200", status == 200, f"{status} {str(text)[:200]}")
     tree = (text or {}).get("markdown_tree") or {}
     rendering = (text or {}).get("markdown") or ""
@@ -612,8 +612,8 @@ def main():
     check("piece document: stored with the later U+FEFFs as themselves",
           pmarkdown == 'Doc intro words.\n\n\ufeff# Not a heading in the doc\n\n:::callout{#c9 kind="note" title="T"}\n\ufeffCallout marked words.\n:::\n',
           repr(pmarkdown))
-    status, dblocks = call("GET", f"/api/v1/artifacts/{pdoc['id']}/blocks")
-    blocks_list = (dblocks or {}).get("blocks") if isinstance(dblocks, dict) else dblocks
+    status, dblocks = call("GET", f"/api/v2/artifacts/{pdoc['id']}?include=blocks")
+    blocks_list = (dblocks or {}).get("blocks")
     observe("piece document blocks", f"{status} {str(blocks_list)[:300]}")
     marked_paragraphs = [
         b for b in blocks_list or []
@@ -646,9 +646,10 @@ def main():
               status == 200 and one_paragraph(atree, "Which one ships?"), f"{status} {json.dumps(atree)[:300]}")
 
     for artifact, state in before.items():
-        status, answer = call("GET", f"/api/v1/artifacts/{artifact}")
+        status, answer = call("GET", f"/api/v2/artifacts/{artifact}")
         check(f"version count of {artifact[:8]} unchanged by the reads",
-              len((answer or {}).get("versions") or []) == counts[artifact], f"{counts[artifact]} -> {len((answer or {}).get('versions') or [])}")
+              status == 200 and (answer or {}).get("version_count") == counts[artifact],
+              f"{counts[artifact]} -> {status} {(answer or {}).get('version_count')}")
         after = stored_state(artifact)
         check(f"stored bytes of {artifact[:8]} unchanged by the reads", after == state, f"{state} -> {after}")
 
@@ -689,7 +690,7 @@ def main():
     status, edited = call("POST", f"/api/v1/artifacts/{artifact}/edits",
                           {"ops": [{"op": "insert", "before": "start", "markdown": MARK + "First words."}]})
     check("insert of a piece starting with U+FEFF at the start answers 200", status == 200, f"{status} {str(edited)[:300]}")
-    status, text = call("GET", f"/api/v1/artifacts/{artifact}/text", trees=True)
+    status, text = call("GET", f"/api/v2/artifacts/{artifact}?include=text", trees=True)
     markdown = (text or {}).get("markdown") or ""
     check("the inserted piece keeps its U+FEFF as content, written as the reference at the start",
           markdown == "&#xFEFF;First words.\n\nSecond paragraph.\n", repr(markdown))

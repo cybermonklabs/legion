@@ -92,8 +92,7 @@ async function expectTheSamePage(page: Page): Promise<void> {
 }
 
 async function newestVersion(artifactId: string): Promise<number> {
-  const newest = async () =>
-    Math.max(...((await getArtifact(artifactId)).versions ?? []).map(({ number }) => number));
+  const newest = async () => (await getArtifact(artifactId)).latest_version ?? 0;
   await expect.poll(newest).toBeGreaterThan(1);
   return newest();
 }

@@ -14,7 +14,13 @@ import {
   seedPlan,
   withoutSpecAttachment,
 } from "./plan";
-import { type LinkCounts, type LinkSource, linkCounts, linkSources } from "./production";
+import {
+  blockCount,
+  type LinkCounts,
+  type LinkSource,
+  linkCounts,
+  linkSources,
+} from "./production";
 import { churnUntil, type TuplesLog, type TuplesReport, type TuplesRound } from "./tuples";
 
 export interface SourceDocument {
@@ -58,8 +64,8 @@ export class Preview {
     return new Preview(base, await devSignInCookie(base, login));
   }
 
-  async status(path: string): Promise<number> {
-    const response = await fetch(new URL(`/api/v1/${path}`, this.base), {
+  async artifactStatus(id: string): Promise<number> {
+    const response = await fetch(new URL(`/api/v2/artifacts/${id}`, this.base), {
       headers: { Cookie: this.cookie },
     });
     await response.body?.cancel();
@@ -96,9 +102,9 @@ export class Preview {
   }
 
   async blocks(id: string): Promise<number> {
-    const answer = await this.send("GET", `artifacts/${id}/blocks`);
-    if (!Array.isArray(answer)) throw new Error("the preview's blocks of a document are no list");
-    return answer.length;
+    const count = blockCount(await this.request("GET", `/api/v2/artifacts/${id}?include=blocks`));
+    if (count === undefined) throw new Error("the preview's blocks of a document are no list");
+    return count;
   }
 
   async lensKind(): Promise<string> {

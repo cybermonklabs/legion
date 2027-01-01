@@ -3,7 +3,7 @@ import path from "node:path";
 import {
   createHandoff,
   createIssue,
-  getArtifact,
+  everyArtifactVersion,
   getArtifactVersion,
   getIssue,
   patchIssue,
@@ -146,9 +146,8 @@ export async function captureScored(file: string, runDir: string): Promise<void>
     const artifacts: Captured["issues"][number]["artifacts"] = [];
     for (const artifact of issue.artifacts ?? []) {
       if (artifact.kind !== "doc") continue;
-      const read = await getArtifact(artifact.id, reader);
       const versions: Captured["issues"][number]["artifacts"][number]["versions"] = [];
-      for (const version of read.versions ?? []) {
+      for (const version of await everyArtifactVersion(artifact.id, reader)) {
         const text = await getArtifactVersion(artifact.id, version.number, reader);
         versions.push({
           version: version.number,

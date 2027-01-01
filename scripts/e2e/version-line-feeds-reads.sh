@@ -369,7 +369,7 @@ def read_all(doc, key, cut, project=None):
     got["blocks"] = call("GET", f"{owner}/artifacts/{doc['slug']}/blocks?as_of={q}")
     for form, headers in (("asks", {"Dispatch-Asks": "1"}), ("kept", {})):
         for with_blocks in (False, True):
-            path = f"/api/v1/artifacts/{doc['id']}/text?as_of={q}" + ("&blocks=true" if with_blocks else "")
+            path = f"/api/v2/artifacts/{doc['id']}?include=text{',blocks' if with_blocks else ''}&as_of={q}"
             got[f"text-{form}-{'blocks' if with_blocks else 'plain'}"] = call("GET", path, headers=headers)
     return got
 

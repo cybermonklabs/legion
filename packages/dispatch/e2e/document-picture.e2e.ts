@@ -619,5 +619,5 @@ test("pending picture: a lost answer replays under one key and stores one versio
   const pic = await uploaded(page, document, shot);
   await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
   expect(uploads.keys()).toEqual([expect.any(String), uploads.keys()[0]]);
-  expect((await getArtifact(pic.id)).versions?.map(({ number }) => number)).toEqual([1]);
+  expect(await getArtifact(pic.id)).toMatchObject({ latest_version: 1, version_count: 1 });
 });

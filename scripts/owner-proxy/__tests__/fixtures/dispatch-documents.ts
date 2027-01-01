@@ -132,7 +132,7 @@ export class DispatchDocuments {
         body: { id: doc.id, name: doc.name, slug, kind: "doc", project },
       };
     }
-    const text = /^\/api\/v1\/artifacts\/([^/?]+)\/text\?blocks=true$/.exec(path);
+    const text = /^\/api\/v2\/artifacts\/([^/?]+)\?include=text,blocks$/.exec(path);
     if (text === null) return undefined;
     const doc = [...this.#docs.values()].find((d) => d.id === text[1]);
     if (doc === undefined) {

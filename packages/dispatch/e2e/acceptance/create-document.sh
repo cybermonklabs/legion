@@ -167,11 +167,11 @@ pass 2 "the line says Launch notes was made as an empty document, naming $made_r
 get "/api/v1/references?to=$(q "$made_ref")"
 want_status 200 3 "read $made_ref"
 doc_id="$(jq -er '.node.id' "$work/body")" || fail 3 "read $made_ref" "no node id: $(body)"
-get "/api/v1/artifacts/$doc_id"
+get "/api/v2/artifacts/$doc_id"
 want_status 200 3 "read the document"
 want_json 3 "the document is a doc holding one version" '["Launch notes","doc",1]' \
-  '[.name, .kind, (.versions | length)]'
-get "/api/v1/artifacts/$doc_id/text"
+  '[.name, .kind, .version_count]'
+get "/api/v2/artifacts/$doc_id?include=text"
 want_status 200 3 "read the document's text"
 want_json 3 "the document's markdown is empty" '""' '.markdown'
 pass 3 "$made_ref reads back one version whose markdown is empty"

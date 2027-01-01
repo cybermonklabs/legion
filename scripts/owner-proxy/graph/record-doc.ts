@@ -105,7 +105,7 @@ async function readRecordDocument(
   if (id === "" || field(meta, "kind") !== "doc") {
     throw new Unreadable(`${name} cannot be read: ${metaPath} answered no document`);
   }
-  const textPath = `/api/v1/artifacts/${id}/text?blocks=true`;
+  const textPath = `/api/v2/artifacts/${id}?include=text,blocks`;
   const text = await ask(textPath);
   const markdown = field(text, "markdown");
   const token = field(text, "token");

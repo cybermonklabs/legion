@@ -79,7 +79,7 @@ async function roomClosesOnA(open: OpenDocument): Promise<number> {
 }
 
 async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
-  const { artifactUrl, origin, page } = open;
+  const { artifactUrl, id, origin, page } = open;
   const closesBefore = await roomClosesOnA(open);
   const editor = documentEditor(page);
   await editor.click();
@@ -94,7 +94,7 @@ async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
   const frozen = await freezeDispatchAWithoutOwnerLock(open.issue);
   let removed = { body: "", status: 0 };
   try {
-    const answer = await page.request.delete(artifactUrl, {
+    const answer = await page.request.delete(`${origin}/api/v2/artifacts/${id}`, {
       headers: { Origin: origin, ...pinnedTo("b") },
     });
     removed = { body: await answer.text(), status: answer.status() };
@@ -181,7 +181,7 @@ interface DocumentRead {
 }
 
 async function readDocumentOnA(open: OpenDocument, part: DocumentPart): Promise<DocumentRead> {
-  const answer = await fetch(new URL(`/api/v1/artifacts/${open.id}/${part}`, baseUrl), {
+  const answer = await fetch(new URL(`/api/v2/artifacts/${open.id}?include=${part}`, baseUrl), {
     headers: { ...(await userHeaders("alice", "a")), ...pinnedTo("a") },
   });
   const body = await answer.clone().text();
@@ -232,10 +232,7 @@ test("a page that opens the document's address on A as A runs again after sleepi
   await open.alice.close();
 });
 
-for (const [part, code] of [
-  ["text", "404 ARTIFACT_TEXT_NOT_FOUND"],
-  ["blocks", "404 ARTIFACT_NOT_FOUND"],
-] as const) {
+for (const part of ["text", "blocks"] as const) {
   // SLOW(>=2s): the live editor mounts around a stop of Dispatch A, and the row reads the document
   test(`reads of the ${part} on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room`, async ({
     browser,
@@ -249,7 +246,7 @@ for (const [part, code] of [
     );
     expect
       .soft([...new Set(reads.map((each) => each.answer))], `the answers of A to the ${part} read`)
-      .toEqual([code]);
+      .toEqual(["404 ARTIFACT_NOT_FOUND"]);
     expect
       .soft(reads.filter((each) => each.showedTyped).length, "reads that showed the keystrokes")
       .toBe(0);

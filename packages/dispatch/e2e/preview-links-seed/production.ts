@@ -78,6 +78,15 @@ export function linkSources(edges: readonly GraphEdge[], issueKey: string): Link
   });
 }
 
+export function blockCount(artifact: unknown): number | undefined {
+  return typeof artifact === "object" &&
+    artifact !== null &&
+    "blocks" in artifact &&
+    Array.isArray(artifact.blocks)
+    ? artifact.blocks.length
+    : undefined;
+}
+
 const RATE_LIMIT_WAIT_MS = 300_000;
 
 export async function throughRateLimit(
@@ -153,12 +162,10 @@ export class Production {
   async blocks(id: string): Promise<number | null> {
     const held = this.blockCounts.get(id);
     if (held !== undefined) return held;
-    const answer = await this.send(`/api/v1/artifacts/${id}/blocks`);
+    const answer = await this.send(`/api/v2/artifacts/${id}?include=blocks`);
     let count: number | null;
     if (!("refusal" in answer)) {
-      count = Array.isArray(answer.body) ? answer.body.length : 0;
-    } else if (answer.refusal.startsWith("NOT_DOCUMENT")) {
-      count = 0;
+      count = blockCount(answer.body) ?? 0;
     } else if (answer.refusal.startsWith("ARTIFACT_NOT_FOUND")) {
       this.unreadDocuments += 1;
       count = null;

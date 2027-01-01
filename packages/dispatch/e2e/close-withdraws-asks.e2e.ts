@@ -42,8 +42,7 @@ async function decisionState(artifactId: string): Promise<string | undefined> {
 }
 
 async function newestVersion(artifactId: string): Promise<number> {
-  const { versions } = await getArtifact(artifactId, { login: "alice" });
-  return Math.max(...(versions ?? []).map((version) => version.number));
+  return (await getArtifact(artifactId, { login: "alice" })).latest_version ?? 0;
 }
 
 interface Seeded {

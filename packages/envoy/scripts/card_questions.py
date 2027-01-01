@@ -248,7 +248,7 @@ def read_items(reader, wanted, slugs):
         if kind == "issue":
             read, error = reader.get("/api/v1/issues/" + quoted)
         elif kind == "document":
-            read, error = reader.get("/api/v1/artifacts/" + quoted)
+            read, error = reader.get("/api/v2/artifacts/" + quoted)
         elif kind in ("comment", "ask", "message"):
             read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
         else:
@@ -266,7 +266,9 @@ def read_items(reader, wanted, slugs):
                     if artifact.get("slug") == slug:
                         queue.append(("document", artifact["id"]))
         elif kind == "document":
-            text, error = reader.get("/api/v1/artifacts/%s/text?blocks=true" % quoted)
+            text, error = reader.get("/api/v2/artifacts/%s?include=text,blocks" % quoted)
+            if text is not None and "markdown" not in text:
+                text, error = None, "it is a %s, not a document" % text.get("kind")
             if text is None:
                 missing.append({"kind": kind, "id": ident, "why": "its text: %s" % error})
                 continue
@@ -467,7 +469,7 @@ def request(method, url, person, body=None, timeout=60):
 
 
 def block_texts(text):
-    """Each block of a document's text read (`/text?blocks=true`) by its id, as the text its byte
+    """Each block of a document's text read (`?include=text,blocks`) by its id, as the text its byte
     range cuts from the markdown's UTF-8."""
     raw = (text.get("markdown") or "").encode("utf-8")
     return {block["id"]: raw[block.get("from", 0):block.get("to", 0)].decode("utf-8", "replace")

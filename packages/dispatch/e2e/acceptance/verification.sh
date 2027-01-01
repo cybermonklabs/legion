@@ -639,7 +639,7 @@ else
   person_send GET "/api/v1/artifacts/$artifact/reviews"
   want_status 200 review "the person's review still answers after the edit"
   expect review "the review does not follow the latest bytes" "\"$h1\"" '.[0].content_sha256'
-  get "/api/v1/artifacts/$artifact"
+  get "/api/v2/artifacts/$artifact"
   want_status 200 review "the changed document answers"
   expect review "an unapproved edit leaves the approval stale" '"stale"' '.approval.state'
   expect review "the stale approval still names the approved bytes" "\"$h1\"" '.approval.content_sha256'

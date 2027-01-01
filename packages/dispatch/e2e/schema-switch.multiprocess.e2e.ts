@@ -23,7 +23,7 @@ import {
   createIssueArtifact,
   createProject,
   documentBase,
-  getArtifact,
+  everyArtifactVersion,
   getArtifactText,
   getArtifactVersion,
   userHeaders,
@@ -112,7 +112,7 @@ async function storedVersions(
   artifact: string,
   target: DispatchProcess
 ): Promise<{ newest: string; numbers: number[] }> {
-  const numbers = ((await getArtifact(artifact, { process: target })).versions ?? []).map(
+  const numbers = (await everyArtifactVersion(artifact, { process: target })).map(
     (version) => version.number
   );
   const last = numbers.at(-1);

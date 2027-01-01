@@ -32,7 +32,7 @@ async function textOn(
   id: string,
   target: DispatchProcess
 ): Promise<{ status: number; body: string }> {
-  const answer = await fetch(new URL(`/api/v1/artifacts/${id}/text`, baseUrl), {
+  const answer = await fetch(new URL(`/api/v2/artifacts/${id}?include=text`, baseUrl), {
     headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(target) },
   });
   return { body: await answer.text(), status: answer.status };

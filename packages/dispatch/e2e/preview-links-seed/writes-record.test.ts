@@ -204,9 +204,11 @@ describe("the seeder's record of each stand-in against production", () => {
         verdict: "met",
       },
     ]);
-    expect(seen.filter(({ path }) => path.endsWith("/blocks")).map(({ path }) => path)).toEqual([
-      "/api/v1/artifacts/pv-plan/blocks",
-      "/api/v1/artifacts/pv-notes/blocks",
+    expect(
+      seen.filter(({ path }) => path.endsWith("?include=blocks")).map(({ path }) => path)
+    ).toEqual([
+      "/api/v2/artifacts/pv-plan?include=blocks",
+      "/api/v2/artifacts/pv-notes?include=blocks",
     ]);
     const issue = {
       documents,
@@ -594,7 +596,7 @@ describe("the seeder's record of each stand-in against production", () => {
     });
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/issues/ACME-12",
-      "GET /api/v1/artifacts/pv-spec/blocks",
+      "GET /api/v2/artifacts/pv-spec?include=blocks",
     ]);
     held.blocks = { "pv-spec": 30 };
     const spec = await specCount(stand(), "ACME-12", 49);

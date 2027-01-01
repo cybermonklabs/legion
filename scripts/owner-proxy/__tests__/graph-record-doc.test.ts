@@ -250,7 +250,7 @@ test.each([
         if (path === `/api/v1/projects/REC/artifacts/${SLUG}`) {
           return { status: 200, body: { id: "doc-1", kind: "doc" } };
         }
-        if (path === "/api/v1/artifacts/doc-1/text?blocks=true") {
+        if (path === "/api/v2/artifacts/doc-1?include=text,blocks") {
           return { status: 200, body: { markdown, token: "sha256:t", blocks } };
         }
         return { status: 404, body: { error: "NOT_FOUND: not found" } };
