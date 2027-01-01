@@ -1,0 +1,6 @@
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=524288
+step lane buffers4g before 2
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=393216
+step lane buffers3g before 2
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=262144
+step lane buffers2g before 2
