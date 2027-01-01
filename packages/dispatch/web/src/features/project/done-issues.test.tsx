@@ -527,6 +527,63 @@ test("a project that went out of reach shows no 0 on the tab that is not open", 
   await screen.findByRole("heading", { name: "Page not found" });
 });
 
+test.each([
+  { read: "waits", says: "Loading closed issues…" },
+  { read: "fails", says: /Could not load closed issues/ },
+])(
+  "the open tab shows no number from before its table's own when a filter's read $read",
+  async ({ read, says }) => {
+    const server = answerDoneReads();
+    const client = openProject();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Open 0" }));
+    server.issues = [doneIssue(1, { closed_at: null, status: "todo" })];
+    act(() => void client.invalidateQueries());
+    expect(await screen.findByRole("tab", { name: "Open 1" })).toBeVisible();
+
+    const whole = Promise.withResolvers<void>();
+    if (read === "fails") server.failing = true;
+    else server.hold = { wholes: whole.promise };
+    await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
+    await user.click(screen.getByRole("option", { name: /^Done/ }));
+    expect(await screen.findByText(says)).toBeVisible();
+    expect(keysShown()).toEqual(["CORE-1"]);
+    expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+    whole.resolve();
+  }
+);
+
+test("a later read of the projects that fails leaves the page and its list", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  const client = openProject();
+  await screen.findByRole("tab", { name: "Open 1" });
+  await rowShown("CORE-1");
+
+  server.failingProjects = true;
+  server.issues = [doneIssue(1)];
+  act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
+  await waitFor(() => expect(client.getQueryState(projectsQuery().queryKey)?.status).toBe("error"));
+  expect(screen.getByRole("heading", { level: 1, name: "Core" })).toBeVisible();
+  expect(keysShown()).toEqual(["CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+});
+
+test("a list of projects without the project, whose next read fails, says that it could not load", async () => {
+  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  openProject("/projects/CORE/issues?view=done", (client) =>
+    client.setQueryData(projectsQuery().queryKey, [])
+  );
+  expect(await screen.findByText("Could not load this project.")).toBeVisible();
+});
+
+test("a project page whose projects were never read says that it could not load", async () => {
+  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByText("Could not load this project.")).toBeVisible();
+});
+
 test("the Board picked in Done opens the Board of the open issues", async () => {
   answerBoardReads([]);
   answerDoneReads({ issues: doneIssues(1) });

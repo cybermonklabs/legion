@@ -160,14 +160,36 @@ func heldUnder(p string) string {
 }
 
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
+	var finished bool
+	err := tx.QueryRow(ctx, `with ended as (
+		delete from outbox where id = $1 and lease_token = $2
+		returning kind, payload, first_publish, first_publish is null and not coalesce(`+hasUndecidedBeforeSQL+`, false) as unsent
+	), pending as (
+		delete from processed_events part using ended where part.source = $5 || $1::bigint::text
+		returning part.event_id
+	), linked as (
+		delete from processed_events link using ended
+		where ended.kind = 'notice' and ended.payload->>'kind' = $4 and link.source = $3 || $1::bigint::text
+		returning link.event_id::jsonb as mark, ended.unsent,
+			case when not coalesce(ended.first_publish ? 'notice_recorded', false)
+				then coalesce(ended.first_publish::text, (select `+verificationPublicationJoinSQL+` from pending)) end as publication
+	), forgotten as (
+		delete from processed_events held using linked
+		where linked.unsent and linked.publication is null and held.source = linked.mark->>0 and held.event_id = linked.mark->>1
+	), saved as (
+		insert into processed_events (source, event_id)
+		select $5 || (mark->>0) || '/' || (mark->>1), `+verificationPublicationPartSQL+`
+		from linked `+verificationPublicationPartsSQL+`
+	)
+	select exists(select 1 from ended)`, id, leaseToken, verificationNoticeQueueMarkPrefix,
+		string(ProductionVerificationEndedNotice), verificationNoticeReplayMarkPrefix).Scan(&finished)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
 	}
-	if tag.RowsAffected() == 1 {
+	if finished {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
+	tag, err := tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
 		first_publish = null, first_reading = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
@@ -312,9 +334,22 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 // that an earlier attempt got no decision. The row keeps that until it ends, since the refusal of a later attempt does
 // not say what became of an earlier one.
 func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error {
-	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null,
-		send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+` else send_fault end
-		where id = $1 and `+heldUnder("$2"), id, leaseToken, undecidedBefore); err != nil {
+	if _, err := tx.Exec(ctx, `with pinned as (
+		select id, first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update
+	), counted as (
+		update outbox set refusals = refusals + 1, first_publish = null,
+			send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+` else send_fault end
+		from pinned where outbox.id = pinned.id
+		returning outbox.kind, outbox.payload, pinned.first_publish::text as publication, pinned.first_publish ? 'notice_recorded' as decided
+	)
+	insert into processed_events (source, event_id)
+	select $6 || $1::bigint::text, `+verificationPublicationPartSQL+`
+	from counted `+verificationPublicationPartsSQL+`
+	where $3 and counted.kind = 'notice' and counted.payload->>'kind' = $5 and not counted.decided
+		and exists (select from processed_events where source = $4 || $1::bigint::text)
+		and not exists (select from processed_events where source = $6 || $1::bigint::text)`,
+		id, leaseToken, undecidedBefore, verificationNoticeQueueMarkPrefix, string(ProductionVerificationEndedNotice),
+		verificationNoticeReplayMarkPrefix); err != nil {
 		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
 	}
 	return nil

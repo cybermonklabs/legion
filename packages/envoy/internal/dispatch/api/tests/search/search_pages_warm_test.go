@@ -4,13 +4,21 @@ package search_test
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,8 +60,8 @@ func TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase(t *testing.T) {
 		{"a second pass for the same start", started, 0},
 		{"the first pass after a later start", started.Add(time.Second), blocks},
 	} {
-		if done, read := search.WarmSearchPagesForTest(ctx, clock.Real(), database, pass.started); !done || read != pass.want {
-			t.Errorf("%s: done %t with %d pages read, want true with %d", pass.name, done, read, pass.want)
+		if done, read, err := search.WarmSearchPagesForTest(ctx, clock.Real(), database, pass.started); !done || read != pass.want || err != nil {
+			t.Errorf("%s: done %t with %d pages read, want true with %d: %v", pass.name, done, read, pass.want, err)
 		}
 	}
 }
@@ -77,7 +85,7 @@ func TestAPassOverTheSearchPagesCutShortIsLeftToTheNext(t *testing.T) {
 	defer stop()
 	ended := make(chan bool, 1)
 	go func() {
-		done, _ := search.WarmSearchPagesForTest(passing, clock.Real(), database, started)
+		done, _, _ := search.WarmSearchPagesForTest(passing, clock.Real(), database, started)
 		ended <- done
 	}()
 	testwait.Until(t, "the pass to wait for the lock of search_items", func() (int, bool) {
@@ -95,29 +103,201 @@ func TestAPassOverTheSearchPagesCutShortIsLeftToTheNext(t *testing.T) {
 		t.Fatal(err)
 	}
 	if read := testwait.Until(t, "the next pass to run once the session of the stopped one has freed the lease", func() (int64, bool) {
-		done, read := search.WarmSearchPagesForTest(ctx, clock.Real(), database, started)
+		done, read, _ := search.WarmSearchPagesForTest(ctx, clock.Real(), database, started)
 		return read, done
 	}); read != blocks {
 		t.Errorf("the pass after the one that was stopped read %d pages, want %d", read, blocks)
 	}
 }
 
-// Where the relations together exceed effective_cache_size, the pass leaves out the last ones.
+type pagesLog struct{ logtest.Buffer }
+
+// lines counts the closing line of a pass, the warning of a failed read and the last warning of a process that gives up.
+func (l *pagesLog) lines() (counts [3]int) {
+	for i, line := range []string{search.SearchPagesWarmLineForTest, search.SearchPagesWarmFailedLineForTest, search.SearchPagesWarmGivenUpLineForTest} {
+		counts[i] = strings.Count(l.String(), line)
+	}
+	return counts
+}
+
+func searchPagesWarmer() (turn func(context.Context, clock.Clock, *store.Store) int64, log *pagesLog) {
+	log = &pagesLog{}
+	return search.SearchPagesWarmerForTest(slog.New(slog.NewTextHandler(log, nil))), log
+}
+
+// A pass in which a read of the pages fails is not recorded and writes no closing line: the process tries again at its next turn, and the turn that reads to the end does both.
+// A process whose reads fail three times for one start of the server says so once and reads no more for it.
 //
-// Negative control: a list without the limit names all four.
-func TestTheSearchPagesStayWithinTheCacheOfTheDatabase(t *testing.T) {
+// A cancelled statement ends with the error that the server's statement timeout gives.
+//
+// Negative control: a pass that is recorded although a read failed leaves the next turn nothing to read, and a process without the limit reads the pages at its fourth turn.
+func TestAFailedReadOfTheSearchPagesIsTriedAgainThreeTimes(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database, _, blocks := searchPagesOf(t)
+	database, started, blocks := searchPagesOf(t)
+	recorded := func() bool {
+		t.Helper()
+		served, err := duty.PeriodServed(ctx, database.Pool, "search-pages-warm", started, time.Microsecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return served
+	}
+	fail := func(turn func(context.Context, clock.Clock, *store.Store) int64, log *pagesLog, want [3]int) {
+		t.Helper()
+		gate, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback(context.Background())
+		if _, err := gate.Exec(ctx, `lock table search_items in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan int64, 1)
+		go func() { ended <- turn(ctx, clock.Real(), database) }()
+		testwait.Until(t, "the turn to wait for the lock of search_items and to be cancelled", func() (int, bool) {
+			var cancelled int
+			if err := gate.QueryRow(ctx, `select count(*) filter (where pg_cancel_backend(pid)) from pg_locks
+				where relation = 'search_items'::regclass and not granted and database = (select oid from pg_database where datname = current_database())`).Scan(&cancelled); err != nil {
+				t.Fatal(err)
+			}
+			return cancelled, cancelled > 0
+		})
+		if read := testwait.Receive(t, "the turn whose read was cancelled to end", ended); read != 0 || recorded() || log.lines() != want {
+			t.Fatalf("the turn whose read was cancelled: %d pages, recorded %t, closing lines, warnings and last warnings %v, want 0, false and %v", read, recorded(), log.lines(), want)
+		}
+	}
+	failing, failed := searchPagesWarmer()
+	for _, want := range [][3]int{{0, 1, 0}, {0, 2, 0}, {0, 3, 1}} {
+		fail(failing, failed, want)
+	}
+	if read := failing(ctx, clock.Real(), database); read != 0 || failed.lines() != [3]int{0, 3, 1} {
+		t.Errorf("the turn after three that failed: %d pages, lines %v, want 0 and no new line", read, failed.lines())
+	}
+	other, log := searchPagesWarmer()
+	fail(other, log, [3]int{0, 1, 0})
+	if read := testwait.Until(t, "the next turn to run once the lease is free", func() (int64, bool) {
+		read := other(ctx, clock.Real(), database)
+		return read, read > 0
+	}); read != blocks || !recorded() || log.lines() != [3]int{1, 1, 0} || !strings.Contains(log.String(), `complete=true left_out=""`) {
+		t.Errorf("the turn after one that failed: %d pages, recorded %t, lines %v, want %d, true and one closing line with nothing left out:\n%s", read, recorded(), log.lines(), blocks, log)
+	}
+}
+
+// brokenPageReads lists the relations as the database has them and fails at the first read of their pages.
+type brokenPageReads struct{ store.Queryer }
+
+func (q brokenPageReads) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	return q.Queryer.QueryRow(ctx, `select 1 / 0`)
+}
+
+// A read of the pages themselves that fails ends the pass with its error and without the closing line.
+//
+// Negative control: a pass that goes on with the next relation after a failed read writes the line.
+func TestAFailedReadOfTheSearchPagesWritesNoClosingLine(t *testing.T) {
+	t.Parallel()
+	database, _, _ := searchPagesOf(t)
+	log := &pagesLog{}
+	read, err := search.LoadSearchPagesForTest(testwait.Context(t), clock.Real(), slog.New(slog.NewTextHandler(log, nil)), brokenPageReads{database.Pool})
+	if err == nil || read != 0 || log.lines() != [3]int{} {
+		t.Errorf("a pass whose first read of pages fails: %d pages, error %v, lines %v, want none, an error and no line", read, err, log.lines())
+	}
+}
+
+// slowPageReads lets each read of pages take a while on the clock of the pass.
+type slowPageReads struct {
+	store.Queryer
+	clock *clocktest.Fake
+	each  time.Duration
+}
+
+func (q slowPageReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.clock.Advance(q.each)
+	return q.Queryer.QueryRow(ctx, sql, args...)
+}
+
+// A pass that reaches its limit of time ends after the read under way. Its closing line says that it is not complete, and tells the page that it had no time for from those that have no room in memory.
+//
+// Negative control: a pass without the limit reads that page too, and one with a single reason names the wrong one for some of them.
+func TestAPassOverTheSearchPagesThatReachesItsTimeIsNotComplete(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _, _ := searchPagesOf(t)
+	all, err := store.ReadSearchPages(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPrewarm(ctx); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	want := all[0].Blocks + all[1].Blocks
+	if _, err := tx.Exec(ctx, `select set_config('effective_cache_size', $1::bigint::text, true)`, want+1); err != nil {
+		t.Fatal(err)
+	}
+	log, fake := &pagesLog{}, clocktest.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	read, err := search.LoadSearchPagesForTest(ctx, fake, slog.New(slog.NewTextHandler(log, nil)), slowPageReads{tx, fake, 6 * time.Minute})
+	long, words := all[2].Blocks*8192, all[3].Blocks*8192
+	left := fmt.Sprintf("long texts: 8192 of %[1]d bytes, out of time; long texts: %[2]d of %[1]d bytes, no room in memory; index by words: %[3]d of %[3]d bytes, no room in memory", long, long-8192, words)
+	if err != nil || read != want || !strings.Contains(log.String(), fmt.Sprintf("seconds=720 complete=false left_out=%q", left)) {
+		t.Errorf("a pass whose reads take 6 minutes each: %d pages (%v), want %d of the first two relations and a closing line that leaves out %q:\n%s", read, err, want, left, log)
+	}
+}
+
+// A pass has 10 minutes, and where it has more to read than 40 MB/s do in them, the time that they take.
+func TestThePassOverTheSearchPagesHasMoreTimeForMoreBytes(t *testing.T) {
+	t.Parallel()
+	for bytes, want := range map[int64]time.Duration{
+		0:               10 * time.Minute,
+		17_500_000_000:  10 * time.Minute,
+		24_000_000_000:  10 * time.Minute,
+		48_000_000_000:  20 * time.Minute,
+		105_000_000_000: 43*time.Minute + 45*time.Second,
+	} {
+		if limit := search.SearchPagesWarmLimitForTest(bytes / 8192); limit < want-time.Second || limit > want {
+			t.Errorf("a pass over %d bytes may take %s, want %s", bytes, limit, want)
+		}
+	}
+}
+
+// Where the relations together exceed effective_cache_size, the pass loads the last one that has room as far as it fits, and none after it.
+// The long texts come before the index by words, of which a phrase reads little.
+//
+// The closing line says if the pass is complete and names what was left out, with its bytes and the reason.
+//
+// Negative control: a list without the limit names every page of all four, and one that leaves out what does not fit as a whole names no long text.
+func TestTheSearchPagesStayWithinTheCacheOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _, blocks := searchPagesOf(t)
+	all, err := store.ReadSearchPages(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 4 || all[2].Name != "long texts" || all[2].Blocks < 2 {
+		t.Fatalf("the pass reads %v, want four relations with two pages of long texts or more in third place", all)
+	}
+	if err := database.EnsureMeaningVectorPrewarm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	before := all[0].Blocks + all[1].Blocks
 	for _, limit := range []struct {
 		blocks int64
-		want   int
-	}{{blocks, 4}, {blocks - 1, 3}} {
+		want   [4]int64
+	}{
+		{blocks, [4]int64{all[0].Blocks, all[1].Blocks, all[2].Blocks, all[3].Blocks}},
+		{blocks - all[3].Blocks, [4]int64{all[0].Blocks, all[1].Blocks, all[2].Blocks, 0}},
+		{before + 1, [4]int64{all[0].Blocks, all[1].Blocks, 1, 0}},
+	} {
 		if _, err := tx.Exec(ctx, `select set_config('effective_cache_size', $1::bigint::text, true)`, limit.blocks); err != nil {
 			t.Fatal(err)
 		}
@@ -125,8 +305,21 @@ func TestTheSearchPagesStayWithinTheCacheOfTheDatabase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pages) != limit.want {
-			t.Errorf("with a cache of %d pages the pass reads %v, want %d relations", limit.blocks, pages, limit.want)
+		for i, page := range pages {
+			if page.Blocks != limit.want[i] || page.Left != all[i].Blocks-limit.want[i] {
+				t.Errorf("with a cache of %d pages the pass loads %d pages of the %s and leaves out %d, want %d and %d",
+					limit.blocks, page.Blocks, page.Name, page.Left, limit.want[i], all[i].Blocks-limit.want[i])
+			}
+		}
+		log, left := &logtest.Buffer{}, []string{}
+		for i, page := range all {
+			if out := page.Blocks - limit.want[i]; out > 0 {
+				left = append(left, fmt.Sprintf("%s: %d of %d bytes, no room in memory", page.Name, out*8192, page.Blocks*8192))
+			}
+		}
+		read, err := search.LoadSearchPagesForTest(ctx, clock.Real(), slog.New(slog.NewTextHandler(log, nil)), tx)
+		if want := min(limit.blocks, blocks); err != nil || read != want || !strings.Contains(log.String(), fmt.Sprintf("complete=%t left_out=%q", len(left) == 0, strings.Join(left, "; "))) {
+			t.Errorf("with a cache of %d pages the pass reads %d pages (%v), want %d and a closing line that leaves out %q:\n%s", limit.blocks, read, err, want, left, log)
 		}
 	}
 }

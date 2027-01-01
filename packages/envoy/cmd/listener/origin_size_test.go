@@ -971,9 +971,7 @@ func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 			large := message(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
 			deliver(rig.cfg, large, 1)
 			another := rig.cfg
-			another.dedupeCache, another.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-			t.Cleanup(another.dedupeCache.Stop)
-			t.Cleanup(another.attemptCache.Stop)
+			another.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			deliver(wireTestRoleForwarder(t, another), large, 1)
 			next := message(300)
 			deliver(rig.cfg, next, 2)
