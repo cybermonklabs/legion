@@ -4,7 +4,6 @@ package apitest
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 )
 
