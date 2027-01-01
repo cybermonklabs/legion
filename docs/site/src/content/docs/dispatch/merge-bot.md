@@ -1051,12 +1051,16 @@ A member leaves:
   default branch as it stands. It leaves as `conflict`, with the files in conflict as the reason, and
   the bot takes that head into no other group: a new head can enter one;
 - before the first merge, where the reports of the Build Service staging do not prove one of its
-  issue's checks. It leaves as `own_failure`, with the check as the reason, and a new head can enter a
-  later group;
+  issue's checks. It leaves as `check_not_proven`, with the check's ID as the reason, and a new head
+  can enter a later group;
 - after the first merge, where the checks of its issue are no longer the ones that the staging proved. It
   leaves as `not_ready`, and the next group that takes it is tested with the new ones;
+- where GitHub fails the stack merge of its unit. The lowest layer of the stack that did not merge
+  leaves as `refused`, with GitHub's reason, and takes the layers above it; where no layer merged, the
+  top layer leaves. The bot takes back the `merge-bot` success of each layer that did not merge, and
+  the layers below the one that left merge without it. A later group can take it again;
 - at GitHub's second refusal of its merge. A refusal is GitHub's answer 405, 409 or 422 to the merge
-  call, or a stack merge that GitHub failed. An answer 401, 403 or 404 that is not a rate limit is no
+  call. An answer 401, 403 or 404 that is not a rate limit is no
   refusal but the wait `GitHub denied access to the merge API`: the member stays, and the bot calls
   again each minute for as long as GitHub gives that answer. Any other failed answer, a rate limit
   included, leaves the outcome of the call unknown (see "Waits"). After the first refusal the bot takes
