@@ -153,10 +153,9 @@ const (
 
 // The keys in RoleGroupsBucket and RoleGroupsCopyBucket of the two records that say who serves a role,
 // the listener or the role service (internal/roles, Group). RoleGroupKeys is the subject filter of
-// both. Each record lies in both buckets, so that the loss of one of them stops no role, and
-// roles.JoinGroup says which of the two counts. A record that is missing in both counts as one that
-// says moving. Without RoleGroupSmall no role at all is served, since only its list says which group a
-// role is in.
+// both. Each record can lie in both buckets, so that the loss of one of them stops no role, and
+// roles.JoinGroup says which of the two counts. Nobody serves a group whose record is missing in both.
+// Without RoleGroupSmall no role at all is served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"

@@ -170,6 +170,7 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	r := start(t)
 	t.Run("one store loses a record", func(t *testing.T) { oneStoreLosesARecord(t, r) })
 	t.Run("both stores lose a record", func(t *testing.T) { bothStoresLoseARecord(t, r) })
+	t.Run("no record was written", func(t *testing.T) { noRecordWasWritten(t, r) })
 	t.Run("the newest record is lost", func(t *testing.T) { newestRecordIsLost(t, r) })
 	t.Run("a spoiled value lies over the newest record", func(t *testing.T) { newestRecordIsCovered(t, r) })
 	t.Run("the stores hold two records", func(t *testing.T) { storesHoldTwoRecords(t, r) })
@@ -235,15 +236,48 @@ func bothStoresLoseARecord(t *testing.T, r *rig) {
 				if key == bus.RoleGroupSmall {
 					small = roleservice.SideMissing
 				}
-				s.reads("then", small, roleservice.SideMissing, !forget)
+				s.reads("then", small, roleservice.SideMissing, true)
+				s.logged(firstBucket, key)
+				s.logged(copyBucket, key)
 			})
 		}
 	}
 }
 
+func noRecordWasWritten(t *testing.T, r *rig) {
+	s := newGroupScene(t, r)
+	s.opens()
+	s.reads("with two empty stores", roleservice.SideMissing, roleservice.SideMissing, true)
+	for _, bucket := range bothBuckets {
+		for _, key := range bothGroups {
+			s.logged(bucket, key, "stop=missing", "remembered=0")
+		}
+	}
+	rolestoretest.Delete(t, r.conn, groupsStream)
+	rolestoretest.Make(t, r.cluster, r.conn, unwritten())
+	s.log = new(logtest.Buffer)
+	stores, end, err := rolestore.Open(testwait.Context(t), s.client(t, r.cluster.URL()), s.seen, s.signals, slog.New(slog.NewTextHandler(s.log, nil)))
+	if err == nil {
+		end()
+		t.Fatalf("the service opens %+v while somebody installs the first store", stores)
+	}
+	if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, rolestore.ErrGroupsUnwritten) {
+		t.Errorf("a service that runs reads %+v (%v), want that the first store is not written yet", got, err)
+	}
+	if text := string(s.registry.Text(storesDiffer)); !strings.Contains(text, storesDiffer+" 0\n") {
+		t.Errorf("the signal says %q while somebody installs the first store, want no alarm", text)
+	}
+	for _, key := range bothGroups {
+		s.writes(firstBucket, key, onListener(1))
+	}
+	r.marksWritten(t)
+	s.reads("with the first two records", roleservice.SideListener, roleservice.SideListener, true)
+	r.lose(t, groupsStream)
+}
+
 func newestRecordIsLost(t *testing.T, r *rig) {
 	const key = bus.RoleGroupRest
-	for _, bucket := range bothBuckets {
+	for i, bucket := range bothBuckets {
 		t.Run("it was in "+bucket+" alone", func(t *testing.T) {
 			s := newGroupScene(t, r)
 			s.writesBoth(onListener(1))
@@ -253,6 +287,8 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 			s.deletes(bucket, key)
 			s.opens()
 			s.reads("over the next connection", roleservice.SideListener, roleservice.SideMissing, true)
+			s.logged(bucket, key, "stop=older", "remembered=2")
+			s.logged(bothBuckets[1-i], key, "number=1", "remembered=2")
 			s.writes(firstBucket, key, onListener(3))
 			s.reads("with a higher number", roleservice.SideListener, roleservice.SideListener, true)
 		})

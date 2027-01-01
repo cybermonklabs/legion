@@ -3,7 +3,6 @@ package rolestore_test
 import (
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -27,11 +26,11 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	}
 	first := opens(r.cluster.Servers[0].URL(), seen)
 	stores := map[string]string{groupsStream: bus.RoleGroupsBucket, copyStream: bus.RoleGroupsCopyBucket}
-	records := func(side roles.GroupSide, restored time.Time) {
+	records := func(side roles.GroupSide, number uint64) {
 		t.Helper()
 		for _, bucket := range stores {
 			for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
-				rolestoretest.PutGroup(t, r.conn, bucket, key, roles.Group{Side: side, RestoredAt: restored})
+				rolestoretest.PutGroup(t, r.conn, bucket, key, roles.Group{Side: side, Number: number})
 			}
 		}
 	}
@@ -52,15 +51,15 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 		}
 	}
 
-	records(roles.GroupListener, time.Time{})
-	records(roles.GroupService, time.Time{})
+	records(roles.GroupListener, 1)
+	records(roles.GroupService, 2)
 	names("the newest", first, roleservice.SideService)
 
 	r.spoil(t, groupsStream, bus.RoleGroupRest, "an error")
 	names("a spoiled value on top", first, roleservice.SideService)
-	records(roles.GroupListener, time.Time{})
+	records(roles.GroupListener, 3)
 	names("a move back", first, roleservice.SideListener)
-	records(roles.GroupService, time.Time{})
+	records(roles.GroupService, 4)
 	names("a move again", first, roleservice.SideService)
 
 	for stream := range stores {
@@ -90,8 +89,8 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	for stream := range stores {
 		r.lose(t, stream)
 	}
-	records(roles.GroupListener, time.Time{})
-	refuses("the store was made again without a note")
-	records(roles.GroupListener, time.Now().Truncate(time.Millisecond))
-	names("the store was made again and a restore is noted", opens(r.cluster.URL(), seen), roleservice.SideListener)
+	records(roles.GroupListener, 3)
+	refuses("both stores were made again with a lower number")
+	records(roles.GroupListener, 5)
+	names("both stores were made again with a higher number", opens(r.cluster.URL(), seen), roleservice.SideListener)
 }

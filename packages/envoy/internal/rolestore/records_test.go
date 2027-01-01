@@ -60,8 +60,8 @@ func refusalWritesItsLine(t *testing.T, r *rig) {
 
 func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	const (
-		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["ACME.reviewer"]}`
-		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
+		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1,"roles":["ACME.reviewer"]}`
+		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1}`
 	)
 	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
 	inSmall := map[string]bool{"ACME.reviewer": true}

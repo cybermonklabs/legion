@@ -110,8 +110,10 @@ Move in this order, so that each program finds what it uses:
 3. The role service.
    Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
    The service is not ready before it has opened each store.
-   Write the records into the bucket `envoy_role_groups` alone, each with `"number":1`: the first minute pass copies them.
+   Write the records into the bucket `envoy_role_groups` alone, each with the present time in seconds since 1970 (`date +%s`) as its `number`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
+   `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and because an empty bucket is as good as a lost one.
+   No program writes into `envoy_role_groups_copy` yet, so with this release it stays 1.
    Wait until `/readyz` answers 200.
 
 4. The programs that send to it.
@@ -174,48 +176,50 @@ Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
 
-Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes such a record only to put back a spoiled value and to bring one of its two buckets up to the other.
+Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes no group's record.
 So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
 
-Write a group's record into the bucket `envoy_role_groups` alone, and never into `envoy_role_groups_copy`: the next minute pass carries it there.
-Give it a `number` one above the higher one that the key has in the two buckets, or 1 where neither record has a number.
-A process does not follow a record with a lower number than one that it has read.
+Write a group's record into the bucket `envoy_role_groups` alone, and never into `envoy_role_groups_copy`.
+Move no group before a release of the service fills that bucket: until then the loss of `envoy_role_groups` loses the side of every group.
+
+Each record has a `number`: the present time in seconds since 1970 (`date +%s`), or one more than the last number if that is higher.
+Each step of a move takes one more than the last number.
+The higher number is the newer record, and nothing else orders two of them.
+A record without a number counts as a spoiled one.
+
 Write it with `nats kv create` or `nats kv update`, which name the revision that they replace.
-The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
-If the key had no good record before, the service deletes that one, and every send to a role of the group hears `unavailable`.
+The service takes a record that `nats kv put` wrote for one that the hub was made to store.
+It goes on with the last good one and leaves yours over it, and three such values push the good one out of the bucket.
+If the key had no good record before, every send to a role of the group hears `unavailable`.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
-Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with its next `number` and with `nats kv update`.
+Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with a new `number` and with `nats kv update`.
 
 ### The two buckets of the groups' records
 
 Each group's record lies under one key in two buckets, `envoy_role_groups` (the first) and `envoy_role_groups_copy` (the copy).
-The service reads both, and `roles.JoinGroup` says what counts:
+The service reads both and writes neither, and `roles.JoinGroup` says what counts:
 
-- The record with the higher `number` counts, and a record without a number is older than each one with a number.
-  So where only the copy has a number, the copy counts, except for the case below.
-  `leases_lost_at` and `restored_at` count from whichever bucket has the later time, and a process keeps the latest of each that it has read.
+- The record with the higher `number` counts, with its own `leases_lost_at` and `restored_at`.
 
-- Where one bucket is missing, does not answer, or has no good record or an older one, the other bucket counts.
+- Where one bucket is missing, does not answer, or has no good record or a lower number than was read before, the other bucket counts.
   No role stops.
 
-- Nobody serves the group where nobody can know which record is the later one.
-  That is so where both have one number and name different sides or `started_at` in one of them.
-  It is also so where only the copy has a number and names the listener, and the first bucket names another side or has a `started_at`.
-  A process counts a bucket that does not answer with the last record that it gave.
-  Write the right record into the first bucket with the next number.
+- Nobody serves the group at a process that has read two different records under one number, at once or one after the other, also while one of the buckets is silent or gone.
+  Write the right record into the first bucket with a higher number.
 
-- Nobody serves the group while one bucket has a record of a later version than this release knows.
+- Nobody serves the group while one bucket has a record of a later version than this release knows, whatever its number.
   Run the release that wrote it.
 
 - Nobody serves the group at a process that has read a higher `number` than is left, as after the loss of a bucket that alone had the last record.
-  Write the right record into the first bucket with the present time in seconds since 1970 (`date +%s`) as its `number`.
+  The log names that number as `remembered`, and a wrong clock can have left one above the present time.
+  Write the right record into the first bucket with a higher one.
 
-While the two buckets differ, `envoy_role_service_group_stores_differ` is 1, and the log names the bucket, the key and why.
-The next minute pass writes the record that counts into the other bucket, also into one that was made again, and needs no restart.
-It writes nothing where nobody serves the group.
-So for one lost bucket there is one step: make it again, with the settings of the other one.
+A call about a role of such a group hears `unavailable`, and the caller tries again.
+
+While the two buckets do not hold the same good record of each group, or nobody serves a group, `envoy_role_service_group_stores_differ` is 1, and the log names the bucket, the key and why.
+A lost bucket stays empty after somebody has made it again, with the settings of the other one, and the roles go on with the other one.
 
 The service does not start while both buckets are missing, or while one that is there has settings that could lose a record.
 While the first bucket does not answer, a new process does not start, because it cannot know whether the records are written yet.
@@ -227,8 +231,8 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 
 2. Make the buckets that are missing.
 
-3. Write each missing record into `envoy_role_groups`, with the present time in seconds since 1970 (`date +%s`) as its `number`.
-   That is above each number that a process can have read, so every process follows it.
+3. Write each missing record into `envoy_role_groups`, with the present time in seconds since 1970 (`date +%s`) as its `number`, or one more than `remembered` in the log if that is higher.
+   Every process follows it then.
 
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
@@ -452,17 +456,16 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
-| `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, ends nothing by its age, and brings neither bucket of the groups' records up to the other. |
+| `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
-| `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not agree, or one of them is missing or cannot be read. The roles go on with the other one, and the next minute pass puts it right. If it stays 1 for some minutes, the log says which bucket and why ("The two buckets of the groups' records"). |
+| `envoy_role_service_group_stores_differ` | 1 while the two buckets do not hold the same good record of each group, or nobody serves a group. Where one bucket is enough, the roles go on with it. The log says which bucket, which record and why ("The two buckets of the groups' records"). It stays 1 while `envoy_role_groups_copy` is empty. |
 
 ### An older record of a group
 
 A damaged NATS server can name an older record of a group than the newest, or none.
-Each process remembers the newest record of each group that it has read in each of the two buckets, and the highest `number` of both, over all its connections.
-Where the leader of one of the two streams names an older one, or none, nobody follows it, since two sides would then serve the group.
-The other bucket counts then, and the next minute pass writes its record over the older one.
-The log says `the leader names an older record of a group than this process has read, or none`.
+Each process remembers the record with the highest `number` that it has read of each group, from either bucket and over all its connections, also where it could not follow that one.
+Where the leader of one of the two streams names a lower number, or none, nobody follows it, since two sides would then serve the group, and the other bucket counts.
+The log says `the leader names an older record of a group than this process has read, or none`, with the record's `number` and with the number that the process has read as `remembered`.
 A process that has just started has read nothing, and believes what the leader names.
 
 Where both name an older one, it counts as a missing one, so every act on a role of the group hears `unavailable`:
@@ -470,9 +473,7 @@ Where both name an older one, it counts as a missing one, so every act on a role
 1. Let each of the other servers lead the streams `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` in turn.
    The errors end once a server leads that holds the newest record.
 
-2. If they go on under each server, write both records again as they were last into `envoy_role_groups`, each with the present time in seconds since 1970 (`date +%s`) as its `number`.
-   A process follows a lower number only with a later `leases_lost_at` or `restored_at`.
-   A record without a number goes by its revision, which starts anew when a bucket is made again.
+2. If they go on under each server, write both records again as they were last into `envoy_role_groups`, each with the present time in seconds since 1970 (`date +%s`) as its `number`, or one more than `remembered` if that is higher.
 
 ## Logs
 

@@ -121,8 +121,6 @@ func (noMarks) Standing(context.Context) (map[string]rolelease.Mark, error) {
 // (topology.RoleGroupKeysMetadataKey).
 var ErrGroupsUnwritten = errors.New("has no records of the groups yet")
 
-// unfit names a store that somebody still installs as that first, whatever else is wrong with it: nothing in it
-// counts yet.
 func unfit(bucket string, config jetstream.StreamConfig) error {
 	outcomes := bucket == bus.RoleOutcomesBucket
 	switch {

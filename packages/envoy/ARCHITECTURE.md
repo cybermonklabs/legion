@@ -2717,9 +2717,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older record of a group than the newest, or none.
-  So each process remembers what each store said last of each group, the highest number and the latest loss and restore, over all its connections (`rolestore.Seen`, `roles.GroupMemory`), and follows an older record only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
-  For the same reason it refuses two records that it reads one after the other, if nobody can know which of them is later.
-  A new process has nothing to compare, and follows what the leader names.
+  So each process remembers the record with the highest number that it has read of each group, from either store and over all its connections (`rolestore.Seen`, `roles.GroupMemory`), and follows no lower one: a group with two sides would have two holders of a role.
+  For the same reason it follows neither of two different records that it has read under one number, at once or one after the other, until it reads a higher number.
+  A new process has nothing to compare, and follows what the leader names; one that starts while one of the two stores is silent cannot know that the other record there contradicts.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
@@ -2730,7 +2730,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While nobody can say which projects are private, an event whose text depends on that waits in the mailbox for a later read, and is never cut for good.
 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
-  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
+  So the leases, the links and the groups keep three values of a key, and nobody judges by a spoiled one: a read of a lease or a link at the leader first writes the last good value again, and a read of a group's record takes the last good one and writes nothing; the mailboxes' stream refuses a second message on a subject.
   Such an answer can copy a whole record that somebody wrote elsewhere, with headers of the hub that nats.go does not always show, or with no header at all.
   So a stored message is judged by its raw header (`bus.WrittenByClient`): a put counts only if it names the revision that it replaces, and a message in a mailbox only if a client surely wrote it.
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
@@ -2739,10 +2739,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
-  Each record has a number, higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.
   `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
-  The loss of one bucket stops nothing, and the next minute pass writes the record there again.
-  Where nobody can know which of the two is later, nobody serves the group, and only a person writes the record again after a loss of both.
+  The loss of one bucket stops nothing, and no program fills a lost one yet.
+  The role service writes neither bucket: a record made from what one process remembers would be followed by all of them.
+  Where nobody can know which record counts, nobody serves the group and each call hears that it can try again, and only a person writes the record again after a loss of both.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
