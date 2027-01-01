@@ -71,6 +71,7 @@ type runConfig struct {
 	warmupMin                        time.Duration
 	warmupEndFile                    string
 	warmupFrom                       time.Time
+	warmupFromFile                   string
 	windowEndFile                    string
 	endFilePoll                      time.Duration
 	groupWarmup                      time.Duration
@@ -249,7 +250,8 @@ Files under -out:
   meta.json records the window, build and arguments with credentials redacted.
   Its start is zero until the load begins, and is written at that moment. With
   -source mix its lists_s gives the seconds from the command's start until then,
-  which the run spends on the lists it makes from the copy.
+  which the run spends on the lists it makes from the copy. With -warmup-from-file
+  lists_s is written when the lists are made, and start once the file is there.
   summary.json records counts, latencies, resources, pacing and recovery.
   samples.json records %s resource samples. run.log records progress and failures.
   If the step cannot capture a file, it leaves the file out and logs the reason in run.log.
@@ -316,6 +318,7 @@ Other environment:
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", "a file whose appearance ends the warm-up: looked for every -end-file-poll from -warmup-min on, the window opening at the first look that finds it, or at -warmup")
 	warmupFrom := fs.String("warmup-from", "", "an RFC 3339 time, such as the one in neighbour-drive -full-minute's \"driving\" line, that the warm-up counts from in place of this command's own start, so that two loads open their windows at one moment; "+fullMinuteUsage)
+	warmupFromFile := fs.String("warmup-from-file", "", "a file that gives -warmup-from's time and a newline once another load has started: with its lists made and its sessions registered the run writes lists_s to meta.json, then looks for the file every second, "+warmupFromWait.String()+" at most, and starts its load when it is there")
 	groupWarmup := fs.Duration("group-warmup", 0, "each group's warm-up, for a -route-mix whose rows run in groups (a row's group=<n>): the groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of -warmup and the window running from group 1's judged start to the last group's judged end, so each group's judged minutes are -duration less the later groups' warm-ups, over the groups; a row of a group runs in its group's span alone, a row with no group throughout, and a request in a warm-up is sent and not recorded")
 	duration := fs.Duration("duration", loadDurationDefault, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
 	windowEndFile := fs.String("window-end-file", "", "a file whose appearance ends the window: looked for every -end-file-poll from the window's opening on, the window ending at the first look that finds it, or at -duration")
@@ -489,17 +492,15 @@ Other environment:
 	}
 	var warmFrom time.Time
 	if *warmupFrom != "" {
-		at, err := time.Parse(time.RFC3339, *warmupFrom)
-		if err != nil {
-			return fmt.Errorf("-warmup-from %q is not an RFC 3339 time", *warmupFrom)
-		}
 		least := *warmup
 		if *warmupEndFile != "" {
 			least = *warmupMin
 		}
-		if warmFrom = at; !time.Now().Before(at.Add(least)) {
-			return fmt.Errorf("-warmup-from %s and a warm-up of %s leave none of it: the window would open before this command starts", *warmupFrom, least)
+		at, err := parseWarmupFrom(*warmupFrom, least)
+		if err != nil {
+			return err
 		}
+		warmFrom = at
 	}
 	switch {
 	case *events < 0 || !finite(*events):
@@ -563,6 +564,8 @@ Other environment:
 		return fmt.Errorf("-end-file-poll must be more than 0, not %s", *poll)
 	case *warmupFrom != "" && !fromMix:
 		return errors.New("-warmup-from applies only to -source mix")
+	case *warmupFromFile != "" && (!fromMix || *warmupFrom != ""):
+		return errors.New("-warmup-from-file applies only to -source mix, and without -warmup-from")
 	case *warmupEndFile != "" && replay:
 		return fmt.Errorf("-warmup-end-file cannot be used with -source replay: the replay's window is fixed at the step's start")
 	case *warmupEndFile != "" && *editors > 0:
@@ -828,7 +831,7 @@ Other environment:
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, groupWarmup: *groupWarmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupFrom: warmFrom, windowEndFile: *windowEndFile, endFilePoll: *poll,
+		warmup: *warmup, groupWarmup: *groupWarmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupFrom: warmFrom, warmupFromFile: *warmupFromFile, windowEndFile: *windowEndFile, endFilePoll: *poll,
 		duration: *duration, grace: *grace, mix: mix, routes: routes, tokens: tokens,
 		readersPath: *readersPath, readers: readers, beforeGenerators: *beforeGenerators,
 		listenerPopulation: listenerPlan,
@@ -1297,6 +1300,12 @@ func execute(cfg runConfig, sf seedFile) error {
 		}
 	}
 
+	if cfg.warmupFromFile != "" {
+		if err := st.awaitWarmupFrom(ctx, &meta, launched); err != nil {
+			cancel()
+			return err
+		}
+	}
 	ed := st.startEditors(ctx)
 	st.beginLoad(&meta, launched)
 	go st.warm.watch(ctx)
@@ -1765,12 +1774,56 @@ func issueTopicOf(key string) string { return "notifications.dispatch.issue." + 
 func (st *step) beginLoad(meta *metaFile, launched time.Time) {
 	st.openWindow(time.Now())
 	meta.Start = st.start
-	if st.cfg.mixReplay != nil {
-		took := st.start.Sub(launched).Round(time.Millisecond).Seconds()
-		meta.ListsS = &took
-		st.lg.Printf("lists: made from the copy in %.0f s from the command's start; the load begins", took)
+	if st.cfg.mixReplay != nil && meta.ListsS == nil {
+		st.listsMade(meta, launched)
 	}
 	writeJSONFile(filepath.Join(st.cfg.out, "meta.json"), *meta, metaMode, st.lg)
+}
+
+func (st *step) listsMade(meta *metaFile, launched time.Time) {
+	took := time.Since(launched).Round(time.Millisecond).Seconds()
+	meta.ListsS = &took
+	st.lg.Printf("lists: made from the copy in %.0f s from the command's start", took)
+}
+
+// awaitWarmupFrom writes lists_s to meta.json, by which the launcher knows that it can start the other
+// load, and takes the time that both warm-ups count from out of the file that the launcher then makes.
+func (st *step) awaitWarmupFrom(ctx context.Context, meta *metaFile, launched time.Time) error {
+	st.listsMade(meta, launched)
+	writeJSONFile(filepath.Join(st.cfg.out, "meta.json"), *meta, metaMode, st.lg)
+	least := st.cfg.warmup
+	if st.cfg.warmupEndFile != "" {
+		least = st.cfg.warmupMin
+	}
+	for last := time.Now().Add(warmupFromWait); ; {
+		b, err := os.ReadFile(st.cfg.warmupFromFile)
+		if text, whole := strings.CutSuffix(string(b), "\n"); err == nil && whole {
+			if st.cfg.warmupFrom, err = parseWarmupFrom(text, least); err != nil {
+				return fmt.Errorf("-warmup-from-file %s: %w", st.cfg.warmupFromFile, err)
+			}
+			return nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if !time.Now().Before(last) {
+			return fmt.Errorf("-warmup-from-file %s gave no time within %s of the lists' end, so no load was sent", st.cfg.warmupFromFile, warmupFromWait)
+		}
+		if !sleepUntil(ctx, time.Now().Add(time.Second)) {
+			return ctx.Err()
+		}
+	}
+}
+
+func parseWarmupFrom(text string, least time.Duration) (time.Time, error) {
+	at, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("-warmup-from %q is not an RFC 3339 time", text)
+	}
+	if !time.Now().Before(at.Add(least)) {
+		return time.Time{}, fmt.Errorf("-warmup-from %s and a warm-up of %s leave none of it: the window would open before the load starts", text, least)
+	}
+	return at, nil
 }
 
 func (st *step) openWindow(start time.Time) {
@@ -1901,6 +1954,8 @@ func (st *step) requestTarget() float64 {
 func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) && t.Before(winEnd) }
 
 const endFilePoll = 10 * time.Second
+
+const warmupFromWait = 15 * time.Minute
 
 const fullMinuteUsage = "the window opens on the first full clock minute at or after the warm-up's end, since Cloud Monitoring reads an instance's CPU in full clock minutes"
 
