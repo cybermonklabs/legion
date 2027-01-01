@@ -384,6 +384,34 @@ func TestAnEditedCopyIsNoPartOfTornWords(t *testing.T) {
 	})
 }
 
+func TestASettlementEndsWhereAMarkOfTornWordsStandsOnFrontMatter(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), "---\ntitle: Demo\n---\n\n"+onePlaceText)
+	for _, kind := range tornAnchors {
+		d.anchorOn(t, "blue sky", kind)
+	}
+	d.settle(t)
+	d.peerEdits(t, splitBlock(2, " sky"), writeParagraph(3, "Between."), func(t *testing.T, tree *pmdoc.Node) {
+		front, torn := tree.Children[0], tree.Children[2].Children
+		if front.Type != "frontmatter" || len(front.Children) != 1 || len(torn[len(torn)-1].Marks) != len(tornAnchors) {
+			t.Fatalf("the document begins with %q of %d runs, and the torn words carry %d marks", front.Type, len(front.Children), len(torn[len(torn)-1].Marks))
+		}
+		front.Children[0].Marks = torn[len(torn)-1].Marks
+	})
+	d.settle(t)
+	d.require(t, tornApart)
+	before := latestVersionNumber(t, d.service, d.artifactID)
+	d.peerEdits(t, cutBlock(3, new(*pmdoc.Node)))
+	d.settle(t)
+	if after := latestVersionNumber(t, d.service, d.artifactID); after <= before {
+		t.Errorf("the settlement of the deleted paragraph left the document at version %d, want one after %d", after, before)
+	}
+	d.require(t, onePlaceWant{drawn: tornWhole.drawn, quote: "blue", names: "block 1"})
+	d.peerEdits(t, changeWords(4, "Tail.", "End."), func(_ *testing.T, tree *pmdoc.Node) { tree.Children[0].Children[0].Marks = nil })
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Other. | End.", quote: "blue sky", names: "block 1"})
+}
+
 func TestAChangeOfTheRecordAloneIsToldInNoEvent(t *testing.T) {
 	t.Parallel()
 	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)

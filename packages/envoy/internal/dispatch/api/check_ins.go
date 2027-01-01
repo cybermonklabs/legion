@@ -156,12 +156,12 @@ func (input checkInInput) validate() error {
 	return nil
 }
 
-func (s *server) requireKnownSession(ctx context.Context, input checkInInput) error {
+func (s *server) requireKnownSession(ctx context.Context, w http.ResponseWriter, input checkInInput) error {
 	if input.SessionID == nil {
 		return nil
 	}
 	sessionID := *input.SessionID
-	visibility, err := s.AgentRosterVisibility(ctx, []string{sessionID}, false)
+	visibility, err := s.AgentRosterVisibility(ctx, w, []string{sessionID}, false)
 	if err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	err := input.validate()
 	if err == nil {
-		err = s.requireKnownSession(ctx, input)
+		err = s.requireKnownSession(ctx, w, input)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

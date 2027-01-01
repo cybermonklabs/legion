@@ -2541,13 +2541,7 @@
       "event_type": "decision.kept",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/decisions.go",
-      "source_symbol": "server.keepDecisionNode",
-      "additional_sources": [
-        {
-          "path": "packages/envoy/internal/dispatch/api/decisions.go",
-          "symbol": "server.keepDecisionHeading"
-        }
-      ]
+      "source_symbol": "server.keepDecisionNode"
     },
     {
       "file": "deploy.recorded-writer.json",
@@ -5475,7 +5469,6 @@
         "id",
         "issue",
         "plan_group",
-        "production_check_role",
         "source",
         "tasks",
         "text_edit_base_version",

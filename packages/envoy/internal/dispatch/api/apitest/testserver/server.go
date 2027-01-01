@@ -101,10 +101,12 @@ func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From,
 	}
 	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
-	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+	stopLogger, err := apitest.SendDefaultLoggerToFile()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	defer stopLogger()
 	(*api.RoutePolicyReportForTest) = apitest.RecordRoutePolicyViolation
 	(*api.HeldV2AnswersForTest) = holdV2Answers
 	filled, from, err := apitest.EagerIssueListCorpora()

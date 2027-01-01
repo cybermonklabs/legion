@@ -215,7 +215,7 @@ const SCOPED_BODY = [
         "references to other records",
       ],
       [
-        "production_check_role tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
+        "tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
         "agent, model and role selectors",
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
@@ -242,7 +242,6 @@ const SCOPED_BODY = [
         "state or routing tags",
       ],
       ["notices.[].owed_at waits.[].wake_at", "timestamps and cursors"],
-      ["plan.production_check_role", "agent, model and role selectors"],
       [under("plan.tasks.[]", "agent model role type"), "agent, model and role selectors"],
       [
         under(
