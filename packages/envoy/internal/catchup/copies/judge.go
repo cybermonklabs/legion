@@ -73,7 +73,7 @@ func Judge(v Viewer, e Entry) Judged {
 	copied := visible.CopyOf(frame, first)
 	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
 	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
-	copied.Login = e.Body.ProtectedProjects.Login
+	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
 	verdict := visible.Judge(v.Reader, v.Private, copied)
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
