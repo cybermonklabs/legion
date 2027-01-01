@@ -133,7 +133,7 @@ type StreamValue struct {
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
 // the leader goes on listing a message that it does not return. A server can give one request the answer
 // of another, so each read here asks once more after an answer that names another stream, or a subject outside
-// the one it asked for.
+// the one it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) { return lastStored(ctx, api, stream, subject) })
 	if LeaderReturnedNoMessage(err) {
@@ -144,13 +144,20 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	stored, err := storedKey(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
-	if err == nil {
-		err = RefuseCrossed(subject, stored.Subject)
-	}
-	if err != nil {
-		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
+	if stored, err = onSubject(subject, stored, err); err != nil {
+		return stored, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
 	return stored, nil
+}
+
+func onSubject(asked string, stored StreamValue, err error) (StreamValue, error) {
+	if err != nil && !errors.Is(err, ErrBrokenHeader) {
+		return StreamValue{}, err
+	}
+	if crossed := RefuseCrossed(asked, stored.Subject); crossed != nil {
+		return StreamValue{}, crossed
+	}
+	return stored, err
 }
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
@@ -162,11 +169,11 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 			Seq     uint64 `json:"seq"`
 			NextFor string `json:"next_by_subj"`
 		}{seq, filter})
-		if err == nil {
-			err = RefuseCrossed(filter, next.Subject)
-		}
-		if err == nil {
-			err = refuseOlder(seq, next.Seq)
+		next, err = onSubject(filter, next, err)
+		if next.Seq != 0 {
+			if older := refuseOlder(seq, next.Seq); older != nil {
+				return StreamValue{}, older
+			}
 		}
 		return next, err
 	})
@@ -174,7 +181,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
 	if err != nil {
-		return StreamValue{}, fmt.Errorf("bus: read stream %s's next message on %s from sequence %d: %w", stream, filter, seq, err)
+		return stored, fmt.Errorf("bus: read stream %s's next message on %s from sequence %d: %w", stream, filter, seq, err)
 	}
 	return stored, nil
 }

@@ -324,7 +324,7 @@ Each concern goes through one module (paths under `web/src/`):
 5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
    Put each other property in Details as a label and value.
    Show a property once if it is already visible on the page at every width outside a closed disclosure.
-   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   Remove a property only after a check finds that nobody uses it, and record that check in Dispatch first.
    At narrow widths all properties remain reachable as their groups wrap to the next line.
 
 6. A change in what is shown or where it appears follows a state the reader can see or set.
