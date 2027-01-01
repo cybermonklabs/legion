@@ -19,6 +19,7 @@ go_library(
         "tell.go",
         "turns.go",
         "withheld.go",
+        "work.go",
         "writers.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun",
@@ -28,6 +29,7 @@ go_library(
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/redact",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/acpclient",
@@ -75,6 +77,7 @@ go_test(
         "unread_test.go",
         "unsent_test.go",
         "waits_test.go",
+        "work_test.go",
         "writers_test.go",
     ],
     data = [

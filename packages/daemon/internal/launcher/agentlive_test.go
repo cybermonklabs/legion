@@ -225,6 +225,18 @@ func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text st
 	if said := a.log.String(); strings.Contains(said, text) {
 		t.Errorf("the launcher's log carries what the agent was told:\n%s", said)
 	}
+	for _, line := range []string{"agent_start", "agent_end end_turn"} {
+		// A launcher that has several roles puts the role in front of each line.
+		said, lines := a.log.String(), 0
+		for written := range strings.Lines(said) {
+			if written == line+"\n" || written == role+": "+line+"\n" {
+				lines++
+			}
+		}
+		if lines != 1 {
+			t.Errorf("the launcher's log has the line %q of the role %d times, want once:\n%s", line, lines, said)
+		}
+	}
 	shown := (&agentruntest.Agent{ConfigDir: a.configDir()}).Shown(conversation)
 	if !slices.ContainsFunc(shown, func(said string) bool { return strings.Contains(said, text) }) {
 		t.Errorf("the conversation of the program shows %q, want the prompt %q in it", shown, text)
