@@ -911,6 +911,22 @@ test.each([
   expect(registered.flat()).not.toContain(TEAM_TOPIC)
 })
 
+test.each([
+  { removal: "from before that follow", topic: ISSUE_MESSAGE_TOPIC, offset: -60_000 },
+  { removal: "of another topic", topic: TEAM_TOPIC, offset: 60_000 },
+])("a removal by Dispatch $removal that comes before the list leaves a follow waiting for the list", async (row) => {
+  const first = await startUnlisted()
+  await tool(first, "envoy_subscribe", { topics: [row.topic] })
+  const removal = removalNotice([ISSUE_MESSAGE_TOPIC], Date.now() + row.offset)
+  expect(await first.envoy.library.give("m-1", removal)).toBe("handled")
+  await first.process.kill()
+  const { library } = (await startNative({ machine: first.machine })).envoy
+  expect(await library.options.host.wholeList()).toBe("not-known")
+  expect(wishesOf(library)).toContainEqual(
+    expect.objectContaining({ topic: row.topic, kind: "follow" }),
+  )
+})
+
 test("a removal by Dispatch from before a follow that was made before the list came leaves the topic after a restart on the relay", async () => {
   const first = await startUnlisted()
   const askedAt = Date.now() - 60_000

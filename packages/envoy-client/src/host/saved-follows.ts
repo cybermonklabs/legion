@@ -70,11 +70,14 @@ function topicsNamedBy(name: string): readonly string[] {
   }
 }
 
-const namesAlone = (change: FollowPayload): boolean =>
-  change.operation === "change" &&
-  [change.added, change.removed].every((lists) =>
-    LISTS.every((list) => list === "asked" || lists[list] === undefined)
+const givesList = (change: FollowPayload): boolean => {
+  if (change.operation === "replace") return true;
+  const { added, removed, native } = change;
+  const given = native === undefined ? [added, removed] : [{ topics: added.topics }];
+  return given.some((lists) =>
+    LISTS.some((list) => list !== "asked" && (lists[list] ?? []).length > 0)
   );
+};
 
 export function unfollowChange(topics: readonly string[]): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
@@ -127,7 +130,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
       const before = sets;
       sets = changed(before, change);
-      isListed ||= !namesAlone(change);
+      isListed ||= givesList(change);
       if (change.operation === "change" && change.rowTaken !== true) {
         for (const topic of (change.added.asked ?? []).flatMap(topicsNamedBy)) {
           lastAskAt.set(topic, Math.max(lastAskAt.get(topic) ?? 0, record.recordedAt));

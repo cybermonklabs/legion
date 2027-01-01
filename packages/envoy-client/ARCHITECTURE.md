@@ -392,6 +392,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 
+- A person's request can come before Envoy's first list, and it says nothing about the topics that it does not name.
+  So its follow change does not count as a list (`givesList` in `src/host/saved-follows.ts`), since a follow that still waits for Envoy would otherwise end at the next start.
+
 - A follow counts as later than a person's request where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
   So a topic that the agent follows within two seconds after a person asked to remove it can still be ended by that removal, whichever of the two reaches the session first.
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
