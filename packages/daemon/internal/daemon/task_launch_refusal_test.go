@@ -460,6 +460,34 @@ func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 	p.started(pacedLaunchNextHead)
 }
 
+func TestALaunchWithoutAReadableHeadWhoseReadinessMovesUnseenIsReadAgain(t *testing.T) {
+	t.Parallel()
+	for name, move := range map[string]func(*dispatch.WorkflowTaskSlot){
+		"the task became ready again": func(slot *dispatch.WorkflowTaskSlot) { slot.ReadinessRevision++ },
+		"the task is not ready":       func(slot *dispatch.WorkflowTaskSlot) { slot.LaunchReady = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, grantOwnTeamPlan)
+			apply, before := p.w.taskIssues.apply, dispatch.WorkflowTaskSlot{}
+			p.w.taskIssues.apply = func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
+				if before.Key == "" {
+					before = read.Tasks[0]
+					p.dispatch.change(func() { move(&p.dispatch.snapshot.Tasks[0]) })
+				}
+				return apply(ctx, read)
+			}
+			p.deliverSettled()
+			p.dispatch.change(func() {
+				p.dispatch.snapshot.Tasks[0].LaunchReady = true
+				p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchNextHead)
+			})
+			p.nextPacedRead(0)
+			p.started(pacedLaunchNextHead)
+		})
+	}
+}
+
 func TestALaunchWithoutAReadableHeadIsReadNoMoreOnceItsTeamClosedItsPlan(t *testing.T) {
 	t.Parallel()
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, grantOwnTeamPlan)

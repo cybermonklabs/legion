@@ -242,21 +242,21 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, 
 	return confirmed, err
 }
 
-func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (dispatch.WorkflowAttempt, bool) {
+func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (attempt dispatch.WorkflowAttempt, stands, moved bool) {
 	slots := taskSlots(snapshot)
 	at := slices.IndexFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == sent.Key })
 	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
 	if at < 0 || !found {
-		return attempt, false
+		return attempt, false, false
 	}
 	slot := slots[at]
-	return attempt, (snapshot.Open || ownRetro(snapshot, slot, attempt)) &&
-		slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ReadinessRevision == sent.ReadinessRevision &&
-		slot.LaunchReady == sent.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled &&
+	stands = (snapshot.Open || ownRetro(snapshot, slot, attempt)) &&
+		slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ClosedAt == nil && !slot.Cancelled &&
 		attempt.Current && attempt.TeamRun == launch.TeamRun && attempt.Report == nil &&
 		!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
 			return l.Number > launch.Launch || l.Number == launch.Launch && (l.Retired || l.EndedAt != nil)
 		})
+	return attempt, stands, slot.ReadinessRevision != sent.ReadinessRevision || slot.LaunchReady != sent.LaunchReady
 }
 
 func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
@@ -279,20 +279,20 @@ func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskS
 	return supervise.EndsWithIssue
 }
 
-func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (bool, error) {
+func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (owed, moved bool, err error) {
 	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	attempt, stands := taskLaunchStands(snapshot, sent, launch)
+	attempt, stands, moved := taskLaunchStands(snapshot, sent, launch)
 	switch {
 	case !stands || attempt.TeamIssue == "":
-		return stands, nil
+		return stands, moved, nil
 	case attempt.TeamIssue == snapshot.Issue:
-		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), nil
+		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), moved, nil
 	}
 	team, err := client.WorkflowSnapshot(ctx, attempt.TeamIssue)
-	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), err
+	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), moved, err
 }
 
 func (w *workflowRuntime) launchRefused(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, err error) error {
@@ -311,9 +311,13 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	if ending {
 		waiting.Launch, cause = max(launch.Launch, refused.Launch+1), "Dispatch has not ended it"
 	}
-	owed, err := w.taskLaunchOwed(ctx, client, sent, waiting)
-	if dispatch.Missing(err) || err == nil && !owed {
+	owed, moved, err := w.taskLaunchOwed(ctx, client, sent, waiting)
+	dispatchRefused := errors.As(refusal, new(*dispatch.Error))
+	if dispatch.Missing(err) || moved && dispatchRefused || err == nil && !owed {
 		return nil
+	}
+	if moved {
+		cause = "its readiness moved while the daemon read it"
 	}
 	if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 		return err
