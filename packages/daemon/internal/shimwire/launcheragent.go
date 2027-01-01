@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -27,9 +28,12 @@ const (
 	TypeLauncherCompactAnswer    = "launcher_compact_answer"
 )
 
-// AgentProgramClaudeCode is the program of a run that the launcher speaks to itself: Claude Code
-// behind its adapter. LauncherHello.AgentPrograms names it, and LauncherAgentOrder.Program carries it.
-const AgentProgramClaudeCode = "claude-code"
+// The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
+// adapter. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries one.
+const (
+	AgentProgramClaudeCode = "claude-code"
+	AgentProgramCodex      = "codex"
+)
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn and
 // LauncherCompact.
@@ -52,6 +56,9 @@ const LauncherExitConversationUnknown = -4
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
+//
+// Beside are the commands of programs that run beside the agent and join it as ACP clients (package
+// legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -67,6 +74,7 @@ type LauncherAgentOrder struct {
 	SkillInstaller string               `json:"skillInstaller,omitempty"`
 	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
+	Beside         [][]string           `json:"beside,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -86,6 +94,13 @@ type LauncherAgent struct {
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
 	WantsTask    bool   `json:"wantsTask,omitempty"`
+
+	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
+}
+
+type LauncherUnsaved struct {
+	Since time.Time `json:"since"`
+	Error string    `json:"error"`
 }
 
 type LauncherTaskLaunch struct {
@@ -399,6 +414,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
+	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
+		return malformed("names a program in beside without a command")
 	}
 	return nil
 }

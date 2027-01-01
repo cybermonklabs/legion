@@ -61,14 +61,17 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 			from workflow_task_carried_heads c
 			join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
 			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
-			where c.issue_key = $1 and c.joined_scopes is not null and not c.joined_withdrawn
+			where c.issue_key = $1 and (not c.joined_withdrawn or c.carry_kept)
+			  and (c.joined_scopes is not null or c.carry_kept and c.joined_approvals -> -1 is not null
+			    and exists (select from pull_request_heads h
+			      where lower(h.repo) = c.repository and h.number = c.pull_request and h.state = 'open'))
 			  and c.landed_sha is null and a.task_key = any($2::text[])
 		)
 		update workflow_task_carried_heads c
-		set joined_withdrawn = true,
+		set joined_withdrawn = true, carry_kept = false,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp(), e.observed_merge)
 		from ended e
-		where c.issue_key = $1 and c.landed_sha is null and not c.joined_withdrawn
+		where c.issue_key = $1 and c.landed_sha is null and (not c.joined_withdrawn or c.carry_kept)
 		  and (e.repository, e.pull_request, e.base_ref, e.base_sha, e.head_sha) =
 		      (c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)`, issue, changed, delivery.FinalizedEventType)
 	return err

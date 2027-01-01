@@ -577,11 +577,11 @@ func TestWebhookListenerValidate(t *testing.T) {
 			err: `slackSigningSecretArn is given for webhook "slack", which webhooks does not list`,
 		},
 		{
-			name: "a webhooks list this version does not take",
+			name: "a webhook listed twice",
 			mutate: func(a *envoyaws.WebhookListenerArgs) {
-				a.Webhooks, a.SlackSigningSecretArn = []string{"github"}, nil
+				a.Webhooks = []string{"github", "slack", "github"}
 			},
-			err: `webhooks ["github"] is not supported: this version takes [] or ["github" "slack"]`,
+			err: `webhooks lists "github" more than once`,
 		},
 		{
 			name:   "no subnet",
@@ -687,17 +687,14 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 		slackOnlyVar  = `{"name": "ENVOY_WEBHOOKS", "value": "slack"}`
 	)
 	container := func(webhooks []string, arns map[string]string) rendering.ListenerContainer {
-		appID, trigger := "1234567", "@legion"
-		return rendering.ListenerContainer{
+		config := rendering.ListenerContainer{
 			Image: "example.registry/envoy@sha256:" + strings.Repeat("0", 64),
 			Env: rendering.ListenerEnv{
-				MachineID:      "example-machine",
-				NatsUrls:       []string{"nats://example-bus.example-namespace.internal.example:4222"},
-				ListenHost:     "0.0.0.0",
-				NatsReplicas:   1,
-				Webhooks:       webhooks,
-				ReviewerAppId:  &appID,
-				MentionTrigger: &trigger,
+				MachineID:    "example-machine",
+				NatsUrls:     []string{"nats://example-bus.example-namespace.internal.example:4222"},
+				ListenHost:   "0.0.0.0",
+				NatsReplicas: 1,
+				Webhooks:     webhooks,
 			},
 			WebhookSecretArns: arns,
 			ApiTokenSecretArn: listenerSecretArn + "api-token",
@@ -705,6 +702,11 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 			Region:            "example-region-1",
 			EcsExec:           true,
 		}
+		if slices.Contains(webhooks, "github") {
+			config.Env.ReviewerAppId = pulumi.StringRef("1234567")
+			config.Env.MentionTrigger = pulumi.StringRef("@legion")
+		}
+		return config
 	}
 	both := map[string]string{"github": listenerSecretArn + "github-webhook", "slack": listenerSecretArn + "slack-signing"}
 	for _, row := range []struct {

@@ -37,6 +37,9 @@
         "integer"
       ]
     },
+    "passes_over_version": {
+      "type": "integer"
+    },
     "plan_attempt": {
       "type": "string"
     },

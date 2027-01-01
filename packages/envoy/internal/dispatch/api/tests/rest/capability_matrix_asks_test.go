@@ -426,7 +426,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(apitest.WantDenied("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-private-project",
 		targets: map[string]string{"issue": matrixAsksPrivate + "-1"}, policy: map[string]any{"question": "Which way does the private work go?"},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate)},
 
 	{tool: "dispatch_edit_ask", state: "reword",
 		lookup: matrixAskBy(matrixAskReword), policy: map[string]any{"question": "Which wording did the matrix reword?"},

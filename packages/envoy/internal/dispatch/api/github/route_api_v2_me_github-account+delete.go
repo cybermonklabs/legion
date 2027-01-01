@@ -20,9 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).disconnectGitHubAccount,
 		GoingExempt: "only the signed-in person ends their own GitHub account link",
 		Resource:    "github-account", Kind: core.KindSingletonForAPI,
-		Scope:       core.ScopeSessionForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Scope:    core.ScopeSessionForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
 	}
 })
