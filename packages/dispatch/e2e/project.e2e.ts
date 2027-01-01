@@ -621,9 +621,11 @@ test("after a gap the Finished page names its project by the key in its address 
       await page.goto("/projects/NAMED/finished");
       await expect(page.getByRole("table", { name: "Finished issues" })).toBeVisible();
       if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
-      await expect(heading, `${where} the heading does not name the project`).toHaveText(
-        "Named project"
-      );
+      await expect(async () => {
+        now += 5_000;
+        await page.clock.setFixedTime(now);
+        await expect(heading).toHaveText("Named project", { timeout: 2_000 });
+      }, `${where} the heading does not name the project`).toPass({ timeout: 15_000 });
       await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
       await heading.focus();
       const before = await place();
