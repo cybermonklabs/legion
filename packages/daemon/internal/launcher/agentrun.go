@@ -3,12 +3,10 @@ package launcher
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +34,7 @@ import (
 
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
 
-func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error {
 	if m.cfg.runAgent != nil {
 		return m.cfg.runAgent
 	}
@@ -54,7 +52,7 @@ const (
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
 // its last ends and to return. The runner itself keeps to twelve seconds. A run whose program ended by
-// itself has no such limit: its runner returns when each saved report has its final answer.
+// itself has no such limit: its runner returns when Dispatch has answered each saved report.
 const agentEndBound = 15 * time.Second
 
 const reportsAgain = 5 * time.Second
@@ -428,32 +426,6 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
-// SendReport gives the daemon a report that the agent saved, and returns the final answer to it.
-func (d *agentDaemon) SendReport(ctx context.Context, key string, report json.RawMessage) (int, string, error) {
-	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: report}
-	answer, err := d.m.agentCall(ctx, frame.ID, frame)
-	if err != nil {
-		return 0, "", err
-	}
-	said, ok := answer.(shimwire.LauncherSavedReportAnswer)
-	if !ok {
-		return 0, "", fmt.Errorf("the daemon answered %T, want a launcher_saved_report_answer", answer)
-	}
-	if err := said.Validate(); err != nil {
-		return 0, "", err
-	}
-	if said.Error != "" {
-		return 0, "", fmt.Errorf("the saved report has no final answer: %s", said.Error)
-	}
-	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	if d.m.answered == nil {
-		d.m.answered = map[string]bool{}
-	}
-	d.m.answered[key] = true
-	return said.Status, said.Body, nil
-}
-
 // errWaitNotTaken is the error of a daemon that takes no declared wait. It is the runner's own, so
 // the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
 var errWaitNotTaken = agentrun.ErrWaitNotTaken
@@ -595,8 +567,6 @@ func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool 
 			m.agentAnswer(calls, answer.ID, answer)
 		case shimwire.LauncherTurnEndedAnswer:
 			m.agentAnswer(calls, answer.ID, answer)
-		case shimwire.LauncherSavedReportAnswer:
-			m.agentAnswer(calls, answer.ID, answer)
 		default:
 			return false
 		}
@@ -666,6 +636,10 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			return agentrun.Settings{}, nil, fmt.Errorf("the agent's socket %s is longer than the 107 bytes a socket may have", path)
 		}
 	}
+	login, err := m.dispatchLogin()
+	if err != nil {
+		return agentrun.Settings{}, nil, err
+	}
 	settings := agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: order.Issue, Role: order.Role},
 		Run:            shimwire.GenerationDir(command.Generation),
@@ -679,6 +653,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Clients:        clients,
 		Journal:        filepath.Join(state, agentJournalDir),
 		Saved:          filepath.Join(state, agentSavedDir),
+		LoginMade:      login.Made,
 		Log:            m.agentLog(),
 	}
 	kept := []string{settings.Journal, settings.Saved}
@@ -801,6 +776,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		if !running {
 			endRun()
 			active.login.Close()
+			m.leaveReports(ctx, active)
 			close(active.runEnded)
 		}
 	}()
@@ -814,6 +790,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	var err error
 	own := env
+	m.takeReports(active)
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
@@ -837,8 +814,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	running = true
 	leave := m.startBeside(life, command, own, settings)
 	go func() {
-		m.takeReports(active)
-		err := m.agentRunner()(life, settings, program, host, daemon)
+		err := m.agentRunner()(life, settings, program, host, daemon, agentDispatch{m})
 		endRun()
 		active.login.Close()
 		m.mu.Lock()
@@ -876,17 +852,25 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 type reportCount struct {
 	unsent  int
 	unknown string
+	late    string // The keys of the reports that the state names as late.
 }
 
-func (m *manager) countReports() reportCount {
-	m.mu.Lock()
-	answered := maps.Clone(m.answered)
-	m.mu.Unlock()
-	unsent, err := agentrun.UnsentReports(filepath.Join(m.stateHome(), agentSavedDir), answered)
+func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLateReport) {
+	unsent, err := m.unsentReports()
 	if err != nil {
-		return reportCount{unknown: err.Error()}
+		return reportCount{unknown: err.Error()}, nil
 	}
-	return reportCount{unsent: unsent}
+	count.unsent = len(unsent)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, report := range unsent {
+		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
+			count.late += report.Key + " "
+			late = append(late, shimwire.LauncherLateReport{Key: report.Key, Issue: report.Issue, Attempt: report.Attempt,
+				Launch: report.Launch, SavedAt: report.SavedAt, Why: failure.Error()})
+		}
+	}
+	return count, late
 }
 
 func (m *manager) watchReports(ctx context.Context) {
@@ -894,7 +878,7 @@ func (m *manager) watchReports(ctx context.Context) {
 		m.stateSend.Lock()
 		told := m.told
 		m.stateSend.Unlock()
-		if m.countReports() != told {
+		if count, _ := m.countReports(); count != told {
 			_ = m.state()
 		}
 	}
@@ -913,7 +897,7 @@ func (m *manager) sendReports(ctx context.Context) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.agentRuns || m.reporting != nil || m.sender != nil || ctx.Err() != nil {
+	if m.reporting != nil || m.sender != nil || ctx.Err() != nil {
 		return
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -923,17 +907,21 @@ func (m *manager) sendReports(ctx context.Context) {
 		defer close(sender.ended)
 		defer stop()
 		for failures := 1; ; failures++ {
-			err := agentrun.SendSaved(ctx, settings, func(run string) (agentrun.Daemon, error) {
-				generation, err := generationOfRun(run)
-				return &agentDaemon{m: m, generation: generation}, err
-			})
+			login, err := m.dispatchLogin()
+			if err == nil {
+				settings.LoginMade = login.Made
+				err = agentrun.SendSaved(ctx, settings, func(run string) (agentrun.Daemon, error) {
+					generation, err := generationOfRun(run)
+					return &agentDaemon{m: m, generation: generation}, err
+				}, agentDispatch{m})
+			}
 			if err == nil {
 				break
 			}
 			if backoff.Sleep(ctx, backoff.Wait(reportsAgain, failures)) != nil {
 				return
 			}
-			m.logf("launcher: the saved reports of role %s wait on the disk: %v", m.role, err)
+			m.logf("launcher: what the last agent of role %s left is not all sent: %v", m.role, err)
 		}
 		m.mu.Lock()
 		defer m.mu.Unlock()

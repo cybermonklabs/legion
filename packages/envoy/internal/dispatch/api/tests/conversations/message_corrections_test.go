@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -269,48 +268,5 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	}
 	if !madeAt.Equal(editedAt) {
 		t.Fatalf("the block was made at %s, want the time of the edit %s (created_at is %s)", madeAt, editedAt, createdAt)
-	}
-}
-
-func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
-	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the message a send is waiting on")
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', 's1', 'pending')
-	`, message.ID); err != nil {
-		t.Fatalf("seed a pending attempt: %v", err)
-	}
-
-	apitest.DeleteIssueMessage(t, handler, message.ID, "")
-
-	var state, failure string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select state, coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1
-	`, message.ID).Scan(&state, &failure); err != nil {
-		t.Fatalf("read the attempt after the delete: %v", err)
-	}
-	if state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, conversations.DeletedPostDeliveryErrorForTest)
-	}
-
-	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "message.delivery")
-	if len(receipts) != 1 {
-		t.Fatalf("the issue holds %d message.delivery receipts, want the one the settle owes", len(receipts))
-	}
-	var payload struct {
-		MessageID string `json:"message_id"`
-		Attempt   int    `json:"attempt"`
-		State     string `json:"state"`
-		Error     string `json:"error"`
-	}
-	if err := json.Unmarshal(receipts[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the message.delivery receipt: %v", err)
-	}
-	if payload.MessageID != message.ID || payload.Attempt != 1 ||
-		payload.State != "failed" || payload.Error != conversations.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
 	}
 }

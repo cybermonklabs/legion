@@ -134,6 +134,13 @@ test("a picture keeps its description and its address", () => {
       '<p><a data-dispatch-href="dispatch://PANE/artifact/chart-png" href="/x"><img alt="chart" src="blob:1"></a></p>'
     )
   ).toEqual(["![chart](dispatch://PANE/artifact/chart-png)"]);
+  for (const drawn of ['<img alt="chart" src="blob:1">', "chart"]) {
+    expect(
+      markdownOf(
+        `<p><a data-dispatch-picture="dispatch://PANE/artifact/chart-png@v1" data-picture-caption="chart" href="/issues/PANE/artifacts/chart-png?v=1">${drawn}</a></p>`
+      )
+    ).toEqual(["![chart](dispatch://PANE/artifact/chart-png@v1)"]);
+  }
 });
 
 test("each list item is a block with its own mark, numbered by its place in the list", () => {
