@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -31,16 +32,25 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	start := floor.AckFloor.Stream + 1
 	holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
 
-	gate := &heldTake{reached: make(chan struct{}), release: make(chan struct{})}
+	reached, resume := make(chan struct{}), make(chan struct{})
+	gate := storetest.NewStatementGate()
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.HasPrefix(data.SQL, holdTake) }, func(ctx context.Context, _ *pgx.Conn) {
+		close(reached)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	})
+	// Opened before the process, so that the process stops before these close.
+	leases := deliveryTestLeases(t, storetest.Traced(t, pool, gate, nil))
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		tries.on(intake)
-		gate.DurableLeases = intake.leases
-		intake.leases = gate
+		intake.leases = leases
 	})
-	release := sync.OnceFunc(func() { close(gate.release) })
+	release := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(release)
-	testwait.Receive(t, "the standby's take of the hold, sent once its read found the hold free", gate.reached)
+	testwait.Receive(t, "the standby's take of the hold, held back once its read found the hold free", reached)
 	var absent bool
 	if err := pool.QueryRow(ctx, "select not exists (select 1 from duty_holds where name = $1)", holdName).Scan(&absent); err != nil || !absent {
 		t.Fatalf("the hold's row as the standby's take was sent: absent %t, error %v; want none, as the read before the take found", absent, err)
@@ -80,25 +90,4 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 			created.Config.OptStartSeq, start, consumerState(publisher))
 	}
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
-}
-
-type heldTake struct {
-	DurableLeases
-	reached, release chan struct{}
-	once             sync.Once
-}
-
-func (h *heldTake) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	held := false
-	if strings.HasPrefix(sql, holdTake) {
-		h.once.Do(func() { held = true })
-	}
-	if held {
-		close(h.reached)
-		select {
-		case <-h.release:
-		case <-ctx.Done():
-		}
-	}
-	return h.DurableLeases.QueryRow(ctx, sql, args...)
 }

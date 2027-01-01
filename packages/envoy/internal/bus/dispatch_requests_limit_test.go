@@ -26,7 +26,7 @@ func TestARoleRequestWhoseLimitPassedWhileItWaitedForItsConnectionDoesNotLeave(t
 	var passed atomic.Bool
 	ended := make(chan error, 1)
 	go func() {
-		_, _, err := requester.Request(testwait.Context(t), []byte("late"), passed.Load)
+		_, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("late"), passed.Load)
 		ended <- err
 	}()
 	passed.Store(true)
@@ -44,13 +44,13 @@ func TestARoleRequestThatTheServerRefusesIsAnsweredAndNotLogged(t *testing.T) {
 		Publish: testnats.GrantRules{Allow: []string{"example.unused"}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX_held.>"}},
 	}})
 	logged := &logtest.Recorder{}
-	requester, err := ConnectRoleServiceRequester(t.Name(), []string{hub.URL()}, testnats.SeedOnly(seed), "_INBOX_held", heldRoleEndpoint, WithLogger(slog.New(logged)))
+	requester, err := ConnectEndpointRequester(t.Name(), []string{hub.URL()}, testnats.SeedOnly(seed), "_INBOX_held", WithLogger(slog.New(logged)))
 	if err != nil {
 		t.Fatalf("connect the requester: %v", err)
 	}
 	t.Cleanup(requester.Close)
 	for range 3 {
-		if _, _, err := requester.Request(testwait.Context(t), []byte("refused"), nil); !errors.Is(err, ErrPublishDenied) {
+		if _, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("refused"), nil); !errors.Is(err, ErrPublishDenied) {
 			t.Fatalf("the request without a right to its subject ended with %v, want %v", err, ErrPublishDenied)
 		}
 	}

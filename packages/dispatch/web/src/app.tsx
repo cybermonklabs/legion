@@ -34,6 +34,7 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
+import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
@@ -50,6 +51,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
+import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
@@ -96,6 +98,7 @@ import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
+import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
@@ -107,6 +110,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
@@ -134,6 +138,7 @@ import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
@@ -1137,6 +1142,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 </PageDrawings>
               </Suspense>
             </ErrorBoundary>
+            <PlaceAfterBack main={mainRef} pathname={location.pathname} />
             {}
             <MountedLiveViews
               collapsed={agentColumnHidden}
@@ -1206,7 +1212,9 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
         </Suspense>
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
-        <AppShell user={user} />
+        <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
+          <AppShell user={user} />
+        </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>
     </KeymapProvider>
   );
@@ -1236,8 +1244,9 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   const held = writes.heldSignOut(login);
-  const signedInNow = async () =>
-    api.whoAmI().then(
+  const same = sameRead();
+  const signedInNow = () =>
+    same(() => api.whoAmI()).then(
       (user) => user.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );
@@ -1251,13 +1260,32 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who === null) writes.dropLogin(login);
   else if (who === login) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
-  if (who !== login) void askSignInAgain(queryClient);
+  if (who !== login) void same(() => askSignInAgain(queryClient));
+}
+
+function shownLogin(queryClient: QueryClient): string | null | undefined {
+  const whoAmI = queryClient.getQueryState(whoAmIQuery().queryKey);
+  return isUnauthorized(whoAmI?.error) ? null : whoAmI?.data?.login;
+}
+
+function followingSignIns(queryClient: QueryClient): (login: string | null) => void {
+  let asked: string | null | undefined;
+  return (login) => {
+    if (login === asked) return;
+    const same = asked === undefined && login === shownLogin(queryClient);
+    asked = login;
+    const ask = () => askSignInAgain(queryClient);
+    void (same ? readingAs(backgroundRead(), ask) : ask()).finally(() => {
+      if (asked === login) asked = undefined;
+    });
+  };
 }
 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const login = signedOut ? undefined : whoAmI.data?.login;
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
@@ -1266,16 +1294,18 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        if (person === login) resetQuotes();
         setGitHubSnippetReader("");
         liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
       }),
-    [queryClient]
+    [login, queryClient]
   );
-  const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
   useLayoutEffect(() => {
-    if (known) identifyBrowserUser(login);
+    if (!known) return;
+    resetQuotes();
+    identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
@@ -1295,7 +1325,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askSignInAgain(queryClient),
+      changed: followingSignIns(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);

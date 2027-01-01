@@ -29,6 +29,7 @@ type liveWrite struct {
 	forkSeq            uint64
 	forkHold           *roomHold
 	cold               bool
+	coldAt             historyHead
 	rebuilt            bool
 	rebuiltAt          int
 	updates            [][]byte
@@ -523,6 +524,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		return s.warmFork(ctx, write, live)
 	}
 	write.takeCold(cold)
+	write.coldAt = stored
 	return write.fork, nil
 }
 
@@ -639,13 +641,16 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 }
 
 func (w *liveWrite) storedRendering() renderedTree {
-	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout}
+	return renderedTree{tree: w.rendered.Tree, token: w.rendered.Token, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
 	known, path := write.rendered, &s.renderPaths.beforeFromWrite
 	if write.forkRendering != nil && startErr == nil {
 		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	if known != nil && known.Schema != schema {
+		known = nil
 	}
 	write.forkRendering = nil
 	if known != nil && known.Schema != pmdoc.ServedSchema() {
@@ -664,7 +669,9 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 		}
 		s.renderPaths.beforeRendered.Add(1)
 		rendered, err := renderedDocumentOf(schema, before)
-		write.rendered = rendered
+		if err == nil {
+			write.rendered = rendered
+		}
 		return rendered, err
 	})
 }
@@ -672,6 +679,20 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 func (w *liveWrite) releaseFork() {
 	w.fork, w.forkRendering, w.prepared = nil, nil, markedTree{}
 	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
+}
+
+func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
+	if write == nil || write.fork == nil || len(write.updates) > 0 {
+		return
+	}
+	if write.cold {
+		if live, err := s.roomToForkFrom(ctx, write, write.coldAt, write.deletes); err == nil && live == nil {
+			return
+		}
+	} else if live := s.srv.GetDoc(write.artifactID); live != nil && !s.committedSince(write.artifactID, live, write.point) {
+		return
+	}
+	write.releaseFork()
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {

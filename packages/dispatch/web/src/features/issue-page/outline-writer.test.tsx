@@ -278,6 +278,16 @@ test("a landing's first look notes every node under it, and each later look take
     "sight" in newOwnNode(next, first.sight, [earlier, mine], "alice"),
     "a later landing went on from the last one's look"
   ).toBe(true);
+
+  const answered: Landing = { ...landing, made: mine.id };
+  expect(
+    newOwnNode(answered, undefined, [earlier, mine, later], undefined),
+    "the node the send's answer names was not taken at the first look"
+  ).toEqual({ made: mine });
+  expect(
+    newOwnNode(answered, undefined, [earlier, later], "alice"),
+    "a node the send's answer does not name was taken"
+  ).toEqual({ made: undefined });
 });
 
 test.each(["reader act", "unrelated focus loss"] as const)(

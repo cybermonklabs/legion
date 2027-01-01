@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { heldPress } from "../../components/held-press";
 import { buildPersonPath } from "../refs/page-routes";
+import { useRefusal } from "./useRefusal";
 
 export type OpeningKey = "ArrowUp" | "Enter";
 
@@ -28,11 +29,7 @@ export default function AccountActions({
   trigger: RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(replay === undefined);
-  const [shownRefusal, setShownRefusal] = useState(refusal);
-  if (shownRefusal !== refusal) {
-    setShownRefusal(refusal);
-    if (refusal !== undefined) setOpen(false);
-  }
+  useRefusal(refusal, () => setOpen(false));
   const replayed = useRef(replay === undefined);
   useEffect(() => {
     if (replayed.current) return;

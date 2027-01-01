@@ -60,13 +60,14 @@
 # figures it was estimated from, and a measured one is [measured], beside what it was read from
 # (for a mode row's number, the run). The mode rows hold both. The load mode is a timed
 # comparison of the base and the head, whose latency must not move with the pods beside it, and
-# the heap-only mode, c-heap-only, the v2-explain mode, R7's measurement, and the v2-tenfold mode,
-# c-v2-tenfold, run in the same shape, so their render sets the container's CPU request equal to
-# its limit, gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the CPU-burst
-# policy keeps that request, and deletes runtimeClassName, so Postgres and Dispatch are timed
-# without gVisor's syscall cost (references/timing.md). check-stream also runs natively with
-# reserved CPU because its priority-list CPU bound needs scheduler accounting for the test and
-# PostgreSQL processes. lint-counts and scale-tests run under gVisor.
+# the heap-only mode, c-heap-only, the v2-explain mode, R7's measurement, and the v2-tenfold and
+# v1-tenfold modes, c-v2-tenfold and c-v1-tenfold, run in the same shape, so their render sets the
+# container's CPU request equal to its limit, gives the pod template the label theorem.dev/cpu-qos
+# "guaranteed", so the CPU-burst policy keeps that request, and deletes runtimeClassName, so
+# Postgres and Dispatch are timed without gVisor's syscall cost (references/timing.md).
+# check-stream also runs natively with reserved CPU because its priority-list CPU bound needs
+# scheduler accounting for the test and PostgreSQL processes. lint-counts and scale-tests run
+# under gVisor.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -103,7 +104,7 @@ spec:
   template:
     # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
     metadata:
-      # load's, heap-only's, v2-explain's and v2-tenfold's renders add theorem.dev/cpu-qos:
+      # The render of each mode but lint-counts and scale-tests adds theorem.dev/cpu-qos:
       # "guaranteed" here (Sizing, above).
       labels:
         theorem.dev/kind: infra-7548-issue-list-${ISSUE_LIST_MODE}
@@ -117,9 +118,10 @@ spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       # gVisor for lint-counts and scale-tests, as the issue pod runs Postgres and the
-      # same tests. The render deletes this line for load, the timed comparison of the base and the
-      # head, and for heap-only, v2-explain and v2-tenfold, which run in its shape, so Postgres and
-      # Dispatch are timed without gVisor's syscall cost (Sizing, above).
+      # same tests. The render deletes this line for each other mode: load, the timed comparison of
+      # the base and the head, and heap-only, v2-explain, v2-tenfold and v1-tenfold, which run in its
+      # shape, so Postgres and Dispatch are timed without gVisor's syscall cost, and check-stream,
+      # whose CPU bound needs the scheduler accounting gVisor does not expose (Sizing, above).
       runtimeClassName: gvisor
       # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
       # build-scratch volume, whose root is root:root 0755.

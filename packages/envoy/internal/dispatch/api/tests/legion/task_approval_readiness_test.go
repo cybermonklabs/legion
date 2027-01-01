@@ -85,7 +85,7 @@ func TestThePlannerRunsBeforeApprovalAndImplementationWaitsOnlyWhereApprovalIsOn
 			}
 			apitest.WantStatus(t, "the planner's plan names the implementation task", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 				"source": "default", "generation": 1, "plan_attempt": custody.Attempt, "architect_session": architect.Token,
-				"tasks": []map[string]any{{"id": "work", "role": "implementer"}},
+				"tasks": []map[string]any{{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work")},
 			}), http.StatusOK)
 			take := func() *httptest.ResponseRecorder {
 				t.Helper()

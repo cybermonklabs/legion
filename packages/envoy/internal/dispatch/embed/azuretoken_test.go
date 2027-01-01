@@ -310,17 +310,6 @@ func TestEntraTokenSourceRereadsTheTokenFileOnEveryExchange(t *testing.T) {
 	}
 }
 
-type arrivedContext struct {
-	context.Context
-	arrived *atomic.Int32
-	once    sync.Once
-}
-
-func (c *arrivedContext) Done() <-chan struct{} {
-	c.once.Do(func() { c.arrived.Add(1) })
-	return c.Context.Done()
-}
-
 func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
@@ -332,7 +321,7 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range callers {
 		wg.Go(func() {
-			tokens[i], errs[i] = source.Token(&arrivedContext{Context: context.Background(), arrived: &arrived})
+			tokens[i], errs[i] = source.Token(testwait.WaitedOn(context.Background(), func() { arrived.Add(1) }))
 		})
 	}
 	testwait.Until(t, "every caller to arrive while the one exchange is held open", func() (string, bool) {

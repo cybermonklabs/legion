@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The audit reader takes the subject of its audit events as `--audit-subject`, `$JS.EVENT.ADVISORY.API` by default. On a hub whose streams stand in several accounts, each of which passes its events on under a subject of its own, one wildcard such as `envoy.audit.*` lets one reader record the stream writes of all of them. With the new flag `--ask-account-info` the reader asks the hub for its account's JetStream usage every 30 seconds, so that it is ready on a hub that nobody else asks for anything. The `audit-read` grant gains `$JS.API.INFO` for that request.
+time: 2027-01-01T01:19:16Z
+custom:
+  Issue: INFRA-8494

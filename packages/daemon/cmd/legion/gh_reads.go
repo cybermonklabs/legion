@@ -3,15 +3,8 @@ package main
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
-
-const ghCheckedOnlyVisibility = "checked-only"
-
-const ghNoRulesVisibility = "no-rules"
-
-var ghProvenCheckSHA256 = ghroute.ReadsProvenCheckSHA256
 
 var leakguardCurl string
 

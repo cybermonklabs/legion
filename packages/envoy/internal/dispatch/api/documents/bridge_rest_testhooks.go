@@ -9,8 +9,6 @@ var CommitUnderBoundForTest = commitUnderBound
 
 var LockRemovedDocumentForTest = lockRemovedDocument
 
-type StoreAttributeReadForTest = storeAttributeRead
-
 var CollectMyReviewsForTest = collectMyReviews
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it

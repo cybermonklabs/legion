@@ -61,6 +61,10 @@ const tables = [
   "ci_check_maps",
   "ci_lane_controls",
   "ci_receipt_debts",
+  "ci_repair_outbox",
+  "ci_repair_looks",
+  "ci_repair_passes",
+  "ci_repair_turns",
   "ci_loss_recovery",
   "ci_loss_interior_scan",
   "ci_head_evidence",
@@ -179,6 +183,7 @@ const tables = [
   "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
+  "github_send_allowances",
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
@@ -357,7 +362,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =

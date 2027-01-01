@@ -10,6 +10,7 @@ import {
 } from "../../components/focus-place";
 import { takesText } from "../shell/keymap";
 import { answerFormOf } from "./answer-form-element";
+import { sendsFromFocus } from "./ask-card";
 import type { AskPress } from "./ask-writes";
 import { LIST_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 
@@ -47,7 +48,10 @@ export function landAmongRows(
     stops === "rows"
       ? walk
       : walk.flatMap((candidate) => {
-          const controls = focusableIn(candidate).filter((control) => !takesText(control));
+          const controls = focusableIn(candidate).filter(
+            (control) =>
+              !takesText(control) && !sendsFromFocus(control.closest("[data-ask-card]"), control)
+          );
           return candidate === next ? controls : controls.reverse();
         });
   return landFirstInSight(candidates);

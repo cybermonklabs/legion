@@ -18,8 +18,7 @@ func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, k
 		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(searchAsOfVectorsFirst+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
 	}
 	opener := searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) + bound
-	page := searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown,
-		searchMeaningSeenParam, kinds.candidateKinds()|searchMeaningUnindexedKinds)
+	page := searchAsOfMeaningPage(cut, ranksFirst, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 	unread = searchParamsUnread(opener+page, searchAsOfVectorsFirst+len(searchMeaningVectorArms)-1)
 	if len(unread) == 0 {
 		return opener + page, nil

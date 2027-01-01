@@ -451,7 +451,8 @@ An image update does not replace kept pods, and an earlier worker binary refuses
 The setting defaults to `false`.
 Leave it off in production: the prompt and turn records can contain private data.
 
-For each Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
+A role that the pod's launcher runs has no worker shim and records no evidence.
+For each other Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
 The `composed_prompt` row has sequence `0` and holds the exact appended prompt file.
 Subsequent `agent_end` rows start at sequence `1` and hold whole RPC objects, including any child session pointers, after transport reassembly and before normalization.
 `payload` is `bytea`, and `captured_at` is the database's timestamp for the write.

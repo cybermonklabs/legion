@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { runFields } from "./run-names/run-names";
+import { runFields } from "./run-names/run-fields";
 
 export interface Term {
   readonly kind: string;
@@ -87,7 +87,12 @@ function mapOf(work: string, runDir: string): RunMap {
       target = realpathSync(link);
     } catch {}
     const fields = runFields(name);
-    if (fields === undefined) unread.push(name);
+    if (fields?.case === undefined) {
+      const missing = fields === undefined ? "scenario or case" : "case";
+      unread.push(
+        `map: ${name} does not resolve to a known run name. No ${missing} search terms were derived from this run.`
+      );
+    }
     return {
       name,
       target,
@@ -1691,10 +1696,7 @@ if (import.meta.main) {
   console.log(
     `terms\t${JSON.stringify(terms.map(({ kind, own, text }) => ({ kind, own, text })))}`
   );
-  for (const name of map.unread)
-    unknowns.push(
-      `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
-    );
+  for (const why of map.unread) unknowns.push(why);
   const viewFile = path.join(work, "views", path.basename(runDir));
   const mounts = existsSync(viewFile)
     ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))

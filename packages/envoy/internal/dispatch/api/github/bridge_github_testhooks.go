@@ -9,4 +9,6 @@ type GitHubAccountStatusForTest = gitHubAccountStatus
 
 const GithubAccountUnlinkedForTest = githubAccountUnlinked
 
+var GitHubSnippetEvictionsForTest = (*Server).gitHubSnippetEvictions
+
 var ServerRecheckSnippetAuthorityForTest = (*Server).recheckSnippetAuthority

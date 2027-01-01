@@ -319,6 +319,8 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 		return []string{"artifact=" + document}
 	case "keywords_only=true":
 		return []string{"q=" + sightProjectNames[of.Key]}
+	case "within=true":
+		return []string{"kind=prevented_by,part_of"}
 	}
 	return nil
 }
