@@ -1369,6 +1369,13 @@ test("with history the finish gives the range its quartiles make, may be late in
     words: `${about} ${TIMELINE_WORDS.finish_may_be_late("25 Nov")}`,
   });
   expect(seen({ due_date: dueDay(last) })).toMatchObject({ red: calm, words: about });
+  const beforeMiddle = seen({ due_date: dueDay(early) }, 31);
+  expect(beforeMiddle).toMatchObject({
+    bars: false,
+    red: calm,
+    words: `${TIMELINE_WORDS.finish("26 Nov")} (25 to 27 Nov). ${TIMELINE_WORDS.finish_may_be_late("25 Nov")}`,
+  });
+  expect(beforeMiddle.key).not.toContain(TIMELINE_WORDS.makes_late_key);
   const past = seen({ due_date: dueDay(early - 24 * HOUR) });
   expect(past).toMatchObject({
     bars: true,
@@ -1737,6 +1744,23 @@ test("a waiting task names every need it waits for, one to a line, on hover and 
   }
 });
 
+test("a task the limit holds back says in its detail whose end lets it start", async () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { estimate_minutes: 60 }),
+      timelineTask("b", { estimate_minutes: 60 }),
+    ])
+  );
+  try {
+    const detail = (key: string) =>
+      rowOf(view, key).querySelector("[data-timeline-detail]")?.textContent ?? "";
+    await waitFor(() => expect(detail("b")).toContain(TIMELINE_WORDS.starts_when("Task a", 1)));
+    expect(detail("a")).not.toContain(TIMELINE_WORDS.starts_when("Task b", 1));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("pointing at a row or moving focus into it draws an arrow from each need it waits for", async () => {
   noteDispatchTime(TIMELINE_NOW);
   const keys = ["a", "b", "c"];
@@ -1987,6 +2011,30 @@ test("the axis draws 5 to 8 dates across a wide screen and 3 or 4 across a phone
   expect(
     phone.every((count) => count >= 3 && count <= 4),
     `phone: ${phone}`
+  ).toBe(true);
+  const gapOf = (shown: IssueTimeline, width: number) =>
+    withHeadWidth(width, () => {
+      const view = renderTimeline(shown);
+      try {
+        const places = [...view.container.querySelectorAll<HTMLElement>("[data-timeline-tick]")]
+          .map((tick) => (Number.parseFloat(tick.style.left) * width) / 100)
+          .sort((one, other) => one - other);
+        return Math.min(...places.slice(1).map((place, index) => place - (places[index] ?? 0)));
+      } finally {
+        view.unmount();
+      }
+    });
+  const weeks = timelineRead([
+    timelineTask("a", {
+      done_at: hoursFromNow(-470),
+      runs: [timelineRun("implement", -480, -470)],
+    }),
+    timelineTask("b", { estimate_minutes: 20 * 60 }),
+  ]);
+  const gaps = [330, 358, 1000, 1440].flatMap((width) => [gapOf(read, width), gapOf(weeks, width)]);
+  expect(
+    gaps.every((gap) => gap >= 63.5),
+    `gaps: ${gaps}`
   ).toBe(true);
 });
 
@@ -2286,13 +2334,15 @@ test("outputs with no task that would touch draw as columns of merged pull reque
   const documents = Array.from({ length: 1200 }, (_unused, index) =>
     timelineDocument(`note-${index}.md`, -20 + (index % 10) * 0.1)
   );
-  const read = timelineRead([], { outputs: [...merged, ...documents] });
+  const read = timelineRead([], {
+    outputs: [...merged, ...documents, timelineDocument("late.md", -0.05)],
+  });
   await withHeadWidth(1000, async () => {
     const view = renderTimeline(read);
     try {
       const row = view.container.querySelector("[data-timeline-outputs]");
       expect(row?.querySelector("[data-timeline-count]")?.textContent).toBe(
-        "30 pull requests, 1,200 documents"
+        "30 pull requests, 1,201 documents"
       );
       expect(row?.querySelector("[data-timeline-links]")).toBeNull();
       const columns = [...(row?.querySelectorAll<HTMLElement>("[data-timeline-column]") ?? [])];
@@ -2339,6 +2389,7 @@ test("outputs with no task that would touch draw as columns of merged pull reque
         widths.every((width) => Math.abs(width - (widths[0] ?? Number.NaN)) < 1e-6),
         `widths ${widths.join(", ")}`
       ).toBe(true);
+      expect(10 * (widths[0] ?? 0) >= 8 - 1e-6, `width ${widths[0]}%`).toBe(true);
       expect(columns.map((column) => column.tabIndex).filter((index) => index === 0)).toHaveLength(
         1
       );
@@ -2409,6 +2460,7 @@ test("a child issue's task is a row with its issue and status, its name, what it
         needs: ["t2", `${TIMELINE_KEY}/a`],
       }),
       childTask("INFRA-3571", "t2", { estimate_minutes: null, label: "Write the lemma." }),
+      timelineTask("c", { estimate_minutes: 60, needs: ["INFRA-3571/t1"] }),
     ])
   );
   try {
@@ -2433,8 +2485,11 @@ test("a child issue's task is a row with its issue and status, its name, what it
     for (const key of ["INFRA-3571/t1", "INFRA-3571/t2"]) {
       expect(rowOf(view, key).textContent).not.toMatch(/not started|no estimate|no date|by \d/i);
     }
+    expect(rowOf(view, "c").querySelector("[data-timeline-undated]")?.textContent).toBe(
+      TIMELINE_WORDS.no_date_child("Prove the parser.", "INFRA-3571")
+    );
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "1 being worked on, 1 not started."
+      "1 being worked on, 2 not started."
     );
     expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toContain(
       TIMELINE_WORDS.finish_unestimated(1)

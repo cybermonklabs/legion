@@ -943,6 +943,7 @@ test("forecasts, the late chain, arrows and what waits end on a circle across is
   expect([...planned.keys()]).toEqual(["r"]);
   expect([...lateChain(tasks, planned, at(0.5), NOW)]).toEqual(["r"]);
   expect(needArrows(tasks, planned, "a")).toEqual([]);
+  expect([...waitsFor(tasks, planned).keys()]).toEqual(["a"]);
   expect([...waitingOn(tasks)]).toEqual([
     ["CHILD-2/b", 1],
     ["a", 1],
