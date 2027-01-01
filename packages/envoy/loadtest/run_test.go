@@ -729,6 +729,82 @@ func TestMetaGivesTheLoadsStartOnceTheListsAreMade(t *testing.T) {
 	})
 }
 
+func TestTheLoadWaitsForTheFileThatGivesItsWarmUpsStart(t *testing.T) {
+	newRun := func(t *testing.T) (*step, *metaFile) {
+		cfg := runConfig{out: t.TempDir(), warmup: 30 * time.Minute, duration: time.Hour, endFilePoll: time.Second,
+			warmupFromFile: filepath.Join(t.TempDir(), "warmup-from"), mixReplay: &mixSetup{}}
+		return &step{cfg: cfg, lg: log.New(io.Discard, "", 0)}, &metaFile{}
+	}
+	noLoad := func(t *testing.T, st *step) {
+		t.Helper()
+		if m := readMetaFile(st.cfg.out); m == nil || !m.Start.IsZero() || m.ListsS == nil {
+			t.Errorf("meta.json after a wait that ended with no file is %+v, want lists_s and a zero start", m)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		st, meta := newRun(t)
+		launched := time.Now()
+		time.Sleep(40*time.Minute + 17*time.Second)
+		from := time.Now().Add(2 * time.Second)
+		written := make(chan struct{})
+		go func() {
+			defer close(written)
+			time.Sleep(time.Second)
+			if m := readMetaFile(st.cfg.out); m == nil || !m.Start.IsZero() || m.ListsS == nil || *m.ListsS != 2417 {
+				t.Errorf("meta.json a second after the lists were made is %+v, want lists_s 2417 and a zero start", m)
+			}
+			time.Sleep(time.Until(from))
+			if err := os.WriteFile(st.cfg.warmupFromFile, []byte(from.Format(time.RFC3339Nano)+"\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := st.awaitWarmupFrom(t.Context(), meta, launched); err != nil {
+			t.Fatal(err)
+		}
+		st.beginLoad(meta, launched)
+		<-written
+		if late := st.start.Sub(from); late < 0 || late > time.Second {
+			t.Errorf("the load began %s after the file came, want it after the file and within a second", late)
+		}
+		if warm := st.winStart.Sub(from); warm < 30*time.Minute || warm >= 31*time.Minute || !st.winStart.Equal(st.winStart.Truncate(time.Minute)) {
+			t.Errorf("the window opens at %s, %s after the file's time, want the first full minute after 30 minutes", st.winStart, warm)
+		}
+		if *meta.ListsS != 2417 {
+			t.Errorf("lists_s is %v after the load began, want the lists' own 2417", *meta.ListsS)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		st, meta := newRun(t)
+		began := time.Now()
+		err := st.awaitWarmupFrom(t.Context(), meta, began)
+		if took := time.Since(began); err == nil || !strings.Contains(err.Error(), st.cfg.warmupFromFile) || !strings.Contains(err.Error(), "15m0s") ||
+			!strings.Contains(err.Error(), "no load was sent") || took != warmupFromWait {
+			t.Errorf("a file that never comes gave %v after %s, want a refusal after %s that names the file and that time", err, took, warmupFromWait)
+		}
+		noLoad(t, st)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		st, meta := newRun(t)
+		ctx, stop := context.WithCancel(t.Context())
+		began := time.Now()
+		time.AfterFunc(10*time.Second+300*time.Millisecond, stop)
+		if err := st.awaitWarmupFrom(ctx, meta, began); !errors.Is(err, context.Canceled) || time.Since(began) != 10*time.Second+300*time.Millisecond {
+			t.Errorf("a wait that was stopped after 10.3 s gave %v after %s, want it to end at once", err, time.Since(began))
+		}
+		noLoad(t, st)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		st, meta := newRun(t)
+		if err := os.WriteFile(st.cfg.warmupFromFile, []byte(time.Now().Add(-31*time.Minute).Format(time.RFC3339)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.awaitWarmupFrom(t.Context(), meta, time.Now()); err == nil || !strings.Contains(err.Error(), "leave none of it") {
+			t.Errorf("a file whose warm-up has ended gave %v, want it refused", err)
+		}
+		noLoad(t, st)
+	})
+}
+
 type windowEndRun struct {
 	st             *step
 	done, appeared time.Time
