@@ -10,7 +10,7 @@
 -- takes the event's state row before it schedules, so it waits for a try of the same event that is not committed yet.
 --
 -- It refuses a database where the older search upkeep still works and holds text or a failure that no other table
--- records. Only legion-envoy-v90.0.0 can move that work, and it writes no event once the columns are gone, so this is
+-- records. legion-envoy-v91.0.0 can move that work, and it writes no event once the columns are gone, so this is
 -- the last moment to say so. Where search upkeep is activated, the check reads neither table.
 --
 -- No .down.sql: no release at or above the rollback floor reads or writes these columns. The values of every event
@@ -44,7 +44,7 @@ begin
     if found then
         raise exception using errcode = 'object_not_in_prerequisite_state',
             message = format('search work of %s %s waits in the tables of the older search upkeep alone', owed.kind, owed.id),
-            hint = 'Run legion-envoy-v90.0.0 on this database, and migrate again once event_delivery_rollout.seeded and search_upkeep_has_switched() are both true.';
+            hint = 'Run legion-envoy-v91.0.0 on this database, and migrate again once search_upkeep_state.activated_at is set.';
     end if;
 end
 $$;

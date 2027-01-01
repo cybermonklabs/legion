@@ -1878,8 +1878,8 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Any other database that `legion-envoy-v102.0.0` or a later release has not migrated yet takes only steps 5 to 7.
-Where the queries of step 5 show no work, that step is done.
+Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.0.0`.
+Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes those steps without steps 3 and 4.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -1956,10 +1956,10 @@ If a lock holder outlasts the attempts of any other migration, the run fails and
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 **To upgrade an existing database** that a release before `legion-envoy-v79.6.0` created, take these steps in order.
-A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 1 to 4.
+A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 5.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 7.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2050,7 +2050,10 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Stop the auto-deployer's service, where one runs, and run `legion-envoy-v90.0.0` until the database owes no index build, which is once this query answers no row:
+5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+
+   A server of that release whose roles include `worker` does all three.
+   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2060,14 +2063,9 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   and until it has copied how far the delivery of each older event is and has switched to search upkeep, which is once this query answers true for both:
-
-   ```sql
-   select seeded, public.search_upkeep_has_switched() as switched from event_delivery_rollout;
-   ```
-
-   A server of that release whose roles include `worker` does all three.
-   Neither `legion-envoy-v102.0.0` nor this version copies the delivery of older events, or moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
+   Where a release after that one and before `legion-envoy-v102.0.0` already runs on every server, keep it, and go on once the three queries answer so.
+   No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
+   So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
 
 6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
@@ -2233,7 +2231,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
 
 7. Start Dispatch from the release that you start next.
-   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step, once the query on the work of `legion-envoy-v79.6.0` answers `0`.
+   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step.
    Otherwise start that service now.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
