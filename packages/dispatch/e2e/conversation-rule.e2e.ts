@@ -140,7 +140,7 @@ async function expectNothingSwapped(
   });
 }
 
-const conversationPanel = (page: Page) => viewPanel(page, "All");
+const conversationPanel = (page: Page) => viewPanel(page, "Conversation");
 
 const todaysComposer = (page: Page) =>
   conversationPanel(page).getByRole("form", { name: "Comment composer" });

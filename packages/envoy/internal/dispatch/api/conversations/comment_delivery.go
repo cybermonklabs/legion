@@ -540,11 +540,19 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
+		if stored.EditedAt != nil {
+			payload.Author = created.Actor
+		}
 		created.Payload = payload
 	default:
 		members := model.StoredPayloadMembers(payload)
 		if err := errors.Join(model.SetStoredMember(members, "body", body), model.SetStoredMember(members, "edited_at", stored.EditedAt)); err != nil {
 			return model.Event{}, fmt.Errorf("put the text of comment %s in its mention: %w", stored.ID, err)
+		}
+		if stored.EditedAt != nil {
+			if err := model.SetStoredMember(members, "author", created.Actor); err != nil {
+				return model.Event{}, err
+			}
 		}
 		delete(members, "body_truncated")
 		if truncated {
@@ -553,6 +561,30 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 		created.Payload = members
 	}
 	return created, nil
+}
+
+func editor(
+	ctx context.Context, q core.Queryer, author model.Actor, edited, ownerColumn, ownerID, postID string, editedAt any,
+) (model.Actor, error) {
+	var stored []byte
+	err := q.QueryRow(ctx, `
+		select actor from events
+		where `+ownerColumn+` = $1 and type = $2 and payload ->> 'id' = $3
+		  and (payload ->> 'edited_at')::timestamptz = $4::timestamptz
+		order by seq desc
+		limit 1
+	`, ownerID, edited, postID, editedAt).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return author, nil
+	}
+	if err != nil {
+		return model.Actor{}, fmt.Errorf("read who edited post %s: %w", postID, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(stored, &actor); err != nil {
+		return model.Actor{}, fmt.Errorf("decode who edited post %s: %w", postID, err)
+	}
+	return actor, nil
 }
 
 func (s *Server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {
@@ -934,8 +966,9 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 				select from comment_deliveries
 				where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
 				  and (reply_id is not null or state = 'failed' and error = $4)
+				  and (session_id = $5 or $6 and target = $7)
 			)
-		`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored)
+		`, comment.ID, input.Target, input.Attempt, input.Error, actor.ID, roleReply.named, roleReply.route).Scan(&stored)
 		if err == nil && !stored {
 			err = core.DeletedPostError(refs.ItemComment)
 		}
