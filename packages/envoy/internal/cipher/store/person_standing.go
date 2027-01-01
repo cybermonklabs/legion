@@ -63,7 +63,8 @@ func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string,
 	return err == nil && kindWritten, err
 }
 
-// ForgetMemberKind removes an undated answer's predecessor unless a loss moved the person's count.
+// ForgetMemberKind clears the kept kind when the current answer has no date.
+// A kept restriction waits for a dated answer that clears it. The person's count must still match.
 func (s *Store) ForgetMemberKind(ctx context.Context, person string, count int64) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		name := accesscount.Person(person)
@@ -74,7 +75,7 @@ func (s *Store) ForgetMemberKind(ctx context.Context, person string, count int64
 		if now[name] != count {
 			return accesscount.ErrMoved
 		}
-		_, err = tx.Exec(ctx, `delete from person_member_kind where person = $1`, person)
+		_, err = tx.Exec(ctx, `delete from person_member_kind where person = $1 and member_kind is distinct from 'restricted'`, person)
 		return err
 	})
 }

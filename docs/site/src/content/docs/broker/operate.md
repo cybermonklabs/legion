@@ -2894,7 +2894,8 @@ Before removing the route restriction, wait for any issued judge tokens to expir
 
 The broker dates the answer about a person's member kind with `member_kind_as_of` and the answer about their hold with `as_of`.
 A reply with a nonzero `member_kind_as_of` can update the member kind in `person_member_kind`.
-A reply with a missing or zero `member_kind_as_of` supplies the kind for that live lookup and clears the saved kind.
+A reply with a missing or zero `member_kind_as_of` can supply a member kind for the live lookup and clears a saved kind that permits access.
+A saved restriction stays in force during an outage until a dated answer clears it.
 The broker uses the last saved hold when a reply lacks `held` or a nonzero `member_kind_as_of`.
 A reply with `held` and a nonzero `member_kind_as_of` also needs a nonzero `as_of` to update the hold in `person_standing`.
 The broker honors a `not_held_until` deadline when Dispatch supplies one.
