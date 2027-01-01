@@ -279,6 +279,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 			"the error of another request":  {page: `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`},
 			"a message of another stream":   {page: held, message: "notifications.agent.ses_a"},
 			"the record of another session": {page: held, message: "$KV." + native.PresenceBucket + "." + ofAnother},
+			"a page of another session":     {page: infoPage(1, 0, subjectsPerPage, "n1", ofAnother), message: "$KV." + native.PresenceBucket + "." + ofAnother},
 		} {
 			t.Run(name, func(t *testing.T) {
 				s := startStandIn(t)
@@ -325,6 +326,8 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		const sid = "ses_odd"
 		first, _, _ := instanceVectors(t)
 		_, err := r.kv.Put(ctx, sid+".YR", []byte(first.Value))
+		require.NoError(t, err)
+		_, err = r.js.Publish(ctx, "$KV."+native.PresenceBucket+"."+sid+".>", []byte(first.Value))
 		require.NoError(t, err)
 		record := first.record(t)
 		record.SessionID = sid

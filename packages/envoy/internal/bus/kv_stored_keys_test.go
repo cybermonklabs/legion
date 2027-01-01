@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -123,6 +124,103 @@ func TestNoReadTakesTheAnswerAboutAnotherStream(t *testing.T) {
 			relay.Misdirect(row.right, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
 			if err := row.read(ctx, client); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), other) {
 				t.Fatalf("the read of %s, answered with KV_%s, ended with %v; want ErrOtherAnswer that names the other stream", row.stream, other, err)
+			}
+		})
+	}
+}
+
+func TestNoReadTakesAnotherMessage(t *testing.T) {
+	t.Parallel()
+	const bucket, topic = "kv_message_asked", "notifications.agent.ses_asked"
+	const starred, literal = "notifications.dispatch.agent.*.ses_asked", "notifications.dispatch.agent.>.ses_asked"
+	uri, _ := leaderReadBucket(t, bucket)
+	answers := testnats.Connect(t, uri)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	if _, err := owner.JS().Publish(literal, nil); err != nil {
+		t.Fatalf("publish on %s: %v", literal, err)
+	}
+	type message struct {
+		Subject  string    `json:"subject"`
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}
+	key, anotherKey := subjectsPrefix(bucket)+"asked", subjectsPrefix(bucket)+"another"
+	inBucket := func(read func(ctx context.Context, kv KeyValue) error) func(context.Context, *Client) error {
+		return func(ctx context.Context, client *Client) error {
+			kv, err := OpenKeyValue(ctx, client.Conn, client.JS(), bucket)
+			if err != nil {
+				return err
+			}
+			return read(ctx, kv)
+		}
+	}
+	nextKey := inBucket(func(ctx context.Context, kv KeyValue) error {
+		_, err := kv.NextFromLeader(ctx, "asked", 7)
+		return err
+	})
+	next := func(ctx context.Context, client *Client) error {
+		_, err := client.NextStoredMessage(ctx, topic, 7)
+		return err
+	}
+	for name, row := range map[string]struct {
+		stream, subject string
+		answer          message
+		read            func(ctx context.Context, client *Client) error
+	}{
+		"valueFromLeader, of another key": {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, inBucket(func(ctx context.Context, kv KeyValue) error {
+			_, err := kv.valueFromLeader(ctx, "asked", 0)
+			return err
+		})},
+		"NextFromLeader, of another key":             {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, nextKey},
+		"NextFromLeader, before the asked number":    {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, nextKey},
+		"NextStoredMessage, of another subject":      {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, next},
+		"NextStoredMessage, before the asked number": {Stream, topic, message{Subject: topic, Sequence: 6}, next},
+		"NextStoredMessage under a star, whose own message has a literal > there": {Stream, literal, message{Subject: literal + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.NextStoredMessage(ctx, starred, 7)
+			return err
+		}},
+		"LastStoredSequence under a star, whose own message has a literal > there": {Stream, literal, message{Subject: literal + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.LastStoredSequence(ctx, starred)
+			return err
+		}},
+		"LastStoredMessage, of another subject": {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.LastStoredMessage(ctx, topic)
+			return err
+		}},
+		"StoredHeaderBlock, at another number": {Stream, topic, message{Subject: topic, Sequence: 8}, func(ctx context.Context, client *Client) error {
+			_, err := client.StoredHeaderBlock(ctx, Stream, 7)
+			return err
+		}},
+		"FirstStoredAfter, not above the number": {Stream, topic, message{Subject: topic, Sequence: 6}, func(ctx context.Context, client *Client) error {
+			_, _, err := client.FirstStoredAfter(ctx, 6, []string{topic})
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", row.stream))
+			client := serverClient(t, relay.URL())
+			readAnsweredWith := func(answer message) error {
+				t.Helper()
+				answer.Time = time.Unix(1, 0)
+				body, err := json.Marshal(map[string]message{"message": answer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answerer := nats.NewInbox()
+				testnats.RespondOn(t, answers, answerer, string(body))
+				relay.Misdirect(0, math.MaxInt, answerer)
+				return row.read(testwait.Context(t), client)
+			}
+			if err := readAnsweredWith(message{Subject: row.subject, Sequence: 7}); err != nil {
+				t.Fatalf("control: the read answered with its own message: %v", err)
+			}
+			if err := readAnsweredWith(row.answer); !errors.Is(err, ErrOtherAnswer) {
+				t.Fatalf("the read for message 7 of %s, answered with %d of %s, ended with %v; want ErrOtherAnswer", row.subject, row.answer.Sequence, row.answer.Subject, err)
 			}
 		})
 	}

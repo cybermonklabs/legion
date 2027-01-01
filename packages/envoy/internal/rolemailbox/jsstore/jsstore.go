@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -263,7 +262,12 @@ func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		subjects = slices.AppendSeq(subjects, maps.Keys(listed.State.Subjects))
+		for subject := range listed.State.Subjects {
+			if err := bus.RefuseOutside(filter, subject); err != nil {
+				return nil, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+			}
+			subjects = append(subjects, subject)
+		}
 		if len(listed.State.Subjects) == 0 || len(subjects) >= listed.Total {
 			slices.Sort(subjects)
 			return slices.Compact(subjects), nil

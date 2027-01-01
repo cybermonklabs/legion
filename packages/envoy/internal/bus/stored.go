@@ -182,7 +182,13 @@ func (c *Client) storedPastMiss(ctx context.Context, asked storedRead, read func
 		}
 		stored, err = read()
 	}
-	return stored, err
+	if err == nil {
+		err = cmp.Or(RefuseOutside(asked.subject, stored.Subject), refuseBefore(asked.from, stored.Sequence))
+	}
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	return stored, nil
 }
 
 func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, error) {
@@ -214,8 +220,8 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if err != nil {
 		return storedEnd{}, err
 	}
-	if !SubjectContains(subject, last.Subject) {
-		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s names subject %q, outside %s", Stream, last.Subject, subject)
+	if err := RefuseOutside(subject, last.Subject); err != nil {
+		return storedEnd{}, err
 	}
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)

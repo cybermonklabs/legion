@@ -251,6 +251,9 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 			total, first = page.Total, page.State.streamState
 		}
 		for subject := range page.State.Subjects {
+			if err := bus.RefuseOutside(filter, subject); err != nil {
+				return nil, 0, err
+			}
 			seen[subject] = true
 		}
 		offset += held

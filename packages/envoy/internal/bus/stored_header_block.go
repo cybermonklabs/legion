@@ -40,7 +40,8 @@ func (c *Client) StoredHeaderBlock(ctx context.Context, stream string, seq uint6
 		}
 		var response struct {
 			Message *struct {
-				Header []byte `json:"hdrs"`
+				Sequence uint64 `json:"seq"`
+				Header   []byte `json:"hdrs"`
 			} `json:"message"`
 			Error *jetstream.APIError `json:"error"`
 		}
@@ -57,6 +58,8 @@ func (c *Client) StoredHeaderBlock(ctx context.Context, stream string, seq uint6
 			return nil, response.Error
 		case response.Message == nil:
 			return nil, errors.New("the stream's answer holds no message")
+		case response.Message.Sequence != seq:
+			return nil, otherSequence(stream, seq, response.Message.Sequence)
 		}
 		return response.Message.Header, nil
 	}()

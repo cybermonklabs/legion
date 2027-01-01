@@ -260,7 +260,8 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	const stream, other, prefix = "MAILBOXES", "OTHERS", "notifications.envoy.mailbox.crossed."
-	const subject, another = prefix + "a.b.1", prefix + "a.b.2"
+	const box, anotherBox = prefix + "a.b", prefix + "c.d"
+	const subject, another = box + ".1", anotherBox + ".1"
 	_, url := testnats.Start(t)
 	direct := connect(t, url)
 	testnats.CreateStreamOn(t, direct, streamConfig(stream, prefix, 1))
@@ -272,9 +273,11 @@ func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
 	}
 	info := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+stream)
 	info.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+other)
-	get := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+stream, func(request []byte) ([]byte, error) {
-		return bytes.Replace(request, []byte(subject), []byte(another), 1), nil
-	})
+	ofAnother := func(request []byte) ([]byte, error) {
+		return bytes.Replace(request, []byte(box), []byte(anotherBox), 1), nil
+	}
+	get := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+stream, ofAnother)
+	list := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+stream, ofAnother)
 	identity, err := jsstore.New(connect(t, info.URL()), stream).Identity(t.Context())
 	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
 		t.Errorf("the identity of %s, answered with %s, is %q, %v", stream, other, identity, err)
@@ -282,6 +285,17 @@ func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
 	got, err := jsstore.New(connect(t, get.URL()), stream).Read(t.Context(), subject)
 	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
 		t.Errorf("the read of %s, answered with %s, is %+v, %v", subject, another, got, err)
+	}
+	listed, err := jsstore.New(connect(t, list.URL()), stream).Subjects(t.Context(), box)
+	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
+		t.Errorf("the copies of %s, answered with those of %s, are %q, %v", box, anotherBox, listed, err)
+	}
+	const literal = box + ".>"
+	if _, err := jetStream(t, direct).Publish(literal, nil); err != nil {
+		t.Fatalf("publish on %s: %v", literal, err)
+	}
+	if listed, err := jsstore.New(direct, stream).Subjects(t.Context(), box); err != nil || !slices.Equal(listed, []string{subject, literal}) {
+		t.Errorf("the copies of %s, with a message on %s, are %q, %v", box, literal, listed, err)
 	}
 }
 

@@ -1,12 +1,14 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -141,10 +143,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
 	if err == nil {
-		err = RefuseOutside(filter, stored.Subject)
-	}
-	if err == nil && stored.Seq < seq {
-		err = fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
+		err = cmp.Or(RefuseOutside(filter, stored.Subject), refuseBefore(seq, stored.Seq))
 	}
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
@@ -222,10 +221,26 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 }
 
 // RefuseOutside ends with ErrOtherAnswer where the answer to a question about the subjects asked names a subject
-// outside them.
+// outside them. A client can publish on a literal `>` (ConcreteSubject), and the server finds such a subject under
+// `*`, so a `>` in the answered subject is a word as any other.
 func RefuseOutside(asked, answered string) error {
-	if !SubjectContains(asked, answered) {
+	words := strings.Split(answered, ".")
+	for i, word := range words {
+		if word == ">" {
+			words[i] = "*"
+		}
+	}
+	if !TokensContain(strings.Split(asked, "."), words) {
 		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
+	}
+	return nil
+}
+
+// refuseBefore ends with ErrOtherAnswer where the answer to a question for the first message from a number on
+// names an earlier one.
+func refuseBefore(from, answered uint64) error {
+	if answered < from {
+		return fmt.Errorf("%w: the stream's answer is message %d, before %d", ErrOtherAnswer, answered, from)
 	}
 	return nil
 }

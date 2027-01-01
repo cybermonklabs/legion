@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -210,8 +211,9 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 		var response struct {
 			Message *struct {
-				Subject string    `json:"subject"`
-				Time    time.Time `json:"time"`
+				Subject  string    `json:"subject"`
+				Sequence uint64    `json:"seq"`
+				Time     time.Time `json:"time"`
 			} `json:"message"`
 			Error *jetstream.APIError `json:"error"`
 		}
@@ -228,7 +230,7 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		if response.Message == nil || response.Message.Time.IsZero() {
 			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
 		}
-		if err := RefuseOutside(filter, response.Message.Subject); err != nil {
+		if err := cmp.Or(RefuseOutside(filter, response.Message.Subject), refuseBefore(seq+1, response.Message.Sequence)); err != nil {
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
 		}
 		if !found || response.Message.Time.Before(published) {
