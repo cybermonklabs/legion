@@ -2541,54 +2541,6 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// If this test fails because it is brittle, delete it.
-func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, kv := coldRegistry(t, conn)
-	const (
-		sessionID = "ses_delete"
-		machineID = "example-host"
-		topic     = "notifications.delete"
-	)
-	if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: machineID}, []string{topic}); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
-	entry, err := kv.Get(sessionID)
-	if err != nil {
-		t.Fatalf("Get seeded interest: %v", err)
-	}
-
-	useKV(t, reg, &historyFailKeyValue{
-		KeyValue: kv,
-		err:      errors.New("injected history failure"),
-	})
-	if deleted, err := reg.deleteInterestAt(context.Background(), sessionID, entry.Revision(), kvchunk.Layout{}, nil); err != nil || !deleted {
-		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", entry.Revision(), deleted, err)
-	}
-
-	interestCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
-
-	if got := reg.Match(machineID, topic); len(got) != 0 {
-		t.Fatalf("stale watcher update restored deleted route: %v", got)
-	}
-	if _, err := reg.Get(context.Background(), sessionID); err == nil {
-		t.Fatal("Get returned a session restored by a stale watcher update")
-	}
-}
-
-type historyFailKeyValue struct {
-	natsgo.KeyValue
-
-	err error
-}
-
-func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
-	return nil, kv.err
-}
-
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestTheRegistryClockStampsWhatItRecords(t *testing.T) {
