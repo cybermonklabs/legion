@@ -8,7 +8,7 @@
  		streams = append(streams, store.Name())
  	}
 -	return slices.DeleteFunc(streams, func(stream string) bool {
-+	return append([]string{kvStream + "envoy_presence"}, slices.DeleteFunc(streams, func(stream string) bool {
++	return append([]string{kvStream + native.PresenceBucket}, slices.DeleteFunc(streams, func(stream string) bool {
  		servers, err := topology.ServersOf(stream)
  		return err != nil || servers != topology.NativeServers
 -	})
@@ -16,11 +16,11 @@
  }
  
  func nativeStores(streams []string) ([]nativeStore, error) {
-@@ -47,6 +47,7 @@
- 		{topology.FanoutLivenessBucket, StoreAccount},
- 		{topology.SessionRecordsBucket, StoreAccount},
- 		{bus.RoleOutcomesBucket, StoreAccount},
-+		{"envoy_presence", StoreAccount},
+@@ -50,6 +50,7 @@
  	} {
- 		placed = append(placed, nativeStore{kvStream + bucket.name, bucket.account, []string{kvKeys + bucket.name + ".>"}})
+ 		placed = append(placed, nativeStore{kvStream + bucket, todaysAccount(kvStream + bucket), []string{kvKeys + bucket + ".>"}})
  	}
++	placed = append(placed, nativeStore{kvStream + native.PresenceBucket, StoreAccount, []string{kvKeys + native.PresenceBucket + ".>"}})
+ 	for _, stream := range streams {
+ 		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream && st.account != "" }) {
+ 			return nil, fmt.Errorf("natslayout: %s stands on the new servers, and %s gives it no account", stream, StepNative)

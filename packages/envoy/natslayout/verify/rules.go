@@ -1325,15 +1325,16 @@ func closedListCrossed(j *judge) {
 }
 
 func storePlaced(j *judge) {
-	streams := []string{bus.Stream}
-	for _, s := range topology.Declared() {
-		streams = append(streams, s.Name())
-	}
-	for stream := range intakeCaptures() {
-		streams = append(streams, stream)
-	}
-	if j.onNewServers() {
-		streams = nil
+	var streams []string
+	if !j.onNewServers() {
+		streams = append(streams, bus.Stream)
+		for _, s := range topology.Declared() {
+			streams = append(streams, s.Name())
+		}
+		for stream := range intakeCaptures() {
+			streams = append(streams, stream)
+		}
+	} else {
 		written := reviewed.Native()
 		for _, a := range written.Accounts {
 			for _, store := range a.Stores {

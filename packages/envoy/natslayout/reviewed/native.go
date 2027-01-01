@@ -186,9 +186,16 @@ func addNativeFamilies(file nativeFile, accounts []string, into *reviewedData) e
 				return fmt.Errorf("a writer of the family %s stands in %q, which is no account", row.Pattern, account)
 			}
 		}
-		if index := slices.IndexFunc(into.families, func(f Family) bool { return f.Pattern == row.Pattern }); index >= 0 {
-			into.families[index].WriterAccounts[NativeStep] = row.WriterAccounts
-			into.families[index].CaptureAccount[NativeStep] = row.CaptureAccount
+		index := slices.IndexFunc(into.families, func(f Family) bool { return f.Pattern == row.Pattern })
+		if index < 0 {
+			return fmt.Errorf("families.json does not name the family %s", row.Pattern)
+		}
+		into.families[index].WriterAccounts[NativeStep] = row.WriterAccounts
+		into.families[index].CaptureAccount[NativeStep] = row.CaptureAccount
+	}
+	for _, family := range into.families {
+		if !slices.Contains(patterns, family.Pattern) {
+			return fmt.Errorf("the family %s has no row", family.Pattern)
 		}
 	}
 	for _, row := range file.FamiliesHereAlone {
@@ -213,6 +220,9 @@ func addNativeFamilies(file nativeFile, accounts []string, into *reviewedData) e
 		})
 	}
 	for _, row := range file.ExceptionsHereAlone {
+		if !slices.Contains(patterns, row.Pattern) {
+			return fmt.Errorf("families.json does not name the family %s, which has exceptions", row.Pattern)
+		}
 		into.nativeExcept[row.Pattern] = row.Except
 	}
 	return nil

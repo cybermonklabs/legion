@@ -35,32 +35,40 @@ func streamsOfNewServers() []string {
 
 func nativeStores(streams []string) ([]nativeStore, error) {
 	placed := []nativeStore{
-		{native.MailboxStream, MailboxesAccount, []string{native.SessionMailboxPrefix + ">", native.MailboxFencePrefix + ">"}},
+		{native.MailboxStream, todaysAccount(native.MailboxStream), []string{native.SessionMailboxPrefix + ">", native.MailboxFencePrefix + ">"}},
 	}
 	for n := range topology.RoleMailStreams {
 		placed = append(placed, nativeStore{n.Name(), MailboxesAccount, []string{n.Prefix() + "*.*.*"}})
 	}
-	for _, bucket := range []struct{ name, account string }{
-		{bus.RoleLeasesBucket, RoleLeasesAccount},
-		{bus.RoleSuccessionBucket, RoleSuccessionAccount},
-		{native.FanoutBucket, StoreAccount},
-		{topology.FanoutLivenessBucket, StoreAccount},
-		{topology.SessionRecordsBucket, StoreAccount},
-		{bus.RoleOutcomesBucket, StoreAccount},
+	for _, bucket := range []string{
+		bus.RoleLeasesBucket,
+		bus.RoleSuccessionBucket,
+		native.FanoutBucket,
+		topology.FanoutLivenessBucket,
+		topology.SessionRecordsBucket,
+		bus.RoleOutcomesBucket,
 	} {
-		placed = append(placed, nativeStore{kvStream + bucket.name, bucket.account, []string{kvKeys + bucket.name + ".>"}})
+		placed = append(placed, nativeStore{kvStream + bucket, todaysAccount(kvStream + bucket), []string{kvKeys + bucket + ".>"}})
 	}
 	for _, stream := range streams {
-		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream }) {
+		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream && st.account != "" }) {
 			return nil, fmt.Errorf("natslayout: %s stands on the new servers, and %s gives it no account", stream, StepNative)
 		}
 	}
 	return slices.DeleteFunc(placed, func(st nativeStore) bool { return !slices.Contains(streams, st.stream) }), nil
 }
 
+func todaysAccount(stream string) string {
+	table := stores()
+	if i := slices.IndexFunc(table, func(st store) bool { return st.stream == stream }); i >= 0 {
+		return table[i].containment
+	}
+	return ""
+}
+
 func standsOnTodaysServers(stream string) bool {
 	servers, err := topology.ServersOf(stream)
-	return servers == topology.LogServers || (err != nil && HolderAt(StepContainment, stream) != "")
+	return servers == topology.LogServers || (err != nil && todaysAccount(stream) != "")
 }
 
 func nativeHolder(stream string) string {

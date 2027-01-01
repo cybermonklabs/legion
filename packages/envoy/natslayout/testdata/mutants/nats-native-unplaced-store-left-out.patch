@@ -6,7 +6,7 @@
 @@ -52,7 +52,7 @@
  	}
  	for _, stream := range streams {
- 		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream }) {
+ 		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream && st.account != "" }) {
 -			return nil, fmt.Errorf("natslayout: %s stands on the new servers, and %s gives it no account", stream, StepNative)
 +			continue
  		}
