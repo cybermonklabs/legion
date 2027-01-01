@@ -5,6 +5,7 @@ package texttrees_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -143,7 +144,7 @@ func TestTreesThatCouldNotBeReadAreBuiltAndWarnOnlyWhileTheClientWaits(t *testin
 					ctx, _ = connwait.RefuseWait(ctx, 1)
 				}
 				reader := texttrees.NewReader(ctx, pmdoc.DisplayLatest, true, database, later)
-				reader.Into(pmdoc.DisplayLatest, func(read json.RawMessage) { tree = read }, "A text of: "+row.name)
+				reader.Into(pmdoc.DisplayLatest, func(read json.RawMessage) { tree = read }, "A text that no run before this one built: "+rand.Text())
 				row.resolve(reader, snapshot)
 				if row.leaves {
 					return
