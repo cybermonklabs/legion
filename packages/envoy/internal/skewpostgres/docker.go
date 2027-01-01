@@ -29,7 +29,7 @@ func (d *realDocker) dockerProvider() (*testcontainers.DockerProvider, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.provider == nil {
-		var options []testcontainers.DockerProviderOption
+		options := []testcontainers.DockerProviderOption{testcontainers.WithDefaultBridgeNetwork(testbridge.DefaultBridge)}
 		if d.logger != nil {
 			options = append(options, testcontainers.WithLogger(d.logger))
 		}

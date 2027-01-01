@@ -23,6 +23,7 @@ A command line that is not one of these two forms exits 2 with the usage, before
 
 Both commands work on the Docker that `DOCKER_HOST` names.
 Each command makes one Testcontainers Docker provider and makes every Docker call, the container's create and start included, through that provider's one client.
+The provider names `bridge` as its default network, as `testcontainers.GenericContainer` does, so the container is on Docker's bridge network and Testcontainers creates no network of its own.
 Before either command creates or removes a container, it reads that client's Docker endpoint, within 10 s, and exits 2 with the reason when `DOCKER_HOST` is empty, when the endpoint is another Docker, or when no answer comes.
 Testcontainers takes the `tc.host` of `~/.testcontainers.properties` before `DOCKER_HOST`, moves on to another Docker when one does not answer, and falls back to `DOCKER_HOST` when its picked Docker stops answering as it makes a client.
 A check of a separate client could therefore pass while the create or removal used another Docker; the one client that the check reads is the client that every later call uses.
@@ -47,7 +48,7 @@ It records the env file's mode and form in `env-file.txt` as `env_file_mode=600`
 It writes, each with mode 0600, the password to `password`, the env file's path to `env-file`, and then the container's name to `intended-container` in the private directory, all before Docker creates the container.
 
 Next it checks which Docker Testcontainers would use, as [Command line](#command-line) says.
-It then starts the container with `testcontainers.GenericContainer` within 120 s: the image `--image`, the name `--name`, the server arguments as its command, and the password as `POSTGRES_PASSWORD` in the create request's environment, never in an argument.
+It then creates and starts the container through that provider (`CreateContainer`, then `Start`) within 120 s: the image `--image`, the name `--name`, the server arguments as its command, and the password as `POSTGRES_PASSWORD` in the create request's environment, never in an argument.
 The host configuration sets the network mode `bridge`, 2 CPUs (`NanoCPUs` 2000000000), 2 GiB of memory, a 1 GiB `/dev/shm`, one tmpfs mount at `/var/lib/postgresql` and a private cgroup namespace.
 `testbridge.NoPublish` wraps that host configuration, so Docker publishes no port of the container.
 The values the request sets and the values the checks expect are separate in the code, so a change of one fails the checks.
@@ -149,6 +150,8 @@ It checks:
 - the Docker check, for the start and for the removal: an empty `DOCKER_HOST`, Testcontainers on another Docker, and a lookup that fails or hangs, each refused with exit 2 before a container is created or removed;
 
 - the Docker that the real Testcontainers client connects to, with two stand-in Docker APIs on local sockets and one child process for each case, since Testcontainers picks its Docker once in a process: `DOCKER_HOST` alone gives that Docker, a `tc.host` in `~/.testcontainers.properties` gives its own Docker before `DOCKER_HOST`, and a `DOCKER_HOST` that does not answer gives another Docker;
+
+- the container create of the real Testcontainers provider, with a stand-in Docker API on a local socket in a child process: the start creates no network, and the create request names no network but the default bridge;
 
 - removals: after a final read that fails, within 6 s when every final read hangs or the bridge address lookup hangs, with no time left of the budget, after a lost or malformed private password, when the final evidence cannot be written (directories in the way, no evidence directory, or a pipe that nobody reads), of a container the start did not verify, of a missing container, and removals that fail, hang, leave the container listed or cannot list it.
 

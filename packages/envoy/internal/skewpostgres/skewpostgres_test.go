@@ -2,8 +2,10 @@ package skewpostgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1214,6 +1217,109 @@ func TestTheDockerCheckSeesTheDockerThatTestcontainersPicks(t *testing.T) {
 			t.Errorf("Testcontainers' client says %q, want another Docker than %s", got, silent)
 		}
 	})
+}
+
+const createProbe = "SKEW_POSTGRES_CREATE_PROBE"
+
+func TestTheStartPutsTheContainerOnTheDefaultBridgeAndCreatesNoNetwork(t *testing.T) {
+	if os.Getenv(createProbe) != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, err := (&realDocker{}).start(ctx, request{image: "skew-probe:1", name: "skew-probe-0badc0de", host: func(*container.HostConfig) {}})
+		fmt.Printf("start error=%v\n", err)
+		return
+	}
+	t.Parallel()
+	dir, err := os.MkdirTemp("/tmp", "skew-create-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	api := &recordingDocker{}
+	host := api.serve(t, filepath.Join(dir, "docker.sock"))
+	home := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheStartPutsTheContainerOnTheDefaultBridgeAndCreatesNoNetwork$")
+	dropped := regexp.MustCompile(`\A(DOCKER_[^=]*|TESTCONTAINERS_[^=]*|HOME|XML_OUTPUT_FILE|TEST_PREMATURE_EXIT_FILE|TESTBRIDGE_TEST_ONLY)=`)
+	for _, variable := range os.Environ() {
+		if !dropped.MatchString(variable) {
+			cmd.Env = append(cmd.Env, variable)
+		}
+	}
+	cmd.Env = append(cmd.Env, "HOME="+home, "DOCKER_HOST="+host, "TESTCONTAINERS_RYUK_DISABLED=true", createProbe+"=1")
+	output, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(output), "start error=") || !strings.Contains(string(output), "the probe stops before the container exists") {
+		t.Fatalf("the start did not reach the container create:\n%s", output)
+	}
+	calls, creates := api.recorded()
+	if slices.Contains(calls, "POST /networks/create") {
+		t.Errorf("the start created a network; Docker calls: %v", calls)
+	}
+	if len(creates) != 1 {
+		t.Fatalf("the start sent %d container creates, want 1; Docker calls: %v", len(creates), calls)
+	}
+	var body struct {
+		HostConfig       struct{ NetworkMode string }
+		NetworkingConfig struct{ EndpointsConfig map[string]json.RawMessage }
+	}
+	if err := json.Unmarshal(creates[0], &body); err != nil {
+		t.Fatalf("cannot read the container create: %v\n%s", err, creates[0])
+	}
+	for name := range body.NetworkingConfig.EndpointsConfig {
+		if name != "bridge" {
+			t.Errorf("the container joins the network %q, not the default bridge alone", name)
+		}
+	}
+	if mode := body.HostConfig.NetworkMode; mode != "" && mode != "default" && mode != "bridge" {
+		t.Errorf("the container's network mode is %q, not the default bridge", mode)
+	}
+}
+
+type recordingDocker struct {
+	mu      sync.Mutex
+	calls   []string
+	creates [][]byte
+}
+
+func (d *recordingDocker) recorded() ([]string, [][]byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.calls), slices.Clone(d.creates)
+}
+
+func (d *recordingDocker) serve(t *testing.T, path string) string {
+	t.Helper()
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := regexp.MustCompile(`\A/v[0-9.]+/`)
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := r.Method + " " + version.ReplaceAllString(r.URL.Path, "/")
+		body, _ := io.ReadAll(r.Body)
+		d.mu.Lock()
+		d.calls = append(d.calls, call)
+		if call == "POST /containers/create" {
+			d.creates = append(d.creates, body)
+		}
+		d.mu.Unlock()
+		w.Header().Set("Api-Version", "1.47")
+		w.Header().Set("Content-Type", "application/json")
+		switch call {
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"bridge","Id":"bridge-id","Driver":"bridge"},{"Name":"host","Id":"host-id","Driver":"host"},{"Name":"none","Id":"none-id","Driver":"null"}]`))
+		case "POST /networks/create":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"created-id"}`))
+		case "POST /containers/create":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"the probe stops before the container exists"}`))
+		default:
+			_, _ = w.Write([]byte("{}"))
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return "unix://" + path
 }
 
 func probeDaemon(t *testing.T, dockerHost, properties string) string {
