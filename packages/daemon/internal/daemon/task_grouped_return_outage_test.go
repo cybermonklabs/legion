@@ -286,34 +286,32 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 		if withheld[event.ID] {
 			continue
 		}
-		for _, scope := range []string{receipt.Issue, r.cfg.Project + "." + receipt.Issue} {
-			subject := dispatchSubject(scope, event.Type)
-			message := testwait.Until(t, "committed event "+event.factID()+" on "+subject, func() (*jetstream.RawStreamMsg, bool) {
-				m, err := stream.GetLastMsgForSubject(ctx, subject)
-				if err != nil {
-					return nil, false
-				}
-				var envelope struct {
-					Source  string `json:"source"`
-					EventID string `json:"event_id"`
-					Payload string `json:"payload"`
-				}
-				var seen scratchEvent
-				exact := json.Unmarshal(m.Data, &envelope) == nil && envelope.Source == "dispatch" &&
-					envelope.EventID == event.factID() &&
-					json.Unmarshal([]byte(envelope.Payload), &seen) == nil && seen.Type == event.Type &&
-					seen.ID == event.ID && seen.Seq == event.Seq && seen.Actor == event.Actor
-				return m, exact
-			})
-			if err := stream.DeleteMsg(ctx, message.Sequence); err != nil {
-				t.Fatalf("withhold committed event %d from %s at stream sequence %d: %v", event.ID, subject, message.Sequence, err)
+		subject := dispatchSubject(r.cfg.Project+"."+receipt.Issue, event.Type)
+		message := testwait.Until(t, "committed event "+event.factID()+" on "+subject, func() (*jetstream.RawStreamMsg, bool) {
+			m, err := stream.GetLastMsgForSubject(ctx, subject)
+			if err != nil {
+				return nil, false
 			}
-			if _, err := stream.GetMsg(ctx, message.Sequence); !errors.Is(err, jetstream.ErrMsgNotFound) {
-				t.Fatalf("the withheld notification for %d on %s was still readable: %v", event.ID, subject, err)
+			var envelope struct {
+				Source  string `json:"source"`
+				EventID string `json:"event_id"`
+				Payload string `json:"payload"`
 			}
-			t.Logf("Withheld report %s's %s event %d at revision %d from %s, stream sequence %d",
-				receipt.ID, event.Type, event.ID, event.Seq, subject, message.Sequence)
+			var seen scratchEvent
+			exact := json.Unmarshal(m.Data, &envelope) == nil && envelope.Source == "dispatch" &&
+				envelope.EventID == event.factID() &&
+				json.Unmarshal([]byte(envelope.Payload), &seen) == nil && seen.Type == event.Type &&
+				seen.ID == event.ID && seen.Seq == event.Seq && seen.Actor == event.Actor
+			return m, exact
+		})
+		if err := stream.DeleteMsg(ctx, message.Sequence); err != nil {
+			t.Fatalf("withhold committed event %d from %s at stream sequence %d: %v", event.ID, subject, message.Sequence, err)
 		}
+		if _, err := stream.GetMsg(ctx, message.Sequence); !errors.Is(err, jetstream.ErrMsgNotFound) {
+			t.Fatalf("the withheld notification for %d on %s was still readable: %v", event.ID, subject, err)
+		}
+		t.Logf("Withheld report %s's %s event %d at revision %d from %s, stream sequence %d",
+			receipt.ID, event.Type, event.ID, event.Seq, subject, message.Sequence)
 		withheld[event.ID] = true
 	}
 }
