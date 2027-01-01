@@ -350,6 +350,9 @@ func TestADumpOfAScrubbedCopyIsRestoredAndOnlyMultiplied(t *testing.T) {
 
 	scrubbed, scrubbedDSN, _ := restore(restoreOptions{Dir: production.dir, DumpPrefix: "dumps/production/", Start: snapshot.Add(10 * time.Hour)})
 	first := copyOf(scrubbed, copyOptions{ScrubOnly: true, OutDir: t.TempDir()})
+	if _, err := scrubbed.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where step = $1`, copyStepTitleCheck); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	args := []string{"-of-copy", "-dsn-file", dumpTestDSNFile(t, scrubbedDSN), "-out", dir}
 	if err := runDump(args); err == nil || !strings.Contains(err.Error(), "title check of copy "+first.CopyID+" is not recorded") {
