@@ -9,6 +9,7 @@ import {
   asTester,
   BLOCK,
   badgeOf,
+  badgeTipOf,
   callsOf,
   editsOf,
   FIRST_LINE,
@@ -312,7 +313,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
       await pressRewrite(page, hand, seeded.askId);
       const badge = badgeOf(hand.frame);
       await expect(badge, broken.name).toHaveText("Rewrite failed", { timeout: 20_000 });
-      await expect(badge, broken.name).toHaveAttribute(
+      await expect(badgeTipOf(hand.frame), broken.name).toHaveAttribute(
         "title",
         new RegExp(escapeRegExp(broken.reason))
       );
@@ -393,7 +394,7 @@ test("an agent's edit while the rewrite runs keeps the agent's wording, and the 
     await editAsk(seeded.askId, { question: agentsWording }, asTester);
     const badge = badgeOf(hand.frame);
     await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
-    await expect(badge).toHaveAttribute(
+    await expect(badgeTipOf(hand.frame)).toHaveAttribute(
       "title",
       /the asking agent changed the ask while it was rewritten/
     );

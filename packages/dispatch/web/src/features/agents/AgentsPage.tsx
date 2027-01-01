@@ -56,6 +56,7 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useSending } from "../../hooks/useSending";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -1199,6 +1200,19 @@ interface ListWindow {
   height: number;
 }
 
+function useWindowPlaceAfterShrink(height: number): void {
+  const [anchoring] = useState(() => new AnchoringHold());
+  const heightBefore = useRef(height);
+  useLayoutEffect(() => {
+    if (height < heightBefore.current) {
+      anchoring.hold(document.documentElement);
+      anchoring.releaseAfterRendering();
+    }
+    heightBefore.current = height;
+  }, [anchoring, height]);
+  useEffect(() => () => anchoring.release(), [anchoring]);
+}
+
 /**
  * The window over `keys` (`features/delivery/lib/rowWindow.ts`), measured as it is drawn, with
  * `kept` the items drawn wherever they have scrolled to.
@@ -1282,6 +1296,7 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
     scrollTop: view.scrollTop,
     viewportHeight: view.viewportHeight,
   });
+  useWindowPlaceAfterShrink(list.height);
   return { containerRef, drawn: list.drawn, height: list.height, tops: list.tops };
 }
 

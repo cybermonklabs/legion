@@ -92,7 +92,6 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
-import { isPlainClick } from "./features/refs/picture-lightbox";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
@@ -147,6 +146,7 @@ import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+import { isPlainClick } from "./lib/plain-click";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { doubtedNote } from "./features/writes/keyed-write";
