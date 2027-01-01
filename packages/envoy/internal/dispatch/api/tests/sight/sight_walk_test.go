@@ -119,9 +119,9 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - what is decided: testdata/sight_decided.tsv names a kind, a route and a field in each line,
 //     and sightDecisions what each kind lets through and where that was decided. Only a value of
 //     the kind passes, so a title, a text or an issue's key in the same field is a leak. A field
-//     that nobody has decided does not go there. The kinds open and counted are for what an answer
-//     as a whole tells, below: it holds no word and no id. Open is what a team still repairs, so each
-//     part prints it as OPEN and counts it.
+//     that nobody has decided does not go there. The kinds open, counted and source are for what an
+//     answer as a whole tells, below: it holds no word and no id. Open is what a team still repairs,
+//     so each part prints it as OPEN and counts it. Source passes in the limited world alone.
 //
 // A route with cases is walked by its entries, each under its own name and asked at the address of
 // the route. An entry that its old address serves too is walked once, at that address.
@@ -202,15 +202,17 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
 }
 
-func holdSightWalkPart(t *testing.T) {
+func holdSightWalkPart(t *testing.T) { holdSightWalkIn(t, sightWhilePrivate) }
+
+func holdSightWalkIn(t *testing.T, world sightWorld) {
 	t.Parallel()
-	part, began := testPartOf(t, sightWalkParts, sightWalkTests()), time.Now()
+	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
-	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
+	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
+	f := world.fixture(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
 	seenChild, seenHub := seeds.seenChild, seeds.hub
 	w.routed = seeds.routed
 	const privateReportText = "private-report-body-for-the-sight-walk"
@@ -219,7 +221,7 @@ func holdSightWalkPart(t *testing.T) {
 		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
 	}
 	reportPaths := privateReport.Paths()
-	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, apitest.SightOutsider)
+	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, world.reportReader())
 	reportMarkers := []string{apitest.SightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
 	f.WalkMarkers = append(f.WalkMarkers, privateReport.ID, privateReport.HandoffID, privateReportText)
 	if searched := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, apitest.SightControl); searched.Code != http.StatusOK {
@@ -233,7 +235,7 @@ func holdSightWalkPart(t *testing.T) {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)
 	}
 	openSightWindow(tour)
-	w.f, w.judge = f, newSightJudge(t, f)
+	w.f, w.judge = f, newSightJudge(t, f, world)
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)
@@ -354,7 +356,9 @@ func holdSightWalkPart(t *testing.T) {
 			continue
 		}
 		walked++
-		w.accounts(route)
+		if w.world == sightWhilePrivate {
+			w.accounts(route)
+		}
 		w.refusals(route)
 		if route.Method == http.MethodGet || answersEveryBrowserItsRule(route) || sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true) {
 			visits.Add(route)
@@ -391,10 +395,12 @@ func holdSightWalkPart(t *testing.T) {
 				t.Errorf("%s discloses private report fields %v to a signed worker of %s: %s", name, fields, apitest.SightSeen, hidden.Body)
 			}
 		}
-		if matched, witnessed := f.WitnessRunReportRead(t, tour, route); matched {
-			reportRows++
-			if witnessed {
-				reportReads++
+		if world == sightWhilePrivate {
+			if matched, witnessed := f.WitnessRunReportRead(t, tour, route); matched {
+				reportRows++
+				if witnessed {
+					reportReads++
+				}
 			}
 		}
 		if name == sightWorkflowRow {
@@ -428,7 +434,7 @@ func holdSightWalkPart(t *testing.T) {
 	if workflowReads != workflowRowsHere {
 		t.Fatalf("part %d of %d witnessed %d mounted workflow reads, want %d", part+1, sightWalkParts, workflowReads, workflowRowsHere)
 	}
-	if reportRows != runReportRowsHere || reportReads != runReportRowsHere {
+	if world == sightWhilePrivate && (reportRows != runReportRowsHere || reportReads != runReportRowsHere) {
 		t.Errorf("part %d of %d met %d run report GET rows and witnessed %d, want each of the %d dealt to it witnessed",
 			part+1, sightWalkParts, reportRows, reportReads, runReportRowsHere)
 	}

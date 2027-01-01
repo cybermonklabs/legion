@@ -49,6 +49,7 @@ var sightShownAt = map[string]string{
 	"planted125personsigned":                        "GET /api/v2/agents/{session_id}/messages",
 	"planted125title":                               "GET /api/v2/agents",
 	"planted126title":                               "GET /api/v1/comments/{id}",
+	sightPriorityWord:                               "GET /api/v1/priorities",
 	"planted122agentnolistrow":                      "GET /api/v2/going-runs/{id}/plan",
 	"planted122memberrow":                           "GET /api/v2/going-runs/{id}/plan",
 	"planted12blocker":                              "GET /api/v2/issues/{key}",
@@ -194,6 +195,10 @@ var sightShownAt = map[string]string{
 	"the head commit of that pull request":                        "GET /api/v2/issues/{key}/checks",
 	"the head that an attestation of a hidden issue read":         "GET /api/v2/issues/{key}/attestations",
 	"the repository of HIDDEN's architecture and specs":           "GET /api/v1/events/log",
+}
+
+var sightNotWhilePublic = map[string]string{
+	sightDirectAnswer: "the hidden agent answers a direct message by somebody who does not see HIDDEN, and while no project is private only limited members do not, who may not send one",
 }
 
 var sightNeverShown = map[string]string{
