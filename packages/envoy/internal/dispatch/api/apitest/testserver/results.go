@@ -58,7 +58,7 @@ func HoldRole(t *testing.T, daemon apitest.ProvenDaemon, issue, role, session st
 			holders = append(holders, issues.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
 		}
 	}
-	response := apitest.DaemonStepRequest(t, daemon, "/api/v1/issues/"+issue+"/role-holders", map[string]any{
+	response := apitest.DaemonStepRequest(t, daemon, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue)},
 	})
 	if response.Code != http.StatusOK {

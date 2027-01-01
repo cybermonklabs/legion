@@ -319,7 +319,7 @@ hold_roles() {
     >"$work/broker.daemon.token" 2>"$work/curl" ||
     fail "$section" "mint the daemon credential for $issue" "$(<"$work/curl")"
   status="$(bun "$fixture_dir/broker-session.ts" send "$work/broker.daemon.key" \
-    "$work/broker.daemon.token" PUT "$base/api/v1/issues/$issue/role-holders" \
+    "$work/broker.daemon.token" PUT "$base/api/v2/issues/$issue/role-holder-set" \
     "$work/body" "$json" 2>"$work/curl")" || status="broker send failed: $(<"$work/curl")"
   want_status 200 "$section" "give the roles of $issue: $*"
   pass "$section" "gave the roles of $issue: $*"

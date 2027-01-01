@@ -530,7 +530,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("hold %s's owner lock: %v", key, err)
 		}
 		callHandler, callPID := testserver.OneConnectionHandler(t, deps)
-		request := handler.DaemonRequest(t, "/api/v1/issues/"+key+"/role-holders", map[string]any{
+		request := handler.DaemonRequest(t, "/api/v2/issues/"+key+"/role-holder-set", map[string]any{
 			"holders": []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(key)),
 		})
 		answers := make(chan *httptest.ResponseRecorder, 1)

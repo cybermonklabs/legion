@@ -42,7 +42,7 @@ Importing the module starts nothing.
 - `publishRoleHolders(base, key, holders)`
 
   publishes the issue's full role-holder set as `legion-daemon:<PROJECT>`.
-  The helper trades the harness's fixture identity (`AGENT_SECRETS_MACHINE_TOKEN_FILE`) at the local broker (`AGENT_SECRETS_URL`) and signs a fresh proof for `PUT /api/v1/issues/{key}/role-holders` at `base`.
+  The helper trades the harness's fixture identity (`AGENT_SECRETS_MACHINE_TOKEN_FILE`) at the local broker (`AGENT_SECRETS_URL`) and signs a fresh proof for `PUT /api/v2/issues/{key}/role-holder-set` at `base`.
   `base` is the direct server URL, not a capture proxy.
   The helper reports success only after Dispatch accepts the write and does not retry it with a shared token.
 

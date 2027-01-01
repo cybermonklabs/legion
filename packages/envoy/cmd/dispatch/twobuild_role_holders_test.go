@@ -52,7 +52,7 @@ func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 
 func publishRoleHolders(t *testing.T, p *dispatchProcess, broker *ciphertokentest.StubBroker, project, issue string, holders []map[string]string) {
 	t.Helper()
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	daemon := ciphertoken.LegionDaemonSessionPrefix + project
 	answer := sendAsDaemon(t, p, broker, project, http.MethodPut, path, roleHolderBody(t, daemon, map[string]any{"holders": holders}))
 	if answer.status != http.StatusOK {

@@ -20,7 +20,6 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 	for _, route := range []struct {
 		version, suffix string
 	}{
-		{"/api/v1", "role-holders"},
 		{"/api/v2", "role-holder-set"},
 		{"/api/v2", "role-holder-session-set"},
 	} {

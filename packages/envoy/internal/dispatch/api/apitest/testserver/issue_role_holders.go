@@ -23,7 +23,7 @@ func ClaimTokenOf(issueKey, role string) string {
 
 func PublishRoleHolders(t *testing.T, daemon apitest.ProvenDaemon, issueKey string, holders []issues.IssueRoleHolderForTest) issues.IssueRoleHoldersForTest {
 	t.Helper()
-	response := apitest.DaemonStepRequest(t, daemon, "/api/v1/issues/"+issueKey+"/role-holders", map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issueKey))})
+	response := apitest.DaemonStepRequest(t, daemon, "/api/v2/issues/"+issueKey+"/role-holder-set", map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issueKey))})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())
 	}

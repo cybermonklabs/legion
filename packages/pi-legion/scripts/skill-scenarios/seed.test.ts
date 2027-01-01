@@ -540,7 +540,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        /^PUT \/api\/v2\/issues\/([^/]+)\/role-holder-set$/,
         (issue) => {
           const holders = (body?.holders ?? []) as { role: string; session: string }[];
           this.roleHolders.set(issue, holders);
@@ -1260,7 +1260,7 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
       {
         method: "PUT",
-        path: `/api/v1/issues/${worldIssueKey(2)}/role-holders`,
+        path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
         who: "daemon",
         body: {
           holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
@@ -1313,7 +1313,7 @@ describe("tester-proof", () => {
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
-      path: `/api/v1/issues/${worldIssueKey(2)}/role-holders`,
+      path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
       who: "daemon",
       body: {
         holders: [{ role: "tester", session: runSession.id }],

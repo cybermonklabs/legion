@@ -68,7 +68,7 @@ describe.skipIf(!dispatchStackEnabled)(
       holders: Readonly<Record<string, string>>
     ): Promise<void> {
       if (!stack) throw new Error("the Dispatch stack did not start");
-      const url = `${stack.url}/api/v1/issues/${issue}/role-holders`;
+      const url = `${stack.url}/api/v2/issues/${issue}/role-holder-set`;
       const response = await fetch(url, {
         method: "PUT",
         headers: {

@@ -70,7 +70,7 @@ export async function publishRoleHolders(
   }
   const project = key.slice(0, key.indexOf("-"));
   const session = `legion-daemon:${project}`;
-  const path = issuePath(key, "/role-holders");
+  const path = `/api/v2/issues/${encodeURIComponent(key)}/role-holder-set`;
   const proofKey = await newDpopKey();
   const client = new BrokerTokenClient({
     brokerUrl,

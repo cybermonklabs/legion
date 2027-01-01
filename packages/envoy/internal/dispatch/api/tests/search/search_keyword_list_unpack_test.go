@@ -14,7 +14,8 @@ import (
 
 // TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch scores six texts of 1,500 words, whose
 // stored word lists PostgreSQL keeps compressed beside the table, in searches for two and for twelve
-// of their words. Each unpacking of a list reads its blocks, so the longer search may read no more.
+// of their words, by the weights of the shared index and by those of each kind's own index. Each
+// unpacking of a list reads its blocks, so the longer search may read no more.
 func TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch(t *testing.T) {
 	t.Parallel()
 	words := strings.Fields("aurora tidewater lantern sextant compass harbor granite meadow thunder velvet walnut zephyr")
@@ -25,11 +26,12 @@ func TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch(t *testing.T) 
 		}
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
-	read := func(asked []string) (blocks float64) {
+	own := []string{"document", "comment"}
+	read := func(exact string, asked []string) (blocks float64) {
 		t.Helper()
 		var raw []byte
-		if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) with `+searchkit.SearchBM25ProbeForTest()+`, `+core.SearchKeywordListLengthStepsForTest()+`
-			select c.id, `+searchkit.SearchKeywordListScoreForTest()+`
+		if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) with `+searchkit.SearchBM25ProbeForTest()+`, `+core.SearchKeywordListLengthStepsForTest()+`, `+searchkit.SearchKeywordListOwnProbesForTest(own)+`
+			select c.id, `+exact+`
 			  from (select s.kind, s.id, s.ctid as item from search_items s where s.search @@ 'aurora'::tsquery) c`,
 			strings.Join(asked, " ")).Scan(&raw); err != nil {
 			t.Fatalf("explain the scores of %d words: %v", len(asked), err)
@@ -37,7 +39,7 @@ func TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch(t *testing.T) 
 		plan := explaintest.OnePlan(t, raw)
 		nodes := explaintest.Nodes(t, plan)
 		for at, node := range nodes {
-			if node.Index != "search_items_bm25_terms_pkey" || node.Loops == 0 {
+			if node.Relation != "search_items_bm25_terms" || node.Loops == 0 {
 				continue
 			}
 			for nodes[at].Type != "Aggregate" {
@@ -51,11 +53,14 @@ func TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch(t *testing.T) 
 		t.Fatalf("no row is scored from its stored words:\n%s", explaintest.Outline(t, plan))
 		return 0
 	}
-	two, twelve := read(words[:2]), read(words)
-	if two < float64(3*len(rows)) {
-		t.Fatalf("the scores of two words read %.0f blocks for %d rows, so the word lists are not kept beside the table", two, len(rows))
-	}
-	if twelve > two+float64(len(rows)) {
-		t.Errorf("the scores of twelve words read %.0f blocks, and those of two words %.0f: the word lists are unpacked again for each word", twelve, two)
+	for name, kinds := range map[string][]string{"the shared index": nil, "each kind's own index": own} {
+		exact, _ := searchkit.SearchKeywordListExactForTest(kinds)
+		two, twelve := read(exact, words[:2]), read(exact, words)
+		if two < float64(3*len(rows)) {
+			t.Fatalf("%s: the scores of two words read %.0f blocks for %d rows, so the word lists are not kept beside the table", name, two, len(rows))
+		}
+		if twelve > two+float64(len(rows)) {
+			t.Errorf("%s: the scores of twelve words read %.0f blocks, and those of two words %.0f: the word lists are unpacked again for each word", name, twelve, two)
+		}
 	}
 }

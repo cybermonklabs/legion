@@ -492,7 +492,7 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	published := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
 		response := httptest.NewRecorder()
-		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
+		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+root+"/role-holder-set",
 			daemonToken, map[string]any{"holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
 		published <- response
 	})
@@ -826,7 +826,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 							holders := []issues.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
 							// A publication that proves no daemon session is refused now (ROLE_HOLDER_NOT_PROVEN), so
 							// the legacy holder is published by the daemon and then stored as such a publication left it.
-							apitest.RequireRefused(t, legacyDaemon.Send(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
+							apitest.RequireRefused(t, legacyDaemon.Send(t, http.MethodPut, "/api/v2/issues/"+root+"/role-holder-set",
 								map[string]any{"holders": holders}), http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN")
 							rig.PublishRoles(t, root, holders...)
 							testserver.MarkRoleHolderUnproven(t, rig.Database, root, rootArchitect)

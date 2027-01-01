@@ -383,7 +383,7 @@ export async function core(): Promise<void> {
   {
     const read = await lastSeq(key);
     await markRead(key, read);
-    const holders = await asDaemon("PUT", `/api/v1/issues/${key}/role-holders`, {
+    const holders = await asDaemon("PUT", `/api/v2/issues/${key}/role-holder-set`, {
       holders: [{ role: "implementer", session: "ses_implementer" }],
     });
     const now = await lastSeq(key);

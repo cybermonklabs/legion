@@ -124,7 +124,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		EnvoyURL:              DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		MergeWindowRepos:      windowRepos,
 		MergeWindowQueueCaps:  windowCaps,
-		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
@@ -405,7 +404,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	handoff := w.AsSession(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
-	if published := apitest.DaemonStepRequest(t, stepHandler, "/api/v1/issues/"+issue.Key+"/role-holders", map[string]any{
+	if published := apitest.DaemonStepRequest(t, stepHandler, "/api/v2/issues/"+issue.Key+"/role-holder-set", map[string]any{
 		"holders": []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
