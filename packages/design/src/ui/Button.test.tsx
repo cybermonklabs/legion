@@ -2,7 +2,9 @@ import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { Button, type ButtonProps } from "./Button";
+import { Collapsible } from "./Collapsible";
 import { CONTROL_TARGET } from "./control-size";
+import { Menu, MenuTrigger } from "./Menu";
 import { TooltipsOff } from "./TooltipsOff";
 
 test("a button is a native button of type button that runs its press", () => {
@@ -24,6 +26,22 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   expect(button.hasAttribute("data-design-focus")).toBe(true);
 });
 
+test("a compact button has smaller words and sides, and the height and press area of every button", () => {
+  const { rerender } = render(<Button variant="primary">Approve</Button>);
+  const button = screen.getByRole("button", { name: "Approve" });
+  const words = () => new Set(button.classList);
+  const usual = words();
+  rerender(
+    <Button size="compact" variant="primary">
+      Approve
+    </Button>
+  );
+  const compact = words();
+  expect([...usual].filter((word) => !compact.has(word)).sort()).toEqual(["px-3", "text-sm"]);
+  expect([...compact].filter((word) => !usual.has(word)).sort()).toEqual(["px-2", "text-xs"]);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+});
+
 test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
@@ -32,9 +50,12 @@ test("a small secondary button takes the shared target and focus ring, and keeps
   expect(button.className).toContain("whitespace-nowrap");
 });
 
-test.each(["success", "danger"] as const)(
+test.each([
+  ["success", ["not-aria-disabled:hover:text-success-hover"]],
+  ["danger", []],
+] as const)(
   "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
-  (role) => {
+  (role, underThePointer) => {
     render(
       <>
         <Button variant={`${role}-outline`}>Decide</Button>
@@ -46,6 +67,7 @@ test.each(["success", "danger"] as const)(
     expect(words.filter((word) => !other.includes(word))).toEqual([
       `border-callout-${role}-line`,
       `text-${role}`,
+      ...underThePointer,
     ]);
     expect(other.filter((word) => !words.includes(word))).toEqual([
       "border-transparent",
@@ -284,6 +306,31 @@ test("a button says that a key acts at once where it is told whether it is pendi
       </Button>
     )
   ).toBe(false);
+});
+
+test("a plain button, a plain menu trigger and a navigation heading have one look: no border, and 8 px at their sides", () => {
+  render(
+    <>
+      <Button variant="plain">Peek</Button>
+      <Menu>
+        <MenuTrigger variant="plain">Account</MenuTrigger>
+      </Menu>
+      <Collapsible label="Projects" variant="navigation">
+        <p>The list</p>
+      </Collapsible>
+    </>
+  );
+  for (const name of ["Peek", "Account", "Projects"]) {
+    const words = [...screen.getByRole("button", { name }).classList];
+    expect(
+      words.filter((word) => /^(?:border|p[xy]?-)/.test(word)),
+      name
+    ).toEqual(["px-2"]);
+    expect(
+      words.filter((word) => word.endsWith("!")),
+      name
+    ).toEqual([]);
+  }
 });
 
 test("a button draws a count after its label, with the number's text, the unit and the marks it is given, and its label as a text of its own", () => {

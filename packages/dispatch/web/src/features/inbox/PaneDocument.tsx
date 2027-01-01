@@ -21,6 +21,7 @@ import {
 import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -37,7 +38,6 @@ import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 

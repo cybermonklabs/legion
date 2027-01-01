@@ -168,7 +168,7 @@ export function ArtifactHeader({
             />
           </div>
           {artifact.approval === undefined ? null : (
-            <div className="mt-1">
+            <div className="mt-1 any-pointer-coarse:mt-2 xl:any-pointer-coarse:mt-4">
               {}
               <ApprovalChip
                 alsoReads={

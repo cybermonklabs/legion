@@ -172,7 +172,7 @@ export function ProjectsSection(): ReactNode {
 
           {}
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
           >
             <Field label="Key">

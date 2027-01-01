@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
-import { pressEachControlAtItsOwnPlace } from "./press-places";
+import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./press-places";
 
 pressEachControlAtItsOwnPlace();
 
@@ -2381,6 +2381,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     ).not.toBeInTheDocument();
 
     await user.click(view.getByRole("radio", { name: "Hold" }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(submitted).toHaveLength(2));
     expect(submitted[1]).toMatchObject({

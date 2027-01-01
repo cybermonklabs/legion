@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -502,7 +502,7 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={headerGroup} data-testid="issue-state">
+          <div className={`${headerGroup} ${CLEARANCE_FOR_28}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (

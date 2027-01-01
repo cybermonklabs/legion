@@ -1,6 +1,8 @@
+import { Button, CONTROL_GAP, CONTROL_ROW, IconButton } from "@legion/design/ui";
+import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { type ReactNode, useContext, useRef, useSyncExternalStore } from "react";
+import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
@@ -10,31 +12,19 @@ import {
   type SignedInUser,
   userAgentStateQuery,
 } from "../../api/queries";
+import type { Project } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { PinButton } from "../../components/PinButton";
-import {
-  railAccentText,
-  railActiveBg,
-  railBadgeBg,
-  railBadgeText,
-  railBorder,
-  railDangerText,
-  railHoverBg,
-  railHoverText,
-  railMutedText,
-  railSecondaryText,
-} from "../../theme/shell-classes";
+import { heldPress } from "../../components/held-press";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
 import { useThreadsHere } from "../conversation-tree/tree-here";
-import { InboxCountBadge } from "../inbox/InboxCountBadge";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { useAgentText } from "../refs/AgentName";
 import {
+  buildAgentLivePath,
   buildIssuePath,
   buildProjectPath,
   parseIssuePath,
@@ -42,9 +32,28 @@ import {
   routeIsInbox,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
+import { NavCount } from "./NavCount";
+import { NavRow, NavSurface } from "./NavRow";
+import { NavSection } from "./NavSection";
 
-const PINNED_AGENTS_ID = "rail-pinned-agents";
+const LIST = `flex min-w-0 flex-col ${CONTROL_GAP}`;
 const PINNED_ISSUES_KEY = ["issues", "pinned"];
+
+function projectWords(projects: readonly Project[]) {
+  const named = new Map<string, number>();
+  const tidy = (words: string) => words.trim().replace(/\s+/gu, " ");
+  const same = (words: string) => tidy(words).toLowerCase();
+  for (const { name } of projects) named.set(same(name), (named.get(same(name)) ?? 0) + 1);
+  return ({ key, name }: Project) => {
+    const label = tidy(name);
+    if (label === "") return { label: key };
+    return {
+      detail: (named.get(same(name)) ?? 0) > 1 ? key : "",
+      label,
+      tooltip: same(name) === same(key) ? label : `${label} · ${key}`,
+    };
+  };
+}
 
 function PinnedAgentRow({
   onNavigate,
@@ -60,114 +69,32 @@ function PinnedAgentRow({
   selected: boolean;
   sessionId: string;
   unread: number;
-}): ReactNode {
+}) {
   const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
-    <li
-      aria-current={selected ? "page" : undefined}
-      // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-      className={`flex items-center gap-2 rounded px-2 text-sm ${selected ? railActiveBg : ""}`}
-    >
-      <AgentName
-        className="min-w-0 flex-1"
+    <li className={`flex min-w-0 flex-wrap items-center ${CONTROL_GAP}`}>
+      <NavRow
+        active={selected}
+        agent={sessionId}
+        label={name}
         onNavigate={onNavigate}
         replace={replace}
-        sessionId={sessionId}
-        storedTitle={undefined}
+        to={buildAgentLivePath({ left: sessionId, right: null })}
       />
-      {unread === 0 ? null : (
-        <span
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-          title={unreadRepliesLabel(unread)}
-        >
-          {unread}
+      {unread > 0 ? (
+        <span title={unreadRepliesLabel(unread)}>
+          <NavCount value={unread} />
         </span>
-      )}
-      <PinButton label={`Unpin ${name} from the sidebar`} onClick={onUnpin} pinned quiet />
+      ) : null}
+      <Tooltip label={`Unpin ${name} from the sidebar`} shortcut="Enter">
+        <IconButton
+          aria-pressed
+          icon="pin"
+          label={`Unpin ${name} from the sidebar`}
+          {...heldPress(false, onUnpin)}
+        />
+      </Tooltip>
     </li>
-  );
-}
-
-function RailRow({
-  badge,
-  detail,
-  detailUnder = false,
-  label,
-  onNavigate,
-  selected,
-  to,
-}: {
-  badge: number | undefined;
-  detail: string;
-  detailUnder?: boolean;
-  label: string;
-  onNavigate: (() => void) | undefined;
-  selected: boolean;
-  to: string;
-}): ReactNode {
-  return (
-    <li>
-      <Link
-        aria-current={selected ? "page" : undefined}
-        className={
-          selected
-            ? // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              `flex items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railActiveBg} ${railAccentText}`
-            : // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              `flex items-baseline gap-2 rounded px-2 py-1.5 text-sm ${railHoverBg}`
-        }
-        onClick={onNavigate}
-        to={to}
-      >
-        <span
-          className={
-            detailUnder
-              ? "flex min-w-0 flex-1 flex-col"
-              : "flex min-w-0 flex-1 items-baseline gap-2"
-          }
-        >
-          {detailUnder ? (
-            <>
-              <span className="font-medium">{label}</span>
-              <span className={`text-xs font-normal ${railSecondaryText}`}>{detail}</span>
-            </>
-          ) : (
-            <>
-              <span className="shrink-0 font-medium whitespace-nowrap">{label}</span>
-              <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${railSecondaryText}`}>
-                {detail}
-              </span>
-            </>
-          )}
-        </span>
-        {badge === undefined ? null : (
-          <span
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-          >
-            {badge}
-          </span>
-        )}
-      </Link>
-    </li>
-  );
-}
-
-function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined }): ReactNode {
-  const { count, pending } = useDrawnInboxCount();
-  return (
-    <Link
-      // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-      className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-      data-inbox-count-pending={pending || undefined}
-      onClick={onNavigate}
-      to="/"
-    >
-      <span>Inbox</span>
-      {}
-      <InboxCountBadge count={count ?? 0} />
-    </Link>
   );
 }
 
@@ -182,225 +109,170 @@ export function Sidebar({
   onOpenInboxDrawer?: () => void;
   user: SignedInUser;
 }): ReactNode {
-  const location = useLocation();
+  const { pathname, search } = useLocation();
   const pinned = useQuery({
     queryKey: PINNED_ISSUES_KEY,
     queryFn: () => api.listIssues({ pinned: true }),
   });
-  const pinnedIssues = usePageRead(PINNED_ISSUES_KEY, pinned).replaced ? undefined : pinned.data;
+  const pinnedRead = usePageRead(PINNED_ISSUES_KEY, pinned);
   const projects = useQuery(projectsQuery());
-  const listedProjects = usePageRead(projectsQuery().queryKey, projects).replaced
-    ? undefined
-    : projects.data;
-  const prioritySummary = useQuery(prioritySummaryQuery()).data;
-  const priorityFaults =
-    prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
-      ? undefined
-      : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
-  const agentState = useQuery(userAgentStateQuery()).data;
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
+  const projectRegion = useRef<HTMLElement>(null);
+  const wordsOf = projectWords(projects.data ?? []);
+  const summary = useQuery(prioritySummaryQuery());
+  const priorities = summary.data;
+  const faults =
+    priorities && !priorities.empty
+      ? priorities.work_under_no_priority.count + priorities.priority_work_parked.count
+      : undefined;
+  const agents = useQuery(userAgentStateQuery());
+  const agentsRead = usePageRead(userAgentStateQuery().queryKey, agents);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
-  const [agentsOpen, setAgentsOpen] = useState(true);
   const workspace = useContext(AgentWorkspaceNavigation);
   const views = useLiveViews();
   const hasOpenAgents = useSyncExternalStore(
     views.subscribe,
     () => views.opened(user.login).length > 0
   );
-  const currentLiveView = workspace?.activeSession;
-  const here = useThreadsHere(location.pathname, location.search);
-  const currentIssue = here.unknownToShell ? undefined : parseIssuePath(location.pathname)?.key;
-  const currentProject = parseProjectPath(location.pathname)?.project;
-
-  const hideControl =
-    onHide === undefined ? null : (
-      // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-      <button
-        aria-label="Hide sidebar"
-        className={`absolute top-2 right-2 min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-        onClick={onHide}
-        type="button"
-      >
-        <span aria-hidden="true">‹</span>
-      </button>
-    );
-
-  if (pinned.isPending || projects.isPending) {
-    return (
-      <>
-        {hideControl}
-        {}
-        <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
-          Loading navigation…
-        </p>
-      </>
-    );
-  }
-  if (pinnedIssues === undefined || listedProjects === undefined) {
-    return (
-      <>
-        {hideControl}
-        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
-      </>
-    );
-  }
-
+  const current = workspace?.activeSession;
+  const issueKey = useThreadsHere(pathname, search).unknownToShell
+    ? undefined
+    : parseIssuePath(pathname)?.key;
+  const projectKey = parseProjectPath(pathname)?.project;
+  const { count, pending } = useDrawnInboxCount();
   return (
-    <>
-      {hideControl}
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <nav aria-label="Navigation" className="mt-8 space-y-5">
-        <section className="flex items-center gap-1">
-          <RailInboxLink onNavigate={onNavigate} />
-          {}
-          {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            <button
+    <NavSurface>
+      {onHide ? (
+        <div className="absolute top-5 right-5">
+          <Tooltip label="Hide sidebar" shortcut="Shift+S">
+            <IconButton icon="chevron-left" label="Hide sidebar" onClick={onHide} />
+          </Tooltip>
+        </div>
+      ) : null}
+      <div className={`${CONTROL_ROW} min-w-0`}>
+        <NavRow
+          active={routeIsInbox(pathname)}
+          attention
+          count={count || undefined}
+          label="Inbox"
+          onNavigate={onNavigate}
+          pending={pending}
+          shortcut="g i"
+          to="/"
+        />
+        {onOpenInboxDrawer && !routeIsInbox(pathname) ? (
+          <Tooltip label="Peek at the inbox without leaving this page" shortcut="i">
+            <Button
               aria-label="Peek at the inbox without leaving this page"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`mt-1 shrink-0 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
               onClick={onOpenInboxDrawer}
               onFocus={preloadInboxDrawer}
               onPointerEnter={preloadInboxDrawer}
-              type="button"
+              variant="plain"
             >
               Peek
-            </button>
-          )}
-        </section>
-        <section>
-          <div className="flex items-center gap-1">
-            <Link
-              aria-current={location.pathname === "/agents" ? "page" : undefined}
-              className={
-                location.pathname === "/agents"
-                  ? // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-                    `mt-1 flex min-w-0 flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railActiveBg} ${railAccentText}`
-                  : // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-                    `mt-1 flex min-w-0 flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`
-              }
-              onClick={onNavigate}
-              to="/agents"
-            >
-              <span>Agents</span>
-            </Link>
-            {}
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <button
-              aria-controls={PINNED_AGENTS_ID}
-              aria-expanded={agentsOpen}
-              aria-label={agentsOpen ? "Hide pinned agents" : "Show pinned agents"}
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`mt-1 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-              onClick={() => setAgentsOpen(!agentsOpen)}
-              type="button"
-            >
-              <ChevronIcon expanded={agentsOpen} />
-            </button>
-          </div>
-          {agentsOpen ? (
-            pinnedAgents.length === 0 ? (
-              <p className={`mt-1 px-2 text-sm ${railMutedText}`} id={PINNED_AGENTS_ID}>
-                Pin an agent on the Agents page, or in its live view, to keep it here.
-              </p>
-            ) : (
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              <ul className="mt-1 space-y-0.5" id={PINNED_AGENTS_ID}>
-                {pinnedAgents.map((sessionId) => (
-                  <PinnedAgentRow
-                    key={sessionId}
-                    onNavigate={onNavigate}
-                    onUnpin={() => writePin(sessionId, false)}
-                    replace={currentLiveView != null}
-                    selected={sessionId === currentLiveView}
-                    sessionId={sessionId}
-                    unread={agentState?.[sessionId]?.unread_replies ?? 0}
-                  />
-                ))}
-              </ul>
-            )
-          ) : null}
-          {workspace?.shown === true || !hasOpenAgents ? null : (
-            <Link
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`mt-1 block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-              onClick={onNavigate}
-              to={AGENT_WORKSPACE_PATH}
-            >
-              Agent workspace
-            </Link>
-          )}
-        </section>
-        <section>
-          {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-          <ul className="mt-1 space-y-0.5">
-            <RailRow
-              badge={priorityFaults}
-              detail="Priorities and the work under them"
-              detailUnder
-              label="Priorities"
-              onNavigate={onNavigate}
-              selected={
-                location.pathname === PRIORITIES_PATH ||
-                location.pathname.startsWith(`${PRIORITIES_PATH}/`)
-              }
-              to={PRIORITIES_PATH}
-            />
-          </ul>
-        </section>
-        {pinnedIssues.length === 0 ? null : (
-          <section>
-            <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Pinned</h2>
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <ul className="mt-1 space-y-0.5">
-              {pinnedIssues.map((issue) => (
-                <RailRow
-                  badge={issue.open_asks === 0 ? undefined : issue.open_asks}
-                  detail={issue.title}
-                  key={issue.key}
-                  label={issue.key}
-                  onNavigate={onNavigate}
-                  selected={issue.key === currentIssue}
-                  to={buildIssuePath({ key: issue.key, kind: "issue" })}
-                />
-              ))}
-            </ul>
-          </section>
-        )}
-        <section>
-          <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Projects</h2>
-          {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-          <ul className="mt-1 space-y-0.5">
-            {listedProjects.map((project) => (
-              <RailRow
-                badge={
-                  project.open_asks === undefined || project.open_asks === 0
-                    ? undefined
-                    : project.open_asks
-                }
-                detail={project.name}
-                key={project.key}
-                label={project.key}
+            </Button>
+          </Tooltip>
+        ) : null}
+      </div>
+      <NavRow
+        active={pathname === "/agents"}
+        label="Agents"
+        onNavigate={onNavigate}
+        shortcut="g a"
+        to="/agents"
+      />
+      <NavSection
+        controls="rail-pinned-agents"
+        label="Pinned agents"
+        name="agents"
+        read={agentsRead}
+      >
+        {pinnedAgents.length === 0 ? (
+          <p className="text-sm text-text-muted" id="rail-pinned-agents">
+            Pin an agent on the Agents page, or in its live view, to keep it here.
+          </p>
+        ) : (
+          <ul className={LIST} id="rail-pinned-agents">
+            {pinnedAgents.map((id) => (
+              <PinnedAgentRow
+                key={id}
                 onNavigate={onNavigate}
-                selected={project.key === currentProject}
-                to={buildProjectPath({ kind: "project", project: project.key })}
+                onUnpin={() => writePin(id, false)}
+                replace={current != null}
+                selected={current === id}
+                sessionId={id}
+                unread={agents.data?.[id]?.unread_replies ?? 0}
               />
             ))}
           </ul>
-        </section>
-        {user.kind === "user" ? (
-          <div className={`border-t pt-4 ${railBorder}`}>
-            <Link
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-              onClick={onNavigate}
-              to="/settings"
-            >
-              Settings
-            </Link>
-          </div>
-        ) : null}
-      </nav>
-    </>
+        )}
+      </NavSection>
+      {workspace?.shown !== true && hasOpenAgents ? (
+        <NavRow label="Agent workspace" onNavigate={onNavigate} to={AGENT_WORKSPACE_PATH} />
+      ) : null}
+      <NavRow
+        active={pathname === PRIORITIES_PATH || pathname.startsWith(`${PRIORITIES_PATH}/`)}
+        count={faults}
+        description="Priorities and the work under them"
+        label="Priorities"
+        onNavigate={onNavigate}
+        to={PRIORITIES_PATH}
+      />
+      <NavSection
+        controls="rail-pinned-issues"
+        empty={pinnedRead.kind === "current" && pinned.data?.length === 0}
+        label="Pinned"
+        name="pinned"
+        next={projectRegion}
+        read={pinnedRead}
+      >
+        <ul className={LIST} id="rail-pinned-issues">
+          {pinned.data?.map((issue) => (
+            <li key={issue.key}>
+              <NavRow
+                active={issue.key === issueKey}
+                count={issue.open_asks || undefined}
+                detail={issue.title}
+                label={issue.key}
+                onNavigate={onNavigate}
+                status={issue.status}
+                to={buildIssuePath({ key: issue.key, kind: "issue" })}
+              />
+            </li>
+          ))}
+        </ul>
+      </NavSection>
+      <NavSection
+        controls="rail-projects"
+        label="Projects"
+        name="projects"
+        read={projectsRead}
+        region={projectRegion}
+      >
+        <ul className={LIST} id="rail-projects">
+          {projects.data?.map((project) => (
+            <li key={project.key}>
+              <NavRow
+                active={project.key === projectKey}
+                count={project.open_asks || undefined}
+                onNavigate={onNavigate}
+                to={buildProjectPath({ kind: "project", project: project.key })}
+                {...wordsOf(project)}
+              />
+            </li>
+          ))}
+        </ul>
+      </NavSection>
+      {user.kind === "user" ? (
+        <NavRow
+          active={pathname === "/settings"}
+          label="Settings"
+          onNavigate={onNavigate}
+          shortcut="g s"
+          to="/settings"
+        />
+      ) : null}
+    </NavSurface>
   );
 }

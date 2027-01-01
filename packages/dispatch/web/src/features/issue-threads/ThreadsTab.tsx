@@ -26,9 +26,24 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { PaneDivider } from "../../components/list-pane/PaneDivider";
+import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
+import {
+  INBOX_REPLY_BOX,
+  landingIn,
+  PANE_SCROLLER_SELECTOR,
+  READING_VIEW_SCROLLER,
+  type ReadingViewTarget,
+} from "../../components/list-pane/ReadingView";
+import { rowPaneKeys } from "../../components/list-pane/row-pane-keys";
+import {
+  columnTemplate,
+  LIST_MIN_WIDTH,
+  PANE_MIN_WIDTH,
+  useListWidth,
+} from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
 import { type ButtonRead, useReadButton } from "../../components/read-button";
-import { rowPaneKeys } from "../../components/row-pane-keys";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -51,27 +66,12 @@ import {
   askOptionForKey,
   inOwnCard,
 } from "../inbox/option-digits";
-import { PaneDivider } from "../inbox/PaneDivider";
-import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
-import {
-  INBOX_REPLY_BOX,
-  landingIn,
-  PANE_SCROLLER_SELECTOR,
-  READING_VIEW_SCROLLER,
-  type ReadingViewTarget,
-} from "../inbox/ReadingView";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
-import {
-  columnTemplate,
-  LIST_MIN_WIDTH,
-  PANE_MIN_WIDTH,
-  useListWidth,
-} from "../inbox/useInboxLayout";
 import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";

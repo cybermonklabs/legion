@@ -320,6 +320,7 @@ export function ApprovalRequestReview({
   onRefusedPress,
   refusalShownBy,
   textRead,
+  versionHeld = false,
 }: {
   artifact: Artifact | undefined;
   ask: InboxRow;
@@ -332,9 +333,15 @@ export function ApprovalRequestReview({
   onRefusedPress?: () => void;
   refusalShownBy?: string | undefined;
   textRead?: QueryKey | undefined;
+  versionHeld?: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useAskSubmitGuard(ask.id);
+  const reading = documents.some(({ state }) => state === "pending");
+  const submitGuard = useAskSubmitGuard(
+    ask.id,
+    held || reading,
+    versionHeld ? undefined : ask.edited_at
+  );
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
@@ -433,10 +440,10 @@ export function ApprovalRequestReview({
       {requestAwaitsDecision(documents) ? (
         <RefusableButton
           busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held || documents.some(({ state }) => state === "pending")}
+          held={held || reading}
           look="card"
           onPress={() =>
-            submitGuard.guard(() => {
+            submitGuard.guard("approve", () => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
               const button = approveButton.current;
@@ -478,7 +485,7 @@ export function ApprovalRequestReview({
         <div className="basis-full min-w-0">
           <QueryError
             message={ownStop}
-            onRetry={() => submitGuard.retryLast(approve)}
+            onRetry={() => submitGuard.retryLast("approve", approve)}
             refusal={hold}
             retrying={pending}
           />
@@ -498,7 +505,7 @@ export function ApprovalRequestReview({
             if (kept === undefined || writes.retryRefusal(kept.id) !== null) return;
             const button = approveButton.current;
             const notice = keptNotice.current;
-            submitGuard.press(() => {
+            submitGuard.press("approve", () => {
               pressOn(
                 refusalSurface,
                 versions,

@@ -12,6 +12,6 @@ import "../inbox/unfollow-write";
 import "../issue/issue-field-writes";
 import "../issue/pin-write";
 import "../issue/unsubscribe-write";
-import "../priorities/priority-writes";
+import "../priorities/priority-write-kinds";
 import "../project/issues-table-recovery";
 import "../threads/thread-message-write";

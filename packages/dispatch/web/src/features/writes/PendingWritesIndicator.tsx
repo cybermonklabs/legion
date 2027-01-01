@@ -162,7 +162,7 @@ function RefusedActions({
       {retry === undefined ? null : (
         <Button
           data-acts-at-once=""
-          onClick={() => press.press(() => writes.retry(row.id))}
+          onClick={() => press.press("retry", () => writes.retry(row.id))}
           refused={refusal === null ? undefined : { id: reasonId, words: refusal }}
           variant="secondary-compact"
         >
@@ -416,7 +416,7 @@ export function PendingWritesIndicator(): ReactNode {
   return (
     <section
       aria-label="Pending changes"
-      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
+      className={`w-full max-w-md rounded-lg border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
         actionable ? calloutWarningBorder : borderDefault
       }`}
       data-testid="pending-writes"

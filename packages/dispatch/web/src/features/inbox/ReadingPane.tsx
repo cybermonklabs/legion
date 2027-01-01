@@ -116,6 +116,7 @@ function ApprovalFoot({
   onAnswered,
   refusal,
   textRead,
+  versionHeld,
   ...press
 }: ApprovalFootPress & {
   artifact: Artifact | undefined;
@@ -123,6 +124,7 @@ function ApprovalFoot({
   hold: string | null;
   onAnswered: AskAnswered;
   textRead: QueryKey | undefined;
+  versionHeld: boolean;
 }): ReactNode {
   const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
@@ -134,6 +136,7 @@ function ApprovalFoot({
       noteRefusal={refusal}
       onAnswered={onAnswered}
       textRead={textRead}
+      versionHeld={versionHeld}
       {...press}
     />
   );
@@ -566,6 +569,7 @@ function ApprovalBody({
                   hold={held?.words ?? null}
                   onAnswered={onAnswered}
                   textRead={textRead}
+                  versionHeld={held !== null}
                   {...press}
                 />
               )

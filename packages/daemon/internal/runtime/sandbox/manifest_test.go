@@ -551,11 +551,11 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 
 func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
 	t.Helper()
-	files := strings.Split(raw, ":")
-	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	settings, configured, _ := strings.Cut(raw, ":")
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile; settings != want {
+		t.Fatalf("PI_CONFIG_FILES = %q, want %s first: a file after it wins over it", raw, want)
 	}
-	return strings.Join(files[:len(files)-1], ":")
+	return configured
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1886,7 +1886,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 				}
 			}
 			got := envOf(agent)["PI_CONFIG_FILES"]
-			if tc.name == "root" || tc.name == "worker" {
+			if tc.name != "probe" {
 				got = configuredWorkerOverlays(t, got, 1)
 			}
 			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {

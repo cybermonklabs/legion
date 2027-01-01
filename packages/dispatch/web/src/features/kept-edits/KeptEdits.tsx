@@ -643,7 +643,7 @@ export function KeptEditsView({
 }): ReactNode {
   return (
     <section className="space-y-4">
-      <h1 className="text-[22px] font-semibold tracking-tight">{KEPT_EDITS_LINE}</h1>
+      <h1 className="text-xl font-semibold">{KEPT_EDITS_LINE}</h1>
       {artifactId === undefined ? (
         <KeptDocumentsList />
       ) : (

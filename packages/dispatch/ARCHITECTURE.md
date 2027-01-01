@@ -11,6 +11,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - `e2e/` is the Playwright suite, which runs against a real Dispatch server and its fakes.
   The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from typed fixtures or recorded traffic.
+  By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+  With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
@@ -280,7 +282,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that writes and removes a control hands the focus on through `components/focus-place.ts`, and one that writes nothing through `components/press-focus.ts` (below).
-  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, and an answer to one of those reads that comes later starts that bound again, so a removal in that time hands the focus on whoever made it, since the page cannot tell; a refusal that is Dispatch's verdict, except of an issue's priority (`issue-field-writes.ts`), or a control held with nothing to do, keeps no press live.
+  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, and an answer to one of those reads that comes later starts that bound again, so a removal in that time hands the focus on whoever made it, since the page cannot tell; a refusal that is Dispatch's verdict, except of an issue's priority, which moves its card or row (`issue-field-writes.ts`), or a control held with nothing to do, keeps no press live.
   A press with no write ends after `SEND_DEADLINE_MS`, so the queue of a thread's actions (`useCommentActionQueue`) keeps the press of an action that waits behind another comment's until it is sent or dropped, or its view goes.
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
@@ -321,14 +323,21 @@ Each concern goes through one module (paths under `web/src/`):
 
 - A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
-  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent and from every click at that spot since then.
+  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent, or from the click that opened the item when nothing was sent, and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
+  Text the reader puts in without a key ends the run as a typed key does: a paste, a drop, a replacement such as a spelling fix, and WebKit's dictation, whose input event has an empty `inputType`; a held Enter and a click on a radio or checkbox do not.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
-  An item takes a repeat of its own send at once, so that a Retry works, also on a row that leaves during its send and comes back refused.
-  When the reader pressed at that spot or with the same keys again after the item left and before it came back, that press can have opened it anew, so a Retry then waits out the second as any other press does.
+  An item takes at once a repeat of the action that sent it, so that a Retry works, also on a row that leaves during its send and comes back refused.
+  An answer or an approval takes that repeat at once only while it would name the version the first send named, since Dispatch refuses a send for a version that changed and the words were written for the old one.
+  Each send names its action (`PressAction`): an answer, a question back, an approval, a decline and a reply are different actions, so a press on Approve like the one on Reply that asked back waits out the second.
+  When the reader pressed at that spot or with the same keys again after the item left and before it came back, or while it was held, that press can have opened it anew or the documents that free it are unread, so a Retry then waits out the second as any other press does.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
-  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
+  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves, when the next one comes, however late, and when Approve, held while its request's documents load or while the reader's question back or upload is out, becomes free, since each of the four can bring a button under the reader's hand that they have not read yet.
+  When the version that Approve, Answer or Send request for changes would name changes, none of the three sends until a second after the new version is drawn, at any place and by any key, and no other press or key ends that second early, since nobody can have read the new version in that time and the line that tells of a refused send can move the button further than 24 px.
+  When the reading pane holds these controls until it draws the version they name, that version changes when the pane draws it, so a version the reader picks to read changes none.
+  A press whose pointer or key was down when the version changed sends nothing however long it stays down, since it went down on the older version; the next press goes by the second.
+  A question back, a decline and a reply name no version, so a change of version holds none of them (`NAMES_THE_VERSION`).
 
 - Focus of the button for more rows, in Waiting on you, a tile of Progress and Threads: it goes away once no row is left, after the reader's press or because another person took the last rows away.
   Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
@@ -352,7 +361,7 @@ Each concern goes through one module (paths under `web/src/`):
   After a press with the pointer it passes over a control at which the reader's next key would act at once, such as another Discard, and after a move inside one page it gives the main part the focus instead of a control near the link.
   The keys of the page act from the main part as from the page body once this hand-on, a dialog that closed or Pending changes has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`features/shell/roving.ts`), and one on whether the focus was lost asks `focusOnDocument`.
   The skip link, a move to another page and a click beside the controls of the main part end that, since the next Tab then goes into the main part.
-  A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
+  A repeated Enter, Space or digit that has picked, that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is an Enter or Space that the page never saw go down; an input method's repeat passes.
 
 - When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
 

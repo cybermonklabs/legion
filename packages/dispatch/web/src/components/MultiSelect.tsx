@@ -253,6 +253,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const opensAt = useRef<string | undefined>(undefined);
   const opensWith = useRef("");
   const backTo = useRef<{ readonly named: ReturnType<RestoreFocus> } | null>(null);
+  const [asked, setAsked] = useState(0);
   const opening = useRef<Opening | null>(null);
   const awaiting = useRef<Awaiting | null>(null);
   const afterOptionsRef = useRef<HTMLDivElement>(null);
@@ -301,6 +302,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
   const giveBack = (): HTMLElement | null => {
+    setAsked((times) => times + 1);
     backTo.current ??= { named: restoreFocusTo?.() };
     const { named } = backTo.current;
     if (named === false) return null;
@@ -384,6 +386,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       value === undefined ? null : { among: null, query: opensWith.current, resized: null, value };
     opensWith.current = "";
   }, [open]);
+  useLayoutEffect(() => {
+    if (asked === 0) return;
+    if (!open) {
+      opensAt.current = undefined;
+      opensWith.current = "";
+    } else if (backTo.current !== null) {
+      backTo.current = null;
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [asked, open]);
   const returnLost = useEffectEvent(giveBack);
   useEffect(() => {
     if (!open && wasOpen.current && focusLost()) returnLost();
@@ -413,6 +425,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       onQueryChange?.(event.key);
     }
     onOpenChange(true);
+    setAsked((times) => times + 1);
   };
 
   const focusSearchFirst = (event: { readonly currentTarget: EventTarget }) => {

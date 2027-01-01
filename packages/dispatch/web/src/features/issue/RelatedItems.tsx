@@ -143,6 +143,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
   return (
     <li className="min-w-0">
       <div
+        // biome-ignore lint/plugin/literal-style: a header without a reviewed design keeps its spacing (INFRA-8370 R3)
         className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnSurface}`}
       >
         <span
