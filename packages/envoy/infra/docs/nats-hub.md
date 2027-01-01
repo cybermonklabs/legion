@@ -878,9 +878,10 @@ each, with the same seed files and entries. A request belongs to the set over wh
    sessions.
 4. Wait until `broker_nats_callout_login_level{hub="native"}` on each auth pod is the level that the new
    servers run at. Only then make their stores, and give the programs the second address.
-5. Before a program needs the new servers, write the first `released` row of their hold, and then set
-   `BROKER_NATIVE_NATS_HOLD_READ=true`. The other way round nobody but the operator gets in there until
-   the row is written. Before this step nothing can hold the new servers.
+5. Leave `BROKER_NATIVE_NATS_HOLD_READ` off, its default. No command can write the first row of the new
+   servers' hold yet. With the setting on and no row, every program there is refused `hold_unknown`, and
+   only the operator and the `connection-cut` login get in. So nothing can hold the new servers yet. Once
+   a command can write that row, write it `released` first, and only then turn the setting on.
 
 **To go back**, first take the second address off the programs. Empty the setting 16 minutes later, or
 run the older release then. If the setting goes first, today's servers finish an end whose connection may
