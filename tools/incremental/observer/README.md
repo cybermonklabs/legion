@@ -393,6 +393,10 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     only after that; the work itself gave the directory other rights or another time; and the file system does not say when a
     directory last changed. Then it is seen only where the unit came to that directory for the first time in between, or asked in between
     for the names in it.
+    On an overlay, the first write below a directory from below copies an entry of it into the layer on top and puts back its time of
+    the last write, so only its time of a change moves, as with a move. A move also gives the directory above a new time of a change.
+    So where that one is older than the look before, and the work itself made, wrote or took away something in an entry that is newer
+    than that look, it is no change. A stranger who gave the directory other rights meanwhile goes unnoticed there.
   - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
     new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while

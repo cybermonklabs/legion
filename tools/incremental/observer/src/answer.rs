@@ -165,6 +165,17 @@ impl Directory {
         let is_it = |(seconds, nanos)| [(seconds, nanos), (seconds + 1, nanos)].contains(&later.written);
         self.number == later.number && self.changed.is_some_and(is_it)
     }
+
+    /// Whether it has the time of the last write that it had as it `was`: no name came there or went since, in another tick.
+    pub fn has_the_names_of(&self, was: &Self) -> bool {
+        self.written == was.written
+    }
+
+    /// Whether anything about it can have changed at or after this tick of the clock of the files ([`mem::file_tick`]). So it is where
+    /// the file system does not say when it last changed.
+    pub fn can_have_changed_since(&self, tick: (i64, i64)) -> bool {
+        self.changed.is_none_or(|(seconds, nanos)| mem::is_since((seconds, nanos.into()), tick))
+    }
 }
 
 #[cfg(test)]

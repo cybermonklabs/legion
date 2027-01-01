@@ -1323,6 +1323,12 @@ pub fn moves_with_a_map(path: &[u8]) -> bool {
     is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, F2FS, XFS])
 }
 
+/// Whether the file system at this path is a layered one (overlayfs), which copies a directory of the layer below into the one on top at
+/// the first write below it.
+pub fn is_layered(path: &[u8]) -> bool {
+    is_on_one_of(path, &[OVERLAYFS_SUPER_MAGIC])
+}
+
 // These two have no name in `libc` for every target.
 const F2FS: i64 = 0xF2F5_2010;
 pub const XFS: i64 = 0x5846_5342;
