@@ -62,14 +62,7 @@ func TestAWriteRefusesARequestWithoutAMemberItNeeds(t *testing.T) {
 
 func requestsThatNeedAMember(t *testing.T, rig testserver.WriteRig) []requestThatNeedsAMember {
 	t.Helper()
-	read := func(sql string) string {
-		t.Helper()
-		var id string
-		if err := rig.Database.Pool.QueryRow(t.Context(), sql).Scan(&id); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-		return id
-	}
+	read := func(sql string) string { return rig.RowID(t, sql) }
 	issue := core.StepPathForTest{"key": apitest.WriteIssueTitled}
 	ask := core.StepPathForTest{"id": read(matrixAskBy(matrixAskReword)["ask"])}
 	recorded := core.StepPathForTest{"key": matrixUnlinked(matrixUnlinkedChecks)}

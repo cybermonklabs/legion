@@ -39,8 +39,6 @@ type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
-
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 var ApiRegistryForTest = apiRegistry
@@ -648,10 +646,6 @@ func NewReceivingKeyForTest(f ReceivingKeyFieldsForTest) *ReceivingKey {
 	return &ReceivingKey{Key: f.Key, Login: f.Login}
 }
 
-func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
-	return &RefusedRow{Err: f.Err}
-}
-
 func NewRequestKeyClaimForTest(f RequestKeyClaimFieldsForTest) *RequestKeyClaim {
 	return &RequestKeyClaim{Attempt: f.Attempt, CreatedAt: f.CreatedAt, Key: f.Key, Login: f.Login}
 }
@@ -830,10 +824,6 @@ type ReceivingKeyFieldsForTest struct {
 	Login string
 }
 
-type RefusedRowFieldsForTest struct {
-	Err error
-}
-
 var ReplayKeptMembersForTest = replayKeptMembers
 
 type RequestBodyForTest = RequestBodyForAPI
@@ -931,7 +921,6 @@ type RuleCallerForTest = RuleCaller
 var RuleCallerWithViewerForTest = RuleCaller.WithViewer
 
 type RuleStepFieldsForTest struct {
-	Body     []byte
 	Decoded  *V2Request
 	Path     PathValues
 	Route    *ApiRoute

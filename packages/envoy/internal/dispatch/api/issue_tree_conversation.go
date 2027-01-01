@@ -169,13 +169,12 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (b
 	if caller, err = caller.WithViewer(ctx, tx); err != nil {
 		return false, false, err
 	}
-	call := routeCall{
-		route:  routeMountedAt(s.V2Routes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
-		path:   "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
-		values: core.StepPath{"key": key},
-		body:   requestkit.ConversationSettle,
+	step := &core.RuleStep{
+		Route:    routeMountedAt(s.V2Routes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
+		Path:     core.StepPath{"key": key},
+		SentPath: "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
 	}
-	admitted, err := s.layersAdmit(ctx, tx, r, caller, call, routeLayerTable())
+	admitted, err := s.layersAdmit(ctx, tx, r, caller, step, requestkit.ConversationSettle, routeLayerTable())
 	if err != nil || !admitted {
 		return false, false, err
 	}

@@ -123,10 +123,6 @@ var ServerJudgeCallerRuleLateForTest = func(s *server, ctx apicontext.Context, q
 	return requestkit.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)
 }
 
-func NewRouteCallForTest(route *core.ApiRoute, path string, values core.StepPath, body []byte) *routeCall {
-	return &routeCall{route: route, path: path, values: values, body: body}
-}
-
 var ServerLayersAdmitForTest = (*server).layersAdmit
 
 var ServerJudgeCallerScopesForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {

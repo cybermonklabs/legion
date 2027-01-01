@@ -41,7 +41,7 @@ func TestANewLinkBesideAsManyAsABodyHolds(t *testing.T) {
 			select $1::text, format('https://example.com/%s/%s/%s', $1::text, lpad(nth::text, 4, '0'), repeat('x', 980)), 'url' from generate_series(0, $2::integer - 1) nth`,
 			row.issue, row.held)
 		added := "https://example.com/added/" + row.issue
-		call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + row.issue,
+		call := commandRequest{method: http.MethodPatch, pattern: "/api/v2/issues/{key}", ids: []string{row.issue},
 			body: map[string]any{"external_links": append(sent, map[string]any{"url": added})}}.Serve(t, rig, person)
 		apitest.RequireCall(t, name, call, row.want)
 	}
@@ -145,7 +145,7 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 	leaveNoPeopleRow(t, rig)
 	requireRename := func(state string, want apitest.CallWant) {
 		t.Helper()
-		call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled, body: map[string]any{"title": "Renamed by a person with no row"}}.Serve(t, rig, personal)
+		call := commandRequest{method: http.MethodPatch, pattern: "/api/v2/issues/{key}", ids: []string{apitest.WriteIssueTitled}, body: map[string]any{"title": "Renamed by a person with no row"}}.Serve(t, rig, personal)
 		apitest.RequireCall(t, apitest.WriteIssueTitled+" "+state, call, want)
 	}
 	requireRename("beside a private project", targetHidden)
@@ -314,10 +314,10 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		}
 		var call apitest.CallResult
 		if links, named := row.arguments["external_links"].([]any); named {
-			call = commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled,
+			call = commandRequest{method: http.MethodPatch, pattern: "/api/v2/issues/{key}", ids: []string{apitest.WriteIssueTitled},
 				body: map[string]any{"external_links": []any{map[string]any{"url": links[0]}}}}.Serve(t, rig, row.class)
 		} else if targets, named := row.arguments["mentions"].([]any); named {
-			call = commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + apitest.WriteIssueTitled + "/comments",
+			call = commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/comments", ids: []string{apitest.WriteIssueTitled},
 				body: map[string]any{"body": row.arguments["body"], "mentions": []any{map[string]any{"target": targets[0]}}}}.Serve(t, rig, row.class)
 		} else {
 			call = rig.MakeCall(t, row.class, row.command, callArguments(row.targets, row.arguments), added)
@@ -328,7 +328,7 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		length, status int
 		code           string
 	}{{2400, http.StatusCreated, ""}, {6000, http.StatusBadRequest, "MESSAGE_INPUT"}, {20_000, http.StatusBadRequest, "MESSAGE_INPUT"}} {
-		call := commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + apitest.WriteIssueTitled + "/messages",
+		call := commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/messages", ids: []string{apitest.WriteIssueTitled},
 			body: map[string]any{"body": "To a session with a long name.", "target": "session:" + noise(target.length), "delivery": "btw"}}.Serve(t, rig, person)
 		if call.Status != target.status || call.Code != target.code {
 			t.Errorf("an issue's message to a target of %d bytes answered %d %s, want %d %s", target.length, call.Status, call.Body, target.status, target.code)
@@ -349,7 +349,7 @@ func TestALinkThatOutgrowsALithuanianIndexIsRefused(t *testing.T) {
 		link.WriteString("-" + string(rune('a'+pair/26)) + string(rune('a'+pair%26)))
 	}
 	link.WriteString(strings.Repeat("Ì", 373))
-	call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled,
+	call := commandRequest{method: http.MethodPatch, pattern: "/api/v2/issues/{key}", ids: []string{apitest.WriteIssueTitled},
 		body: map[string]any{"external_links": []any{map[string]any{"url": link.String()}}}}.Serve(t, rig, rig.Class(t, "person-broker"))
 	apitest.RequireCall(t, "a link that grows by Lithuanian rules", call, apitest.CallAnswers(http.StatusBadRequest, "INVALID_URL"))
 }

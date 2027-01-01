@@ -47,6 +47,7 @@ Run each command from `packages/envoy`, unless it names another directory.
   The write matrices of `rest` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `rest_test`'s limit.
   A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
   `write_matrix` for `write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file that has a test in `test_membership/write_rows/`.
+  The exception is `write_check_test.go`, whose tests run in `rest_test`.
 
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 

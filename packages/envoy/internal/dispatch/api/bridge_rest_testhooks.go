@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
+	apicontext "context"
 	"encoding/json"
 	"net/http"
 	apiMoveHttp "net/http"
@@ -121,7 +122,9 @@ var ServerIssueEventBasisForTest = func(apiMoveServer *server, arg0 apiMoveConte
 	return (&apiissues.Server{Server: apiMoveServer.Server}).IssueEventBasis(arg0, arg1, arg2)
 }
 
-var ServerJudgeSightForTest = (*server).judgeSight
+var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
+}
 
 var ServerKeptRoleHolderForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).KeptRoleHolder(arg0, arg1)

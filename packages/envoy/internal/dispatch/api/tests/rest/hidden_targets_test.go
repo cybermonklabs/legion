@@ -276,18 +276,10 @@ func browserClassOf(t *testing.T, name, login string, rig testserver.WriteRig) a
 
 func readHiddenTargetFixtures(t *testing.T, rig testserver.WriteRig) hiddenTargetFixtures {
 	t.Helper()
-	queryOne := func(what, sql string) string {
-		t.Helper()
-		var id string
-		if err := rig.Database.Pool.QueryRow(t.Context(), sql).Scan(&id); err != nil {
-			t.Fatalf("read %s: %v", what, err)
-		}
-		return id
-	}
-	privateArtifact := queryOne("private artifact", matrixPrivateProjectDocument["artifact"])
-	privateAsk := queryOne("private ask", matrixPrivateAskID)
-	privateResult := queryOne("private check result", matrixPrivateResult)
-	projectDocument := queryOne("public project document", matrixProjectDocumentID)
+	privateArtifact := rig.RowID(t, matrixPrivateProjectDocument["artifact"])
+	privateAsk := rig.RowID(t, matrixPrivateAskID)
+	privateResult := rig.RowID(t, matrixPrivateResult)
+	projectDocument := rig.RowID(t, matrixProjectDocumentID)
 	return hiddenTargetFixtures{
 		byPath: map[core.ProjectPathForTest]hiddenTargetPair{
 			core.ProjectPathIssueForTest:    {of: core.ProjectPathIssueForTest, hidden: apitest.WriteIssuePrivate, missing: apitest.MissingIssue},

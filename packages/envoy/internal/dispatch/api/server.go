@@ -982,7 +982,9 @@ func routeLayerTable() []routeLayer {
 		}},
 		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
 		// handler reads (sight.go).
-		{applies: everyRoute, wrap: (*server).holdToSight, judge: (*server).judgeSight},
+		{applies: everyRoute, wrap: (*server).holdToSight, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
+		}},
 		// Just inside the prefix layer and outside every other, so a request for an ask, or for a
 		// comment's create an issue, of a project its caller does not read is marked before any layer
 		// or the handler reads it, and each read of it by its name answers as for a name no row has
@@ -1063,8 +1065,8 @@ func routeLayerTable() []routeLayer {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).DrainBeforeAnswer(route, handler)
-		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
-			return requestkit.Of(s.Server).JudgeBodyDrain(arg0, arg1, arg2, step, body)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgeBodyDrain(ctx, q, caller, step, body)
 		}},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).WithRouteOwnerRules(route, handler)

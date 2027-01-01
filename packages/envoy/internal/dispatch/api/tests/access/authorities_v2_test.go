@@ -362,7 +362,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 						}
 						step := core.NewRuleStepForTest(core.RuleStepFieldsForTest{
 							Route: route, Path: core.StepPathForTest{"kind": "agent", "id": input.session},
-							SentPath: target, Body: data,
+							SentPath: target,
 						})
 						decoded, err := api.ServerJudgeV2BodyForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
 						if err != nil || requestkit.LayerJudgementRefusalForTest(&decoded) != nil {

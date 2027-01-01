@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -213,10 +212,6 @@ type PipelinePopulationFieldsForTest struct {
 var PipelinePopulationNarrowedToForTest = pipelinePopulation.narrowedTo
 
 var ProvesServiceAloneForTest = provesServiceAlone
-
-func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
-
-func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

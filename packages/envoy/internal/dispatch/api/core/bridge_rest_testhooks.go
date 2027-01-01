@@ -111,10 +111,6 @@ var RouteRowPolicyForTest = RouteRow.policy
 
 func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
 
-func RuleStepDecodedForTest(v *RuleStep) *V2Request { return v.Decoded }
-
-func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
-
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI

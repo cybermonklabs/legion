@@ -320,12 +320,17 @@ func (rig WriteRig) MakeCall(t *testing.T, class apitest.CredentialClass, comman
 // SendCall sends body to path, which the route of pattern serves, as class.
 func (rig WriteRig) SendCall(t *testing.T, class apitest.CredentialClass, method, pattern, path string, body any) apitest.CallResult {
 	t.Helper()
-	request := class.Request(t, method, path, body)
+	return rig.SendRequest(t, pattern, class.Request(t, method, path, body))
+}
+
+// SendRequest sends request, which the route of pattern serves, and holds a refusal to the contract.
+func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Request) apitest.CallResult {
+	t.Helper()
 	response := rig.Serve(request)
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
 		result.Code = apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code
-		holdCallRefusal(t, method+" "+pattern, response)
+		holdCallRefusal(t, request.Method+" "+pattern, response)
 	}
 	return result
 }

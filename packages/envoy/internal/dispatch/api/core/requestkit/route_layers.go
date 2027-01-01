@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-// LayerJudgement is what one layer answers a call before it is made. undecided says that only the
+// LayerJudgement is what one layer answers a call before it is made. Undecided says that only the
 // call itself finds the answer, or that a row the call names is missing or unreadable to its caller.
 type LayerJudgement struct {
 	Refusal   error           `json:"-" dispatch:"private"`

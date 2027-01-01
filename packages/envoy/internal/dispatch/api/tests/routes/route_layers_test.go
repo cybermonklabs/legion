@@ -62,7 +62,8 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		if !slices.Equal(met, append(slices.Clone(want), routesOwn)) {
 			t.Errorf("%s: a request meets the rows %v (%d is the route's handler), want that after %v", name, met, routesOwn, want)
 		}
-		admitted, err := api.ServerLayersAdmitForTest(served, context.Background(), nil, nil, core.RuleCallerForTest{}, *api.NewRouteCallForTest(&route, "/", core.StepPathForTest{}, nil), recording)
+		admitted, err := api.ServerLayersAdmitForTest(served, context.Background(), nil, nil, core.RuleCallerForTest{},
+			core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}, SentPath: "/"}), nil, recording)
 		if err != nil || !admitted || !slices.Equal(judged, want) {
 			t.Errorf("%s: layersAdmit answers %t and %v after the judges of the rows %v, want it admitted after %v", name, admitted, err, judged, want)
 		}
