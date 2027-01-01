@@ -460,24 +460,39 @@ func (s *mixSetup) editRates(p *mixPools, edits float64, wanted editGroups) edit
 	return out
 }
 
-func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+func (s *mixSetup) plansEdits() bool {
+	return s.opt.editDocuments != nil && s.acceptedPerSecond(mixDocumentEditRoute) > 0
+}
+
+func loadMixEditCandidates(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) ([]editCandidate, error) {
 	in := s.opt.editDocuments
-	edits := s.acceptedPerSecond(mixDocumentEditRoute)
-	if in == nil || edits == 0 {
-		return nil
-	}
 	if !in.File.lengths() && !s.seeded() {
-		return in.noLengths()
+		return nil, in.noLengths()
 	}
 	form, err := versions.ReadForm(ctx, conn)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, from, to := s.uploadWindow()
 	held, err := readEditCandidates(ctx, conn, form, editCopy{multiple: s.copy.Multiple, closing: p.closes.ids(), standing: s.editsStanding(), from: from, to: to, lengths: in.File.lengths()})
 	if err != nil {
-		return fmt.Errorf("the documents that the load may edit: %w", err)
+		return nil, fmt.Errorf("the documents that the load may edit: %w", err)
 	}
+	return held, nil
+}
+
+// loadMixEditPlan needs the weights of the uploads, which share the chosen documents with the edits.
+func loadMixEditPlan(ctx context.Context, pgURL string, p *mixPools, s *mixSetup, held []editCandidate) error {
+	conn, err := openMixListSession(ctx, pgURL)
+	if err != nil {
+		return err
+	}
+	defer closeMixListSession(conn)
+	form, err := versions.ReadForm(ctx, conn)
+	if err != nil {
+		return err
+	}
+	in, edits := s.opt.editDocuments, s.acceptedPerSecond(mixDocumentEditRoute)
 	units := in.File.later()
 	var wanted editGroups
 	for _, u := range units {
