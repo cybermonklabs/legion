@@ -200,6 +200,7 @@ export function NodeRow({
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
+      data-row-marker=""
       data-node-state={node.state}
       data-node-type={node.type}
       data-row-key={rowKey}

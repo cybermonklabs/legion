@@ -123,6 +123,7 @@ export function DecisionsRow({
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
+      data-row-marker=""
       data-node-state={standing?.token}
       data-node-type={node.type}
       onFocus={onFocus}
