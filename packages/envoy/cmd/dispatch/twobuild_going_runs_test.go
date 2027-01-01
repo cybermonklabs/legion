@@ -192,12 +192,10 @@ func ageGoingRecords(t *testing.T, pool *store.Pool, age time.Duration, runs []s
 func releaseSwept(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	var request string
-	if err := pool.QueryRow(t.Context(), `
+	facts.Row(t, pool, &request, `
 		insert into going_requests (author, project, words, created_at, ends_at)
-		values ('{}'::jsonb, '', 'a pause of the bar the previous release sweeps', now() - make_interval(secs => $1), now() - make_interval(secs => $1) + interval '30 seconds')
-		returning id::text`, goingRunsAge.Seconds()).Scan(&request); err != nil {
-		t.Fatalf("record a going request for the previous release's sweep: %v", err)
-	}
+		values (jsonb_build_object('kind', 'user', 'id', $2::text), '', 'a pause of the bar the previous release sweeps', now() - make_interval(secs => $1), now() - make_interval(secs => $1) + interval '30 seconds')
+		returning id::text`, goingRunsAge.Seconds(), dispatchTestLogin)
 	testwait.Eventually(t, "a pass of the previous release's sweep, which deletes a going request "+goingRunsAge.String()+" old", func() bool {
 		var left int
 		if err := pool.QueryRow(t.Context(), `select count(*) from going_requests where id = $1::uuid`, request).Scan(&left); err != nil {
