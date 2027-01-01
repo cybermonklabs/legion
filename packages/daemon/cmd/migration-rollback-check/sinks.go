@@ -1259,10 +1259,13 @@ func (flow *goFlow) elementStore(info *types.Info, base ast.Expr, pos token.Pos,
 	flow.store(info, base, flowAssignment{how: assignUnknown, why: elementSet, pos: pos, soft: soft})
 }
 
+// addressTaken is why the check cannot resolve a variable or field whose address is taken.
+const addressTaken = "a variable or field whose address is taken"
+
 func (flow *goFlow) addressOf(info *types.Info, x ast.Expr, pos token.Pos) {
 	switch e := ast.Unparen(x).(type) {
 	case *ast.Ident, *ast.SelectorExpr:
-		flow.store(info, e, flowAssignment{how: assignUnknown, why: "a variable or field whose address is taken", pos: pos, addressed: true})
+		flow.store(info, e, flowAssignment{how: assignUnknown, why: addressTaken, pos: pos, addressed: true})
 	case *ast.IndexExpr:
 		flow.elementStore(info, e.X, pos, false)
 		flow.writes = append(flow.writes, listWrite{info: info, base: e.X, pos: pos})
@@ -1963,7 +1966,7 @@ func (flow *goFlow) update(key flowNode) {
 	flow.reading = append(flow.reading, map[flowNode]int{})
 	// The bound comes first: a string it refuses is never held, so widen would read it as new again
 	// each time the node computes it.
-	got := flow.widen(key, boundMixed(flow.memo[key], flow.computes[key]()))
+	got := flow.widen(key, boundUnknown(key, flow.memo[key], boundMixed(flow.memo[key], flow.computes[key]())))
 	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
 	have := flow.memo[key]
@@ -1984,6 +1987,61 @@ func (flow *goFlow) update(key flowNode) {
 		flow.clock++
 		flow.grownAt[key] = flow.clock
 	}
+}
+
+// maxUnknown bounds the values the check cannot resolve that one node holds, each with its reason
+// and place.
+const maxUnknown = 16
+
+// pastUnknowns is the reason of the one unknown a node holds in place of each past maxUnknown.
+const pastUnknowns = "more values the check cannot resolve than it lists for one value"
+
+// boundUnknown gives the values a node takes of got, when it already holds have: past maxUnknown
+// values the check cannot resolve, each further one is one unknown at the node's place. An unknown
+// refuses wherever it reaches a call that sends SQL or runs a program, so the one in its place
+// refuses there as each would. Without the bound a parameter that every caller's unknowns reach,
+// as a logging helper's, holds one for each call in the release, and each function it passes them
+// to holds them again. A loose unknown keeps its own place: it marks an element store, which
+// storedValues stands for.
+func boundUnknown(key flowNode, have, got originSet) originSet {
+	counted := func(o origin) bool {
+		return o.kind == unknownOrigin && !o.loose && o.text != pastUnknowns
+	}
+	held := 0
+	for o := range have {
+		if counted(o) {
+			held++
+		}
+	}
+	var fresh []origin
+	for o := range got {
+		if _, ok := have[o]; !ok && counted(o) {
+			fresh = append(fresh, o)
+		}
+	}
+	if held+len(fresh) <= maxUnknown {
+		return got
+	}
+	slices.SortFunc(fresh, func(a, b origin) int {
+		if c := cmp.Compare(a.pos, b.pos); c != 0 {
+			return c
+		}
+		return strings.Compare(a.text, b.text)
+	})
+	bounded := originSet{}
+	for o := range got {
+		if _, ok := have[o]; ok || !counted(o) {
+			bounded[o] = struct{}{}
+		}
+	}
+	for i, o := range fresh {
+		if held+i < maxUnknown {
+			bounded[o] = struct{}{}
+			continue
+		}
+		bounded[origin{kind: unknownOrigin, text: pastUnknowns, pos: key.pos}] = struct{}{}
+	}
+	return bounded
 }
 
 // maxMixed bounds the strings built around outside inputs that one node holds.
