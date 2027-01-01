@@ -45,8 +45,11 @@ const (
 )
 
 // heapControlEnv, set to a number of rows, runs c26's negative control: the roster holds that
-// many people, and each run's read of it (GET /api/v1/people, which loads every row) is to take
-// the server's heap past the bound.
+// many people, and each run's read of it (GET /api/v2/users, which loads every row) is to take
+// the server's heap past the bound. The control's mutant raises the read's page (Work.People's
+// page and the route's largest page) with CallBodyLimit and the agent wire's limits, because the
+// planner reads the roster in pages of 200, so a larger CallBodyLimit alone no longer makes one
+// read carry the whole roster.
 const heapControlEnv = "RUN_BOUNDS_TEST_ROSTER_ROWS"
 
 // heapPeak is the most the server's live heap outside the rooms reached while the runs worked,

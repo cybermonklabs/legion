@@ -222,7 +222,7 @@ test("the steps fold to one line once the answer's words start, and a click open
   }
 });
 
-test("a finished answer ends with Done, its level and its model calls", async () => {
+test("a finished answer ends with Done alone, with no level and no count of model calls", async () => {
   const bar = openBar();
   const foot = () => runView().querySelector<HTMLElement>("[data-run-foot]");
   try {
@@ -237,9 +237,25 @@ test("a finished answer ends with Done, its level and its model calls", async ()
     });
     await give(bar, "run-1", "reply", { items: [], text: WHOLE });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect(foot()?.textContent).toBe("Done · Standard · 5 model calls");
+    expect(foot()?.textContent).toBe("Done");
     const answer = runView().querySelector("[data-plan-answer]");
     expect(answer?.compareDocumentPosition(foot() as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer that asks the person a question ends with Waits for your answer", async () => {
+  const bar = openBar();
+  const foot = () => runView().querySelector<HTMLElement>("[data-run-foot]");
+  const asked = "Two issues match. Which one do you mean, DEMO-3 or DEMO-4?";
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: asked });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: asked, state: "done" });
+    await give(bar, "run-1", "reply", { items: [], text: asked });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(foot()?.textContent).toBe("Waits for your answer");
   } finally {
     bar.restore();
   }
