@@ -287,6 +287,7 @@ export interface AgentStreamSettingsReported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: true;
+  readonly settable?: true;
   readonly model?: string;
   readonly models: readonly string[];
   readonly thinking: {
@@ -326,6 +327,7 @@ export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly silent?: true;
   readonly transcriptSources?: TranscriptSources;
 } & (
   | { readonly running: true; readonly turnId: string; readonly idle?: never }
@@ -537,6 +539,7 @@ export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurn
       ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
     (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
+    (!("silent" in value) || value["silent"] === true) &&
     (value["stoppable"]
       ? !("reason" in value)
       : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
@@ -587,6 +590,7 @@ export function parseAgentStreamInterruptAnswer(value: unknown): AgentStreamInte
 export interface AgentStreamResponder {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly responding: boolean;
+  readonly reason?: "too_many_views";
 }
 
 export interface AgentStreamReplay {

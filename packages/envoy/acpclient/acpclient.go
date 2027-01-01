@@ -252,6 +252,32 @@ func (c *Conn) Close() error {
 	return c.rw.Close()
 }
 
+// CancelTurn stops one turn of a session that Attach joined. The agent does nothing where another turn
+// runs, and gives no answer: the end of the turn shows the stop.
+func (c *Conn) CancelTurn(ctx context.Context, sessionID, turn string) error {
+	meta, err := metaOf(map[string]any{legionacp.KeyTurn: turn})
+	if err != nil {
+		return err
+	}
+	return c.tell(ctx, func(ctx context.Context) error {
+		return c.csc.Cancel(ctx, acp.CancelNotification{SessionId: acp.SessionId(sessionID), Meta: meta})
+	})
+}
+
+// SetOption sets one configuration option, such as the model, of a session that Attach joined.
+func (c *Conn) SetOption(ctx context.Context, sessionID string, id acp.SessionConfigId, value string) error {
+	_, err := request(ctx, c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
+		return c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: acp.SessionId(sessionID),
+				ConfigId:  id,
+				Value:     acp.SessionConfigValueId(value),
+			},
+		})
+	})
+	return err
+}
+
 // Authenticate is called after Connect and before a session is used, where the agent asks for it.
 func (c *Conn) Authenticate(ctx context.Context, r acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
 	return request(ctx, c, func(ctx context.Context) (acp.AuthenticateResponse, error) { return c.csc.Authenticate(ctx, r) })
