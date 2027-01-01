@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -138,15 +139,12 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, _, err := s.ViewerAfterWait(r.Context())
-	if err == nil {
-		visibility, err = s.AgentRosterVisibility(ctx, w, visible, false)
-	}
+	seen, err := s.SeesAgentsAfterWait(r.Context(), w, visible...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !visibility.Seen[sessionID] })
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !seen[sessionID] })
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)
@@ -172,7 +170,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -235,7 +233,7 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
 }
 
 func (s *Server) withholdHiddenCopies(ctx context.Context, id string) error {
@@ -467,7 +465,7 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summaries)
+	routing.WriteJSON(w, http.StatusOK, summaries)
 }
 
 const (
@@ -581,7 +579,7 @@ func (s *Server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (BroadcastRead, error) {

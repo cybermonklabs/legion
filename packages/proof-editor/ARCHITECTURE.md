@@ -92,6 +92,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Every workspace declares those packages with `catalog:`.
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
+  The transport requests the same itself as its page becomes visible, since a tab can come to the front without a window focus.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
   A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
   The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
@@ -120,6 +121,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
   The first wait stays short, because a connection that died without a close looks the same as a slow one.
   A connection that a focus replaced lengthens no later wait.
+
+- A page that has its document also gives up a connection after 30 silent seconds, since even a quiet one hears the echo of its own presence, which it renews every 15 seconds.
+  A browser runs the timers of a hidden page about once a minute, the renewal and the check for silence together, so a hidden page waits three minutes (`HIDDEN_SILENCE_TIMEOUT_MS` in `src/transport.ts`).
+  A hidden page that has sent an edit and has no answer to it keeps the 30 seconds, so the edit goes out again on the next connection.
+  A read-only connection answers no edit, so it has the three minutes, or a kept edit would end each connection there.
+  A page that becomes visible asks its connection one question, and the silence from before does not count.
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-
 import {
   questionsQuery,
   referenceNodeQuery,
@@ -16,7 +16,6 @@ import { eventRefreshTargets } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
-import type { DispatchEvent } from "./types";
 
 const VIEWER = "alice";
 const OTHERS = ["bob", "carol"];

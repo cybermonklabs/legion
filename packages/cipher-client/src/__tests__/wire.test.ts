@@ -7,6 +7,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { writeDeviceLoginFile } from "../../test/device-logins";
 import { DeviceLoginIdentity } from "../device-login";
 import { newDpopKey } from "../dpop";
+import {
+  IDENTITY_OIDC,
+  IDENTITY_VAR,
+  MACHINE_TOKEN_FILE_VAR,
+  machineIdentity,
+} from "../environment";
 import { githubActionsIdentity } from "../github-actions-identity";
 import { metadataIdentity } from "../metadata-identity";
 import { projectedToken } from "../projected-token";
@@ -188,6 +194,16 @@ async function corpusSource(spec: CorpusToken, brokerUrl: string): Promise<Token
       const path = join(makeDirectory(), "token");
       await writeFile(path, `${spec.token}\n`, { mode: 0o600 });
       return projectedToken(path, "AGENT_SECRETS_MACHINE_TOKEN_FILE");
+    }
+    case "oidc-token-file": {
+      const path = join(makeDirectory(), "token");
+      await writeFile(path, `${spec.token}\n`, { mode: 0o600 });
+      const source = machineIdentity({
+        [IDENTITY_VAR]: IDENTITY_OIDC,
+        [MACHINE_TOKEN_FILE_VAR]: path,
+      });
+      if (source === undefined) throw new Error(`${IDENTITY_VAR}=${IDENTITY_OIDC} built no source`);
+      return source;
     }
     case "google-metadata":
       return metadataSource(spec.token);

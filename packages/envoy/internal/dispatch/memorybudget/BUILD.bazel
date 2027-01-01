@@ -11,6 +11,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/memorybudget",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/text"],
 )
 
 go_test(

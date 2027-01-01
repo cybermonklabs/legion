@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -7,7 +8,12 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts/dispatch-api-v2";
+import type {
+  SearchOpenedHit,
+  SearchOpenedHitInput,
+  SearchResult,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
@@ -21,7 +27,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
@@ -34,13 +39,6 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  DisplayTree,
-  IssueReferenceSummary,
-  Project,
-  SearchResult,
-  SearchResultsV2,
-} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
@@ -1843,6 +1841,31 @@ test("a broadened answer marks no form in use and says no item met them", async 
     expect(inUse("exclude")).toBe("false");
     expect(forms.textContent).not.toContain("in use");
     expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: false, operators: [], words_left_out: 50 },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    const line = await screen.findByTestId("search-words-left-out");
+    expect(line.textContent).toBe(
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count."
+    );
+    expect(screen.queryByTestId("search-degraded")).toBeNull();
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.queryByTestId("search-words-left-out")).toBeNull());
   } finally {
     search.mockRestore();
     view.unmount();

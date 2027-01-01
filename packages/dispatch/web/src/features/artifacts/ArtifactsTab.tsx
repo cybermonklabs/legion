@@ -642,6 +642,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       {artifacts.isError ? (
         <QueryError
+          error={artifacts.error}
           message={ARTIFACTS_NOT_LOADED}
           onRetry={() => artifacts.refetch()}
           retrying={artifacts.isFetching}

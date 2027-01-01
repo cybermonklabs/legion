@@ -30,11 +30,13 @@ const (
 // Generated from PUBLICATION_POSITION_SEPARATOR.
 const PublicationPositionSeparator = ":"
 
-// digestHexLength is the length of a SHA-256 digest in lowercase hexadecimal, and
-// randomIDHexLength of 128 random bits. Generated from DIGEST_HEX_LENGTH and RANDOM_ID_HEX_LENGTH.
+// digestHexLength is the length of a SHA-256 digest in lowercase hexadecimal, randomIDHexLength of 128
+// random bits, and checksumHexLength of a checksum of 64 bits. Generated from DIGEST_HEX_LENGTH,
+// RANDOM_ID_HEX_LENGTH and CHECKSUM_HEX_LENGTH.
 const (
 	digestHexLength   = 64
 	randomIDHexLength = 32
+	checksumHexLength = 16
 )
 
 // MailboxStream is the stream that holds every native mailbox copy and republishes the session

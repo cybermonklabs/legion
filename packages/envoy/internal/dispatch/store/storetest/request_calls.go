@@ -574,6 +574,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEmbedding},
 		Calls: ownerCalls(`select * from public.dispatch_embedding_window_keys('document_block', array['cat-window'])`),
 	},
+	"dispatch_event_actor": {
+		Rows: []string{`insert into public.events (id, seq, type, actor, payload, notify)
+			values (900000001, 1, 'user_state.updated', '{"kind":"user","id":"a"}', '{}', false) on conflict do nothing`},
+		Calls: ownerCalls(`select public.dispatch_event_actor(900000001)`),
+	},
 	"dispatch_every_search_item_readable": {
 		Rows:  []string{catalogueProject, cataloguePublicProjects, catalogueNothingPrepared},
 		Calls: ownerCalls(`select public.dispatch_every_search_item_readable()`),
@@ -659,6 +664,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_project_hidden_private": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject},
 		Calls: ownerCalls(`select public.dispatch_project_hidden_private('CAT', '{}')`),
+	},
+	"dispatch_projects_unseen": {
+		Rows:  []string{catalogueProject},
+		Calls: ownerCalls(`select public.dispatch_projects_unseen(array['CAT', 'NONE'], '{}')`),
 	},
 	"dispatch_projects_cover_all": {
 		Calls: ownerCalls(`select public.dispatch_projects_cover_all(public.dispatch_viewer_projects())`),

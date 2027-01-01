@@ -18,17 +18,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1334,6 +1334,26 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
+		if reopening {
+			now := s.CheckInClock().Now()
+			for _, opened := range append([]string{key}, above.keys()...) {
+				restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				by := actor
+				if opened != key {
+					by = core.ParentStatusRuleActor
+				}
+				for _, change := range restarted {
+					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(core.IssueOwner(opened).Event(by), by, change))
+					if err != nil {
+						return IssueWriteResult{}, err
+					}
+					appended = append(appended, event)
+				}
+			}
+		}
 		for _, notice := range eligibility {
 			event, err := s.QueueEvent(ledger, notice)
 			if err != nil {

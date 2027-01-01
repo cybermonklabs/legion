@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import {
   type InfiniteData,
   InfiniteQueryObserver,
@@ -12,7 +13,7 @@ import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { questionsQuery } from "../features/refs/reference-queries";
 import type { TextSource } from "../features/refs/text-references";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { ApiError, type ReferenceSourceKind } from "./client";
 import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
@@ -23,7 +24,6 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 beforeEach(() => {
   jest.useFakeTimers();

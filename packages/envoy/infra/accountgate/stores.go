@@ -17,7 +17,7 @@ const (
 	storesContainer = "stores"
 	storesFile      = "/tmp/stores.json"
 	storesFlag      = "stores"
-	storesList      = "envoy-infra topology list --json --webhook-intake"
+	storesList      = "envoy-infra topology list --json --set one --webhook-intake"
 )
 
 func (j Job) comparison(hub Hub, stores *StoresJob) *batchv1.Job {

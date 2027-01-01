@@ -1,3 +1,4 @@
+import type { DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -23,8 +24,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { keepAskRefusals } from "./ask-refusals";
 import {
   ApiError,
   isEventHeadUnavailable,
@@ -35,6 +36,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,
   promote,
@@ -43,7 +45,6 @@ import {
   readingAs,
   sharedRead,
 } from "./read-purpose";
-import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
 
@@ -85,6 +86,7 @@ export function queryRetryDelay(
 export const APP_QUERY_DEFAULTS = {
   retry: queryRetry,
   retryDelay: queryRetryDelay,
+  refetchInterval: owedIndexWait,
   refetchOnWindowFocus: true,
   staleTime: 30_000,
 } as const;
@@ -224,6 +226,7 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
+    keepAskRefusals(this);
     const cache = this.getQueryCache();
     const onFocus = cache.onFocus.bind(cache);
     const onOnline = cache.onOnline.bind(cache);

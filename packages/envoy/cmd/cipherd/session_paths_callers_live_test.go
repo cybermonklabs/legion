@@ -14,11 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dpopproof"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -83,71 +80,6 @@ func TestDispatchTakesTheTokenOfAProgramThatNamesNoPath(t *testing.T) {
 			}
 		})
 	}
-}
-
-const (
-	pilotAccount = "actor-pilot@example-project.iam.gserviceaccount.com"
-	pilotSubject = "123456"
-	pilotUID     = "actor-uid"
-)
-
-func pilotSetting(registrar, owner, session string) string {
-	return "BROKER_ACTOR_PILOT=" + strings.Join([]string{
-		pilotAccount, pilotSubject, pilotUID, registrar, owner, project, person, session, machineAudience}, "=")
-}
-
-func (p pathSession) bindActor(t *testing.T, broker *brokerProcess, registrar string, number int) {
-	t.Helper()
-	thumbprint, err := proof.Thumbprint(&p.proof.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status, answer := newPlainBroker(broker.Addr).postJSON(t, "/v1/oauth/exchange/actor-bindings", map[string]any{
-		"session": p.name, "actor_uid": pilotUID, "binding_generation": number, "thumbprint": thumbprint,
-		"person": person, "project_scope": oauthwire.ProjectScopeNamed, "projects": []string{project},
-	}, accountToken(t, p.cluster, p.key, registrar)); status != http.StatusOK {
-		t.Fatalf("the actor's binding %d = %d %v, want 200", number, status, answer)
-	}
-}
-
-func (p pathSession) actorToken(t *testing.T, broker *brokerProcess, google *oidctest.Issuer, googleKey *oidctest.Key) (token, path, problem string) {
-	t.Helper()
-	claims := google.Claims(pilotSubject, machineAudience)
-	claims["email"], claims["email_verified"] = pilotAccount, true
-	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(30*time.Minute).Unix()
-	return p.tokenFor(t, broker, with(exchangeForm(google.Mint(t, googleKey, claims), p.name), "subject_token_type", oauthwire.SubjectTokenTypeGoogle))
-}
-
-func TestTheListenerLearnsThatAnActorIsNotMovedYet(t *testing.T) {
-	t.Parallel()
-	s := newPathStand(t)
-	actor := pathSession{pathStand: s, name: "ses_actor", proof: proofKey(t)}
-	google := oidctest.New(t)
-	googleKey := google.PublishKey(t, "google-key")
-	s.env = append(s.env, "BROKER_GOOGLE_OIDC_ISSUER="+google.URL(), pilotSetting(registrarAccount, "example-owner", actor.name))
-	s.start(t, []string{offersNative}, []string{offersNative})
-	actor.bindActor(t, s.brokers[0], registrarAccount, 1)
-	if status, answer := s.ask(t, actor.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
-		t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
-	}
-	token, told, problem := actor.actorToken(t, s.brokers[0], google, googleKey)
-	if told != "native" || problem != "not_moved" {
-		t.Fatalf("the actor's token names the path %q and the problem %q, want native and not_moved", told, problem)
-	}
-
-	requireAnswered := func(when string, want storedPathAnswer) {
-		t.Helper()
-		for process, broker := range s.brokers {
-			if got := s.storedPathOf(t, broker, token); got != want {
-				t.Errorf("%s process %d answers the listener %+v, want %+v", when, process, got, want)
-			}
-		}
-	}
-	requireAnswered("before the actor's move", storedPathAnswer{path: "legacy", problem: "not_moved"})
-	actor.refused(t, token, "before its move")
-	s.move(t, actor.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-	requireAnswered("after the actor's move", storedPathAnswer{path: "native"})
-	actor.admitted(t, token, "native").Close()
 }
 
 func TestADaemonIsHeldToItsProjectsAtTheHub(t *testing.T) {

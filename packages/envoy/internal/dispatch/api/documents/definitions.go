@@ -3,11 +3,9 @@ package documents
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type myDefinitionsQuery struct {
@@ -20,41 +18,10 @@ func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[myDefinitionsQuery](r).PageQuery
-	ctx := r.Context()
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	visibility := access.VisibilityArgument(viewer)
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select `+graphkit.DefinitionColumns+`, count(*) over () from definitions where person = $1 and `+core.DefinitionVisible("definitions", "$5")+`
-		order by created_at desc, id desc limit $3 offset $4`,
-		person.ID, conversationkit.IntervalOf(core.SideQuestionWait), query.Limit, query.Offset, visibility)
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	defer rows.Close()
-	items, total := []graphkit.DefinitionRead{}, 0
-	for rows.Next() {
-		read, err := graphkit.ScanDefinition(rows, &total)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		items = append(items, read)
-	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if len(items) == 0 && query.Offset > 0 {
-		if err := s.Deps.Store.Pool.QueryRow(ctx, `select count(*) from definitions where person = $1 and `+
-			core.DefinitionVisible("definitions", "$2"), person.ID, visibility).Scan(&total); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
 }

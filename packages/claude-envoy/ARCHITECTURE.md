@@ -210,6 +210,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A late message comes again as a card; one that a Stop ended does not.
   Another agent's card asks nothing, so it is written again after a Stop.
 
+- A new server does not know the writes of the server before it, so it refuses each, and it sends their messages again.
+  While a write waits for its question, the mod answers such a copy at once: a copy that waited there would hold up the session's other mail, and a write that Claude Code never answers would hold the message for good.
+  The write that hears the refusal acts on the copy, where one has come by then (`writeAttributed` and `attributeLine` in `hooks/mod-writer.ts`).
+  A line asks again under the copy's token and keeps its words, but only where the copy is a person's message too: behind a card the line loses them, and the mod writes them as a note.
+  In an idle session the copy waits behind the first one's prompt, so that line loses its words too, and they come as a new prompt.
+  A person's message that has no row yet enters the running turn as a new prompt (`goesAnew`).
+  Where no turn runs it goes back to Envoy, and after an Escape it waits for the person's next prompt.
+  A message that had a row is written again as that row, since its server follows the first row that it heard of.
+  `tests/mod-writer-server-orders.test.ts` plays every order of up to three or four events after such a change of servers, and its titles name the faults that it leaves out.
+
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
   On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM; a delivery that is still under way has the shorter limit there too, since it can wait for Dispatch or for a run.
@@ -514,6 +524,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The agent's is asked for again by the next heartbeat and the next start, but only while the row still names the topic.
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
+  Where `envoy-agent` brought the session's messages before this start, the saved list is made new first, from the row and from what the agent asked of that program (`ENVOY_ASKED_FILE`, same document).
   The fallback server saves nothing: a new process begins with an empty list.
   It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
@@ -525,7 +536,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
-  It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 5 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
+  It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 12 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
   The wait comes after the deregistration, so a process that is killed in it loses only that answer or its record.
   It does not wait for a command or a side question that still runs.
   A side question that is still queued at the stop is refused, and the stop waits at most 250 ms for the post of that refusal.
@@ -590,7 +601,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In the shared app server nothing ends a session, so a thread that was on the native path is not deregistered at the listener after its end (`noteSharedCodexNative`).
 
 - A Codex session has the native path only where the program gives it to `runCodexEnvoyServer`, with a broker sign-in and without the thread file of a Legion worker.
-  A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`nativeInbound` in envoy-client's `src/envoy-settings.ts`).
+  A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`pathServers` in envoy-client's `src/envoy-settings.ts`).
   Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
   The plugin can take back what waits in the inbox, and says "not known" for what `codex queue` has got.
   So the token request names only the relay unless the program sets `takesBackQueued`.

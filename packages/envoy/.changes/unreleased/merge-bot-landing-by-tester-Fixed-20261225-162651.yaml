@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The build-service tester can authorize a merge when complete evidence shows
+  that none of the remaining failures reaches a member. The private failure
+  record names the fix owner and accepted evidence for each target.
+  The confirmed final squash gets a full run even if main has advanced or the
+  staging failed its final tree check. A lost run cannot supply base evidence.
+  An unusable runner leaves the affected tests and plan evidence in the journal
+  without starting any part Jobs. The staging retries instead of splitting if
+  every failed part shows only setup failure or action result loss and no
+  evidence of a test attempt.
+time: 2026-12-25T16:26:51Z
+custom:
+  Issue: INFRA-7964
