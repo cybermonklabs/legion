@@ -784,7 +784,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
-  The shares of the caches and of the open documents follow the container's memory, not this limit.
+  The shares of the caches and of the open documents follow the container's memory, or `GOMEMLIMIT` where it is set, and never this limit.
 
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
   Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.

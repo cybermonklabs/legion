@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -32,10 +31,5 @@ var _ = declareSettingGroup(settingGroup{
 				"documents that nothing uses. A page that opens another document then gets 4503 `DOC_BUSY` until there " +
 				"is space. An agent's write, a save and a page that joins an open document are never refused. `/debug/vars` " +
 				"shows `charged_bytes` and `limit_bytes` under `dispatch_rooms`."},
-		{Name: "GOMEMLIMIT", Default: fmt.Sprintf("%d%% of the container's memory limit, or none where no such limit is known", memorybudget.GoLimitPercent), Required: "no",
-			Description: "The memory at which the Go runtime starts to collect harder, in the runtime's own form, such as " +
-				"`18GiB`; `off` sets none. A value here is also the process's memory limit, which the caches and the open " +
-				"documents take their shares of. Without it, they take them of the container's memory limit. At startup, " +
-				"`dispatch: memory limits` logs both as `go_memory_limit_bytes` and `memory_bytes`."},
 	},
 })

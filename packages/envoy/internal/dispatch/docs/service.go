@@ -585,7 +585,7 @@ func New(deps Deps) *Service {
 	if deps.Store != nil {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
 	}
-	readBudget := readBudgetFor(memorybudget.GoLimit())
+	readBudget := readBudgetFor(memorybudget.StartGoLimit())
 	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {

@@ -16,7 +16,7 @@ const GoLimitPercent = 75
 
 var startGoLimit = debug.SetMemoryLimit(-1)
 
-func GoLimit() int64 { return startGoLimit }
+func StartGoLimit() int64 { return startGoLimit }
 
 func SetGoLimit(setting string) (memory, goLimit int64) {
 	memory = Limit()

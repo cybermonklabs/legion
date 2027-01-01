@@ -465,7 +465,7 @@ func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
 			runs, inBatches := 0, 0
 			for run := first; run < batchedRuns; run += len(batchedStarts) {
 				runs++
-				if randomBatches(t, database, service, run) {
+				if randomBatches(t, database, service, run, start) {
 					inBatches++
 				}
 				if t.Failed() {
@@ -574,11 +574,10 @@ func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
 	}
 }
 
-func randomBatches(t *testing.T, database *store.Store, service *Service, run int) (inBatches bool) {
+func randomBatches(t *testing.T, database *store.Store, service *Service, run int, start string) (inBatches bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	random := rand.New(rand.NewPCG(uint64(run), 7364))
-	start := batchedStarts[run%len(batchedStarts)]
 	what := fmt.Sprintf("run %d, %s", run, start)
 	slug := fmt.Sprintf("batches-%d", run)
 	service.blockBatchSize = defaultBlockBatchSize
