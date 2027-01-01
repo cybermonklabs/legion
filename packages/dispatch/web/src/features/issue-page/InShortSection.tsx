@@ -8,7 +8,7 @@ import { keptConversationSwitch } from "../issue/conversation-switch";
 import { addAskedReference } from "../refs/asked-references";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { buildDispatchReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { IssueThreeThings } from "./IssueThreeThings";

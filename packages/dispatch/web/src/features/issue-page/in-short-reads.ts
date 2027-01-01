@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { artifactBlocksQuery, standingResultsQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 
 /** The reads "In short" needs that ask for nothing but the issue: the spec's blocks, where its
  *  summary stands; the plan's blocks, its steps; and the checks with their standing results, the
