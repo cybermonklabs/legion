@@ -1108,7 +1108,7 @@ test("Discard is held while its write is out, keeps the focus, and takes no seco
   );
 
   try {
-    renderSignedIn(
+    const { queryClient } = renderSignedIn(
       "alice",
       <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
     );
@@ -1119,11 +1119,11 @@ test("Discard is held while its write is out, keeps the focus, and takes no seco
     expect(discard).toHaveAttribute("aria-busy", "true");
     expect(discard).toHaveAccessibleName("Discarding…");
 
-    await act(async () => {
-      writing.resolve();
-      await writing.promise;
+    writing.resolve();
+    await waitFor(() => {
+      expect(screen.queryByTestId("kept-edits")).toBeNull();
+      expect(queryClient.isFetching()).toBe(0);
     });
-    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
     expect(writes).toBe(1);
   } finally {
     writing.resolve();
@@ -1458,7 +1458,7 @@ test.each([
   ["the list of documents", "listKeptForInbox", () => screen.findByRole("link", { name: "Notes" })],
   ["a document's list", "listKeptRows", () => screen.findByTestId("kept-edit")],
 ] as const)(
-  "%s that fails for another reason than the storage says so, and its Retry loads it",
+  "%s that fails for another reason than the storage says so, and its Retry stays, held, until it is read",
   async (_which, read, loaded) => {
     const user = userEvent.setup();
     const artifactId = documentId();
@@ -1466,22 +1466,34 @@ test.each([
     const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
       new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" })
     );
-    const listing = spyOn(pendingStore, read).mockRejectedValueOnce(
-      new Error("this test refuses the list")
-    );
+    const again = Promise.withResolvers<never>();
+    const listing = spyOn(pendingStore, read)
+      .mockRejectedValueOnce(new Error("this test refuses the list"))
+      .mockReturnValueOnce(again.promise);
     try {
       renderSignedIn(
         "alice",
         <KeptEditsView
           artifactId={read === "listKeptRows" ? artifactId : undefined}
           waitingReadOnly={false}
-        />
+        />,
+        undefined,
+        new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
       );
 
       await screen.findByText("Could not load the unsent edits.");
       expect(screen.queryByText(STORAGE_FAILED)).toBeNull();
       expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveFocus();
+      again.reject(new Error("this test refuses the list again"));
+      await waitFor(() => expect(retry).toHaveTextContent(/^Retry$/u));
+      expect(retry).toHaveFocus();
+      await user.keyboard("{Enter}");
       expect(await loaded()).toBeVisible();
       expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
     } finally {

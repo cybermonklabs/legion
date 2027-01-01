@@ -1,16 +1,12 @@
 import { Button } from "@legion/design/ui";
 import { editText } from "@legion/proof-editor/pending-rows";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
-import {
-  notifyManager,
-  type UseQueryResult,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
@@ -81,7 +77,8 @@ async function nameFromDispatch(artifactId: string): Promise<string | null> {
 
 function useKeptDocuments() {
   const login = useSignedInLogin();
-  return useQuery({
+  const queryKey = ["kept-edits", "documents", login];
+  const kept = useQuery({
     enabled: login !== undefined,
     queryFn: async (): Promise<{ documents: KeptDocument[]; storageFailed: boolean }> => {
       const { listKeptForInbox } = await loadKeptStore(login);
@@ -105,9 +102,10 @@ function useKeptDocuments() {
         storageFailed: held.storageFailed,
       };
     },
-    queryKey: ["kept-edits", "documents", login],
+    queryKey,
     staleTime: 0,
   });
+  return { data: kept.data, read: usePageRead(queryKey, kept) };
 }
 
 export function KeptEditsLine(): ReactNode {
@@ -135,18 +133,16 @@ function StorageFailed(): ReactNode {
   );
 }
 
-function readFailure({
-  data,
-  isError,
-  isFetching,
-  refetch,
-}: UseQueryResult<{ readonly storageFailed: boolean }>): ReactNode {
-  if (isError) {
+function readFailure(
+  read: PageRead,
+  data: { readonly storageFailed: boolean } | undefined
+): ReactNode {
+  if (read.error !== undefined) {
     return (
       <QueryError
         message="Could not load the unsent edits."
-        onRetry={() => void refetch()}
-        retrying={isFetching}
+        onRetry={() => void read.refetch()}
+        reads={[read]}
       />
     );
   }
@@ -445,6 +441,7 @@ export function KeptEditsPanel({
     queryKey: rowsKey,
     staleTime: 0,
   });
+  const keptRead = usePageRead(rowsKey, kept);
   const rows = kept.data?.rows;
   const shows = (rows?.length ?? 0) > 0;
   const transport = useQuery({
@@ -509,7 +506,7 @@ export function KeptEditsPanel({
       reason,
     }));
   }, [transport.data, groups, current, documentRevision]);
-  const failure = readFailure(kept);
+  const failure = readFailure(keptRead, kept.data);
   if (grouped.length === 0) {
     return (
       <>
@@ -607,12 +604,12 @@ export function KeptEditsNotFound({
 }
 
 function KeptDocumentsList(): ReactNode {
-  const kept = useKeptDocuments();
-  if (kept.isPending) {
+  const { data, read } = useKeptDocuments();
+  const failure = readFailure(read, data);
+  if (failure === null && data === undefined) {
     return <p className={textMutedOnCanvas}>Loading unsent edits…</p>;
   }
-  const failure = readFailure(kept);
-  const documents = kept.data?.documents ?? [];
+  const documents = data?.documents ?? [];
   if (documents.length === 0) {
     return (
       failure ?? <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
