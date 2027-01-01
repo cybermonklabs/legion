@@ -135,6 +135,9 @@ func (c *core) judged(s *session, newest storedEntry) {
 		c.r.count.rowsLost.Add(1)
 		s.gapFirst = c.oweRowLost(s)
 	}
+	if s.named == nil {
+		c.wakes.oweReadyAgain(s)
+	}
 	switch {
 	case newest.Answer.Seq > s.row.Copy:
 		c.landed(s, newest)

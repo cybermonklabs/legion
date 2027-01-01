@@ -21,13 +21,11 @@ const (
 	requestTimeout = 5 * time.Second
 )
 
-// Copy is an unread copy in the mailbox of Session, of the log message LogSeq of the log LogID. Replaced
-// says that another session has replaced Session, so that the copy is daemon input, which wakes neither.
+// Copy is a copy in the mailbox of Session, of the log message LogSeq of the log LogID.
 type Copy struct {
-	Session  string
-	LogID    string
-	LogSeq   uint64
-	Replaced bool
+	Session string
+	LogID   string
+	LogSeq  uint64
 }
 
 // Publisher stores a message in the stream that captures its subject. A jetstream.JetStream is one.
@@ -41,13 +39,18 @@ type Presences interface {
 	Newest(ctx context.Context, session string) (time.Time, error)
 }
 
-// Slice is the owner of the sessions. Project names the project whose daemon runs session, "" where it has
-// none, and says whether it is private now; it fails while either is not known. From WakeOwed to WakeDone
-// the cause of a wake holds the slice's place: each WakeOwed gets one WakeDone, once each lane of the wake
-// has accepted it or nothing waits for the session any more, unless Run ends first. ReadyAccepted says that the row of session no
+// Slice is the owner of the mailboxes. End names the session at the end of the chain of a mailbox's session,
+// as the slice has read it, and "" once the mail has ended by its age. Unread reads at the leaders whom the
+// unread mail of a mailbox waits for: "" where it can wake nobody now, and isUnread is false where none is
+// left that could. Project names the project whose daemon runs session, "" where it has none, and says
+// whether it is private now; it fails while either is not known. From WakeOwed to WakeDone the cause of a
+// wake holds the slice's place: each WakeOwed gets one WakeDone, once each lane of the wake has accepted it
+// or nothing waits for it any more, unless Run ends first. ReadyAccepted says that the row of session no
 // longer owes list. Failed is told of each read or send that failed. Run calls these from several
 // goroutines at once, with no lock of Notices held.
 type Slice interface {
+	End(ctx context.Context, mailbox string) (session string, err error)
+	Unread(ctx context.Context, mailbox string) (session string, isUnread bool, err error)
 	Project(session string) (project string, isPrivate bool, err error)
 	WakeOwed(cause Copy)
 	WakeDone(cause Copy)
@@ -89,13 +92,13 @@ func (n *Notices) Copied(c Copy) {
 	n.change(func(now time.Time) { n.schedule.waits(now, c) })
 }
 
-// TakeUp says that c was unread at the takeover, whoever stored it. Its session can be woken a second
+// TakeUp says that c stood in its mailbox at the takeover, whoever stored it. It can wake a session a second
 // time for one absence.
 func (n *Notices) TakeUp(c Copy) {
 	n.change(func(now time.Time) { n.schedule.waits(now, c) })
 }
 
-// NothingWaits says that session has no unread copy, or that another session has replaced it.
+// NothingWaits says that the mailbox of session has no unread copy.
 func (n *Notices) NothingWaits(session string) {
 	n.change(func(now time.Time) { n.schedule.nothingWaits(now, session) })
 }
@@ -114,7 +117,7 @@ func (n *Notices) Passed(logSeq uint64, storedAt int64) {
 	n.change(func(now time.Time) { n.schedule.passed(now, logSeq, storedAt) })
 }
 
-// Forget ends all that is owed for session, which has left the slice.
+// Forget ends all that is owed for session, which has gone back to the old path.
 func (n *Notices) Forget(session string) {
 	n.change(func(now time.Time) { n.schedule.forget(now, session) })
 }
@@ -200,9 +203,9 @@ func (n *Notices) readService(ctx context.Context) func() ReadService {
 
 func (n *Notices) settle(ctx context.Context, service func() ReadService, t *task) {
 	if t.kind == look {
-		isAbsent := n.isAbsent(ctx, service, t.session)
+		seen := n.lookAt(ctx, service, t.session)
 		var owed *task
-		n.change(func(now time.Time) { owed = n.schedule.looked(now, t, isAbsent) })
+		n.change(func(now time.Time) { owed = n.schedule.looked(now, t, seen) })
 		if owed == nil {
 			return
 		}
@@ -210,6 +213,47 @@ func (n *Notices) settle(ctx context.Context, service func() ReadService, t *tas
 		t = owed
 	}
 	n.send(ctx, t)
+}
+
+type seen struct {
+	session  string
+	isAbsent bool
+	isRead   bool
+}
+
+func (n *Notices) lookAt(ctx context.Context, service func() ReadService, mailbox string) seen {
+	bounded, cancel := n.clock.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	end, err := n.slice.End(bounded, mailbox)
+	if err != nil || end == "" {
+		return seen{isRead: err == nil}
+	}
+	isAbsent := n.isAbsent(ctx, service, end)
+	if isAbsent && n.isWoken(mailbox, end) {
+		return seen{session: end, isAbsent: true}
+	}
+	records, done := n.clock.WithTimeout(ctx, requestTimeout)
+	defer done()
+	session, isUnread, err := n.slice.Unread(records, mailbox)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			n.slice.Failed(fmt.Errorf("notice: look for unread mail of %s: %w", mailbox, err))
+		}
+		return seen{}
+	case !isUnread:
+		return seen{isRead: true}
+	case session != "" && session != end:
+		isAbsent = n.isAbsent(ctx, service, session)
+	}
+	return seen{session: session, isAbsent: isAbsent && session != ""}
+}
+
+func (n *Notices) isWoken(mailbox, session string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	of := n.schedule.unread[mailbox]
+	return of != nil && of.woken == session
 }
 
 func (n *Notices) isAbsent(ctx context.Context, service func() ReadService, session string) bool {
