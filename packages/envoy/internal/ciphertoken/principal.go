@@ -18,6 +18,9 @@ const (
 // token lost (RefusedProjects), so that such a token stays who it was and never becomes the token of
 // the same person that names none.
 func (c Caller) Principal() string {
+	if c.Person == "" && c.WorkloadPrincipal != "" {
+		return c.WorkloadPrincipal
+	}
 	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.NamedProjects(), c.ReadOnly)
 }
 

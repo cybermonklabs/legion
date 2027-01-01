@@ -596,6 +596,10 @@ type Introspection struct {
 	// Records are the records whose end ends the token's right, which the NATS auth service labels
 	// the session's connection with. They are in no answer over HTTP.
 	Records TokenRecords `json:"-"`
+	// Workload is set only in an answer that a service gives itself from its own record of a
+	// workload session's assignment (internal/workloadsession), in place of the broker's: the
+	// broker never sets it, and it is in no answer over HTTP.
+	Workload *WorkloadAssignment `json:"-"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
@@ -638,6 +642,14 @@ type SessionPath struct {
 // machine and the session.
 type TokenRecords struct {
 	Request, Credential, SignIn, Registration string
+}
+
+// WorkloadAssignment is what a service's own record says of the assignment that a workload
+// session signed in under (internal/workloadsession). Principal is the assignment's principal,
+// person:<login> or project:<KEY>. Record names the assignment: the session and the count of its
+// moves, which labels its connections at the NATS hub, so that the next move ends them.
+type WorkloadAssignment struct {
+	Principal, Record string
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

@@ -18,6 +18,7 @@ go_library(
         "introspect.go",
         "principal.go",
         "shape.go",
+        "workload.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/ciphertoken",
     visibility = ["//packages/envoy:__subpackages__"],

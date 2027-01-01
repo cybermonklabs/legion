@@ -120,6 +120,10 @@ type Caller struct {
 	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
 	// the broker again (RecheckCurrent) before it decides by it.
 	SessionHeldByAnother bool
+	// WorkloadPrincipal is the principal of the assignment that a workload session signed in
+	// under (Introspection.Workload): person:<login> or project:<KEY>. It is "" for every caller of
+	// a broker token.
+	WorkloadPrincipal string
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
@@ -145,6 +149,9 @@ type Options struct {
 	ServesDeploys       bool
 	AsksStoredPath      bool
 	AsksCurrentProjects bool
+	// Sessions, where set, answers workload tokens from the service's own record of its sessions'
+	// assignments, and holds every live answer to that record on each request (Sessions).
+	Sessions Sessions
 }
 
 type Verifier struct {
@@ -175,6 +182,7 @@ type Verifier struct {
 	servesDeploys       bool
 	asksStoredPath      bool
 	asksCurrentProjects bool
+	sessions            Sessions
 }
 
 type proofOrigin struct {
@@ -255,6 +263,7 @@ func New(options Options) (*Verifier, error) {
 		servesDeploys:       options.ServesDeploys,
 		asksStoredPath:      options.AsksStoredPath,
 		asksCurrentProjects: options.AsksCurrentProjects,
+		sessions:            options.Sessions,
 	}, nil
 }
 
@@ -350,7 +359,7 @@ func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumb
 	if keyThumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	answer, sent, err := v.introspect(ctx, token)
+	answer, sent, err := v.answer(ctx, r, token)
 	if err != nil {
 		return Caller{}, err
 	}
@@ -360,6 +369,9 @@ func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumb
 	}
 	if answer.Thumbprint != keyThumbprint {
 		return Caller{}, ErrKeyMismatch
+	}
+	if err := v.admits(ctx, answer); err != nil {
+		return Caller{}, err
 	}
 	validFor, err := ValidFor(answer)
 	if err != nil {
@@ -419,6 +431,11 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err := kept.check(read); err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
+	// The service's record is read after the deadline's check, since the read can wait: a move
+	// recorded since the answer was kept refuses its caller at once, whatever the answer's deadline.
+	if err := v.admits(ctx, kept.answer); err != nil {
+		return "", timedAnswer{}, Caller{}, err
+	}
 	return token, kept, caller, nil
 }
 
@@ -466,7 +483,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
 	cut, cutErr := cutOf(answer)
-	if answer.Session == "" || (answer.Person == "" && answer.Service == "") || answer.ClientID != ExchangeClientID ||
+	if answer.Session == "" || (answer.Person == "" && answer.Service == "" && answer.Workload == nil) || answer.ClientID != ExchangeClientID ||
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
@@ -494,7 +511,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // An answer is remembered only while its deadline is ahead (answerCache.remember), so an answer
 // that ran out in flight, or that holds for no time, admits nobody even once (live).
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
-	key := sha256.Sum256([]byte(token))
+	key := v.answerKey(r, token)
 	if kept, read, ok := v.cached(key); ok {
 		return kept, read, nil
 	}
@@ -535,7 +552,7 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
+		answer, sent, err := v.answer(context.WithoutCancel(ctx), r, token)
 		if err != nil {
 			return timedAnswer{}, err
 		}

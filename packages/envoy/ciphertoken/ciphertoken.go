@@ -19,6 +19,7 @@ type (
 	Options           = internal.Options
 	Verified          = internal.Verified
 	Verifier          = internal.Verifier
+	Sessions          = internal.Sessions
 )
 
 var (
@@ -29,6 +30,15 @@ var (
 	ErrBrokerUnreachable = internal.ErrBrokerUnreachable
 	ErrRateLimited       = internal.ErrRateLimited
 	ErrNotASession       = internal.ErrNotASession
+
+	ErrWorkloadToken      = internal.ErrWorkloadToken
+	ErrWorkloadAccount    = internal.ErrWorkloadAccount
+	ErrWorkloadSession    = internal.ErrWorkloadSession
+	ErrAssignmentMissing  = internal.ErrAssignmentMissing
+	ErrAssignmentMismatch = internal.ErrAssignmentMismatch
+	ErrAssignmentFencing  = internal.ErrAssignmentFencing
+	ErrAssignmentsUnread  = internal.ErrAssignmentsUnread
+	ErrWorkloadIssuerDown = internal.ErrWorkloadIssuerDown
 )
 
 var DefaultAddressLimit = internal.DefaultAddressLimit
@@ -39,6 +49,8 @@ const (
 )
 
 const IntrospectPath = internal.IntrospectPath
+
+const WorkloadSessionHeader = internal.WorkloadSessionHeader
 
 func New(options Options) (*Verifier, error) { return internal.New(options) }
 

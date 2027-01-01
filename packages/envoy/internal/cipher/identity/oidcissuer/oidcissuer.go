@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -244,9 +245,21 @@ func (p *Provider) Instances() identity.InstanceVerifier {
 	if len(p.config.Issuers) == 0 {
 		return nil
 	}
-	verifiers := make([]issuerVerifier, 0, len(p.config.Issuers))
-	for _, issuer := range p.config.Issuers {
-		verifier, _ := oidc.NewWithKeysForOn(issuer.URL, []string{issuer.Audience}, p.reads.keys(issuer.URL), p.config.Clock)
+	return verifierOf(p.config.Issuers, p.reads, p.config.Clock)
+}
+
+// NewInstanceVerifier is the verifier of issuers' tokens that Instances answers, for a service of
+// its own that lists workload issuers (internal/workloadsession): each token is verified at its
+// issuer's own audience, and each issuer's keys are read when a token first needs them, on one
+// issuer set of its own.
+func NewInstanceVerifier(issuers []Issuer, arm oidc.WaitArm, clk clock.Clock) identity.InstanceVerifier {
+	return verifierOf(issuers, newIssuerReads(issuers, arm), clk)
+}
+
+func verifierOf(issuers []Issuer, reads *issuerReads, clk clock.Clock) instanceVerifier {
+	verifiers := make([]issuerVerifier, 0, len(issuers))
+	for _, issuer := range issuers {
+		verifier, _ := oidc.NewWithKeysForOn(issuer.URL, []string{issuer.Audience}, reads.keys(issuer.URL), clk)
 		verifiers = append(verifiers, issuerVerifier{issuer: issuer, verifier: verifier})
 	}
 	return instanceVerifier{issuers: verifiers}
