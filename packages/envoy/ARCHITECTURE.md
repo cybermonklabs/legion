@@ -3768,9 +3768,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
-  It also turns each kept answer that shows the lost project (`project_standing`) into one that hides it, so nobody sees the project by it while Dispatch is away.
-  An answer that shows a project is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
+  An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  Of a yes that a loss overtook, the broker stores only that the project exists and whether it was public, so an older answer that there is no such project, or that it is public, does not count again.
   An answer in the memory of a copy of the broker counts for 30 seconds.
+  Within them, one that lets somebody in counts only while the losses of its person and of its project are as many as before its question (`basis.takes` in `internal/cipher/projectaccess`), and otherwise the copy asks Dispatch again.
+  So a release, a request and the decision on it, a list, an airlock's connection, a check of the model judge and an enrolment go by no answer from before a loss, also in a copy that was not told of it.
+  One that refuses stands for its 30 seconds, and a copy that cannot read the counts asks Dispatch.
+  A request reads the counts of all its people and projects in one statement (`projectaccess.Expect`).
+  A decision that rests on several answers reads them once more at its verdict (`projectaccess.Settle`), since a loss can come while it waits for a later answer, and is made anew where one has moved.
+  A list judges all its rows by the counts from its start, and stops asking 3 seconds after it has read them.
+  The sign-in at the hub compares no counts for the kind of its person (`projectaccess.EndedWithToken`), since the loss that limits a person has ended the token that the person signs in with.
   A token that has ended keeps its row until it expires, since a loss finds by the row whose connections have to go.
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
   It knows a loss by its id, so one that is told again ends nothing.

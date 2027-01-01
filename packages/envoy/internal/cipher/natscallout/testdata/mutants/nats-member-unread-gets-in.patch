@@ -5,7 +5,6 @@
 # must fail: TestAnUnreadKindIsTriedAgain/a_kind_that_this_release_does_not_know
 # must fail: TestAnUnreadKindIsTriedAgain/no_kind_and_no_error
 # must fail: TestAnUnreadKindIsTriedAgain/nobody_to_ask
-# must fail: TestAnUnreadKindIsTriedAgain/a_person_last_limited_while_Dispatch_does_not_answer
 --- a/packages/envoy/internal/cipher/natscallout/rights_member.go
 +++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
 @@ -42,7 +42,7 @@
