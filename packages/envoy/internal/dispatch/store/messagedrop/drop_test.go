@@ -138,6 +138,42 @@ func TestADropStopsAtOnePostThatDiffers(t *testing.T) {
 	}
 }
 
+// TestADropStopsForAnOlderServerThatStartedSinceItsFirstLook: the comparison takes a while, and a server of the build before
+// that starts in it reads the tables. Production change that fails it: compareAndDrop reading no live server once it holds the
+// tables.
+func TestADropStopsForAnOlderServerThatStartedSinceItsFirstLook(t *testing.T) {
+	t.Parallel()
+	database := migrated(t, "release_one_rows.sql")
+	ctx := testwait.Context(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(testwait.ReadingContext(t)) })
+	if _, err := holder.Exec(ctx, `lock table messages in row share mode`); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statementsOf(t, database, messagedrop.FreeSQL) {
+		run(t, database, statement)
+	}
+	dropped := make(chan error, 1)
+	go func() {
+		_, err := messagedrop.DropWithin(ctx, database, commit, time.Minute, time.Minute, time.Second)
+		dropped <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	run(t, database, fmt.Sprintf(liveServer, "the-build-before"))
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the drop", dropped); !errors.Is(err, messagedrop.ErrOlderBuild) {
+		t.Errorf("beside a server of the build before that started during the comparison, the drop ends with %v", err)
+	}
+	if !read[bool](t, database, tablesStand) {
+		t.Error("the tables are gone under a server that reads them")
+	}
+}
+
 func TestADropGivesItsLocksBackAtTheLimit(t *testing.T) {
 	t.Parallel()
 	const locks, rest = 300 * time.Millisecond, 200 * time.Millisecond

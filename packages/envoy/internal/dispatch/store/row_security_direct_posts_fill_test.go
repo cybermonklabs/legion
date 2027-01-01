@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,10 +124,12 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%'`, keyFillSteps())
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
 				}
+				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)
 				migrateAbove(t, database, before, latestVersion)
+				contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(state.ended))
 				changeRow(t, database, unpauseKeyFill)
 				fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
 				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
@@ -250,31 +253,53 @@ func TestAnOpenPassOverTheWritersHoldsNoStepOfTheDirectPosts(t *testing.T) {
 	requireDirectPostsStep(t, database, "beside a direct post and an open pass", true)
 }
 
-// TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: an ended step passes by a direct post that is stored
-// already. Where none is stored, and no other comment waits, the steps that have ended stay so and the fill goes on.
+func stepsOfTheReleaseBefore() []string {
+	return append(slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") }), StepsOfMessages()...)
+}
+
+// setKeyFillSteps stores how far the steps of a key fill have come, beside the row that a server gives each step at its
+// start. Of those that have begun, the walk goes on at block next.
+func setKeyFillSteps(t *testing.T, database *Store, begun []string, next int, ended []string) {
+	t.Helper()
+	changeRow(t, database, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
+	changeRow(t, database, `insert into key_fills (table_name, started_at, next_block) select unnest($1::text[]), now(), $2::int
+		on conflict (table_name) do update set started_at = now(), next_block = excluded.next_block, done_at = null`, begun, next)
+	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
+		on conflict (table_name) do update set started_at = now(), done_at = now()`, ended)
+}
+
+// TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: a step passes by a direct post that is stored already, or
+// that was made from a message without keys. Where neither can be, the steps that have ended stay so. The fill is paused
+// wherever a step begins again.
 func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.T) {
 	t.Parallel()
 	before := versionBeforeDirectPosts(t)
-	for _, posts := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a direct post stands %t", posts), func(t *testing.T) {
+	whole, again := stepsOfTheReleaseBefore(), RowSecurityClasses.stepsThatBeginAgain()
+	for _, state := range []struct {
+		name         string
+		begun, ended []string
+		post         bool
+		again        []string
+	}{
+		{name: "the fill had ended beside a direct post", ended: whole, post: true, again: again},
+		{name: "the fill had ended without a direct post", ended: whole},
+		{name: "the fill had ended the comments and not begun the messages", ended: []string{"artifact_versions", "artifacts", "asks", "comments"}, again: []string{"comments"}},
+		{name: "the fill was under way in the comments", begun: []string{"comments"}, ended: []string{"artifact_versions", "artifacts", "asks"}, post: true, again: []string{"comments"}},
+		{name: "the fill had not begun", post: true},
+	} {
+		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
-			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()`, RowSecurityClasses.stepsBeforeDirectPosts())
-			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) values ('session_titles', now(), now())`)
+			setKeyFillSteps(t, database, state.begun, 1, state.ended)
 			changeRow(t, database, unpauseKeyFill)
-			if posts {
+			if state.post {
 				changeRow(t, database, `insert into comments (author, body, direct_session_id) values ($1, 'Words.', 'direct-unknown')`, carolWrites)
 			}
 			migrateAbove(t, database, before, latestVersion)
-			again := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null order by table_name`)
-			var want []string
-			if posts {
-				want = RowSecurityClasses.stepsThatBeginAgain()
+			if begun := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null and next_block = 0 order by table_name`); !slices.Equal(begun, state.again) {
+				t.Errorf("the steps %v begin again, want %v", begun, state.again)
 			}
-			if !slices.Equal(again, want) {
-				t.Errorf("the steps %v begin again, want %v", again, want)
-			}
-			contentWant(t, database, `select paused::text from key_fill_control`, fmt.Sprint(posts))
+			contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(len(state.again) != 0))
 			requireDirectPostsStep(t, database, "after the migration", false)
 		})
 	}
