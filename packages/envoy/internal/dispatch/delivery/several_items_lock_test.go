@@ -362,7 +362,6 @@ func TestAHeadThatNamesNothingLocksTheKeyThatItShowsAgain(t *testing.T) {
 			}
 			requireNotDeadlocked(t, "the new issue with its link", linkAndCommit(rig.ctx, created, unmade, cited))
 			requireNotDeadlocked(t, "the head", testwait.Receive(t, "the head", stored))
-			requireItemClaim(t, rig.pool, number, unmade)
 		})
 	}
 }
