@@ -889,7 +889,7 @@ jobs:
             if [[ $phase == test-build ]]; then
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
                 --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
-                --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
+                --build_event_json_file="$BEP_DIR/test-build.json" --profile="$BEP_DIR/test-build-profile.json.gz" || status=$?
               # bazel test repeats this build's events, except a failure that does not come back.
               if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
@@ -898,12 +898,12 @@ jobs:
               bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
-                --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+                --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" --profile="$BEP_DIR/build-profile.json.gz" || status=$?
             else
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
-                --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+                --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" --profile="$BEP_DIR/test-profile.json.gz" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
               if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
