@@ -3,7 +3,7 @@ body: |-
   In Dispatch, the preview of an agent's suggestion is refused where no accept would take the suggestion, as where a picture, a footnote reference, HTML, a divider or a typed block without text stands between its words. Before, the agent learned it only from the refused accept.
   An upload that makes a code block of all the words that a question stands on is refused, also where other text has the question's mark.
   A comment keeps its mark on a list item that a page takes out of the list that the comment names, although the same words stand in the list too, also with a word pasted between them.
-  An upload that changes two neighbouring paragraphs or items keeps the comment on the first, although a similar one that did not change stands beside them. The order decides where as many blocks stand above and below it, up to the next unchanged ones, as before the upload.
+  An upload that changes two neighbouring paragraphs or items keeps the comment on the first, although a similar one that did not change stands beside them. This holds where the same unchanged paragraphs stand next above and below it as before the upload, with as many blocks between.
   Where a commented word was deleted and typed again without the mark, an upload that changes that word keeps the comment on its other word. A suggestion becomes an orphan there, because its accept would replace only a part of its words.
   The quote of a comment no longer shows a space inside a word that somebody split with a paste.
   An upload that makes the words of a suggestion a part of a longer word, as "can" in "cannot", makes the suggestion an orphan. Before, its accept changed a part of the other word. A comment stays on the letters.

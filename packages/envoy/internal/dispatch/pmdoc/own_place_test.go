@@ -335,6 +335,8 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 			want: "red:[blue sky]|x:x|own>a:blue big sky|own>b:the", reads: "blue sky", beside: []string{"blue", " sky"}, stays: true},
 		{name: "a paragraph of the named quote is the words, and one outside contains them", text: "red:[blue sky]|x:x|own>a:[blue]|own>b:the", quote: "blue", block: "own",
 			want: "red:blue sky|x:x|own>a:[blue]|own>b:the", reads: "blue", beside: []string{"blue sky"}, stays: true},
+		{name: "two paragraphs of the named quote are the words, and two outside it are a copy", text: "red:[blue]|gap:[sky]|x:x|own>a:[blue]|own>b:[sky]", quote: "blue sky", block: "own",
+			want: "red:blue|gap:sky|x:x|own>a:[blue]|own>b:[sky]", reads: "blue sky"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

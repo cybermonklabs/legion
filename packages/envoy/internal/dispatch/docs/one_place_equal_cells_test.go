@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -101,6 +102,30 @@ func TestACommentOnEqualTableCellsStandsOnTheCellsItWasMadeOn(t *testing.T) {
 			want := test.step(d, t)
 			d.settle(t)
 			d.require(t, want)
+		})
+	}
+}
+
+func TestAnUploadThatRepeatsTheWordsOfOneCellKeepsTheMarkOnEachCell(t *testing.T) {
+	t.Parallel()
+	const table = "Intro.\n\n| Part | Read | Written |\n| :--- | :--- | :--- |\n| Pumps | %s |\n\nTail.\n"
+	for _, row := range []struct{ name, cells, upload, drawn, quote string }{
+		{"behind them", "no | yes", "no | yes, but yes to all", "[no] | [yes], but yes to all", "no yes"},
+		{"before them", "no | yes", "no | a yes and yes", "[no] | a yes and [yes]", "no yes"},
+		{"at both ends", "no | yes", "no | yes and yes", "[no] | yes and yes", "no"},
+		{"in the middle alone", "no | yes", "no | a yes or yes now", "[no] | a yes or yes now", "no"},
+		{"behind them, and the other cell is the same word", "yes | yes", "yes | yes, but yes to all", "[yes] | yes, but yes to all", "yes"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), fmt.Sprintf(table, row.cells))
+			for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceOpenComment, onePlaceOpenAsk} {
+				d.anchorOnBlocks(t, kind, 5, 6)
+			}
+			d.settle(t)
+			d.upload(t, row.cells, row.upload)
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: "Intro. | Part | Read | Written | Pumps | " + row.drawn + " | Tail.", quote: row.quote})
 		})
 	}
 }

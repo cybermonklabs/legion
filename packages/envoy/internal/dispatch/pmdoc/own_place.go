@@ -199,10 +199,11 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // the place is the first of them.
 // All the marked text of one table, where it stands in several cells and joined it is the quote, is one text. Words of one
 // cell are never completed with those of another.
-// The place is the marked text that contains the quote. Of several, it is the one in the named block. Where no such text stands
-// in the named block, all the marked text of that block together is the place, if it and the quote share more than half of
-// the words of each. Where several still remain, the place is Undecided: the first that is the quote, letter by letter, or
-// the first of all.
+// The place is the marked text that contains the quote. Of several, it is the one in the named block, but a list, a quote, a
+// callout or a table row does not decide where the marked text of one textblock outside it is the quote, letter by letter.
+// Where no such text stands in the named block, all the marked text of that block together is the place, if it and the quote
+// share more than half of the words of each. Where several still remain, the place is Undecided: the first that is the quote,
+// letter by letter, or the first of all.
 // Where no marked text contains the quote, the runs of marked text that the named block holds or shares are the place
 // together, or all marked text of the document where that block holds none. The row has no place then where the named block
 // holds the quote without the mark, or the words of a place in several textblocks, which the row keeps its block for.
@@ -378,7 +379,9 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 		}
 		holder := marked[0]
 		moved := !isTextblock(holder.Node.Type) && holder.Node.Type != "table" &&
-			slices.ContainsFunc(quoted, func(place quotedPlace) bool { return place.exact && !overlap(place.Range, holder.Content) })
+			slices.ContainsFunc(quoted, func(place quotedPlace) bool {
+				return place.exact && place.parts[0].block == place.parts[len(place.parts)-1].block && !overlap(place.Range, holder.Content)
+			})
 		switch {
 		case moved:
 		case len(own) > 0:

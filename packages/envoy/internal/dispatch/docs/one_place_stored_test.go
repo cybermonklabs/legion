@@ -625,12 +625,15 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 	const words, line = "Leaves at eight", "Morning: Leaves at eight from platform two."
 	for _, row := range []struct {
 		name          string
-		busy, inDoubt bool
+		busy, deleted bool
+		copies        int
 	}{
-		{"the option deleted, two copies outside the ask", false, true},
-		{"the option deleted, two copies outside the ask, the copy lock busy", true, true},
-		{"the other option deleted, a copy outside the ask", false, false},
-		{"the other option deleted, a copy outside the ask, the copy lock busy", true, false},
+		{"the option deleted, a copy outside the ask", false, true, 1},
+		{"the option deleted, a copy outside the ask, the copy lock busy", true, true, 1},
+		{"the option deleted, two copies outside the ask", false, true, 2},
+		{"the option deleted, two copies outside the ask, the copy lock busy", true, true, 2},
+		{"the other option deleted, a copy outside the ask", false, false, 1},
+		{"the other option deleted, a copy outside the ask, the copy lock busy", true, false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -648,8 +651,10 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 				from := blockOfText(t, tree, line)
 				copyWords(from, words, blockOfText(t, tree, "Context"), "Context")(t, tree)
 				options := optionsOf(tree)
-				if row.inDoubt {
+				if row.copies == 2 {
 					copyWords(from, words, blockOfText(t, tree, "Closing words."), "words.")(t, tree)
+				}
+				if row.deleted {
 					options.Children = options.Children[1:]
 				} else {
 					options.Children = options.Children[:1]
@@ -672,7 +677,7 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 			for _, anchor := range d.anchors {
 				drawn, stored := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor)
 				standsIn := []int{at}
-				if row.inDoubt {
+				if row.deleted && row.copies == 2 {
 					standsIn = []int{blockOfText(t, tree, "Context"+words), blockOfText(t, tree, "Closing words."+words)}
 				}
 				if !slices.Equal(markedBlocks(drawn), standsIn) || stored.orphaned || stored.quote != words || namedBlock(tree, stored.block) != fmt.Sprintf("block %d", at) {
@@ -1390,6 +1395,41 @@ func TestARowThatKeptItsWholeQuoteKeepsEachPieceOfIt(t *testing.T) {
 			d.peerEdits(t, row.apart...)
 			d.settle(t)
 			d.require(t, row.stored)
+		})
+	}
+}
+
+func TestACopyOfAllTheListItemsOfACommentLosesItsMark(t *testing.T) {
+	t.Parallel()
+	const list = "Intro.\n\n- blue sky\n- green sea\n\nTail.\n"
+	for _, row := range []struct {
+		name  string
+		to    int
+		drawn string
+	}{
+		{"above it", 0, "blue sky | green sea | Intro. | [blue sky] | [green sea] | Tail."},
+		{"below it", 3, "Intro. | [blue sky] | [green sea] | Tail. | blue sky | green sea"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), list)
+			for _, kind := range append([]onePlaceKind{onePlaceReplace}, onePlaceComments...) {
+				d.anchorOnBlocks(t, kind, 1, 2)
+			}
+			d.settle(t)
+			d.peerEdits(t, copyBlock(1, row.to, func(copied *pmdoc.Node) {
+				pmdoc.Walk(copied, func(node *pmdoc.Node) bool {
+					if node.ID() != "" {
+						freshBlockID(node)
+					}
+					return true
+				})
+			}))
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: row.drawn, quote: "blue sky green sea", names: "bullet_list"})
+			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+				t.Errorf("accept the suggestion: %v", err)
+			}
 		})
 	}
 }

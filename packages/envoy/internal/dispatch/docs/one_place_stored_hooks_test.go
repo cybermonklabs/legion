@@ -37,29 +37,41 @@ func TestTheFirstEditsOfTwoPagesSettleAStoredDocumentOnce(t *testing.T) {
 	}
 }
 
-const twoPlacesTyped = "A blue sky.\n\nIntro.\n\nA blue sky.\n\nOther.\n\nTail, typed.\n"
-
 func TestAPagesFirstEditLandsWhereTheItemLimitRefusesTheSettlementBeforeIt(t *testing.T) {
 	t.Parallel()
-	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
-	limit := stored.service.roomItemLimit
-	stored.service.roomItemLimit = 1
-	var settlements atomic.Int32
-	stored.service.afterSettleRead = func(string) { settlements.Add(1) }
-	reader := connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
-	writer := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
-	editOnPage(t, writer, changeWords(4, "Tail.", "Tail, typed."))
-	if err := reader.AwaitText(t, peerMarkdown, twoPlacesTyped); err != nil {
-		t.Fatalf("the other page: %v", err)
+	for _, row := range []struct {
+		name            string
+		edit            onePlaceEdit
+		landed, settled string
+	}{
+		{"words in another paragraph", changeWords(4, "Tail.", "Tail, typed."),
+			"A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail, typed.", "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed."},
+		{"the paragraph of the comments deleted", cutOutBlock(2),
+			"A [blue] sky. | Intro. | Other. | Tail.", "A blue sky. | Intro. | Other. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+			limit := stored.service.roomItemLimit
+			stored.service.roomItemLimit = 1
+			var settlements atomic.Int32
+			stored.service.afterSettleRead = func(string) { settlements.Add(1) }
+			reader := connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
+			writer := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+			editOnPage(t, writer, row.edit)
+			if err := reader.AwaitText(t, peerMarkdown, strings.NewReplacer("[", "", "]", "", " | ", "\n\n").Replace(row.landed)+"\n"); err != nil {
+				t.Fatalf("the other page: %v", err)
+			}
+			if ran := settlements.Load(); ran != 1 {
+				t.Fatalf("the first edit ran %d settlements, want the one that the item limit refuses", ran)
+			}
+			stored.requireDrawn(t, "after the refused settlement", row.landed)
+			waitForLandedAppends(t, stored.service, stored.artifactID)
+			stored.service.roomItemLimit = limit
+			stored.settle(t)
+			stored.require(t, onePlaceWant{drawn: row.settled, quote: "blue"})
+		})
 	}
-	if ran := settlements.Load(); ran != 1 {
-		t.Fatalf("the first edit ran %d settlements, want the one that the item limit refuses", ran)
-	}
-	stored.requireDrawn(t, "after the refused settlement", "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail, typed.")
-	waitForLandedAppends(t, stored.service, stored.artifactID)
-	stored.service.roomItemLimit = limit
-	stored.settle(t)
-	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed.", quote: "blue"})
 }
 
 func TestAPageBringsItsFirstEditBackWhereTheRoomFailsInTheSettlementBeforeIt(t *testing.T) {
