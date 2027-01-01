@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,7 +26,7 @@ func searchRankedWords(weighed string) string {
   select solved.*
     from (select weighed.*, array_to_tsvector(array[weighed.lexeme])::text::tsquery as query,
                  bool_and(weighed.idf is not null and (weighed.idf = 0 or weighed.avgdl is not null) and weighed.stamp is not null
-                          and weighed.lexeme <> '`+core.SearchBM25ProbePadding+`') over () as solved
+                          and weighed.lexeme <> '`+SearchBM25ProbePadding+`') over () as solved
             from (%[4]s) weighed) solved
    where solved.solved),
      %[2]s as materialized (select string_agg(distinct asked.query::text, ' | ')::tsquery as query from %[1]s asked),
