@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -500,9 +500,6 @@
+ 	}
+ 	switch compareRow(stands.row, w.row, c.mailboxID) {
+ 	case standingOlder:
+-		c.r.count.olderRows.Add(1)
+-		slog.ErrorContext(c.ctx, "fanout: an older row stood in place of the one the slice stored, and is written back whole",
+-			"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", w.row.Copy)
+ 	case standingNewer:
+ 		slog.WarnContext(c.ctx, "fanout: a former owner stored a row with a later copy, and the slice goes on from that copy",
+ 			"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", stands.row.Copy, "own", w.row.Copy)

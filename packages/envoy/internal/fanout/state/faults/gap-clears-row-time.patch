@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/row.go b/packages/envoy/internal/fanout/state/row.go
+--- a/packages/envoy/internal/fanout/state/row.go
++++ b/packages/envoy/internal/fanout/state/row.go
+@@ -51,7 +51,7 @@
+ 	case gap && row.Copy != 0 && !sameStay:
+ 		source = rowSource{}
+ 	case gap && source.logSeq <= standing.logSeq:
+-		source = standing
++		source = rowSource{logSeq: standing.logSeq}
+ 	case e.Header.Kind == native.SessionMailCopyKindProjectRemoved && row.Copy != 0 && sameStay && standing.logSeq > source.logSeq:
+ 		source, gap = standing, row.Gap
+ 	}

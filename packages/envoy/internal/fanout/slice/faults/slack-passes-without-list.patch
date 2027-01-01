@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -140,7 +140,7 @@
+ }
+ 
+ func (p PrivateList) sightOf(origin OriginFamily) sight {
+-	if origin != OtherOrigin && p.State != ListWhole {
++	if origin != OtherOrigin && p.State > ListWhole {
+ 		return unread
+ 	}
+ 	return seen
