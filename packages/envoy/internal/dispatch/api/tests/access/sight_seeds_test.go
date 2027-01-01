@@ -127,7 +127,7 @@ func (p sightPlanter) plantWork() {
 	tour.PublishRoleHolders(t, issue, testserver.TourHolders)
 	tour.PublishRoleHolderSessionSet(t, issue, testserver.TourSessionHolders(issue))
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": apitest.SightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"project": apitest.SightHidden, "title": "A finished HIDDEN issue" + f.Plant("planted128finishedtitle", "the title of a finished issue", "HIDDEN"), "spec": "# Spec\n\nHIDDEN's finished passage.",
 		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {

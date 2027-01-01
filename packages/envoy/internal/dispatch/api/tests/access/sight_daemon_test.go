@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -43,19 +42,21 @@ var sightNeverCompared = map[string]string{
 	"GET /api/v2/agents/{session_id}/messages":       sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/stream/history": sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/stream/history": sightPersonsScope,
+	"GET /api/v1/broadcasts":                         sightDirectAlone,
+	"GET /api/v2/broadcasts":                         sightDirectAlone,
+	"GET /api/v1/broadcasts/{id}":                    sightDirectAlone,
+	"GET /api/v2/broadcasts/{id}":                    sightDirectAlone,
 	"GET /api/v1/inbox":                              sightPersonsScope,
-	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
-	"GET /api/v2/nodes":                              sightPersonsScope,
-	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
-	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
 	"GET /api/v2/legion/admission-blocks":            sightWholeDeployments,
+	"GET /api/v2/nodes":                              sightPersonsScope,
+	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
+	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
+	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
 }
 
 var sightReceivedByTheCaller = map[string][2]string{
 	"GET /api/v2/issues/{key}/workflow": {"people", "notices"},
 }
-
-var sightSessionID = regexp.MustCompile(`session-[\w-]+`)
 
 type sightCounts map[string]int
 
@@ -217,10 +218,8 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 	}
 	name := sightRouteName(route)
 	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
-	rows, sessions := apitest.CountMarkers(j.witnesses, call, sightSessionID.ReplaceAllString(body, "")), j.f.HiddenAgents()
-	maps.DeleteFunc(rows, func(marker string, _ int) bool {
-		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker)
-	})
+	rows := apitest.CountMarkers(j.witnesses, call, body)
+	maps.DeleteFunc(rows, func(marker string, _ int) bool { return slices.Contains(call.Sent, marker) })
 	return rows
 }
 
@@ -344,7 +343,7 @@ func TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown(t *testing.T) {
 		{what: "one of two places of a key", route: open, member: `{"keys":["HIDDEN-1","HIDDEN-12","HIDDEN-1"]}`, daemon: shown(`{"keys":["HIDDEN-12","HIDDEN-1"]}`), missing: []string{"HIDDEN-1 (1 of 2)"}},
 		{what: "a key that the call sent", route: open, sent: []string{"HIDDEN-1"}, member: `{"keys":["HIDDEN-1","HIDDEN-12"]}`, daemon: shown(`{"keys":["HIDDEN-12"]}`)},
 		{what: "the one key that the call sent", route: open, sent: []string{"HIDDEN-2"}, member: `{"keys":["HIDDEN-2"]}`, daemon: shown(`{"keys":[]}`)},
-		{what: "the id of a session", route: open, member: `{"by":["` + apitest.SightHiddenSession + `","` + sightUUIDSession + `","session-planted06original"]}`, daemon: shown(`{"by":[]}`)},
+		{what: "the id of a session", route: open, member: `{"by":["` + apitest.SightHiddenSession + `","` + sightUUIDSession + `"]}`, daemon: shown(`{"by":["` + sightUUIDSession + `"]}`), missing: []string{apitest.SightHiddenSession + " (0 of 1)"}},
 		{what: "a direct text", route: open, member: `[{"id":"` + direct + `","body":"planted06original"}]`, daemon: shown(`[]`)},
 		{what: "the event of a direct text", route: open, member: `{"items":[{"id":7,"payload":{"message_id":"` + direct + `","error":"planted06original"}}]}`, daemon: shown(`{"items":[]}`)},
 		{what: "a broadcast", route: open, member: `{"items":[{"kind":"broadcast","item":{"id":"` + broadcast + `","body":"planted06original"}}]}`, daemon: shown(`{"items":[]}`)},
