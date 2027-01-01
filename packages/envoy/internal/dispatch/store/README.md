@@ -127,14 +127,15 @@ Once `20270101142002_drop_doc_conditional_edit_queue` has run, `20261231060000_o
 Do not run `20270101125500_insert_pass.down.sql` after that drop either: it ends without an error and puts back a function that writes to the dropped table, so each later change of a document's project or owner fails with SQLSTATE `42P01`.
 A rollback to the rollback floor or a later release needs none of the three files: each of those releases runs on the functions that the migrations leave.
 
-**A cold migration of the whole set stays under 20 s.**
+**A cold migration of the whole set stays under 40 s.**
+`cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
-It fails above the bound, which is the 20 s figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`), rounded down to a thousand.
+It fails above the bound, which is the figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`) for that time, rounded down to a thousand.
 It fails too while that calibration measured another baseline than the newest of the set, because a block of a baseline takes less time than a block of the files that it replaces.
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
-A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest 20 s figure counts.
+A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest figure counts.
 The jobs run on `ubuntu-24.04`, the runner of the job `ci`, also while `ci` sends those tests to the build service.
 The correction gives each record the pace of `ci`, and `ciOverReference` is that of its slower place.
 No test target runs a calibration, because it replays every migration file, and its time grows with each one.
@@ -326,7 +327,9 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
-In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the newest published release that is at least a day older than the tested commit on the new schema, so a removal waits until the release that its waiver names is that old.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an older release on the new schema.
+It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
+So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
@@ -713,7 +716,7 @@ A statement on the pool itself, or on a connection that `Acquire` or a separate 
 
 ### Where Postgres reads the text otherwise
 
-A class is right only where Postgres reads the text as `ClassOf` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
+A class is right only where Postgres reads the text as `sqlclass.Inspect` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
 Before each send, the pool and the transaction compare the values that Postgres last reported for the connection, which takes no round trip.
 Where one differs, the transaction refuses the statement (`TextSettingError`), and the pool closes the connection and takes another one.
 
