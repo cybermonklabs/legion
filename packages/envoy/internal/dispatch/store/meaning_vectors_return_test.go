@@ -138,7 +138,7 @@ func TestASwitchToPrivateWaitsForTheStepThatNamesTheProject(t *testing.T) {
 			passed := make(chan error, 1)
 			go func() { passed <- p.pass(step.batch).run(ctx) }()
 			naming := testwait.Until(t, "the step that makes the name to wait", func() (int, bool) {
-				return p.waitingFor(t, int(holder.Conn().PgConn().PID()))
+				return p.waitingFor(t, int(BackendPID(holder)))
 			})
 			switched := make(chan error, 1)
 			go func() { switched <- p.switchUnderItsLock(ctx, "private", 3, "committed") }()
@@ -547,7 +547,7 @@ func TestTwoWorkersOnTheSameWayBackMoveOnlyABatchUnderTheLock(t *testing.T) {
 	passed := make(chan error, 1)
 	go func() { passed <- p.pass(2).run(ctx) }()
 	testwait.Until(t, "the second worker to wait for the first one's step", func() (int, bool) {
-		return p.waitingFor(t, int(first.Conn().PgConn().PID()))
+		return p.waitingFor(t, int(BackendPID(first)))
 	})
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -612,7 +612,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			ended <- err
 		}()
 		testwait.Until(t, "the attach to wait for the writer", func() (int, bool) {
-			return p.waitingFor(t, int(writer.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(writer)))
 		})
 		if err := writer.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -670,7 +670,7 @@ func TestAnAttachWaitsForNoOtherServersAttach(t *testing.T) {
 			}
 			firstEnded := begin(first)
 			held := testwait.Until(t, "the first attach to stand before its exclusive lock", func() (int, bool) {
-				return first.waitingFor(t, int(holder.Conn().PgConn().PID()))
+				return first.waitingFor(t, int(BackendPID(holder)))
 			})
 			secondEnded := begin(second)
 			testwait.Until(t, "the second attach to wait for the first one", func() (int, bool) {
@@ -904,7 +904,7 @@ func TestTheAttachLooksForTheVectorsOnceUnderTheOwnerLock(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, `select coalesce(bool_or(exists (select from pg_locks looked where looked.pid = waiting.pid and looked.granted
 				and looked.mode = 'AccessShareLock' and looked.relation = 'public.meaning_vectors_default'::regclass)), false), count(*) > 0
 			from pg_locks waiting where not waiting.granted and waiting.locktype = 'advisory' and $1 = any(pg_blocking_pids(waiting.pid))`,
-			int(holder.Conn().PgConn().PID())).Scan(&looked, &waits); err != nil {
+			int(BackendPID(holder))).Scan(&looked, &waits); err != nil {
 			t.Fatal(err)
 		}
 		return looked, waits
@@ -1056,7 +1056,7 @@ func TestAMoveOutlastsAVacuumAndHoldsUpNoWriterMeanwhile(t *testing.T) {
 			passed := make(chan error, 1)
 			go func() { passed <- p.pass(2).run(ctx) }()
 			testwait.Until(t, "the step to wait for the vacuum", func() (int, bool) {
-				return p.waitingFor(t, int(vacuum.Conn().PgConn().PID()))
+				return p.waitingFor(t, int(BackendPID(vacuum)))
 			})
 			if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {

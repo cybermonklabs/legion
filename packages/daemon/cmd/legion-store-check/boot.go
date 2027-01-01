@@ -24,7 +24,7 @@ func (c *check) boot(ctx context.Context) (word, error) {
 	}
 	c.report.note("boot calls run: HasLegacySandboxClaims before the migration, then Migrate, TakeEpoch, RetireObsoleteWorkAtBoot, EndProjectReleasesAtBoot, " +
 		"RecordWorkflowBoot with ResetGatesAfterEarlierRelease for every design step, and InitFlowBoot. Then, as the daemon's first pass over its queue does, " +
-		"SettleRetiredControllerNotice for each queued controller notice that the new daemon no longer sends, and the notice is deleted")
+		"SettleRetiredControllerNotice for each queued notice that the new daemon no longer sends, and the notice is deleted")
 	c.report.note("boot calls not run, because they need Dispatch, GitHub, a runtime or the deployment's settings: the state_boot row and the claims' states that are published with it " +
 		"(a waiting state row then gets the run of that boot), backfillRepositories and the publications of openWorkflow, " +
 		"reconcileTaskAdmissionAtBoot, the end of an interrupted Dispatch recovery, the import of each task workflow, the catch-ups, recoverReports, replayLaunches, replayTerminal, recoverLateCounts, " +
@@ -96,7 +96,7 @@ func (c *check) bootProject(ctx context.Context, role string, key word) error {
 		run  func() error
 	}{
 		{"TakeEpoch", func() error { _, err := st.PG().TakeEpoch(ctx); return err }},
-		{"RetireObsoleteWorkAtBoot", func() error { return st.RetireObsoleteWorkAtBoot(ctx, project) }},
+		{"RetireObsoleteWorkAtBoot", func() error { return st.RetireObsoleteWorkAtBoot(ctx, project, now) }},
 		{"EndProjectReleasesAtBoot", func() error { _, err := st.EndProjectReleasesAtBoot(ctx, token, now); return err }},
 		{"RecordWorkflowBoot", func() error {
 			_, err := st.RecordWorkflowBoot(ctx, project, now, func(ctx context.Context, tx pgx.Tx) error {
@@ -135,7 +135,7 @@ func settleRetiredNotices(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, row := range queued {
-		if _, retired := record.RetiredControllerNotice(row); !retired {
+		if _, retired := record.RetiredNoticeOf(row); !retired {
 			continue
 		}
 		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {

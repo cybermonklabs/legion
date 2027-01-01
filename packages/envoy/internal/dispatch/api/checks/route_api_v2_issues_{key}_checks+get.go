@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var (
@@ -17,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistoryNoted(core.IssueResultsWriteNote),
+		Read:  core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -67,13 +69,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
 			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
 			"For a branch check with no known eligible merge, a failed discovery in a repository used for " +
-			"merge selection leaves every result and pass_stands unknown for read_failed, except that " +
-			"an unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
+			"merge selection leaves its results and pass_stands unknown for read_failed. The exact stored merge can still read " +
+			"at_basis as described below. An unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
 			"compared_nothing read_failed instead of not_merged in this case. An after_merge check scoped " +
 			"with ci_repo uses only its named repository. A default_branch check scoped to the issue's own " +
 			"repository counts only that repository's merges and failed discoveries. " +
-			"With a known merge, only results of a repository whose discovery failed become unknown for " +
-			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
+			"With a known merge, the same exact-result exception applies. Other results of a repository whose discovery failed become " +
+			"unknown for read_failed, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers. For a branch check that does not read a live deploy, a pass and a fail at the newest eligible " +
 			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
 			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
@@ -85,7 +87,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown with a reason: repository_unreadable, no_github_reader or read_failed). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
-			"an after_merge or default_branch one by that repository's default branch and required merge. " +
+			"an after_merge or default_branch one by that repository's branches and required merge. " +
+			"An after_merge pass requires a merge that brought the work to the repository's default branch. " +
+			core.AfterMergeCurrencyText +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
@@ -98,7 +102,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
 			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
-			core.WholeCIJobAbsentText +
+			checkkit.WholeCIJobAbsentText +
 			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
@@ -128,7 +132,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as workflow_dispatch, decides nothing, unless the file's workflows member names its workflow file for " +
 			"the name: then only the runs of that workflow count for the name, at every head and whatever their " +
 			"event. A skipped run counts for nothing, so it never replaces a run of its name. A run of ci-ok's " +
-			"(named ci-ok, or ci-ok (<why>)) that started at or after " + core.CiOKEvidenceEndText + ", or carries no " +
+			"(named ci-ok, or ci-ok (<why>)) that started at or after " + checkkit.CiOKEvidenceEndText + ", or carries no " +
 			"started_at, counts for nothing, and a check with no earlier run of ci-ok's reads case absent: a " +
 			"check names the job or the test target that proves it, and ci-ok, which judges every job of its " +
 			"run, names neither. Within one suite, a " +
@@ -199,7 +203,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "checks", Kind: core.KindCollectionForAPI,
 		Query:       issueChecksV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
+		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

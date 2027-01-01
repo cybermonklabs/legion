@@ -17,17 +17,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -378,6 +377,38 @@ func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *t
 	if response := testwait.Receive(t, "the request's answer", answer); response.Code != http.StatusOK {
 		t.Fatalf("a token whose lookup waited %s for a connection and read %s left from its statement's start got %d %s, want 200",
 			wait, left, response.Code, response.Body.String())
+	}
+}
+
+func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
+	sent := new(storetest.SentStatements)
+	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	deps.IdentityCache = identity.NewCache(clocktest.New(time.Now()))
+	served := testserver.DirectServer(deps)
+	hash := sha256.Sum256([]byte(minted.Token))
+	look := func() {
+		t.Helper()
+		if token, found, err := core.ServerLookUpPersonalTokenForTest(served.Server, ctx, hash, identity.Read{}); err != nil || !found || token.Owner != tokenExpiryLogin {
+			t.Fatalf("look the token up: %+v, found %t, %v", token, found, err)
+		}
+	}
+	look()
+	backend := apitest.SingleConnectionBackend(t, ctx, deps.Store)
+	before := sent.RoundTripCount()
+	look()
+	trips := slices.DeleteFunc(sent.RoundTripsSince(before), func(trip storetest.RoundTrip) bool {
+		return len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing
+	})
+	if len(trips) != 1 || len(trips[0].Statements) != 1 {
+		t.Errorf("a lookup whose text its connection prepared made %d round trips, want one of one statement: %+v", len(trips), trips)
+	}
+	if after := apitest.SingleConnectionBackend(t, ctx, deps.Store); after != backend {
+		t.Errorf("backend %d follows the lookup on %d, want the same connection", after, backend)
 	}
 }
 

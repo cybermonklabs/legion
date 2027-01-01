@@ -1,0 +1,17 @@
+# nats-lists-reads-the-logs-end-first: the log's end is read before the numbers that are compared with it
+# package: ./internal/catchup/lists/
+# must fail: TestAListThatLandsWhileASessionIsReadIsNoLoss
+--- a/packages/envoy/internal/catchup/lists/read.go
++++ b/packages/envoy/internal/catchup/lists/read.go
+@@ -52,6 +52,11 @@
+ 
+ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, error) {
+ 	r := &reading{State: State{Session: session, Gap: c.gap, ask: c.ask}}
++	early, err := c.store.ReadLogIdentity(ctx)
++	if err != nil {
++		return nil, k.failed(session, "the log's identity was not read", err)
++	}
++	defer func() { r.Log = early }()
+ 	place, value, err := c.store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(session))
+ 	if err != nil {
+ 		return nil, k.failed(session, "fan-out's place was not read", err)

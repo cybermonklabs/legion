@@ -40,7 +40,7 @@ export class MailHeartbeat {
   }
 
   on(event: HeartbeatEvent): boolean {
-    const { heartbeat, send, regular, readsRoleMail, tell, at } = heartbeatStep(
+    const { heartbeat, send, regular, readRoleMail, tell, at } = heartbeatStep(
       this.state,
       event,
       this.options.clock.now(),
@@ -57,7 +57,7 @@ export class MailHeartbeat {
           );
     if (send !== undefined) this.#send(send);
     for (const notice of tell) this.options.tell(notice);
-    if (readsRoleMail) this.options.readRoleMail();
+    if (readRoleMail) this.options.readRoleMail();
     this.options.moved();
     return regular;
   }

@@ -2,11 +2,10 @@ package legion
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,7 +57,7 @@ func TestTheFencesLocksWaitPastTheRolesDefault(t *testing.T) {
 			t.Fatalf("the step answered %v, want nil", err)
 		}
 		_, err = tx.Exec(ctx, `select pg_sleep($1)`, storetest.LockWaitPastTheDefault.Seconds())
-		if pgErr := new(pgconn.PgError); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 			t.Fatalf("a statement after the step that runs %s, past the role's default of %s, answered %v, want 57014: the step's lift ends with its gate",
 				storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault, err)
 		}

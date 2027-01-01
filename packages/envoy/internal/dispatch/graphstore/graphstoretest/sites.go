@@ -45,7 +45,7 @@ func StoreWriteCallSites() map[string]string {
 		"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 		"going/eval/write.go#writeDocumentVersion":      "going/eval#TestTheSeededStoreHoldsTheSeed",
-		"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		"docs/block_index.go#statePass":                 "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 		// The comment path, which the comment route and the comment an issue write leaves share: the
 		// comment's node before the comments row that names it (queueCommentRow, through
 		// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
@@ -89,7 +89,7 @@ func StoreWriteCallSites() map[string]string {
 		// states with its changed_by_run under that event (QueueCaused). api's
 		// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps, through the PATCH.
 		"api/issue_patch.go#prepareIssueWrite": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-		// An edit of an ask's or a comment's words made for a run (asks/reword.go, api/comment_actions.go),
+		// An edit of an ask's or a comment's words made for a run (asks/reword.go, api/core/requestkit/comment_actions.go),
 		// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 		// which it reads the row, then, in its write phase, the row's update, then, on a context that
 		// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,7 +55,7 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin BRAVO's write: %v", err)
 	}
-	bravoPID := bravo.Conn().PgConn().PID()
+	bravoPID := store.BackendPID(bravo)
 	bravoDone := make(chan error, 1)
 	go func() {
 		bravoDone <- func() error {
