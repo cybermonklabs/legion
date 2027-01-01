@@ -34,8 +34,6 @@ import {
   type ChangeRun,
   followChangeRun,
   planMovedOn,
-  readChangeRun,
-  reopenDelay,
   reviewChangePlan,
   runEnded,
   runGone,
@@ -46,7 +44,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
-import { RUN_READS } from "./run-reads";
+import { RUN_READS, runQuery } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
 
@@ -386,18 +384,14 @@ export interface RunRead {
 
 export function useRunRead(id: string | undefined): RunRead {
   const read = useQuery({
+    ...runQuery(id ?? ""),
     enabled: id !== undefined,
-    gcTime: 0,
-    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: [RUN_READS, id ?? ""],
     refetchInterval: (query) => {
       const seen = query.state.data;
       return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
         ? LANDING_READ_MS
         : false;
     },
-    retry: (_count, error) => !runGone(error),
-    retryDelay: reopenDelay,
   });
   const online = useSyncExternalStore(
     id === undefined ? subscribeNothing : subscribeOnline,
@@ -521,13 +515,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       controller.signal,
       async () => {
         try {
-          const answer = await queryClient.fetchQuery({
-            queryFn: () => readChangeRun(id),
-            queryKey: key,
-            retry: (_count, error) => !runGone(error),
-            retryDelay: reopenDelay,
-            staleTime: 0,
-          });
+          const answer = await queryClient.fetchQuery({ ...runQuery(id), staleTime: 0 });
           return runEnded(answer.state);
         } catch (error) {
           return runGone(error);
@@ -652,23 +640,15 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             : (refusal.signIn?.words ?? refusalWords(error, refusal)),
         stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
       }));
-    queryClient
-      .fetchQuery({
-        queryFn: () => readChangeRun(forId),
-        queryKey: [RUN_READS, forId],
-        retry: (_count, failure) => !runGone(failure),
-        retryDelay: reopenDelay,
-        staleTime: 0,
-      })
-      .then(
-        (fresh) =>
-          told(
-            fresh.plan?.plan !== sent.plan ||
-              fresh.plan.version !== sent.version ||
-              fresh.plan.state !== "waiting"
-          ),
-        () => told(false)
-      );
+    queryClient.fetchQuery({ ...runQuery(forId), staleTime: 0 }).then(
+      (fresh) =>
+        told(
+          fresh.plan?.plan !== sent.plan ||
+            fresh.plan.version !== sent.version ||
+            fresh.plan.state !== "waiting"
+        ),
+      () => told(false)
+    );
   };
 
   const approve = () => {
