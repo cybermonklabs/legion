@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -78,6 +79,7 @@ type startupState struct {
 	declaredCallers []string
 
 	natsTries        bus.StartTries
+	natsLog          *slog.Logger
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int

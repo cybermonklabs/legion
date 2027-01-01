@@ -151,9 +151,8 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 	if next.Message == nil {
 		return nil, errors.New("the stream's answer holds no message")
 	}
-	key, ok := strings.CutPrefix(next.Message.Subject, prefix)
-	if !ok || next.Message.Sequence < revision {
-		return nil, fmt.Errorf("the stream answered subject %s at sequence %d", next.Message.Subject, next.Message.Sequence)
+	if err := cmp.Or(RefuseOutside(prefix+keys, next.Message.Subject), refuseBefore(revision, next.Message.Sequence)); err != nil {
+		return nil, err
 	}
-	return kv.entryOf(key, (*storedAnswer)(next.Message)), nil
+	return kv.entryOf(strings.TrimPrefix(next.Message.Subject, prefix), (*storedAnswer)(next.Message)), nil
 }

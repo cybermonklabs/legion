@@ -428,7 +428,7 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id, payload, actor, issue_key, seq, notify, published_at, published_destinations
-		from events where type = 'message.withdrawn' order by id
+		from event_delivery where type = 'message.withdrawn' order by id
 	`)
 	if err != nil {
 		t.Fatal(err)

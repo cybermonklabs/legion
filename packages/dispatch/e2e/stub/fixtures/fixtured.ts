@@ -1,10 +1,10 @@
 import { test as base, type Page } from "@playwright/test";
 
+import { type Ask, type Endpoint, NO_ENDPOINT, respond } from "../../fake/endpoint";
+import { world as makeWorld, type World, type WorldInput } from "../../fake/world";
 import { requestKey } from "../known-misses";
 import { REPLAYED_ROUTES } from "../recording";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./browser";
-import { type Ask, type Endpoint, modelled, taken, UnmodelledRequest } from "./endpoint";
-import { world as makeWorld, type World, type WorldInput } from "./world";
 
 export async function serveEndpoints(
   page: Pick<Page, "route">,
@@ -23,25 +23,14 @@ export async function serveEndpoints(
       path: url.pathname,
       query: url.searchParams,
     };
-    const endpoint =
-      url.origin === origin ? endpoints.find((candidate) => taken(candidate, ask)) : undefined;
-    if (endpoint === undefined) {
-      unanswered.push(requestKey(method, url.href, ask.body));
+    const answer =
+      url.origin === origin ? respond(endpoints, world, ask) : { unanswered: NO_ENDPOINT };
+    if ("unanswered" in answer) {
+      const key = requestKey(method, url.href, ask.body);
+      unanswered.push(answer.unanswered === NO_ENDPOINT ? key : `${key} (${answer.unanswered})`);
       return route.abort();
     }
-    try {
-      modelled(endpoint, ask);
-      const answer = endpoint.answer(world, ask);
-      return route.fulfill({
-        headers: answer.headers,
-        json: answer.body,
-        status: answer.status,
-      });
-    } catch (error) {
-      if (!(error instanceof UnmodelledRequest)) throw error;
-      unanswered.push(`${requestKey(method, url.href, ask.body)} (${error.message})`);
-      return route.abort();
-    }
+    return route.fulfill({ headers: answer.headers, json: answer.body, status: answer.status });
   });
   return unanswered;
 }
