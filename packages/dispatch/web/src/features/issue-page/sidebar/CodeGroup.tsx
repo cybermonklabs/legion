@@ -109,7 +109,10 @@ export function CodeGroup({
         label={PROPERTY_LABELS.repository}
         marks={rowMarks(PROPERTY_LABELS.repository, "repository")}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={repoValue}>
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:py-1"
+          ref={repoValue}
+        >
           <RepoControl
             disabled={isClosed}
             inRow

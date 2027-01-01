@@ -712,6 +712,40 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
   });
 });
 
+test("PROBE rects of Details controls at 1280 touch", async ({
+  browser,
+}) => {
+  const project = "WMWMWMWMWM";
+  await createProject({ key: project, name: "Wide letters" });
+  const parent = await createIssue({ project, title: "The parent" });
+  const child = await createIssue({ parent: parent.key, project, title: "Its child" });
+  await patchIssue(child.key, { route: "role:architect" });
+  await claimIssue(child.key, asPlanner);
+  const cited = await createComment(child.key, { body: "The comment that the next one names." });
+  await createComment(child.key, {
+    body: `It answers dispatch://${child.key}/comment/${cited.id} here.`,
+  });
+  await touchPage(browser, async (page) => {
+    await gotoIssue(page, presetPath(child.key, "conversation"));
+    await openDetails(page);
+    await focusedRowFacts(page, cited.id);
+    const dump = await marginShell(page).evaluate((root) => {
+      const out: string[] = [];
+      for (const el of root.querySelectorAll("a, button, time, [data-details-property]")) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0) continue;
+        const b = getComputedStyle(el, "::before");
+        const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40);
+        out.push(
+          `${name} | ${el.tagName} y=${r.top.toFixed(1)}-${r.bottom.toFixed(1)} x=${r.left.toFixed(0)}-${r.right.toFixed(0)} before=${b.position === "absolute" ? b.height : "-"} prop=${el.closest("[data-details-property]")?.getAttribute("data-details-property") ?? ""} cls=${(el.getAttribute("class") ?? "").slice(0, 60)}`
+        );
+      }
+      return out;
+    });
+    console.log(`PROBE-RECTS\n${dump.join("\n")}\nPROBE-END`);
+  });
+});
+
 // SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
 test("on a touch screen Unfollow and Unpin of a question in Details press apart", async ({
   browser,
