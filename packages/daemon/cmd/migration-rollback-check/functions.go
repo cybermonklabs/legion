@@ -202,7 +202,7 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 			c.move(from, relation{schema: from.schema, table: rename.GetNewname()})
 		case move != nil && (move.GetObjectType() == pgquery.ObjectType_OBJECT_TABLE || move.GetObjectType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
 			from := tableOf(move.GetRelation())
-			c.move(from, relation{schema: move.GetNewschema(), table: from.table})
+			_ = from
 		case drop != nil && drop.GetRemoveType() == pgquery.ObjectType_OBJECT_TABLE:
 			for _, object := range drop.GetObjects() {
 				schema, table := qualifiedName(object.GetList().GetItems())
