@@ -91,15 +91,11 @@ export function useReadAgainFocus({
       }
     },
     onFocus: ({ target }) => {
-      if (attribute === undefined) {
-        focused.current = { control: -1, row: undefined };
-        return;
-      }
-      const row = target.closest(`[${attribute}]`);
-      const id = row?.getAttribute(attribute);
+      const row = attribute === undefined ? null : target.closest(`[${attribute}]`);
+      const id = attribute === undefined ? null : row?.getAttribute(attribute);
       focused.current =
         row == null || id == null
-          ? undefined
+          ? { control: -1, row: undefined }
           : { control: [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target), row: id };
     },
   };

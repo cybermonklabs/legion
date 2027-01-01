@@ -110,35 +110,29 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
   const readAgain = query.data === undefined && query.isFetched && !query.isError;
   const focus = useReadAgainFocus({ holder: heading, readingAgain: readAgain });
-  useDocumentTitle("Finished · Dispatch", !denied && !query.isSuccess && !readAgain);
+  useDocumentTitle("Finished · Dispatch", !denied && !query.isFetched);
   if (denied) {
     return <NotFoundPage />;
   }
-  if (query.isSuccess || readAgain) {
-    return (
-      <ProjectPageContent
-        finishedPages={{
-          focus,
-          page: query.data,
-          setOffset: (offset) => {
-            pageChange.current = { press: pressOfWrite() };
-            setRequest({ id: crypto.randomUUID(), offset });
-          },
-        }}
-        focusHeading={focusHeading}
-      />
-    );
+  if (!query.isFetched) {
+    return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (query.isError) {
-    return (
-      <QueryError
-        message="Could not load this project's finished issues."
-        onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
-      />
-    );
-  }
-  return <p className={textMutedOnCanvas}>Loading project…</p>;
+  return (
+    <ProjectPageContent
+      finishedPages={{
+        failed: query.isError
+          ? { retry: () => void query.refetch(), retrying: query.isFetching }
+          : undefined,
+        focus,
+        page: query.data,
+        setOffset: (offset) => {
+          pageChange.current = { press: pressOfWrite() };
+          setRequest({ id: crypto.randomUUID(), offset });
+        },
+      }}
+      focusHeading={focusHeading}
+    />
+  );
 }
 
 function ProjectPageContent({

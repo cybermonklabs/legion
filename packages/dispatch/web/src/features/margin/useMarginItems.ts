@@ -486,7 +486,7 @@ export function useMarginItems(
     readsWords
       ? pinnedMarkers.flatMap<QueryKey>(({ id, kind }) =>
           kind === "ask"
-            ? [pinnedAsksKey]
+            ? [answeredAsks.allReadKey(id) ?? pinnedAsksKey]
             : kind === "comment"
               ? [scopedComments.has(id) ? commentsQueryKey : commentQuery(id).queryKey]
               : kind === "message"

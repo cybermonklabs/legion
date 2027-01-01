@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { LoadingLine } from "../../components/LoadingLine";
+import { QueryError } from "../../components/QueryError";
 import type { ReadAgainFocus } from "../../components/read-again-focus";
 import { StepButton } from "../../components/StepButton";
 import {
@@ -88,12 +89,29 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
+  failed?: { readonly retry: () => void; readonly retrying: boolean } | undefined;
   focus: ReadAgainFocus;
   page: PageOfFinishedIssue | undefined;
   setOffset: (offset: number) => void;
 }
 
-export function ProjectFinishedIssues({ focus, page, setOffset }: FinishedIssuePage): ReactNode {
+export function ProjectFinishedIssues({
+  failed,
+  focus,
+  page,
+  setOffset,
+}: FinishedIssuePage): ReactNode {
+  if (failed !== undefined) {
+    return (
+      <div {...focus}>
+        <QueryError
+          message="Could not load this project's finished issues."
+          onRetry={failed.retry}
+          retrying={failed.retrying}
+        />
+      </div>
+    );
+  }
   if (page === undefined) {
     return <LoadingLine>Loading finished issues…</LoadingLine>;
   }
