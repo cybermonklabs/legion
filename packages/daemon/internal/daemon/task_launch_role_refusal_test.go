@@ -88,6 +88,9 @@ Build the change.
 				!slices.Equal(definition.Attests, []string{"build"}) {
 				t.Fatalf("the selected %s task must both need and attest build: %+v", tc.role, definition)
 			}
+			if build := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "build" }); build < 0 {
+				t.Fatalf("the selected plan lacks build: %+v", view.Plan.Tasks)
+			}
 			requireTaskNotStarted(r, view, "check")
 			approveTypedPlan(r)
 
@@ -145,8 +148,9 @@ Build the change.
 			if launch.Model != listed || err != nil || !strings.Contains(prompt, wantPrompt) {
 				t.Fatalf("%s model = %q and prompt = %q (%v), want %q and %q", tc.role, launch.Model, prompt, err, listed, wantPrompt)
 			}
-			if !strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
-				t.Fatalf("%s task prompt lacks the task text or implementation report: %q", tc.role, check.message)
+			if !strings.Contains(check.message, " of "+r.key+" as "+string(tc.role)+".") ||
+				!strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
+				t.Fatalf("%s task prompt lacks the issue, task text or implementation report: %q", tc.role, check.message)
 			}
 			if tc.repoType == "implementation" {
 				saved, found, err := r.st.ReadClaim(t.Context(), check.worker.token)
