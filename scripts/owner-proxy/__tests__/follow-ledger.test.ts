@@ -305,14 +305,24 @@ test.each(["terminal row", "ledger report", "private journal", "queued notice"])
       const { reports, journal, before, notices } = JSON.parse(result.stdout);
       expect(notices).toEqual([
         expect.objectContaining({
-          notice_key: expect.any(String),
+          notice_key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
+          failure: expect.objectContaining({
+            type: "dispatch_committed_unattributed",
+            item,
+            batchMembers: [expect.any(String)],
+          }),
+        }),
+      ]);
+      expect(notices[0].failure.key).toBe(notices[0].notice_key);
+      expect(journal).toContainEqual(
+        expect.objectContaining({
           failure: expect.objectContaining({
             type: "dispatch_committed_unattributed",
             item,
             key: `dispatch_committed_unattributed:follow-through:owner-proxy:${"a".repeat(64)}`,
           }),
-        }),
-      ]);
+        })
+      );
       const auditRows = reports.filter(
         (row: { state: string }) => row.state === "committed_unattributed"
       );
