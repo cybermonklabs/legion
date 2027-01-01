@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -722,7 +722,7 @@
- 	})
- 	if err == nil {
- 		started.Epoch = r.Epoch
--		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
-+		_, _ = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+@@ -610,7 +610,7 @@
  	}
+ 	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
  	if err != nil {
- 		// The tool is still held at its gate, so it never ran. That is definitive, not
+-		return e.refuseStart(ctx, r, spec.Output, err)
++		return nil
+ 	}
+ 	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
+ 	if err != nil {

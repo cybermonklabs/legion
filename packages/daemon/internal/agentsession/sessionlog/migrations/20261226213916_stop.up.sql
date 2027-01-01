@@ -1047,7 +1047,11 @@ begin
     end;
     if p_body ->> 'executor_id' is distinct from p_id
         or reported is null
-        or not public.agentsession_authorize_executor(p_id, p_reporter, p_token, reported) then
+        or not public.agentsession_authorize_executor(p_id, p_reporter, p_token, reported)
+        or ((p_kind = 'cgroup_retired' or p_body ->> 'scope' = 'session_cgroup')
+            and not exists (select 1 from public.executor_incarnations source
+            join public.executor_incarnations target using (executor_id, host_ref)
+            where source.incarnation = p_reporter and target.incarnation = reported)) then
         raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
     end if;
     select head_seq into head from public.sessions where id = p_sid for no key update;
@@ -1155,6 +1159,7 @@ declare
     live boolean;
     held public.launch_tickets%rowtype;
     payload jsonb;
+    planned_turn integer;
     placement text := '';
     workdir text := '';
     workclaim bigint := 0;
@@ -1193,10 +1198,10 @@ begin
         raise sqlstate 'P1006' using message = 'a stop of the session or an ancestor is pending';
     end if;
     if p_kind = 'call' then
-        select coalesce(body ->> 'placement', '') into placement from public.events
+        select coalesce(body ->> 'placement', ''), (body ->> 'turn')::integer into placement, planned_turn from public.events
         where session_id = p_sid and kind = 'tool_planned' and body ->> 'call_id' = p_call
         order by seq limit 1;
-        if placement = '' then
+        if coalesce(placement, '') = '' then
             raise sqlstate 'P1002' using message = 'the call was never planned';
         end if;
         if exists (select 1 from public.events where session_id = p_sid
@@ -1206,6 +1211,10 @@ begin
         if exists (select 1 from public.events where session_id = p_sid
             and kind = 'tool_started' and body ->> 'call_id' = p_call) then
             raise sqlstate 'P1003' using message = 'the call was already started';
+        end if;
+        if exists (select 1 from public.events where session_id = p_sid and kind = 'cancel_applied'
+            and (body ->> 'turn')::integer = planned_turn) then
+            raise sqlstate 'P1005' using message = format('call %s of turn %s', p_call, planned_turn);
         end if;
     end if;
     payload := json_strip_nulls(json_build_object(
@@ -1328,7 +1337,10 @@ declare
     covers bigint;
     can_fork boolean;
 begin
-    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_incarnation) then
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_incarnation)
+        or (coalesce(p_cgroup, 0) <> 0 and not exists (select 1 from public.executor_incarnations source
+            join public.executor_incarnations target using (executor_id, host_ref)
+            where source.incarnation = p_reporter and target.incarnation = p_incarnation)) then
         raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
     end if;
     select head_seq, stop_pending into head, pending from public.sessions where id = p_sid for no key update;
@@ -1450,6 +1462,10 @@ declare
     covered bigint;
     owed boolean;
 begin
+    if not exists (select 1 from public.executor_incarnations i where i.incarnation = p_incarnation
+        and i.executor_id || '/' || i.incarnation::text = p_key) then
+        raise sqlstate 'P1007' using message = 'settlement key does not match the incarnation';
+    end if;
     select s.reapers -> p_key into entry from public.sessions s where s.id = p_sid for no key update;
     if entry is null then
         return 0;
