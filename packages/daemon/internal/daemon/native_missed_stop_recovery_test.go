@@ -637,18 +637,11 @@ func readAfterAMissedEvent() bool {
 	}
 }
 
-// TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts gives a child of a root its
-// verified close at 2, its own check's failed result at 3, a person's reopen to todo at 4, the root's
-// stop notice at 5 and a person's removal of its legion label at 6, and lets only a reload at 6 reach
-// the native issue worker. The worker's read of the log before that revision passes the todo and
-// leaves the notice unspent, since the record still holds the child closed at 2. The reopen that the
-// failed result proves then re-enters the child on its move at 4: the worker's own reopen after that
-// read, or a listing pass's reopen that commits after the notice and before the worker reads the
-// child again. Either way the record has changed since the read began, and the read for the stop the
-// reload shows starts again at the record's new cursor, not where the earlier read ended. The notice
-// at 5 came after the move that began the new run, so it stops that run: the child is held by the
-// root, with the receipt of the root's stop, and the label removal at 6 leaves that stop. A read that
-// went on from 5 would skip the notice, and the label removal would hold the child by itself.
+// TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts gives a child its verified
+// close at 2, a failed check at 3, a person's reopen at 4, and its ancestor's stop notice at 5.
+// Only the reload at 6 reaches the worker. The notice first reaches a closed generation and
+// remains unspent. Whether the worker or a listing recovers the reopen, the next generation must
+// commit with that notice's hold, even when the latest edit only changes the child's title.
 func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t *testing.T) {
 	t.Parallel()
 	const root, child, bySeq = "LEGION-380", "LEGION-381", 9
@@ -672,7 +665,6 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 			"check_block_id": "verify-doc", "verdict": "fail", "commit_sha": head}),
 		move(4, "issue.updated", "todo", labelled, []string{"status", "closed_at"}, map[string]any{"closed_at": nil}),
 		issueEvent(child, 5, intake.StopReachedEventType, person, map[string]any{"by": root, "by_seq": bySeq, "cause": "backlog"}),
-		move(6, "issue.updated", "todo", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"}),
 	}
 	var reopened struct {
 		CreatedAt time.Time `json:"created_at"`
@@ -680,20 +672,30 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 	if err := json.Unmarshal(log[3], &reopened); err != nil {
 		t.Fatal(err)
 	}
-	stored := make(map[int64]json.RawMessage, len(log))
-	for i, raw := range log {
-		stored[int64(1001+i)] = raw
-	}
 
 	for _, tc := range []struct {
 		name    string
 		listing bool
+		labeled bool
+		spent   bool
 	}{
 		{name: "the worker's own reopen after its read"},
 		{name: "a listing pass's reopen between the notice and the worker's next read of the child", listing: true},
+		{name: "the worker's own reopen followed by a title edit", labeled: true},
+		{name: "a listing pass's reopen followed by a title edit", listing: true, labeled: true},
+		{name: "a notice already consumed before the reload", labeled: true, spent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			last := move(6, "issue.updated", "todo", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"})
+			if tc.labeled {
+				last = move(6, "issue.updated", "todo", labelled, []string{"title"}, map[string]any{"title": "Retitled child"})
+			}
+			log := append(slices.Clone(log), last)
+			stored := make(map[int64]json.RawMessage, len(log))
+			for i, raw := range log {
+				stored[int64(1001+i)] = raw
+			}
 			ctx := t.Context()
 			pool, bare := isolatedOutboxPool(t), record.NewStore()
 			records := &reopenBeforeTheReadAfterAMissedEvent{Store: bare, key: child}
@@ -707,6 +709,12 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 				Project: "LEGION", Tree: root, Parent: &under, Title: child, Phase: phase.Done, Generation: 1, Status: record.DoneStatus,
 				DispatchStatus: record.DoneStatus, Rank: "V", LastDispatchSeq: 2, HandedOver: true, ClosedOnChecksAt: &closedAt})
 			notice := intake.DispatchEventID(1005)
+			if tc.spent {
+				fact := intake.StopReached{Issue: child, By: root, Seq: 5, BySeq: bySeq, Cause: record.StopBacklog}
+				if _, err := intake.ApplyFact(ctx, pool, "dispatch", notice, fact); err != nil {
+					t.Fatalf("record the spent notice at 5: %v", err)
+				}
+			}
 			applied := func() bool {
 				t.Helper()
 				taken, err := intake.Applied(ctx, pool, "dispatch", []string{notice})
@@ -726,12 +734,13 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 				return seen[root].BySeq
 			}
 			if got := readIssue(t, pool, child); got.Phase != phase.Done || got.Status != record.DoneStatus || got.LastDispatchSeq != 2 ||
-				got.Generation != 1 || got.StoppedBy != "" || applied() {
-				t.Fatalf("premise: %s stands at %s/%s at %d, generation %d, stopped by %q, the notice at 5 applied: %t; want it closed at 2, generation 1, unheld, the notice not applied",
-					child, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, applied())
+				got.Generation != 1 || got.StoppedBy != "" || applied() != tc.spent {
+				t.Fatalf("premise: %s stands at %s/%s at %d, generation %d, stopped by %q, the notice at 5 applied: %t; want it closed at 2, generation 1, unheld, applied: %t",
+					child, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, applied(), tc.spent)
 			}
 
-			snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: false, Status: "todo", Revision: 6,
+			recordChildTodoStopBoundaries(t, pool, child)
+			snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: tc.labeled, Status: "todo", Revision: 6,
 				Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"},
 				People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "todo", IssueRevision: 6,
 					Changed: &dispatch.WorkflowPeopleSource{EventID: 1004, Sequence: 4, At: reopened.CreatedAt, Actor: person}}}}
@@ -755,20 +764,38 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 				}
 			}
 
-			if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Revision: 6, Reload: true}); err != nil {
+			reload := intake.IssueHint{Issue: child, Revision: 6, Reload: true}
+			if err := queue.reconcile(ctx, reload); err != nil {
 				t.Fatalf("the worker's reload of %s at 6: %v", child, err)
 			}
 			if tc.listing && !records.fired.Load() {
 				t.Fatalf("premise: the listing's reopen of %s did not run between the notice at 5 and the worker's next read of the child", child)
 			}
 			got := readIssue(t, pool, child)
+			if tc.spent {
+				if got.Generation != 1 || got.Phase != phase.Done || got.StoppedBy != "" || receipt() != 0 || !applied() {
+					t.Fatalf("%s after a consumed notice stands at %s/%s, generation %d, stopped by %q with receipt %d and notice applied: %t",
+						child, got.Phase, got.Status, got.Generation, got.StoppedBy, receipt(), applied())
+				}
+				return
+			}
 			if got.Generation != 2 {
 				t.Fatalf("premise: %s after the reload stands at %s/%s at %d, generation %d; want generation 2, re-entered on the reopen at 4 that its failed check at 3 proves",
 					child, got.Phase, got.Status, got.LastDispatchSeq, got.Generation)
 			}
-			if got.StoppedBy != root || receipt() != bySeq {
+			if got.StoppedBy != root || receipt() != bySeq || !applied() {
 				t.Fatalf("%s after the reload stands at %s/%s, stopped by %q, receipt %d of %s's stop, the notice at 5 applied: %t; want it stopped by %s with receipt %d: the notice at 5 came after the reopen at 4 that began its run",
 					child, got.Phase, got.Status, got.StoppedBy, receipt(), root, applied(), root, bySeq)
+			}
+			boundaries := readChildTodoStopBoundaries(t, pool, 0)
+			if len(boundaries) == 0 || childTodoResumesAt(boundaries, 4, 2) != 0 {
+				t.Fatalf("%s must commit generation 2 with the Stop already applied: %+v", child, boundaries)
+			}
+			if err := queue.reconcile(ctx, reload); err != nil {
+				t.Fatalf("duplicate reload of %s at 6: %v", child, err)
+			}
+			if got := readIssue(t, pool, child); got.Generation != 2 || got.StoppedBy != root || receipt() != bySeq || !applied() {
+				t.Fatalf("%s lost its generation or Stop receipt after duplicate reload: %+v", child, got)
 			}
 		})
 	}
