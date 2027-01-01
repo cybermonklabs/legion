@@ -8,6 +8,7 @@ go_library(
         "catchup.go",
         "census.go",
         "connection_cut.go",
+        "controller_cutover.go",
         "daemon.go",
         "families.go",
         "flow_control.go",

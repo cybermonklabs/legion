@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The cutover operator has a NATS grant of its own, `natsgrant.ControllerCutoverOperator`: it alone
+  publishes a request to one Dispatch worker on `envoy.dispatch.controller-projection.*`, and it
+  reads the answers on `envoy.dispatch.controller-projection-reply.*`. No listener or Dispatch grant
+  may publish those requests. Dispatch's grant (`dispatch-grant.json`) subscribes to them and
+  publishes the answers, so the broker must serve this `dispatch-grant.json` before a Dispatch
+  release that needs it runs.
+time: 2027-01-01T05:02:23Z
+custom:
+  Issue: INFRA-9487

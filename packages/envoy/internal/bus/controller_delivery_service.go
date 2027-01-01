@@ -18,6 +18,13 @@ const ControllerDeliveryServicePrefix = "envoy.dispatch.controller-delivery."
 // ControllerDeliveryReplyPrefix is the service's only publishable reply family.
 const ControllerDeliveryReplyPrefix = "envoy.dispatch.controller-delivery-reply."
 
+// ControllerProjectionOperatorPrefix names the cutover operator's requests to one Dispatch worker.
+// Only the ControllerCutoverOperator grant publishes here; no listener does.
+const ControllerProjectionOperatorPrefix = "envoy.dispatch.controller-projection."
+
+// ControllerProjectionReplyPrefix is the only reply family of ControllerProjectionOperatorPrefix.
+const ControllerProjectionReplyPrefix = "envoy.dispatch.controller-projection-reply."
+
 // ControllerDeliveryGateEnvVar enables the coordinated controller claim and delivery cutover.
 const ControllerDeliveryGateEnvVar = "DISPATCH_CONTROLLER_DELIVERY_GATE"
 
