@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  In the OpenAPI documents of `/api/v2` and `/api/internal`, an operation lists `INVALID_MARKDOWN` only
+  for a text that the request puts into a document: the text that it sends, or that of the suggestion
+  that it accepts. Each operation that can meet a stored document outside the document schema lists
+  `DOC_SCHEMA` at 409, `GET /api/v2/artifacts/{id}/changes` included.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10464
