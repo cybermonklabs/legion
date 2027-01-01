@@ -1475,6 +1475,12 @@ One such reading is enough, since each copy of its page goes into the row or is 
 A session that ends does not, since it leaves its waiting mail to the next program.
 Nor does one in which the loss of a project is open, since a sign-in is still to say which of that mail comes.
 A word that a project is taken away counts as held, since it waits for the host's save and not for a page.
+Where the host handles or refuses a message that lies in two mailboxes, that ends it in each of them that the session still reads, also after the replaced session runs again.
+A refusal waits under its message, and only when it goes does the library choose the copy: the one that the host got, else any other (`numbered` in `session-refusals.ts`).
+A mailbox counts for it only while it is read and a page of this connection has come for it, since another message can have come under an older number.
+Chosen earlier, the mailbox could be gone or read anew by then, and nothing behind the other copy could be confirmed.
+Where no mailbox shows the message, the refusal, or after a new `mailbox_id` its reason alone, stays until a page brings the message again.
+Only an answer for the mailbox that it went to last ends it.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
 One receipt goes for all places.
