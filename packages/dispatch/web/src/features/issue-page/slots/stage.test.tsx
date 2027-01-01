@@ -370,12 +370,14 @@ async function blurThenSwitchToThreads({
   control,
   frames,
   id,
+  kept = false,
   target,
   view,
 }: {
   readonly control: HTMLElement;
   readonly frames: HeldFrames;
   readonly id: string;
+  readonly kept?: boolean;
   readonly target: HTMLElement;
   readonly view: RenderResult;
 }): Promise<void> {
@@ -413,7 +415,7 @@ async function blurThenSwitchToThreads({
     await waitInAct(0, frames.runNow);
     expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
     expect(view.queryByText("Threads mounted")).not.toBeNull();
-    expect(target.isConnected).toBe(false);
+    expect(target.isConnected, "the view left was kept mounted or not").toBe(kept);
     expect(document.activeElement).toBe(document.body);
     expect(nativeBlurs).toBe(2);
     expect(focused.id).toBe(id);
@@ -461,6 +463,7 @@ test.each(["toggle press", "route follow"] as const)(
           control,
           frames,
           id: node.id,
+          kept: true,
           target: view.getByRole("treeitem"),
           view,
         });
@@ -846,7 +849,6 @@ test("a switch from the outline drawn in a view's place to a preset that draws t
     const body = stage.container.querySelector("[data-issue-body]");
     expect(body, "the unfilled view's address drew no outline in its place").not.toBeNull();
     for (const [preset, address] of [
-      ["conversation", presetPath(KEY, "conversation")],
       ["verification", `${presetPath(KEY, "verification")}${block}`],
     ] as const) {
       stage.follow(address);

@@ -10,7 +10,7 @@ import {
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { codeHighlightsSettled } from "../../../__tests__/code-highlights";
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
@@ -24,7 +24,6 @@ import {
   issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
-  whoAmIQuery,
 } from "../../../api/queries";
 import type {
   Actor,
@@ -59,7 +58,6 @@ import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { shortDay } from "../node-time";
-import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
 import {
@@ -74,11 +72,10 @@ import {
 import { presetView } from "../presets";
 import { publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
-import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -939,192 +936,6 @@ test("an address naming a statement puts the focus on it", async () => {
   } finally {
     view.unmount();
     read.mockRestore();
-  }
-});
-
-function holdTreeReads(client: QueryClient): void {
-  client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
-  client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
-    decisions: [],
-    document: null,
-    open_questions: [],
-  });
-  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
-  client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
-}
-
-test("a failed names read says so in its own line, after the view's own, and its Retry asks the names again", async () => {
-  const user = userEvent.setup();
-  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  client.setQueryData(["whoami"], { kind: "user", login: READER });
-  holdTreeReads(client);
-  client.removeQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
-  const decisions = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("offline"));
-  const names = spyOn(api, "getReferenceTargets").mockRejectedValue(new Error("offline"));
-  const view = drawStage("", { client, issue, preset: "spec" });
-  try {
-    const line = await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
-    const lines = '[data-spec-body] [data-failed-read] [role="alert"]';
-    expect(textsOf(view, lines), "the names' line is not drawn after the view's own").toEqual([
-      STATE_LINES.issue_decisions_unreadable,
-      STATE_LINES.names_unreadable,
-    ]);
-    names.mockResolvedValue({ targets: [] } as never);
-    const asked = names.mock.calls.length;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(textsOf(view, lines), "the names' line stayed once the names answered").toEqual([
-        STATE_LINES.issue_decisions_unreadable,
-      ])
-    );
-    expect(names.mock.calls.length, "the names' Retry did not ask the names again").toBeGreaterThan(
-      asked
-    );
-  } finally {
-    view.unmount();
-    decisions.mockRestore();
-    names.mockRestore();
-  }
-});
-
-test("a Spec address whose statements arrive after a wheel keeps focus on the body and the stop off the addressed statement", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
-  holdTreeReads(client);
-  client.removeQueries({ queryKey: issueCoverageQuery(KEY).queryKey });
-  const answered = Promise.withResolvers<void>();
-  const coverage = spyOn(api, "getIssueCoverage").mockImplementation(async () => {
-    await answered.promise;
-    return coverageRead(["r1", "r2"]);
-  });
-  const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
-    await answered.promise;
-    return [];
-  });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const view = drawStage("#b-r2", { client, issue: issueDetails(), preset: "spec" });
-  try {
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-spec-tree]"),
-        "the stage drew no Spec view"
-      ).toBeInTheDocument()
-    );
-    expect(
-      view.container.querySelector("[data-spec-body] [data-node-row]"),
-      "the view drew a statement before the reads answered"
-    ).toBeNull();
-    await act(async () => window.dispatchEvent(new Event("wheel")));
-    await act(async () => answered.resolve());
-    const first = await waitFor(() => {
-      const row = rowOf(view, "spec#b-r1");
-      expect(row).toHaveAttribute("tabindex", "0");
-      return row;
-    });
-    await act(() => nextFrame());
-    const addressed = rowOf(view, "spec#b-r2");
-    expect(document.activeElement).toBe(document.body);
-    expect(
-      [first.tabIndex, addressed.tabIndex],
-      "the address's statement took the tab stop after the reader acted"
-    ).toEqual([0, -1]);
-  } finally {
-    view.unmount();
-    coverage.mockRestore();
-    blocks.mockRestore();
-    names.mockRestore();
-  }
-});
-
-test("the Spec view opened at a statement after a press on the outline gives that statement the stop and the focus", async () => {
-  const issue = issueDetails();
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
-  holdTreeReads(client);
-  client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead(["r1", "r2"]));
-  for (const id of treeDocumentIds(issue)) {
-    client.setQueryData(artifactBlocksQuery(id).queryKey, []);
-  }
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const held: { navigate?: NavigateFunction } = {};
-  const view = drawStage("", { client, held, issue, preset: "conversation" });
-  try {
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-issue-body] [data-node-row]"),
-        "the stage drew no outline"
-      ).toBeInTheDocument()
-    );
-    await act(async () => window.dispatchEvent(new Event("pointerdown")));
-    await act(async () => held.navigate?.(`${presetPath(KEY, "spec")}#b-r2`));
-    const addressed = await waitFor(() => {
-      const row = rowOf(view, "spec#b-r2");
-      expect(
-        row,
-        `the Spec view opened at the statement's address left the focus on ${document.activeElement?.closest<HTMLElement>("[data-node-row]")?.dataset.nodeId ?? document.activeElement?.tagName}`
-      ).toHaveFocus();
-      return row;
-    });
-    await act(() => nextFrame());
-    expect(
-      addressed,
-      `the landing moved the focus to ${document.activeElement?.tagName}`
-    ).toHaveFocus();
-    expect(
-      [rowOf(view, "spec#b-r1").tabIndex, addressed.tabIndex],
-      "the address's statement took no tab stop"
-    ).toEqual([-1, 0]);
-  } finally {
-    view.unmount();
-    names.mockRestore();
-  }
-});
-
-test("a names line that stands again in the Spec view for a refusal it counted is drawn without speaking", async () => {
-  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  holdTreeReads(client);
-  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  names.mockRejectedValueOnce(new Error("offline"));
-  const view = drawStage("", { client, issue, preset: "spec" });
-  try {
-    await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
-    await act(async () => {
-      client.setQueryData(
-        issueCommentsQuery(KEY).queryKey,
-        TWO_THREADS.filter((comment) => comment.id !== "reply-b")
-      );
-    });
-    await waitFor(() =>
-      expect(
-        view.queryByText(STATE_LINES.names_unreadable),
-        "the names' line stayed once the names of the smaller set answered"
-      ).toBeNull()
-    );
-    names.mockReturnValueOnce(new Promise<never>(() => {}) as never);
-    await act(async () => {
-      client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
-    });
-    const words = await waitFor(() => view.getByText(STATE_LINES.names_unreadable));
-    expect(words, "the names' line said again a refusal it had counted").not.toHaveAttribute(
-      "role"
-    );
-    expect(view.queryByRole("alert"), "a line standing again spoke").toBeNull();
-  } finally {
-    view.unmount();
-    names.mockRestore();
   }
 });
 

@@ -20,7 +20,6 @@ import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { focusPageMain } from "../features/shell/roving";
 import { ROUTE_LOADERS } from "../route-loaders";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
@@ -55,15 +54,7 @@ afterEach(async () => {
   stubs = [];
 });
 
-function focusedRow(): string | null {
-  return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
-}
-
 const DRAFT = "A draft of mine.";
-
-function askRow(): Element | null {
-  return document.querySelector('[data-decisions-body] [data-node-id="ask-open"]');
-}
 
 /** The shell at `at`, signed in as alice, with the code of the route at `holds` held back: every
  *  route of the navigation loads on demand (`route-data.ts`), so a move to it leaves this page
@@ -200,31 +191,6 @@ test("a box the reader opened keeps its words and takes the focus again when the
   );
 });
 
-test("a second visit to the row an address names takes that row again", async () => {
-  const plain = `${presetPath(issue.key, "decisions")}?issue_page=new`;
-  shellAt(`${plain}&ask=ask-open`, "asks");
-
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  await waitFor(() => expect(askRow()).not.toBeNull());
-  await waitFor(() => expect(focusedRow(), "the address took no row").toBe("ask-open"), {
-    timeout: 5_000,
-  });
-  const row = askRow();
-
-  // Away to the view's own address and back to the one that names the row: a new history entry,
-  // which is a following of its own, over the tree the view already held.
-  await act(async () => steer.navigate?.(plain));
-  await act(async () => focusPageMain(screen.getByTestId("main-content")));
-  await act(async () => steer.navigate?.(`${plain}&ask=ask-open`));
-  await act(nextFrame);
-  await act(nextFrame);
-  expect(askRow(), "the view drew another row rather than the one it had").toBe(row);
-  await waitFor(() => expect(focusedRow(), "the second visit took no row").toBe("ask-open"), {
-    timeout: 5_000,
-  });
-});
-
 test("a reply the reader opened in a record keeps its words and takes the focus again when the shell draws it again", async () => {
   const thread = commentThreads.threads[0];
   const comment = thread === undefined ? undefined : thread.comment;
@@ -293,43 +259,6 @@ test("a control the reader moved to keeps the focus when the shell draws the pag
   ).toBe(chosen);
 });
 
-test("a group the reader closed stays closed when the shell draws the page again", async () => {
-  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new#b-untied`, "foot", "unsent-edits");
-
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  const group = await waitFor(() => {
-    const control = document.querySelector<HTMLElement>("[data-decisions-foot] button");
-    expect(control, "the view drew no foot").not.toBeNull();
-    return control as HTMLElement;
-  });
-  await waitFor(() =>
-    expect(
-      group.getAttribute("aria-expanded"),
-      "the address did not open the group its decision is behind"
-    ).toBe("true")
-  );
-  const reader = userEvent.setup();
-  await reader.click(group);
-  await waitFor(() =>
-    expect(group.getAttribute("aria-expanded"), "the reader's press did not close the group").toBe(
-      "false"
-    )
-  );
-
-  await awayAndBack("/unsent-edits");
-  await act(nextFrame);
-  await act(nextFrame);
-  expect(
-    document.querySelector("[data-decisions-foot] button"),
-    "the shell drew another foot rather than the one it had"
-  ).toBe(group);
-  expect(
-    group.getAttribute("aria-expanded"),
-    "the page drawn again opened the group the reader had closed"
-  ).toBe("false");
-});
-
 test("a reader choosing a recipient filter cancels the pending Back focus restore", async () => {
   shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "person");
 
@@ -376,7 +305,6 @@ test("a preset button the reader was on keeps the focus when the shell draws the
 
   await screen.findByTestId("issue-column");
   await act(nextFrame);
-  await waitFor(() => expect(askRow()).not.toBeNull());
   // A control of the page that belongs to no destination: the preset toolbar is a sibling of the
   // stage, so nothing but the page itself can give its focus back.
   const preset = await waitFor(() => {

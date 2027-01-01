@@ -8761,6 +8761,10 @@ function AddressedBody({
   );
 }
 
+function OutlineStage(props: SlotProps): ReactNode {
+  return <StageSlot {...props} views={{ ...VIEW_SLOTS, conversation: undefined }} />;
+}
+
 function renderAddressedBody(
   path: string,
   comments: readonly Comment[] | undefined,
@@ -10504,7 +10508,7 @@ test("a failed asks read draws its line over the tree and opens the page on its 
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -10552,7 +10556,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -10644,7 +10648,7 @@ test("a landing whose focus runs a handler that takes the focus away brings noth
   await landingWhoseFocusHandler("takes the focus away");
 });
 
-async function namesLineOverView(preset: "plan" | "verification", view: string): Promise<void> {
+async function namesLineOverView(preset: "plan", view: string): Promise<void> {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -10683,15 +10687,6 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
   }
 }
 
-test("under the Verification view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
-  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
-  try {
-    await namesLineOverView("verification", "Verification view");
-  } finally {
-    results.mockRestore();
-  }
-});
-
 test("under the Plan view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
   await namesLineOverView("plan", "Plan view");
 });
@@ -10717,7 +10712,7 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -10804,7 +10799,7 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
     const body = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -10873,7 +10868,7 @@ test("a failed results read draws its line over the tree, and the page opens on 
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY], issueResultsQuery(KEY).queryKey]
     );
@@ -10912,7 +10907,7 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY], issueResultsQuery(KEY).queryKey]
     );
@@ -10955,7 +10950,7 @@ test("with the asks read failed, the page opens on a question that waits on the 
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       issue,
       [["asks", KEY]]
     );
@@ -10990,7 +10985,7 @@ test("a failed asks read that answers with a question that waits before its Retr
     const body = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY], issueResultsQuery(KEY).queryKey]
     );
@@ -11040,7 +11035,7 @@ test("a failed comments read opens the page on its Retry where no question waits
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       undefined,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -11083,7 +11078,7 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
     const body = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -11152,7 +11147,7 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
     const body = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
-      StageSlot,
+      OutlineStage,
       undefined,
       [["asks", KEY]]
     );
@@ -11240,7 +11235,12 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     }) as never;
   });
   try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      [],
+      OutlineStage,
+      issueDetails()
+    );
     const { container } = body.view;
     await failedLines(container, 1, "one more names");
     expect(
@@ -11320,7 +11320,12 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
   });
   try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      [],
+      OutlineStage,
+      issueDetails()
+    );
     const { container } = body.view;
     await failedLines(container, 1, "one more names");
     expect(
@@ -11386,9 +11391,13 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
   const asks = spyOn(api, "listIssueAsks").mockRejectedValueOnce(serverDown());
   const asksOut = Promise.withResolvers<never>();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails(), [
-      issueAsksQuery(KEY).queryKey,
-    ]);
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      [],
+      OutlineStage,
+      issueDetails(),
+      [issueAsksQuery(KEY).queryKey]
+    );
     const { container } = body.view;
     await failedLines(container, 2, "asks and one more names");
     expect(
@@ -11464,7 +11473,12 @@ test("a names line both names reads stand failed by keeps its alert and the focu
     return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
   });
   try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      [],
+      OutlineStage,
+      issueDetails()
+    );
     const { container } = body.view;
     await failedLines(container, 1, "one more names");
     await framesPass();

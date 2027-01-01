@@ -24,7 +24,7 @@ import { coverageRead } from "../issue-page/spec-filter/spec-fixtures";
 const coverageKey = ["issue", "CORE-1", "coverage"];
 const plainKey = [...coverageKey, "plain"];
 const route = { key: "CORE-1", kind: "issue" } as const;
-const conversation = { key: "CORE-1", kind: "conversation" } as const;
+const conversation = { id: "comment-1", key: "CORE-1", kind: "comment" } as const;
 const path = "/api/v1/issues/CORE-1/coverage";
 
 function newVersion(): DispatchEvent {
@@ -156,7 +156,7 @@ for (const rowFirst of [true, false]) {
   test(`new page, ${order}: both readers draw the same tree answer on load and refresh`, async () => {
     const page = visit();
     const props = { issue: issueDetails(), route };
-    const row = <ViewRowSlot {...props} contentsPaned />;
+    const row = <ViewRowSlot {...props} />;
     const dashboard = <DashboardTab issueKey="CORE-1" page="new" />;
     try {
       page.draw(
@@ -204,7 +204,7 @@ function Outline({ rowFirst }: { rowFirst: boolean }): ReactNode {
   const issue = useQuery(issueQuery("CORE-1", true));
   if (issue.data === undefined) return <output>Loading issue</output>;
   const props = { issue: issue.data, route: conversation };
-  const row = <ViewRowSlot {...props} contentsPaned />;
+  const row = <ViewRowSlot {...props} />;
   const foot = <FootSlot {...props} />;
   return (
     <ProvidersSlot {...props}>
@@ -218,7 +218,7 @@ for (const rowFirst of [true, false]) {
   const order = rowFirst ? "row before foot" : "foot before row";
   test(`cold outline, ${order}: load and refresh each draw one tree answer`, async () => {
     const issue = Promise.withResolvers<IssueDetails>();
-    const page = visit(issue.promise, undefined, "/issues/CORE-1/conversation");
+    const page = visit(issue.promise, undefined, "/issues/CORE-1/comments/comment-1");
     const drafts = unsentDraftsOf(page.client);
     const name = composerNameOf(["issue-composer", "CORE-1"]);
     for (const version of [1, 2]) {

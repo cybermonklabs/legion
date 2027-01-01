@@ -162,7 +162,9 @@ test("the issue page drawn again after the shell's fallback opens on a row again
   try {
     render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[`/issues/${issue.key}/conversation?issue_page=new`]}>
+        <MemoryRouter
+          initialEntries={[`/issues/${issue.key}/comments/${comment.id}?issue_page=new`]}
+        >
           <AuthGate />
           <Steer />
         </MemoryRouter>

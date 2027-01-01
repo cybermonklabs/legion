@@ -24,8 +24,8 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
-import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
-import { stubReads } from "../features/issue-page/slots/stage-fixtures";
+import { answerTreeRead, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
+import { answerTodaysConversation, stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
 import { userPreferenceStorageKey } from "../features/shell/userPreference";
@@ -251,30 +251,25 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
-test("with the new page stored, a link to a row of the tree draws today's page with the tree, no frame of the new page and no margin", async () => {
+test("with the new page stored, a link to a row of the tree draws the new page with that row in its Conversation", async () => {
   const pageKey = userPreferenceStorageKey("alice", "issue.page");
   window.localStorage.setItem(pageKey, "outline");
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
   const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
   const row = `comment/${IDS.post}`;
-  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
-    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
-    return conversationPage([post]);
-  }) as never);
+  const reads = [...stubOutlineReads(), answerTreeRead([post])];
   api.getInbox = async () => [];
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
 
-    await waitFor(() =>
-      expect(document.querySelector(`[data-issue-page], [data-tree-row="${row}"]`)).not.toBeNull()
-    );
-    expect(document.querySelector("[data-issue-page]")).toBeNull();
-    expect(document.querySelector("[data-shell-layout]")).toHaveAttribute(
-      "data-shell-layout",
-      "standard"
-    );
-    expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+    const drawn = await waitFor(() => {
+      const found = document.querySelector(`[data-issue-page] [data-tree-row="${row}"]`);
+      expect(found, "the new page drew no row of the tree").not.toBeNull();
+      return found;
+    });
+    expect(drawn?.closest("[data-conversation-tree]")).not.toBeNull();
   } finally {
-    get.mockRestore();
+    for (const read of reads) read.mockRestore();
     window.localStorage.removeItem(pageKey);
   }
 });
@@ -554,6 +549,7 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
 });
 
 function stubOutlineReads(): { mockRestore(): void }[] {
+  answerTodaysConversation();
   return [
     ...stubReads(),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),

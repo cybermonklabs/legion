@@ -64,8 +64,8 @@ test("with `outline` stored and no tree parameter, the new page is drawn and the
   expect(pageAndMargin(PLAIN, "outline")).toEqual({ ...KEPT, page: "outline" });
 });
 
-test("with `outline` stored, the tree's address draws today's page, and the margin goes as the tree is drawn", () => {
-  expect(pageAndMargin(TREE, "outline")).toEqual({ ...TAKEN, page: "tabs" });
+test("with `outline` stored, the tree's address draws the new page, with its tree in Conversation, and the margin stays", () => {
+  expect(pageAndMargin(TREE, "outline")).toEqual({ ...KEPT, page: "outline" });
 });
 
 test("with nothing stored, today's page keeps the margin, and the tree's address takes it as before", () => {

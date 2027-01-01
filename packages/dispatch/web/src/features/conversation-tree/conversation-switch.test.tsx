@@ -5,12 +5,8 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import {
-  type TreeIssue,
-  useConversationHere,
-  useThreadsHere,
-} from "../conversation-tree/tree-here";
 import { useConversationPage, useThreadsRuledOut } from "./conversation-switch";
+import { type TreeIssue, useConversationHere, useThreadsHere } from "./tree-here";
 
 const KEY = "CORE-1";
 const STORED = "dispatch.conversation.page:alice";

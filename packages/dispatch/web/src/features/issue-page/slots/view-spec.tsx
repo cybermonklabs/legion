@@ -1,81 +1,77 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo } from "react";
-import { useLocation } from "react-router-dom";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
-import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { whoAmIQuery } from "../../../api/queries";
-import { EVENT_FRESH } from "../../refs/reference-target";
-import { useAddressTarget } from "../address-target";
-import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
-import { briefCounts } from "../IssueThreeThings";
-import { issueAddress } from "../issue-address";
-import { NoTooltips } from "../NoTooltips";
-import { useOutlineReads } from "../outline-reads";
-import { useOutlineRequest } from "../outline-request";
-import { EMPTY_STATE_LINES } from "../page-words";
-import { presetView } from "../presets";
-import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
-import { nodesInOrder } from "../tree-keys";
-import { blocksKey, type ReadKey } from "../tree-read-state";
-import { useTellsAddressDrawn } from "./refused-reads";
+import type { Artifact } from "../../../api/types";
+import { dangerText } from "../../../theme/shell-classes";
+import { holdsSpecDocument } from "../../conversation-tree/tree-here";
+import type { DocumentToolbar } from "../../doc/ProofDocument";
+import { SpecToolbar } from "../../issue/SpecToolbar";
+import { useRouteDocument } from "../../issue-documents/route-document";
+import { SpecDocument } from "../../issue-documents/SpecDocument";
+import { buildReferencePath, documentRoute } from "../../refs/routes";
 import type { ViewSlotProps } from "./stage";
+import { TreeViewPart, useIssueConversationPage } from "./tree-view";
 
-export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
-  const { hash, search } = useLocation();
-  const specSlug = primarySpec(issue)?.slug;
-  const address = issueAddress(route, search, hash, specSlug);
-  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
-  const counts = useMemo(
-    () => briefCounts({ namesHeld, readsHeld, root }, address.filter),
-    [address.filter, namesHeld, readsHeld, root]
-  );
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const { named, reveal } = useAddressTarget(root, address);
-  const revealed = reveal?.at(-1)?.id;
-  const view = useMemo(
-    () => presetView(root, "spec", address.filter, named),
-    [address.filter, named, root]
-  );
-  const documents = [primarySpec(issue), roleDocument(issue, "verification")];
-  const own: readonly ReadKey[] = [
-    "coverage",
-    "results",
-    "issue-decisions",
-    "asks",
-    ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
-  ];
-  const tells = useTellsAddressDrawn(failed, readsSettled, own, onAddressDrawn);
-  useLayoutEffect(() => {
-    if (!tells) return;
-    const rows = nodesInOrder(view.root).slice(1);
-    onAddressDrawn(rows.some(({ id }) => id === revealed));
-  }, [onAddressDrawn, revealed, tells, view.root]);
-  const request = useOutlineRequest();
-  const { onEditing, panels } = useOutlineEditing(issue);
+export function ViewSpecSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+  const navigate = useNavigate();
+  const page = useIssueConversationPage(issue);
+  const { artifactRoute, askId, commentId, drawn, highlightTerm, isPrimaryArtifactRoute } =
+    useRouteDocument(route, issue);
+  const [showDiff, setShowDiff] = useState(false);
+  const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const toolbarChange = useCallback((next: DocumentToolbar | undefined) => {
+    setToolbar(next);
+    if (next === undefined) setShowDiff(false);
+  }, []);
+  useEffect(() => onAddressDrawn(true), [onAddressDrawn]);
+  const spec = drawn.spec;
+  if (spec === undefined) {
+    return <p className={dangerText}>Could not load this issue&apos;s primary document.</p>;
+  }
+  const views = page.views;
+  const besideTree = views === "both";
+  const version = isPrimaryArtifactRoute ? artifactRoute?.version : undefined;
+  const chooseVersion = (artifact: Artifact, next: number | null) => {
+    setShowDiff(false);
+    navigate(buildReferencePath(documentRoute(artifact, next ?? undefined)));
+  };
+  const documentShown =
+    (views === "today" || (besideTree && holdsSpecDocument(spec))) &&
+    !(artifactRoute !== undefined && !isPrimaryArtifactRoute);
   return (
-    <NoTooltips>
-      {}
-      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto">
-        <SpecFilterBody
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          context={view.context}
-          counts={counts}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match}
-          holdsEscape={address.filter !== ""}
-          issue={issue}
-          namesLine={names}
-          onEditing={onEditing}
-          published={published}
-          reader={viewer}
-          readsSettled={readsSettled}
-          {...(request === undefined ? {} : { request })}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          root={root}
-          view={view.root}
-        />
-      </div>
-      <IssuePresetPanels {...panels} />
-    </NoTooltips>
+    <div className="space-y-6" data-view-spec="">
+      {views === "tree" || besideTree ? <TreeViewPart issue={issue} view="spec" /> : null}
+      {documentShown ? (
+        <div className="space-y-2">
+          {toolbar === undefined ? null : (
+            <div className="flex min-w-0 justify-end">
+              <SpecToolbar
+                isClosed={issue.closed_at !== null}
+                onShowDiffChange={setShowDiff}
+                onVersionChange={(next) => chooseVersion(spec, next)}
+                reference={documentRoute(spec, version)}
+                showDiff={showDiff}
+                toolbar={toolbar}
+                version={version}
+              />
+            </div>
+          )}
+          <SpecDocument
+            artifact={spec}
+            askId={askId}
+            besideTree={besideTree}
+            commentId={commentId}
+            highlightTerm={highlightTerm}
+            isClosed={issue.closed_at !== null}
+            issueKey={issue.key}
+            onToolbarChange={toolbarChange}
+            onVersionChange={(next) => chooseVersion(spec, next)}
+            owner={{ key: issue.key, kind: "issue" }}
+            showDiff={showDiff}
+            version={version}
+          />
+        </div>
+      ) : null}
+    </div>
   );
 }

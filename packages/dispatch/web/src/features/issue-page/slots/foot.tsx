@@ -12,12 +12,14 @@ import type { SlotProps } from "../slot-props";
 export function FootSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const conversation = address.preset === "conversation";
   return (
     <FootContents
       documentOpen={address.document !== undefined}
       issue={issue}
+      readMark={conversation && address.document === undefined}
       threads={address.preset === "threads"}
-      viewOn={address.preset !== "conversation"}
+      viewOn={!conversation || address.target === undefined}
     />
   );
 }
@@ -25,9 +27,11 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
 const FootContents = memo(function FootContents({
   documentOpen,
   issue,
+  readMark,
   threads,
   viewOn,
-}: Pick<SlotProps, "issue"> & BoxPlace & { readonly threads: boolean }): ReactNode {
+}: Pick<SlotProps, "issue"> &
+  BoxPlace & { readonly readMark: boolean; readonly threads: boolean }): ReactNode {
   const place: BoxPlace = { documentOpen, viewOn };
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const shown = useComposerShown(place);
@@ -35,11 +39,11 @@ const FootContents = memo(function FootContents({
   useFootInset(wrapper, shown && !threads, "page");
   return (
     <>
-      {place.viewOn || place.documentOpen ? null : (
+      {readMark ? (
         <div className="relative order-1 top-[calc(var(--issue-composer-height,0px)-0.75rem)]">
           <IssueReadMark issueKey={issue.key} />
         </div>
-      )}
+      ) : null}
       {threads ? null : (
         <div
           className="sticky bottom-0 z-(--layer-page-bar) order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"

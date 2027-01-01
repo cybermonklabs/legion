@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { keptThreadsSwitch } from "../issue/conversation-switch";
+import { keptThreadsSwitch } from "../conversation-tree/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { commentQuery, messageQuery } from "../refs/reference-target";
