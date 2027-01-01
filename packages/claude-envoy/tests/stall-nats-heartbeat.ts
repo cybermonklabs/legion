@@ -4,7 +4,7 @@ import { NatsConnectionImpl } from "@nats-io/nats-core/internal"
 const { TEST_STALL_NATS_URL: proxyUrl, TEST_STALL_NATS_OPTIONS: optionsPath } = process.env
 if (!proxyUrl || !optionsPath)
   throw new Error("the stall test must name its proxy and options file")
-const testPingInterval = Number(process.env.ENVOY_TEST_STALL_PING_MS)
+const testPingInterval = Number(process.env["ENVOY_TEST_STALL_PING_MS"])
 if (!Number.isSafeInteger(testPingInterval) || testPingInterval <= 0)
   throw new Error("the stall test must set a positive child heartbeat interval")
 
