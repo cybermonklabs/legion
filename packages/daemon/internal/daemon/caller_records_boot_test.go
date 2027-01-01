@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,6 +101,9 @@ func (s *recordServer) seen() (requests, bearers []string, updates []corev1.Conf
 // reads that kubeconfig (readBoot), carries its client in the plan (prepare), and builds the keeper
 // on that client (run). The runtime's own kubeconfig names an address where no server listens, so
 // only a keeper on the client of caller_records.kubeconfig can write the record that the test reads.
+// The kubeconfig has two contexts on that server, each with its own token user, and the block's
+// context names the one that is not current, so a client of the current context sends the wrong
+// bearer.
 func TestTheBootWritesTheCallerRecordWithTheClientOfTheCallerRecordsKubeconfig(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -107,8 +112,19 @@ func TestTheBootWritesTheCallerRecordWithTheClientOfTheCallerRecordsKubeconfig(t
 	// upper-case hex digits, lowercased.
 	name := strings.ToLower(cfg.Project) + "-callers"
 	records, cluster := newRecordServer(t, name)
-	const token = "caller-records-test-token"
-	cfg.CallerRecords = &config.CallerRecordsConfig{Issuer: callerIssuer, Kubeconfig: callerRecordsKubeconfig(t, cluster, "    token: "+token+"\n")}
+	const token, currentToken = "caller-records-test-token", "current-context-test-token"
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	body := "apiVersion: v1\nkind: Config\n" +
+		"clusters:\n- name: records\n  cluster:\n" + cluster +
+		"users:\n- name: current\n  user:\n    token: " + currentToken + "\n" +
+		"- name: caller-records\n  user:\n    token: " + token + "\n" +
+		"contexts:\n- name: current\n  context:\n    cluster: records\n    user: current\n" +
+		"- name: caller-records\n  context:\n    cluster: records\n    user: caller-records\n" +
+		"current-context: current\n"
+	if err := os.WriteFile(kubeconfig, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the kubeconfig: %v", err)
+	}
+	cfg.CallerRecords = &config.CallerRecordsConfig{Issuer: callerIssuer, Kubeconfig: kubeconfig, Context: "caller-records"}
 	o := fakeRuntime(callerSourceRuntime{fake.NewRuntime()}, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	startDaemon(t, cfg, o)
@@ -133,7 +149,7 @@ func TestTheBootWritesTheCallerRecordWithTheClientOfTheCallerRecordsKubeconfig(t
 	requests, bearers, _, _ := records.seen()
 	for i, bearer := range bearers {
 		if bearer != "Bearer "+token {
-			t.Errorf("the request %s to the record's server carried the Authorization %q, want the bearer of the caller_records.kubeconfig user", requests[i], bearer)
+			t.Errorf("the request %s to the record's server carried the Authorization %q, want the bearer of the user of the context that caller_records.context names", requests[i], bearer)
 		}
 	}
 }

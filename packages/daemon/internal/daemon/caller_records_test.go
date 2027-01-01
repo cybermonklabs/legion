@@ -455,8 +455,13 @@ type testAuthProviderPlugin struct{}
 func (testAuthProviderPlugin) WrapTransport(rt http.RoundTripper) http.RoundTripper { return rt }
 func (testAuthProviderPlugin) Login() error                                         { return nil }
 
-// unreachableCluster is the lines of a kubeconfig cluster whose server no request reaches.
+// unreachableCluster is the lines of a kubeconfig cluster whose https server no request reaches.
 const unreachableCluster = "    server: https://127.0.0.1:1\n"
+
+// unreachableHTTPCluster is the lines of a kubeconfig cluster whose http server no request
+// reaches. client-go reads no user of a kubeconfig for an http server: its rest.Config has no exec
+// and no auth-provider block, and it makes a client that sends no credentials.
+const unreachableHTTPCluster = "    server: http://127.0.0.1:1\n"
 
 // callerRecordsKubeconfig writes a kubeconfig whose one cluster has the lines cluster, indented
 // under `cluster:`, and whose one user has the lines user, indented under `user:`, and returns its
@@ -475,6 +480,9 @@ func callerRecordsKubeconfig(t *testing.T, cluster, user string) string {
 	return path
 }
 
+// TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesATokenUser refuses each
+// user for an https and for an http server. For the http server, client-go itself makes a client of
+// both users, so only a refusal that reads the user from the kubeconfig file refuses them.
 func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesATokenUser(t *testing.T) {
 	t.Parallel()
 	if err := registerTestAuthProvider(); err != nil {
@@ -488,19 +496,27 @@ func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesAToken
 		})
 	}
 	command := filepath.Join(t.TempDir(), "credential")
-	for _, refused := range []struct{ name, user, says string }{
+	// The auth-provider refusal must give the auth-provider reason, not the exec user's reason about
+	// a credential command, so it must not say "command".
+	for _, refused := range []struct{ name, user, says, because, never string }{
 		{"exec", "    exec:\n" +
 			"      apiVersion: client.authentication.k8s.io/v1\n" +
 			"      command: " + strconv.Quote(command) + "\n" +
-			"      interactiveMode: Never\n", "its user is an exec user"},
-		{"auth-provider", "    auth-provider:\n      name: " + testAuthProvider + "\n", "its user is an auth-provider user (" + testAuthProvider + ")"},
+			"      interactiveMode: Never\n", "its user is an exec user",
+			"client-go does not end that command when a request ends", ""},
+		{"auth-provider", "    auth-provider:\n      name: " + testAuthProvider + "\n", "its user is an auth-provider user (" + testAuthProvider + ")",
+			"client-go does not make an auth-provider plugin end its work when a request ends", "command"},
 	} {
-		kubeconfig := callerRecordsKubeconfig(t, unreachableCluster, refused.user)
-		kube, err := clientOf(kubeconfig)
-		want := "caller_records.kubeconfig " + kubeconfig + ": " + refused.says
-		if kube != nil || err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("callerRecordsClient of a kubeconfig whose user has an %s block = a client %t, error %v; want no client and a refusal that starts %q",
-				refused.name, kube != nil, err, want)
+		for _, server := range []struct{ scheme, cluster string }{{"https", unreachableCluster}, {"http", unreachableHTTPCluster}} {
+			kubeconfig := callerRecordsKubeconfig(t, server.cluster, refused.user)
+			kube, err := clientOf(kubeconfig)
+			want := "caller_records.kubeconfig " + kubeconfig + ": " + refused.says
+			if kube != nil || err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), refused.because) ||
+				(refused.never != "" && strings.Contains(err.Error(), refused.never)) {
+				t.Errorf("callerRecordsClient of a kubeconfig whose %s server has a user with an %s block = a client %t, error %v; "+
+					"want no client and a refusal that starts %q, says %q and does not say %q",
+					server.scheme, refused.name, kube != nil, err, want, refused.because, refused.never)
+			}
 		}
 	}
 

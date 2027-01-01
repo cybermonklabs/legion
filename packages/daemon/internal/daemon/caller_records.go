@@ -14,26 +14,29 @@ import (
 
 const callerRecordsKey = "caller_records"
 
-// callerRecordsClient refuses two kinds of kubeconfig user. An exec user runs a credential command,
-// and client-go runs that command without the request's context, so a cancelled request stays
-// blocked until the command exits, and a pass could outlive callerrecord's one-minute bound on a
-// pass. An auth-provider user names an in-process plugin, and the daemon links no such plugin.
+// callerRecordsClient refuses two kinds of kubeconfig user. It reads the user from the kubeconfig
+// file, not from the rest.Config, because client-go leaves the user out of the rest.Config for a
+// server that is not https. An exec user runs a credential command, and client-go runs that command
+// without the request's context, so a cancelled request stays blocked until the command exits, and
+// a pass could outlive callerrecord's one-minute bound on a pass. An auth-provider user names an
+// in-process plugin, and client-go does not make a plugin end its work when a request ends: its
+// own oidc plugin refreshes a token with context.Background and an http.Client with no timeout.
 func callerRecordsClient(cfg config.Config) (kubernetes.Interface, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil, fmt.Errorf("%s is set, but the runtime %s tells the daemon no caller a record can list", callerRecordsKey, cfg.Runtime.Name)
 	}
 	block := *cfg.CallerRecords
-	rc, err := restConfigOf(block.Kubeconfig, block.Context, callerRecordsKey)
+	rc, user, err := restConfigOf(block.Kubeconfig, block.Context, callerRecordsKey)
 	if err != nil {
 		return nil, err
 	}
 	switch {
-	case rc.ExecProvider != nil:
+	case user != nil && user.Exec != nil:
 		return nil, fmt.Errorf("%s.kubeconfig %s: its user is an exec user, which runs a credential command, and client-go does not end that command when a request ends, "+
 			"so a request for the caller record could last longer than the one-minute limit of a pass", callerRecordsKey, block.Kubeconfig)
-	case rc.AuthProvider != nil:
-		return nil, fmt.Errorf("%s.kubeconfig %s: its user is an auth-provider user (%s), which this build of the daemon cannot use: it links no auth-provider plugin",
-			callerRecordsKey, block.Kubeconfig, rc.AuthProvider.Name)
+	case user != nil && user.AuthProvider != nil:
+		return nil, fmt.Errorf("%s.kubeconfig %s: its user is an auth-provider user (%s), and client-go does not make an auth-provider plugin end its work when a request ends, "+
+			"so a request for the caller record could last longer than the one-minute limit of a pass", callerRecordsKey, block.Kubeconfig, user.AuthProvider.Name)
 	}
 	kube, err := kubernetes.NewForConfig(rc)
 	if err != nil {

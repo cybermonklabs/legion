@@ -982,13 +982,18 @@ The pass reads the callers from the runtime's watch cache.
 After a watch breaks, the cache keeps its last state until a new list returns.
 While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
 If the list or the watch call fails, the pass fails and writes nothing.
-No running caller gets a higher class than it should: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
+A pass that writes the record gives each caller the class that the pass read from the store, so no pass writes a higher class than the store holds when that pass reads the classes.
+The UID of a pod that ended is not used again.
+A failed pass writes nothing, so the record keeps the entries and the classes of the last pass that wrote it.
+Thus, when the class of an issue drops while its pod runs, for example when the issue is no longer P0, the entry of the pod keeps the previous class until the next pass that writes the record.
+If no pass writes the record, the previous class stops counting 3 minutes after the record's `writtenAt`, when the gateway stops counting the record ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
 
 The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 The grant has no create, no delete, no list and no watch.
 The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
 The daemon refuses an `exec` user of that kubeconfig, because client-go does not end its credential command when a request ends, so a pass could last longer than one minute.
-The daemon also refuses an `auth-provider` user, which this build of the daemon cannot use: it links no `auth-provider` plugin.
+The daemon also refuses an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends, so a pass could last longer than one minute.
+The daemon reads the user from the kubeconfig file, so it refuses these users for an `http` server too, where client-go does not read the user.
 Without the object or the grant, the daemon still boots and runs its pods.
 It writes nothing, logs one warning, and tries again each minute.
 When a pass writes the record again, the daemon logs one line.
