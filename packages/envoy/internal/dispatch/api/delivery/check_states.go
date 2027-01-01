@@ -872,7 +872,6 @@ type publishedCheckState struct {
 	ciLogURL       string
 	ciJobName      string
 	failedCIRunIDs []int64
-	eventSeq       int64
 	eventHeld      bool
 }
 
@@ -894,9 +893,6 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 }
 
 func (p publishedCheckState) published(state checkStateAt) bool {
-	if p.eventSeq == 0 {
-		return false
-	}
 	if !p.eventHeld {
 		return p.sameVerdict(state)
 	}
@@ -922,7 +918,7 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 	for _, state := range head.states {
 		row := published[checkStateKey{head.repo, head.head, state.check}]
 		passes := !state.deferred && state.state == model.PassStandsYes
-		lastToldPassing := row.eventSeq != 0 && row.state == model.PassStandsYes
+		lastToldPassing := row.state == model.PassStandsYes
 		if !passes && !lastToldPassing {
 			return false
 		}
@@ -1154,10 +1150,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
 		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
-		listTold := sameSet && setRow.eventSeq != 0
 		wakeForRemoval := setHeld && !sameSet && removalWakesFollowers(head, setRow.checks, published)
 		storeNamedSet := func() error {
-			if listTold || setEventSeq == 0 {
+			if sameSet || setEventSeq == 0 {
 				return nil
 			}
 			return upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, nil)
@@ -1202,7 +1197,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 				return settled, err
 			}
 		}
-		if listTold {
+		if sameSet {
 			stampLegacy = stampLegacy || setRow.unstamped
 			if scopeCleared || taskWorkflow && setRow.unstamped || setRow.artifact != core.DerefString(artifact) || !setRow.samePullChecks(head) ||
 				!slices.Equal(slices.Sorted(slices.Values(setRow.pullRequests)), slices.Sorted(slices.Values(head.pullRequests))) {
@@ -1224,10 +1219,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			continue
 		}
 		if setEventSeq == 0 {
-			if deferred && (!setHeld || sameSet) {
+			if deferred && !setHeld {
 				continue
 			}
-			notReady := setHeld && !sameSet && !wakeForRemoval
+			notReady := setHeld && !wakeForRemoval
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: notReady,
@@ -1454,7 +1449,7 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq,
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case,
 		       coalesce(s.ci_result_id, ''), coalesce(s.ci_log_url, ''), coalesce(s.ci_job_name, ''),
 		       e.id is not null, e.payload->'results', e.payload->'failed_ci_run_ids'
 		from check_states s
@@ -1467,7 +1462,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq,
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase,
 			&row.ciResult, &row.ciLogURL, &row.ciJobName, &row.eventHeld, &row.results, &row.failedCIRunIDs); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)

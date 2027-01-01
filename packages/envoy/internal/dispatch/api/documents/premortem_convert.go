@@ -33,8 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-var PremortemConverter = model.Actor{Kind: "system", ID: "premortem-convert"}
-
 type PremortemEntry struct {
 	Risk   int      `json:"risk" required:"true"`
 	Checks []string `json:"checks" required:"true"`
@@ -477,14 +475,6 @@ func checksOf(entries []PremortemEntry) []string {
 		checks = append(checks, entry.Checks...)
 	}
 	return checks
-}
-
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
-	unlocked, err := issuekit.LockReasoningOwners(ctx, tx, reader, key, checksOf(entries))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, fmt.Errorf("lock the issue %s and the documents of the checks its map names: %w", key, err)
-	}
-	return convertLockedPremortem(ctx, tx, broker, proving, recorded, reader, key, slug, entries, unlocked, dryRun)
 }
 
 func missingPremortem(key, slug string) error {
