@@ -77,7 +77,7 @@ func (c *cluster) runSessionListener(t testing.TB) {
 			t.Fatalf("the session listener ended before it served:\n%s", s.Output.String())
 		}
 		held := c.stores(t, admin)
-		lacks := slices.DeleteFunc(append(bus.ListenerBuckets(), bus.LastSeenBucket), func(bucket string) bool { return slices.Contains(held, "KV_"+bucket) })
+		lacks := slices.DeleteFunc(bus.ListenerBuckets(), func(bucket string) bool { return slices.Contains(held, "KV_"+bucket) })
 		return fmt.Sprintf("the hub lacks %v; its output ends:\n%s", lacks, processhub.LastLines(s.Output.String(), 20)), len(lacks) == 0 && l.serves(t, s)
 	})
 	s.stop(t)
@@ -133,9 +133,25 @@ func (c *cluster) runMakers(t testing.TB) {
 	c.runSessionListener(t)
 }
 
+func (c *cluster) makeLastSeen(t testing.TB) {
+	t.Helper()
+	conn, js := c.connect(t, 0), c.jetStream(t)
+	ask(t, c, "make the "+bus.LastSeenBucket+" bucket", func(ctx context.Context) (bus.KeyValue, error) {
+		return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
+			Bucket:   bus.LastSeenBucket,
+			History:  1,
+			TTL:      4*time.Hour + 15*time.Minute,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		})
+	})
+	c.did("the admin made %s, as the hub's deploy does", bus.LastSeenBucket)
+}
+
 func (c *cluster) fillFull(t testing.TB, p process) {
 	t.Helper()
 	c.runMakers(t)
+	c.makeLastSeen(t)
 	c.lowerSettings(t)
 	if p.binary == listenerBinary {
 		c.markPrivateProjectsSynced(t)
