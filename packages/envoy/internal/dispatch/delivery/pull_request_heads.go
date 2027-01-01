@@ -3573,7 +3573,7 @@ func RepositoryUnreadable(err error) bool {
 // atHead reports whether a retained pull request heads the commit. If no retained
 // row heads the commit, the results reader may hold the read until a head is stored
 // where it hears the events that write that head, bounded by CommitPullHeldMost, or by
-// CommitPullMergedHeldMost where every row is merged.
+// CommitPullMergedHeldMost where every row is merged and has an issue.
 // Otherwise it settles for CommitPullSettledFor only if it stored a row; an empty
 // answer holds only for the claim's span.
 // The rows written say nothing of it on their own: the row of a pull request whose head has

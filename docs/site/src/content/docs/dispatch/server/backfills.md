@@ -124,7 +124,9 @@ A server of the release before this one records no session's use, and one of a l
 
 To run the fill, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills;`: the fill has not begun while they say true and 0.
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where table_name not in ('check_ins', 'embedding_issue_sources', 'search_coverage_issues');`: the fill has not begun while they say true and 0.
+   The query leaves out three steps that are recorded as started and ended although the fill did not run them.
+   The migration of `check_ins` records its own, and the worker records the other two when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 

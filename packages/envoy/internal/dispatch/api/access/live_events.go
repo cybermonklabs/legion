@@ -432,6 +432,10 @@ func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) 
 	if err != nil {
 		return err
 	}
+	if event.Event.Type == wireevents.GitHubRepositoryInvalidatedEvent && !names.viewer.Open {
+		event.Event.Payload = wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: true}
+		changed = true
+	}
 	if changed {
 		if event.Encoded, err = core.EncodeLiveEvent(event.Event); err != nil {
 			return err
@@ -559,10 +563,14 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	case model.RoleUndeliveredEventType, model.ResultSuperseded.Type():
 		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
-		if ownAgentMark(caller, viewer, event) {
+		switch {
+		case ownAgentMark(caller, viewer, event):
 			return eventSeen
+		case !viewer.Open:
+			return eventHidden
+		default:
+			return eventAsked
 		}
-		return eventAsked
 	}
 	switch {
 	case event.Project == "":

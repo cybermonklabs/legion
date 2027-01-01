@@ -584,120 +584,120 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
   if names_comments then
   perform 1 from "public"."comments" p
   join (
-    select distinct "id" from (
-select p."id" from (select distinct t."id" from (
+    select distinct "created_at", "id" from (
+select p."created_at", p."id" from (select distinct t."id" from (
 select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 ) t where ((t.kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.id))
 union all
-select p."id" from (select distinct t."id" from (
+select p."created_at", p."id" from (select distinct t."id" from (
 select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 ) t where ((t.kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."from_id" from (
+select p."created_at", p."id" from (select distinct t."from_id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t where ((t.from_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.from_id))
 union all
-select p."id" from (select distinct t."from_id" from (
+select p."created_at", p."id" from (select distinct t."from_id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t where ((t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.from_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.artifact_id, ''::text as kind, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)
 ) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.artifact_id, ''::text as kind, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.ask_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)
 ) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.ask_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."comment_id" from (
+select p."created_at", p."id" from (select distinct t."comment_id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t) t join "public"."comments" p on ((p.id = t.comment_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.comment_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
   as input(message_id, to_kind, to_id)
 ) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
 union all
-select p."id" from (select distinct t."to_id" from (
+select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
   as input(message_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
     ) candidates
-  ) lock_input_keys using ("id")
-  order by p."id"
+  ) lock_input_keys using ("created_at", "id")
+  order by p."created_at", p."id"
   for key share of p;
   end if;
   if names_check_results then
