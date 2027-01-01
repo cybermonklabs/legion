@@ -2,9 +2,14 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -112,6 +117,8 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 		want          string
 		mayWait       bool
 		keptFirst     bool
+		rollsBack     bool
+		oldFirst      bool
 	}{
 		{name: "the available parent", parentState: supervise.StateReady, want: parent},
 		{name: "the unavailable parent", parentState: supervise.StateFailed, want: parent, mayWait: true},
@@ -119,6 +126,8 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 		{name: "the new parent after the first publish was kept", parentState: supervise.StateReady, newParent: otherParent, keptFirst: true, want: otherParent},
 		{name: "the child recovered", parentState: supervise.StateReady, childRecovers: true},
 		{name: "a claim failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent},
+		{name: "rollback removes the unsent retry promise", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent, rollsBack: true},
+		{name: "rollback keeps the older daemon's first publish", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent, rollsBack: true, oldFirst: true},
 		{name: "a claim failure an earlier daemon queued before the child recovered", parentState: supervise.StateReady, childRecovers: true, queuedEarlier: &claimFailedEarlier},
 		{name: "a task launch failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &taskLaunchFailedEarlier, want: parent},
 	} {
@@ -165,6 +174,15 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var oldFirst record.FirstPublish
+			if tc.oldFirst {
+				oldFirst = record.FirstPublish{Message: "previous daemon's notice",
+					Payload:   `{"kind":"worker-died","role":"architect","reason":"LEGION-4's own architect failed; the daemon starts it again at its next phase start"}`,
+					DedupeKey: record.OutboxPublishKey(source, queuedAt)}
+				if _, err := rig.pool.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, source, oldFirst); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.newParent != "" {
 				if _, err := rig.pool.Exec(ctx, `update issues set parent = $2 where key = $1`, child, tc.newParent); err != nil {
 					t.Fatal(err)
@@ -180,6 +198,9 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 			}
 
 			publisher := &outboxPublisher{}
+			if tc.rollsBack {
+				publisher.answers(errors.New("publisher stopped before sending the first publication"))
+			}
 			rig.runner.notices = publisher
 			if drained, _ := rig.runner.drain(ctx, child, record.LaneKinds(record.LaneBoard)); !drained {
 				t.Fatal("the child's notice lane did not drain")
@@ -190,6 +211,37 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 			}
 			if got := publisher.topics(); !slices.Equal(got, want) && !(tc.mayWait && len(got) == 0) {
 				t.Fatalf("the failure notice was sent to %v, want %v", got, want)
+			}
+			if tc.rollsBack {
+				var kept record.FirstPublish
+				if err := rig.pool.QueryRow(ctx, `select first_publish from outbox where kind = 'notice' and issue = $1`, child).Scan(&kept); err != nil {
+					t.Fatalf("read the publication kept before the refused send: %v", err)
+				}
+				if tc.oldFirst {
+					attempt := publisher.publishes()[0]
+					if got, ok := attempt.payload.(json.RawMessage); kept != oldFirst || attempt.key != oldFirst.DedupeKey ||
+						attempt.message != oldFirst.Message || !ok || string(got) != oldFirst.Payload {
+						t.Fatalf("the older daemon's kept publication changed before rollback: kept %+v, attempted %+v, want %+v", kept, attempt, oldFirst)
+					}
+				} else if !strings.Contains(kept.Payload, "The daemon retries the failed claim after its retry delay.") {
+					t.Fatalf("the outbox kept %q before sending, want the automatic retry promise", kept.Payload)
+				}
+				statement, err := os.ReadFile("../store/child_architect_retry_way_back.sql")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.pool.Exec(ctx, strings.ReplaceAll(string(statement), "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
+					t.Fatalf("roll back automatic child architect retries: %v", err)
+				}
+				var after record.FirstPublish
+				err = rig.pool.QueryRow(ctx, `select first_publish from outbox where kind = 'notice' and issue = $1`, child).Scan(&after)
+				if tc.oldFirst {
+					if err != nil || after != oldFirst {
+						t.Fatalf("after rollback the older daemon's publication is %+v (%v), want %+v", after, err, oldFirst)
+					}
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("rollback left the unsent automatic retry promise: %+v (%v)", after, err)
+				}
 			}
 			if tc.keptFirst {
 				id, at, _, ok := record.ParseOutboxKey(publisher.publish[0].key)

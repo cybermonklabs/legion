@@ -179,6 +179,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/notify:testdata/publish/200-holder.json",  # keep
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
+    "//packages/daemon/internal/store:child_architect_retry_way_back.sql",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/envoy/githubreceipts:all_files",  # keep
