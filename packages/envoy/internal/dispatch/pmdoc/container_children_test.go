@@ -159,7 +159,7 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 			after := *before
 			after.Children = test.edit(slices.Clone(before.Children))
 
-			_, read, ok := partsToRead(before, &after)
+			_, read, ok := partsToRead(before, &after, nil)
 			ok = ok && sharesFence(before, &after)
 
 			if ok != (test.want != nil) {
