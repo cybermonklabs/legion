@@ -232,11 +232,6 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	if _, err := uuid.Parse(id); err != nil {
-		h.Kit.Refuse(w, r, NoAsk(id))
-		return
-	}
 	if slices.Contains(query.Include, marked) {
 		if _, held := h.heldAsk(w, r); !held {
 			return
@@ -246,10 +241,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id), include.showing())
-	if errors.Is(err, asks.ErrNone) {
-		err = NoAsk(id)
-	}
+	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), include.showing())
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -266,6 +258,17 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, rows[0])
+}
+
+func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, showing asking.Showing) (asking.Shown, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return asking.Shown{}, NoAsk(id)
+	}
+	found, err := h.Asks.Show(ctx, nil, reader, asks.One(id), showing)
+	if errors.Is(err, asks.ErrNone) {
+		err = NoAsk(id)
+	}
+	return found, err
 }
 
 // ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.

@@ -141,3 +141,23 @@ test("the Retry of a rewrite that the earlier page kept too long ago to resend a
   expect(after.mock.calls[0]?.[2].key).toBe(key);
   expect(before).not.toHaveBeenCalled();
 });
+
+test("a rewrite that the page kept at its replaced address goes there once, under its key", async () => {
+  const request = { ...EARLIER_REQUEST, path: "/api/v2/asks/ask-1/instructed-rewrites" };
+  const sent = now().mockImplementation(never);
+  const { key, kept } = await keptBeforeReload({ ...PRESS, request });
+  sent.mockClear();
+  const final = answerRoute<RewriteRoute>("PUT", "/api/v2/asks/*/rewrite");
+  const landed = Promise.withResolvers<AskRewriteAnswer>();
+  sent.mockImplementation(() => landed.promise);
+
+  reload(key, { ...kept, detail: INSTRUCTIONS, kind: "ask-rewrite" }, 1_000);
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  expect(sent.mock.calls[0]?.[1]).toEqual({ instructions: INSTRUCTIONS });
+  expect(sent.mock.calls[0]?.[2].key).toBe(key);
+  await act(async () => landed.resolve(STARTED));
+
+  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(final).not.toHaveBeenCalled();
+});
