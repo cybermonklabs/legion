@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,8 +18,31 @@ import (
 const (
 	searchReadFile          = "search-read.json"
 	expectSearchReadFlag    = "--expect-search-read"
-	campaignSearchReadLimit = 20 * time.Minute
+	campaignSearchReadLimit = 2 * time.Hour
+
+	searchReadCompleteField = "complete"
+	searchReadGrowthBytes   = 256 << 20
+	searchReadSlowS         = 15
 )
+
+const searchReadRelationsSQL = `select w.name, pg_relation_size(w.oid), pg_size_bytes(current_setting('effective_cache_size'))
+  from pg_class t
+ cross join lateral (
+   select i.indexrelid, 1, 'index of the long texts'::text from pg_index i where i.indrelid = t.reltoastrelid
+   union all
+   select to_regclass('public.search_items_search')::oid, 2, 'index by words'
+   union all
+   select t.oid, 3, 'table'
+   union all
+   select t.reltoastrelid, 4, 'long texts'
+ ) w(oid, step, name)
+ where t.oid = to_regclass('public.search_items') and w.oid <> 0
+ order by w.step`
+
+type searchReadRelation struct {
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+}
 
 type searchRead struct {
 	Expected            bool       `json:"expected"`
@@ -30,6 +54,62 @@ type searchRead struct {
 	Said                string     `json:"said,omitempty"`
 	SinceDatabaseStartS *float64   `json:"since_database_start_s,omitempty"`
 	WaitedS             *float64   `json:"waited_s,omitempty"`
+
+	Relations     []searchReadRelation `json:"relations,omitempty"`
+	CacheBytes    int64                `json:"effective_cache_size_bytes,omitempty"`
+	ExpectedBytes *int64               `json:"expected_bytes,omitempty"`
+	Bytes         *int64               `json:"bytes,omitempty"`
+	LeftOut       []string             `json:"left_out,omitempty"`
+	Refused       string               `json:"refused,omitempty"`
+}
+
+type searchReadCount struct {
+	Count     int `json:"count"`
+	OverLimit int `json:"over_limit"`
+}
+
+type searchesByRead struct {
+	LimitS    float64          `json:"limit_s"`
+	UntilRead searchReadCount  `json:"until_read"`
+	AfterRead *searchReadCount `json:"after_read,omitempty"`
+}
+
+func (r *searchRead) judge() {
+	var held, expected int64
+	for _, relation := range r.Relations {
+		held += relation.Bytes
+		if held <= r.CacheBytes {
+			expected = held
+		}
+	}
+	growth := min(searchReadGrowthBytes, expected/10)
+	fields, _ := serverLineFields(r.Said)
+	r.ExpectedBytes, r.Bytes, r.LeftOut, r.Refused = &expected, nil, nil, ""
+	if n, err := strconv.ParseInt(fields["bytes"], 10, 64); err == nil {
+		r.Bytes = &n
+	}
+	complete, said := fields[searchReadCompleteField]
+	if complete == "true" {
+		return
+	}
+	if r.Bytes != nil {
+		var upTo int64
+		for _, relation := range r.Relations {
+			if upTo += relation.Bytes; upTo > *r.Bytes+growth {
+				r.LeftOut = append(r.LeftOut, relation.Name)
+			}
+		}
+	}
+	switch {
+	case said && held > r.CacheBytes:
+	case said:
+		r.Refused = fmt.Sprintf("the server calls it incomplete, though effective_cache_size, %d bytes, has room for the %d bytes of its relations%s", r.CacheBytes, held, r.saidText())
+	case r.Bytes == nil:
+		r.Refused = "its line gives neither " + searchReadCompleteField + " nor bytes"
+	case *r.Bytes < expected-growth:
+		r.Refused = fmt.Sprintf("it read %d bytes of the %d that its relations hold and effective_cache_size, %d bytes, has room for; not read whole: %s",
+			*r.Bytes, expected, r.CacheBytes, strings.Join(r.LeftOut, ", "))
+	}
 }
 
 func (r *searchRead) sinceStart() {
@@ -48,33 +128,71 @@ func (r *searchRead) text() string {
 	case r.ReadAt == nil:
 		return "no server had read " + read + " when the step's servers stopped, by their logs"
 	}
-	s := fmt.Sprintf("%s had read %s %.0f s after the database's start", r.Pod, read, r.ReadAt.Sub(*r.DatabaseStartedAt).Seconds()) + r.saidText()
+	after := r.ReadAt.Sub(*r.DatabaseStartedAt)
+	s := fmt.Sprintf("%s had read %s %.0f s after the database's start (%.1f min)", r.Pod, read, after.Seconds(), after.Minutes()) + r.saidText()
+	if r.ExpectedBytes != nil {
+		s += fmt.Sprintf(", of %d bytes expected", *r.ExpectedBytes)
+	}
 	if r.WaitedS != nil {
 		s += fmt.Sprintf(" (the load waited %.0f s for it)", *r.WaitedS)
+	}
+	switch {
+	case r.Refused != "":
+		s += "; that read does not count: " + r.Refused
+	case len(r.LeftOut) > 0:
+		s += fmt.Sprintf("; effective_cache_size, %d bytes, has no room for all of its relations; not read whole: %s", r.CacheBytes, strings.Join(r.LeftOut, ", "))
 	}
 	return s
 }
 
 func (r *searchRead) saidText() string {
 	fields, _ := serverLineFields(r.Said)
-	var known, further []string
+	var said []string
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		switch said := name + "=" + fields[name]; {
-		case slices.Contains([]string{"time", "level", "msg"}, name):
-		case slices.Contains([]string{"relations", "bytes", "seconds"}, name) || slices.Contains([]string{"", "0", "false", "[]"}, fields[name]):
-			known = append(known, said)
-		default:
-			further = append(further, said)
+		if !slices.Contains([]string{"time", "level", "msg"}, name) {
+			said = append(said, name+"="+fields[name])
 		}
 	}
-	var s string
-	if len(known) > 0 {
-		s = ", by its line " + strings.Join(known, " ")
+	if len(said) == 0 {
+		return ""
 	}
-	if len(further) > 0 {
-		s += ", a further field of which says that the read left something out: " + strings.Join(further, " ")
+	return ", by its line " + strings.Join(said, " ")
+}
+
+func (r *searchRead) searches(lines []requestLine, end time.Time) *searchesByRead {
+	if r.DatabaseStartedAt == nil {
+		return nil
 	}
-	return s
+	counted := func(from, to time.Time) searchReadCount {
+		var n searchReadCount
+		for _, line := range lines {
+			if inWindow(line.At, from, to) {
+				n.Count++
+				if line.ElapsedMS > searchReadSlowS*1000 {
+					n.OverLimit++
+				}
+			}
+		}
+		return n
+	}
+	by := &searchesByRead{LimitS: searchReadSlowS}
+	if r.ReadAt == nil {
+		by.UntilRead = counted(*r.DatabaseStartedAt, end)
+		return by
+	}
+	by.UntilRead, by.AfterRead = counted(*r.DatabaseStartedAt, *r.ReadAt), new(counted(*r.ReadAt, end))
+	return by
+}
+
+func (by *searchesByRead) text() string {
+	if by == nil {
+		return ""
+	}
+	if by.AfterRead == nil {
+		return fmt.Sprintf("; %d of the %d searches that ended from the database's start to the step's end took over %.0f s", by.UntilRead.OverLimit, by.UntilRead.Count, by.LimitS)
+	}
+	return fmt.Sprintf("; %d of the %d searches that ended until then took over %.0f s, and %d of the %d after it", by.UntilRead.OverLimit, by.UntilRead.Count, by.LimitS,
+		by.AfterRead.OverLimit, by.AfterRead.Count)
 }
 
 func searchReadRestartsText(dir string) []string {
@@ -89,13 +207,14 @@ func searchReadRestartsText(dir string) []string {
 		}
 		step := strings.TrimSuffix(filepath.Base(path), ".json")
 		p, _, err := readStepFile[struct {
-			SearchRead *searchRead `json:"search_read"`
+			SearchRead *searchRead     `json:"search_read"`
+			Searches   *searchesByRead `json:"searches_by_read"`
 		}](path, "prewarm step", "a prewarm-report output", false)
 		switch {
 		case err != nil:
 			lines = append(lines, "after the restart of "+step+" the read of search_items is lost: "+err.Error())
 		case p.SearchRead != nil:
-			lines = append(lines, "after the restart of "+step+" "+p.SearchRead.text()+"; its load went on without a wait")
+			lines = append(lines, "after the restart of "+step+" "+p.SearchRead.text()+p.Searches.text()+"; its load went on without a wait")
 		}
 	}
 	return lines
@@ -122,14 +241,50 @@ func searchReadInStep(step, line string, started *time.Time) (*searchRead, error
 	return r, err
 }
 
-func printDatabaseStart(ctx context.Context, out io.Writer, dsnFile string) error {
+func searchReadConn(ctx context.Context, dsnFile string) (*pgx.Conn, error) {
 	dsn, err := readNeighbourDSN(dsnFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		return fmt.Errorf("connect to the run's database: %w", err)
+		return nil, fmt.Errorf("connect to the run's database: %w", err)
+	}
+	return conn, nil
+}
+
+func checkSearchRead(ctx context.Context, dsnFile, in, out string) error {
+	r, _, err := readStepFile[searchRead](in, "servers' read of search_items", "replay-mix's record of it", false)
+	if err != nil {
+		return err
+	}
+	conn, err := searchReadConn(ctx, dsnFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	rows, err := conn.Query(ctx, searchReadRelationsSQL)
+	if err != nil {
+		return fmt.Errorf("read the sizes of search_items: %w", err)
+	}
+	r.Relations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (relation searchReadRelation, err error) {
+		err = row.Scan(&relation.Name, &relation.Bytes, &r.CacheBytes)
+		return relation, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the sizes of search_items: %w", err)
+	}
+	if len(r.Relations) == 0 {
+		return errors.New("the run's database holds no table search_items")
+	}
+	r.judge()
+	return writeIndentedJSON(out, r)
+}
+
+func printDatabaseStart(ctx context.Context, out io.Writer, dsnFile string) error {
+	conn, err := searchReadConn(ctx, dsnFile)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	var started time.Time

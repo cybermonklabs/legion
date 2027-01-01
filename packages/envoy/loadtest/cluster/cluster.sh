@@ -735,12 +735,14 @@
 #       --expect-search-read TEXT, the message of the line that a server logs once it has read the pages
 #       of search_items into the database machine's memory, as a worker does once after each start of
 #       the database: the servers are rolled and the load starts only after one of them has logged it
-#       since the database's start (pg_postmaster_start_time). After 20 minutes the run ends, naming the
+#       since the database's start (pg_postmaster_start_time). After 2 hours the run ends, naming the
 #       line and that start, and at once where a server logs a line that says that no read will come
-#       (SEARCH_READ_STOPS) or the servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one. A later
-#       step on the same start does not wait again, and no load waits for it after a restart inside its
-#       step: prewarm-report then gives the seconds from the database's start to the line. Without the flag, and for --base-build, nothing waits. start-tables.json's
-#       search_read says which.
+#       (SEARCH_READ_STOPS), where the servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one, and
+#       where the read left out what effective_cache_size has room for: by the line's field complete,
+#       or without one by its bytes. A later step on the same start does not wait again, and no load
+#       waits for it after a restart inside its step: prewarm-report then gives the seconds from the
+#       database's start to the line. Without the flag, and for --base-build, nothing waits.
+#       start-tables.json's search_read says which.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
 #       a refusal of which stops the run before load: the view ci_lane_serving, the generation, op
@@ -2701,7 +2703,7 @@ START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-sta
 START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
 DECISIONS_STEP_FILE=decisions-step.json
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
-SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=1200 SEARCH_READ_POLL_SECONDS=5
+SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
 SEARCH_READ_STOPS=(
   "dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it"
 )
@@ -4969,8 +4971,15 @@ database_start() {
   runner_exec sh -c "$script" sh
 }
 
+search_read_check() {
+  local script
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  script=$(printf '# search-read-check\n%s\ncat >"$1" && /work/loadgen start-tables -dsn-file "$f" -search-read-check "$1" -out "$1" && cat "$1"\n' "$COPY_DSN_ENV_PREFIX")
+  runner_exec -i sh -c "$script" sh "/work/steps/$1/$SEARCH_READ_FILE"
+}
+
 replay_search_read() {
-  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod seen="" stop
+  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod seen="" stop refused
   line=$(search_read_line)
   if [ -z "$line" ]; then
     echo '{"expected": false}' >"$file" || die "replay-mix $name: writing $file failed"
@@ -5005,10 +5014,12 @@ replay_search_read() {
       done
       waited=$(($(now) - began)) seen=${seen#read }
       jq -n --arg l "$line" --argjson limit "$SEARCH_READ_LIMIT_SECONDS" --arg d "$started" --arg at "${seen%% *}" --arg said "${seen#* }" --arg pod "$pod" --argjson w "$waited" \
-        '{expected: true, line: $l, limit_s: $limit, database_started_at: $d, read_at: $at, pod: $pod, said: $said, waited_s: $w}' >"$file" && cp -f -- "$file" "$kept" ||
-        die "replay-mix $name: writing $file failed"
+        '{expected: true, line: $l, limit_s: $limit, database_started_at: $d, read_at: $at, pod: $pod, said: $said, waited_s: $w}' | search_read_check "$name" >"$file" && jq -e '.expected' "$file" >/dev/null && cp -f -- "$file" "$kept" ||
+        die "replay-mix $name: $pod logged '$line', but whether it read what the database machine's memory has room for could not be checked, so no load was started"
       note "replay-mix $name: $pod had read search_items into the database machine's memory at ${seen%% *}, after $waited s of waiting here: ${seen#*\"$line\" }"
     fi
+    refused=$(jq -r '.refused // empty' "$file") || die "replay-mix $name: reading $file failed"
+    [ -z "$refused" ] || die "replay-mix $name: $(jq -r .pod "$file") logged '$line' since the database's start at $started, but $refused; no load was started"
   fi
   runner_put "$file" "/work/steps/$name/$SEARCH_READ_FILE"
 }

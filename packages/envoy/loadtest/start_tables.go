@@ -247,6 +247,7 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 	decisions := fs.String("decisions-step", "", "the servers and when each finished a tick of its decisions step, as replay-mix writes them, which the JSON carries with each one's seconds since its start")
 	read := fs.String("search-read", "", "when a server had read search_items into the database machine's memory, as replay-mix writes it, which the JSON carries with the seconds since the database's start")
 	databaseStart := fs.Bool("database-start", false, "print when the run's database server last started, RFC 3339, and do nothing else")
+	check := fs.String("search-read-check", "", "replay-mix's record of a server's read of search_items: write it to -out with expected_bytes and bytes and, in refused, why that read does not count, and do nothing else")
 	scope := fs.Bool("scope-questions", false, "count the documents and their rows in "+scopeQuestionsTable+" too")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -256,6 +257,12 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 			return errors.New("-database-start goes with -dsn-file alone")
 		}
 		return printDatabaseStart(context.Background(), os.Stdout, *dsnFile)
+	}
+	if *check != "" {
+		if fs.NArg() > 0 || fs.NFlag() != 3 || *dsnFile == "" || *out == "" {
+			return errors.New("-search-read-check goes with -dsn-file and -out alone")
+		}
+		return checkSearchRead(context.Background(), *dsnFile, *check, *out)
 	}
 	rec := startTables{}
 	modes := 0

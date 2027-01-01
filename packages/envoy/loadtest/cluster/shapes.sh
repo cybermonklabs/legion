@@ -1487,7 +1487,7 @@ shape_prewarm_report() {
     ! prewarm_rate_written "prewarm-$id" || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   fi
   line=$(search_read_line)
-  [ -z "$line" ] || read=(-search-read-line "$line")
+  [ -z "$line" ] || read=(-search-read-line "$line" -search-read-before "$step/$SEARCH_READ_FILE")
   note "shape: the prewarm step $id's report (loadgen prewarm-report)"
   runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
     -walkable "$step/graphs-warm-$id.json" ${rate[@]+"${rate[@]}"} ${read[@]+"${read[@]}"} -out "$step/prewarm-$id.json" ||

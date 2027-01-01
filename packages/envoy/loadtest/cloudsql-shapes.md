@@ -158,9 +158,15 @@ A server build before legion#10962 runs the decisions step, which walks whole ta
 So no load starts before each server whose log line `dispatch: jobs` names that step has logged `dispatch: decisions step finished tick` with `succeeded=true` since its start: after 30 minutes the run ends with the server named, and a build without the step is not waited for.
 *start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
 With `--expect-search-read TEXT`, the message that a server logs once it has read the pages of `search_items` into the database machine's memory, the load also waits for that line: a worker reads them once after each start of the database.
-A line from before the database's start does not count, and after 20 minutes the run ends with the line named, or at once where a server says that no read will come; the campaign takes those 20 minutes from a run's life.
+A line from before the database's start does not count, and after 2 hours the run ends with the line named, or at once where a server says that no read will come; the campaign takes those 2 hours from a run's life.
+They hold an hour for the prewarm of the meaning graphs, which the worker may do first or beside it, and 44 minutes for 105 GB at 40 MB/s, the slowest rate that the worker allows itself.
+The line alone is no proof of the read.
+Where it has the field `complete`, that decides; else its `bytes` must reach `expected_bytes`, the main forks of the relations that the worker reads, in its order and as far as `effective_cache_size` has room for them.
+At most 256 MB, and at most a tenth, may be missing, since the table can grow between the read and the check: that is about 38,000 rows of 6.8 KB.
+A read that falls short ends the run. Where `effective_cache_size` is too small for all these relations, a read of what it has room for counts, and so does one that the server calls incomplete; the reports name what was not read whole.
 After the restart inside a prewarm step the load goes on without that wait, as production's does, and *prewarm-restart.json*'s `search_read` gives the seconds from the database's start to the line, or no `read_at` where none came.
-Both records hold the server's whole line, and the reports give its fields: a read that reached a limit logs the line too and names there what it left out.
+Beside it `searches_by_read` counts the searches over 15 s that ended until the read was done and those after it. A restart's read is judged by the sizes before the step's load, and the next step does not start on one that falls short.
+Both records hold the server's whole line, and the reports give its fields.
 For a build without that setting, and at another value than `one`, nothing waits; for a database without a table the file says so. The campaign's result and the shapes report post these lines.
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
