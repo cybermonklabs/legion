@@ -356,6 +356,170 @@ func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *te
 	}
 }
 
+// A child's architect that exits with nothing open on its issue is started again in the tree where it exited, and that
+// restart can wait there: for its timer, or for up to an hour once its launches have failed too often. When the child
+// moves meanwhile, the move's end finds no process of the architect and drops the restart that waits, so the child's
+// next task starts in the tree the child is in. A restart that is under way is waited for instead: the end stops the
+// process it makes.
+func TestAMovedChildsNextTaskStartsWhileItsArchitectsRestartWaits(t *testing.T) {
+	t.Parallel()
+	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
+	for _, row := range []struct {
+		name     string
+		held     bool
+		underWay bool
+	}{
+		{name: "the restart waits for its timer"},
+		{name: "the restart is held after its failed launches", held: true},
+		{name: "the restart is under way", underWay: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			r.sup.deps.Specs = restartedArchitectSpecs{reuseModelSpecs{specs{models: []string{model}}}}
+			r.sup.deps.ExitAwaits = func(context.Context, supervise.Claim) (bool, error) { return false, nil }
+			r.sup.deps.Timeouts.Boot, r.sup.deps.Timeouts.Probe = time.Minute, time.Minute
+			if row.held || row.underWay {
+				r.sup.deps.Clock = supervise.RealClock{}
+			}
+			if row.held {
+				r.sup.deps.Limits.LaunchFailures = 1
+			}
+			restarting, release := make(chan struct{}, 4), make(chan struct{})
+			open := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(open)
+			var cut atomic.Bool
+			if row.underWay {
+				r.rt.OnResume = func(ctx context.Context) error {
+					restarting <- struct{}{}
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						cut.Store(true)
+						return ctx.Err()
+					}
+				}
+			}
+			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			queued := func(token claim.Token, role claim.Role) *supervise.Machine {
+				t.Helper()
+				m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue,
+					Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.conns.Register(token, fake.NewConn())
+				return m
+			}
+			worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued(worker, claim.RoleImplementer)
+			architect, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := queued(architect, claim.RoleArchitect)
+			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: architect}); err != nil {
+				t.Fatal(err)
+			}
+			r.sayReady(architect, m)
+			ready := m.Claim()
+			recordReadyTaskLaunch(t, st, ready, dispatch.WorkflowTask{ID: "previous", Role: "architect", Agent: "architect"}, nil)
+			if err := m.Handle(ctx, supervise.RequestExit{Claim: architect, Generation: ready.Generation, Session: ready.Session, Reason: "done"}); err != nil {
+				t.Fatal(err)
+			}
+			if row.underWay {
+				testwait.Receive(t, "the architect's restart to reach the runtime", restarting)
+			} else {
+				testwait.Eventually(t, row.name, func() bool {
+					wake := m.View().WakeWaiting
+					return m.LaunchParkedAt(ready.Generation) && row.held == (wake != nil && wake.Kind == supervise.WakeLaunchHeld)
+				})
+				if !m.View().Claim.UnfinishedLaunch() || m.LaunchParkedAt(ready.Generation+1) {
+					t.Fatalf("the architect whose restart waits is %s at generation %d, want a launch with no process that waits at this generation alone",
+						m.View().Claim.State, m.View().Claim.Generation)
+				}
+			}
+			for _, statement := range []string{
+				`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($2, 'LEGION', $2, 'Root of ' || $1, 'implementing', 1, 'in_progress', 'AZ', 1)`,
+				`update issues set tree = $2, parent = $2 where key = $1`,
+			} {
+				if _, err := st.Pool().Exec(ctx, statement, custodyTestIssue, moved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{{
+				ID: custodyTestAttempt, TaskKey: task, Current: true, TeamRun: take.TeamRun,
+				Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo},
+			}}}
+			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+			client := &movedTaskClient{st: st, team: take.TeamRun, revision: 6, sessions: map[uint64]string{}, retired: map[uint64]bool{}}
+			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
+			before := movedTaskMark(r.rt)
+			if row.underWay {
+				passed := make(chan error, 1)
+				go func() { passed <- w.launchSelectedTask(ctx, snapshot, slot) }()
+				select {
+				case err := <-passed:
+					t.Fatalf("the pass after the move answered %v while the architect's restart was under way, want it waiting for that start", err)
+				case <-time.After(300 * time.Millisecond):
+				}
+				open()
+				err := testwait.Receive(t, "the pass after the move", passed)
+				testwait.Returns(t, "the stop of the restarted architect", m.Wait)
+				_, runs, findErr := r.rt.FindTaskProcess(ctx, architect, ready.Generation+1)
+				if err != nil || cut.Load() || runs || findErr != nil || len(r.rt.CallsOf("Resume")) != 1 {
+					t.Fatalf("the pass after the move answered %v, cut the start off %t, and the process of %d restarts runs %t (%v); want the one start left to end and its process stopped",
+						err, cut.Load(), len(r.rt.CallsOf("Resume")), runs, findErr)
+				}
+				before = movedTaskMark(r.rt)
+			}
+			var starts []fake.Call
+			for pass := 1; pass <= 4 && len(starts) == 0; pass++ {
+				snapshot.Attempts[0].Launches = client.launches(agent, &place)
+				err := w.launchSelectedTask(ctx, snapshot, slot)
+				starts = movedTaskStarts(r.rt, before)
+				t.Logf("pass %d answered %v; the architect is %s in tree %s; workers started in trees %v", pass, err, m.Claim().State, m.Claim().Tree, movedTaskTrees(starts))
+			}
+			if len(starts) != 1 || starts[0].Spec.Claim != worker || starts[0].Spec.Tree != moved {
+				t.Fatalf("after the move workers started in trees %v, want the one of the child's next task, in the tree %s that the child is in", movedTaskTrees(starts), moved)
+			}
+			if c := m.Claim(); !c.RunsNothing() || c.Tree != moved || m.LaunchParkedAt(c.Generation) {
+				t.Errorf("after the move the architect is %s in tree %s and its restart waits %t, want it queued in tree %s with no restart", c.State, c.Tree, m.LaunchParkedAt(c.Generation), moved)
+			}
+		})
+	}
+}
+
+// restartedArchitectSpecs answers for an architect that no task starts, and as reuseModelSpecs for a task's worker.
+type restartedArchitectSpecs struct{ reuseModelSpecs }
+
+func (s restartedArchitectSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	if c.Role == claim.RoleArchitect {
+		return outboxSpecs{}.SpawnSpec(ctx, c)
+	}
+	return s.reuseModelSpecs.SpawnSpec(ctx, c)
+}
+
 func movedTaskMark(rt *fake.Runtime) [2]int {
 	return [2]int{len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))}
 }

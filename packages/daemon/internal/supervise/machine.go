@@ -1904,6 +1904,13 @@ func (m *Machine) AwaitsReports() bool {
 	return m.view.Load().awaitsReports
 }
 
+// LaunchParkedAt says that the claim still has this generation and that its launch only waits for its next try,
+// whatever it waits for; WakeWaiting names only some of these waits.
+func (m *Machine) LaunchParkedAt(generation uint64) bool {
+	view := m.view.Load()
+	return view.launchParked && view.Claim.Generation == generation
+}
+
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()
 }
@@ -1940,7 +1947,7 @@ func StoredClaim(c Claim) Claim {
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, launchParked: m.launchMet()}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -1968,6 +1975,7 @@ type publishedView struct {
 	watching     bool
 
 	awaitsReports bool
+	launchParked  bool
 }
 
 func (p *publishedView) due() time.Time {

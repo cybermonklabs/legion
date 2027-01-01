@@ -448,8 +448,10 @@ func (s *launchSettle) count(worker claim.Token, ending bool, by int) {
 // under its hold, so a process that a launch has replaced does not count as the worker's. A task claim whose
 // launch recorded no process is searched for first, as the launch path searches (recoverUnfinishedTaskProcess): the
 // search adopts the process it finds, so the end stops it, or releases the launch it proves never started.
-// While the launch is not settled it answers why, and the caller waits for its next pass, charging nothing;
-// otherwise release lets the worker go once the end is over.
+// Where it finds none and the launch only waits for its next try, the launch is settled too, and the end drops
+// that try: in the tree the issue left, it can be refused and put off without end. While the launch is not
+// settled it answers why, and the caller waits for its next pass, charging nothing; otherwise release lets the
+// worker go once the end is over.
 func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machine) (why string, release func()) {
 	release, confirming := r.launchSettle.end(machine.View().Claim.Token)
 	c := machine.View().Claim
@@ -462,7 +464,8 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
 	}
 	s := supervision{supervisor: r.supervisor, runtime: r.supervisor.deps.Runtime}
 	task, searched := s.recoverUnfinishedTaskProcess(ctx, machine, true)
-	if c = machine.View().Claim; searched == nil && (!task || !c.UnfinishedLaunch()) {
+	parked := machine.LaunchParkedAt(c.Generation)
+	if c = machine.View().Claim; searched == nil && (!task || !c.UnfinishedLaunch() || parked) {
 		return "", release
 	}
 	release()
