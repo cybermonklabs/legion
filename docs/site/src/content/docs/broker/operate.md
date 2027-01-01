@@ -4529,7 +4529,7 @@ below its caller's timeout too (the last row).
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
-| `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
+| `GET /v1/pending`, `GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/access-losses` | 15 seconds | 20 seconds: Dispatch, its one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and those of each watch read of a grant that carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
@@ -4563,9 +4563,9 @@ request, and the last 2 are left for the kept answers and the transaction. On
 not name may see its projects and the approver's member kind, end 2.5 seconds before the route's
 4, the member kind 2 seconds after it starts if that comes first, so neither waits on Dispatch
 past 1.5 seconds into the request and the rest is left for the kept answers and the transaction.
-On the three bounded routes that check a caller's identity token, `GET /v1/pending`,
-`POST /v1/grants/{id}/revoke-by-approver` and `POST /v1/oauth/revoke`, the check's wait on the
-issuer's key set ends about 2 seconds before the route's bound, and leaves the request after it no
+On the four bounded routes that check a caller's identity token, `GET /v1/pending`,
+`GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver` and `POST /v1/oauth/revoke`, the
+check's wait on the issuer's key set ends about 2 seconds before the route's bound, and leaves the request after it no
 more than half of the time the request had left at the check: on the 4-second routes, whose bound
 starts before the check, it ends halfway to the bound, a little less than 2 seconds before it, and
 on the 8-second `POST /v1/oauth/revoke` it ends 2 seconds before it. A set the broker cached

@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -84,7 +84,7 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []access.Br
 	for _, call := range calls {
 		declared := map[string]bool{}
 		for _, refusal := range call.Refusals {
-			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), refusal.Code.Name())] = true
+			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), access.BrokerNameForTest(refusal.Code))] = true
 		}
 		for _, account := range access.BrokerAccountRefusalsForTest {
 			declared[fmt.Sprintf("%d %s", account.BrokerStatus, account.Refusal.Code.Name())] = true
@@ -418,9 +418,9 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
-	outage := unreadablekeysettest.Read(t).JSONRoute.Asking("90")
+	outage := cipherfake.KeySetOutage("90")
 	var brokerBody map[string]any
-	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
+	if err := json.Unmarshal([]byte(outage.Body), &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)
 	}
 	broker := apitest.NewRefusingBroker(t)
@@ -449,12 +449,14 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, access.BrokerLookupCallForTest},
 		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
 		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, access.BrokerRevokeMachineLoginCallForTest},
+		{"a page of the caller's requests", "GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, access.BrokerPendingCallForTest},
+		{"the count of the caller's requests", "GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests?limit=0", nil, access.BrokerPendingCountCallForTest},
 		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
 		{"a sign-in's revoke", "DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/signin1", nil, access.BrokerRevokeSignInCallForTest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			method, _, _ := strings.Cut(test.v2Route, " ")
-			broker.Refuse(outage.Status, string(outage.Body), outage.RetryAfter)
+			broker.Refuse(outage.Status, outage.Body, outage.RetryAfter)
 			v2 := apitest.DispatchRequest(t, handler, method, test.path, bodyOrEmpty(test.body), "alice")
 			if calls := broker.Calls(); len(calls) == 0 || !brokerRouteOf(test.call.Routes, calls[0]) {
 				t.Fatalf("%s %s called the broker at %q, want first a call of %q", method, test.path, calls, test.call.Routes)
