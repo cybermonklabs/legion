@@ -9,6 +9,6 @@
  			reads := natsgrant.JSRead().Publish
 -			if account == JetStreamAccount {
 +			if account == JetStreamAccount || account == storeAccounts[1] {
- 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
  			}
  			for _, read := range reads {
