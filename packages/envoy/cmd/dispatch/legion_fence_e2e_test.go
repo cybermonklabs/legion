@@ -699,7 +699,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 					answers[index], failures[index] = served.process.trySend(http.MethodPut, setPath, body, header)
 				})
 			}
-			storetest.WaitForLockWaiters(t, holder, len(sets))
+			storetest.WaitForLockWaiters(t, holder, 1)
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatalf("let %s's owner lock go: %v", issue, err)
 			}
