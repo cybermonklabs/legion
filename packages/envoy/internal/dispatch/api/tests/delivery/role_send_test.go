@@ -684,7 +684,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 					noMode:    {title: "Former holder", capabilities: []string{"aside"}},
 					successor: {title: "Successor", capabilities: []string{"steer"}},
 				},
-				roles: map[string]string{servedRole: successor},
+				roles: map[string]string{controllerRole: successor},
 			}
 			var mu sync.Mutex
 			var sends []listenerwire.SendRequest
@@ -692,8 +692,8 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+row.pin:
 					registry.writeRegistry(w, r)
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+servedRole:
-					registry.writeRole(w, servedRole)
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+controllerRole:
+					registry.writeRole(w, controllerRole)
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 					var send listenerwire.SendRequest
 					if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
@@ -704,7 +704,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 					mu.Lock()
 					sends = append(sends, send)
 					mu.Unlock()
-					if send.Role != servedRole || send.TargetSession != row.pin || send.ConnectedOnly ||
+					if send.Role != controllerRole || send.TargetSession != row.pin || send.ConnectedOnly ||
 						send.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
 						w.WriteHeader(http.StatusConflict)
 						_, _ = w.Write([]byte(`{"error":"the send does not let the role's successor take it"}`))
@@ -722,7 +722,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 			relay := testserver.DirectServer(deps)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A released role delivery", "before").Key
-			target := "role:" + servedRole
+			target := "role:" + controllerRole
 			kind, keySuffix := listenerwire.DispatchPostMessage, ":steer"
 			pin := `update message_deliveries set session_id = $2, connected_only = $3 where message_id = $1 and attempt = 1`
 			var pinPolicy any = model.ConnectedOnlyColumn(row.connectedOnly)
@@ -745,7 +745,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 				    last_error = nullif($5, ''), first_tried_at = now(), created_at = claimed_at,
 				    next_attempt_at = now()
 				where post_id = $1
-			`, post.ID, servedRole, key, row.tries, row.lastError); err != nil {
+			`, post.ID, controllerRole, key, row.tries, row.lastError); err != nil {
 				t.Fatalf("record the released relay's retry state: %v", err)
 			}
 			before := testserver.IntentOfPost(t, database, post.ID)
@@ -784,7 +784,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 			if len(sent) != 1 {
 				t.Fatalf("the listener received %d sends, want one marked for the role under %q, relay outcome %+v", len(sent), key, outcome)
 			}
-			if send := sent[0]; send.TargetSession != row.pin || send.Role != servedRole || send.IdempotencyKey != key ||
+			if send := sent[0]; send.TargetSession != row.pin || send.Role != controllerRole || send.IdempotencyKey != key ||
 				send.ControllerDelivery != contracts.ControllerDeliveryDeliberate || send.ConnectedOnly {
 				t.Errorf("the retry sent to %q for role %q with key %q and class %q, connected only %t",
 					send.TargetSession, send.Role, send.IdempotencyKey, send.ControllerDelivery, send.ConnectedOnly)

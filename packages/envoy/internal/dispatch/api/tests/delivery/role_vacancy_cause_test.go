@@ -31,7 +31,7 @@ func TestARefusalAfterALostAnswerToARoleThatWaitsSaysTheTryMayHaveArrived(t *tes
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			rig := newRoleSendRig(t)
-			post := rig.seed(t, kind)
+			post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+controllerRole).Post
 			rig.reads.set(holds(roleHolder, "steer"))
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored},
 				rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
@@ -116,7 +116,7 @@ func TestAKeptCopysEndAfterATryToARoleThatWaitsSaysTheTryMayHaveArrived(t *testi
 func TestAnUnreadableIntentOfARoleThatWaitsEndsWithItsCauseAlone(t *testing.T) {
 	t.Parallel()
 	rig := newRoleSendRig(t)
-	post := rig.seed(t, listenerwire.DispatchPostMessage)
+	post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, listenerwire.DispatchPostMessage, "role:"+controllerRole).Post
 	rig.exec(t, `update delivery_intents set attempt_count = 1, first_tried_at = now(), last_error = $2 where post_id = $1`,
 		post.ID, model.RoleVacancyRetryPrefix+receiptTimeout)
 	rig.exec(t, `update message_deliveries set requested_by = '5' where message_id = $1`, post.ID)

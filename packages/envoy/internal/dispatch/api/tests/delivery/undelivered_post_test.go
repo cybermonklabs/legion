@@ -27,6 +27,7 @@ import (
 
 const (
 	servedRole     = "legion-test-planner"
+	controllerRole = "legion-test-controller"
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
@@ -283,6 +284,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	)
 	for _, row := range []struct {
 		name      string
+		role      string
 		arrange   func(*testing.T, *postRig, listenerwire.DispatchPost)
 		want      string
 		wantState string
@@ -302,12 +304,16 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			pastTheLimit(0, "")(t, rig, post)
 		}, want: "Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 			"it could not be sent within 24 hours of its write. " + sendAgain},
-		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"), wantState: model.IntentQueued},
+		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"),
+			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 24 hours of its write. " + lookFirst},
 		{name: "a failed try, then one whose record was lost", arrange: lostAfterAFailedTry,
 			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no try was answered within 24 hours of its write. " + lookFirst},
-		{name: "first tried after its first day, and never answered", arrange: neverAnswered("70 hours", "40 hours"), wantState: model.IntentQueued},
-		{name: "first try with no answer beyond the duplicate window", arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
+		{name: "first tried after its first day, and never answered", arrange: neverAnswered("73 hours", "40 hours"),
+			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 72 hours of its write. " + lookFirst},
+		{name: "a controller's first try with no answer beyond the duplicate window", role: controllerRole, arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
 		{name: "tried by a build that did not record when", arrange: pastTheLimit(3, "envoy listener: no answer"),
 			want: "Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"envoy listener: no answer. " + sendAgain},
@@ -320,7 +326,12 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				t.Parallel()
 				rig := newPostRig(t)
 				kind, _, onDocument := strings.Cut(place, " on ")
-				post := rig.Seed(t, kind)
+				var post listenerwire.DispatchPost
+				if row.role != "" {
+					post = testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+row.role).Post
+				} else {
+					post = rig.Seed(t, kind)
+				}
 				owner, about := rig.issue, "dispatch://"+rig.issue
 				if onDocument {
 					document := rig.onDocument(t, post)

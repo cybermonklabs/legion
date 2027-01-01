@@ -987,9 +987,6 @@ func (s *Server) settlePastBoundIntent(
 		} else if triedBefore {
 			failure = fmt.Sprintf(intentPastBoundTriedFormat, hours)
 			known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: fmt.Sprintf(neverAnsweredWhyFormat, hours), Own: true}
-			if intent.AttemptCount > 0 {
-				known.Why = fmt.Sprintf("the relay could not settle it within %d hours of its write", hours)
-			}
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool

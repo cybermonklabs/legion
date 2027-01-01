@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -84,18 +85,32 @@ func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attempt
 
 // RetryAgeApplies reports whether commit age may end this delivery. An intent
 // waiting for a role holder and a native deliberate intent first tried after
-// its first day keep the original key window.
+// its first day keep the original key window. A deliberate intent to a role
+// other than a project's controller role keeps main's rule: age ends it only
+// where its first try came inside its first day.
 func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time.Time) bool {
 	if intent.WaitingForRole(class) {
 		return false
+	}
+	if class == contracts.ControllerDeliveryDeliberate && !intent.forController() {
+		return intent.FirstTriedAt != nil && intent.FirstTriedAt.Before(intent.DayEnd())
 	}
 	return !intent.nativeDeliberate(class, attemptCreatedAt) ||
 		(intent.hasRecordedFailure() && (intent.FirstTriedAt == nil || intent.FirstTriedAt.Before(intent.DayEnd())))
 }
 
-// MayWaitForRole reports whether a deliberate delivery can wait for the role's next holder.
+// MayWaitForRole reports whether a deliberate delivery to a project's controller role can wait
+// for the role's next holder. A delivery to any other role does not wait.
 func (intent DeliveryIntent) MayWaitForRole(class string) bool {
-	return class == contracts.ControllerDeliveryDeliberate && !intent.ConnectedOnly && strings.HasPrefix(intent.Target, "role:")
+	return class == contracts.ControllerDeliveryDeliberate && !intent.ConnectedOnly && controllerRoleTarget.MatchString(intent.Target)
+}
+
+var controllerRoleTargetPattern = "^role:" + strings.Replace(contracts.ControllerRoleToken("\x00"), "\x00", "[^.*>]+", 1) + "$"
+
+var controllerRoleTarget = regexp.MustCompile(controllerRoleTargetPattern)
+
+func (intent DeliveryIntent) forController() bool {
+	return !strings.HasPrefix(intent.Target, "role:") || controllerRoleTarget.MatchString(intent.Target)
 }
 
 // RoleVacancyRetryPrefix records a confirmed vacancy on a pending role intent.
@@ -133,7 +148,7 @@ func (intent DeliveryIntent) HasUnconfirmedFirstTry(attemptCreatedAt time.Time) 
 }
 
 func (intent DeliveryIntent) nativeDeliberate(class string, attemptCreatedAt time.Time) bool {
-	return class == contracts.ControllerDeliveryDeliberate &&
+	return class == contracts.ControllerDeliveryDeliberate && intent.forController() &&
 		(attemptCreatedAt.IsZero() || !attemptCreatedAt.Before(intent.CreatedAt))
 }
 
@@ -154,7 +169,10 @@ func IntentPastBoundSQL(row string) string {
 		least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds'
 		or (%[1]s.created_at <= now() - interval '%[2]d seconds'
 		    and (%[3]s <> '%[4]s'
-		         or ((%[1]s.connected_only or %[1]s.target not like 'role:%%'
+		         or (%[1]s.target like 'role:%%' and %[1]s.target !~ '%[9]s'
+		             and coalesce(%[1]s.first_tried_at < %[1]s.created_at + interval '%[2]d seconds', false))
+		         or ((%[1]s.target not like 'role:%%' or %[1]s.target ~ '%[9]s')
+		             and (%[1]s.connected_only or %[1]s.target not like 'role:%%'
 		              or not coalesce(starts_with(%[1]s.last_error, '%[7]s') or strpos(%[1]s.last_error, '%[8]s') > 0, false))
 		             and (coalesce(%[5]s < %[1]s.created_at, false)
 		                  or ((%[1]s.attempt_count > 0
@@ -162,7 +180,7 @@ func IntentPastBoundSQL(row string) string {
 		                      and (%[1]s.first_tried_at is null
 		                           or %[1]s.first_tried_at < %[1]s.created_at + interval '%[2]d seconds'))))))
 	)`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate,
-		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept)
+		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept, controllerRoleTargetPattern)
 }
 
 // NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.

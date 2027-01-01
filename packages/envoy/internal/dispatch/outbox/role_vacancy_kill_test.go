@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,7 +60,7 @@ func TestAKillInARoleServiceSendKeepsTheVacancyBound(t *testing.T) {
 		relayIntoRoleServiceUntilKilled(t, encoded)
 		return
 	}
-	role := legionclaim.RoleToken("t", relayIssue, "planner")
+	role := contracts.ControllerRoleToken("t")
 	told := &toldRoles{}
 	listener := newStandInListener(t, nil, nil)
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) { input.RoleSender = told })
