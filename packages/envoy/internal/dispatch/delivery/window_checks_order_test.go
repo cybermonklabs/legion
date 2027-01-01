@@ -762,3 +762,138 @@ func runWindowChecksRead(t *testing.T, r *WindowReconcile) {
 		t.Fatalf("the failed CI record read: %v", err)
 	}
 }
+
+func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	ci := &windowTestCI{present: true}
+	r, _ := newWindowTestReconcileWithoutRateLedger(t, ci)
+	seedWindowRepository(t, ctx, r.pool)
+	const number, head = 7, "head-7"
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.readChecks(ctx, repo, number, head, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	before := windowStoredChecks(t, r)
+
+	sent := new(storetest.SentStatements)
+	r.pool = storetest.SentStore(t, &store.Store{Pool: r.pool}, sent, storetest.SentStoreWithMaxConns(1)).Pool
+	start := sent.RoundTripCount()
+	if err := r.readChecks(ctx, repo, number, head, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	trips := sent.RoundTripsSince(start)
+	after := windowStoredChecks(t, r)
+	if before.version == nil || after.version == nil || *before.version != *after.version || after.unread {
+		t.Fatalf("reconciling a known observation changed version %v to %v or left it unread: %t", windowValue(before.version), windowValue(after.version), after.unread)
+	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("wire observer missed %v", blind)
+	}
+	var inserts, firstReadInserts int
+	var locks, freshness []int
+	for i, exchange := range trips {
+		for _, statement := range exchange.Statements {
+			sql := strings.TrimSpace(statement.SQL)
+			switch {
+			case strings.HasPrefix(sql, "insert into pull_request_event_window_checks"):
+				inserts++
+			case strings.HasPrefix(sql, "insert into pull_request_window_check_first_reads"):
+				firstReadInserts++
+			case strings.Contains(sql, "from pull_request_event_window_checks") && strings.Contains(sql, "for update"):
+				locks = append(locks, i)
+			case strings.HasPrefix(sql, "select") && strings.Contains(sql, "ci_window_evidence_current("):
+				freshness = append(freshness, i)
+			}
+		}
+	}
+	if len(locks) != 1 || len(freshness) != 1 {
+		t.Fatalf("wire observer found settlement locks %v and freshness reads %v, want one of each", locks, freshness)
+	}
+	if inserts != 0 || firstReadInserts != 0 || locks[0] != freshness[0] {
+		t.Fatalf("known settlement sent %d settlement inserts, %d first-read inserts, lock exchanges %v and freshness exchanges %v; want no redundant inserts and one lock/freshness exchange",
+			inserts, firstReadInserts, locks, freshness)
+	}
+	t.Logf("known settlement locked then read freshness in exchange %d without redundant inserts", locks[0])
+}
+
+func TestWindowReconcileChecksFreshnessAfterWaitingForAnExistingSettlement(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	ci := &windowTestCI{present: true}
+	r, _ := newWindowTestReconcileWithoutRateLedger(t, ci)
+	pool := r.pool
+	seedWindowRepository(t, ctx, pool)
+	const number, head = 7, "head-7"
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.readChecks(ctx, repo, number, head, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	const newCheck = "result-after-head-read"
+	ci.set(windowRecord(2, windowRecordRun{"ci-ok", 10, "failure"}, windowRecordRun{newCheck, 11, "failure"}), true, nil)
+
+	lockPool, blocker := windowChecksConnection(t, pool, nil)
+	readerPool, reader := windowChecksConnection(t, pool, nil)
+	r.pool = readerPool
+	tx, err := lockPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int64
+	if err := tx.QueryRow(ctx, `select version from pull_request_event_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo.full, number, head).Scan(&version); err != nil {
+		rollbackOnItsOwnContext(ctx, tx)
+		t.Fatal(err)
+	}
+	readDone := make(chan struct{})
+	var readErr error
+	go func() {
+		defer close(readDone)
+		readErr = r.readChecks(ctx, repo, number, head, &windowPassCost{})
+	}()
+	defer func() {
+		rollbackOnItsOwnContext(ctx, tx)
+		cancel()
+		testwait.Receive(t, "the observation to end after its lock is released", readDone)
+	}()
+	wait := waitForWindowChecksBackend(t, pool, reader, blocker, readDone, nil)
+	if wait.Finished || !strings.Contains(wait.Statement, "from pull_request_event_window_checks") || !strings.Contains(wait.Statement, "for update") {
+		t.Fatalf("the observation failed to wait on the stored settlement before reading freshness: %+v", wait)
+	}
+	if _, err := tx.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation) values ($1, $2, 1)
+		on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1`, repo.full, head); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the observation to recheck evidence after the lock wait", readDone)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	var held int64
+	var failed []string
+	if err := pool.QueryRow(ctx, `select version, failed_checks from pull_request_event_window_checks
+		where repo = $1 and number = $2 and head_sha = $3`, repo.full, number, head).Scan(&held, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if held != version || len(failed) != 0 {
+		t.Fatalf("settled a view made stale during the lock wait: version %d became %d, failed checks %v", version, held, failed)
+	}
+	var kept bool
+	if err := pool.QueryRow(ctx, `select coalesce(records->'runs' ? $4, false) from pull_request_window_check_first_reads
+		where repo = $1 and number = $2 and head_sha = $3`, repo.full, number, head, newCheck).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if !kept {
+		t.Fatal("the stale reconciliation did not record the check's first read")
+	}
+	t.Log("the reader waited on the settlement, rejected the newer failure after its stamp became stale, and kept the first read")
+}
