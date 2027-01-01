@@ -464,7 +464,7 @@ export function OpenAgentsColumn({
   } else if (rowsShown) {
     const contents = (
       <>
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-1 xl:any-pointer-coarse:pb-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-1 md:any-pointer-coarse:pb-2">
           <h2 className="text-sm font-semibold">Open agents</h2>
           <IconButton
             icon={compact ? "close" : "chevron-right"}

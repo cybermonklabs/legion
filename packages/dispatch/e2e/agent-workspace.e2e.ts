@@ -339,6 +339,7 @@ test("a long list of open agents scrolls in its own column and leaves the page a
     (ids) => window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(ids)),
     agents.map(({ id }) => id)
   );
+  await page.setViewportSize({ height: 800, width: 1280 });
   await page.goto(liveAddress(first));
   const column = openColumn(page);
   await expect(openRows(column)).toHaveCount(agents.length);
