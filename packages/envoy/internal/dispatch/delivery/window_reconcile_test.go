@@ -77,6 +77,98 @@ var windowGreenRecord = cievents.Head{Known: true, Generation: 1, Runs: []cievid
 	{ID: 1, Name: "ci-ok", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart},
 	{ID: 2, Name: "CodeQL", AppID: 15368, CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}}
 
+type windowTestPageCI struct {
+	read      func(string) (cievents.Head, error)
+	readHeads func([]cievents.HeadRef) ([]cievents.Head, error)
+}
+
+func (c windowTestPageCI) Read(_ context.Context, _ string, head string) (cievents.Head, error) {
+	return c.read(head)
+}
+
+func (c windowTestPageCI) ReadHeads(_ context.Context, heads []cievents.HeadRef) ([]cievents.Head, error) {
+	return c.readHeads(heads)
+}
+
+func TestWindowReconcileChecksEachOpenPageAndFallsBackForAnIncompleteRead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name      string
+		fallback  []string
+		wantCause string
+	}{
+		{name: "current"},
+		{name: "stale", fallback: []string{"head-7"}},
+		{name: "missing", fallback: []string{"head-7"}},
+		{name: "unreadable", fallback: []string{"head-7", "head-8"}, wantCause: "the read of its head's CI record failed: individual CI read refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newWindowTestReconcile(t, nil)
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+			fake.mu.Unlock()
+			var individual []string
+			pages := 0
+			r.ci = windowTestPageCI{
+				read: func(head string) (cievents.Head, error) {
+					individual = append(individual, head)
+					if tc.name == "unreadable" && head == "head-7" {
+						return cievents.Head{}, errors.New("individual CI read refused")
+					}
+					return windowGreenRecord, nil
+				},
+				readHeads: func(heads []cievents.HeadRef) ([]cievents.Head, error) {
+					pages++
+					if want := []cievents.HeadRef{{Repo: repo, SHA: "head-7"}, {Repo: repo, SHA: "head-8"}}; !slices.Equal(heads, want) {
+						t.Fatalf("read page heads %+v, want %+v", heads, want)
+					}
+					first := windowGreenRecord
+					switch tc.name {
+					case "stale":
+						if _, err := r.pool.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation) values ($1, 'head-7', 1)`, repo); err != nil {
+							t.Fatal(err)
+						}
+						first.Runs = slices.Clone(first.Runs)
+						first.Runs[0].Conclusion = cievidence.ConclusionFailure
+					case "missing":
+						first = cievents.Head{}
+					case "unreadable":
+						return nil, errors.New("page CI read refused")
+					}
+					return []cievents.Head{first, windowGreenRecord}, nil
+				},
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if pages != 1 || !slices.Equal(individual, tc.fallback) {
+				t.Fatalf("read %d CI pages and individual heads %v, want one page and %v", pages, individual, tc.fallback)
+			}
+			for _, number := range []int{7, 8} {
+				var failed []string
+				var current bool
+				err := r.pool.QueryRow(ctx, `select failed_checks, ci_window_evidence_current(repo, head_sha, settlement)
+					from pull_request_event_window_checks where repo = $1 and number = $2`, repo, number).Scan(&failed, &current)
+				if number == 7 && tc.wantCause != "" {
+					if !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatalf("the refused check read stored failed checks %v, error %v", failed, err)
+					}
+					cause := storedUnreadCause(t, r, number, "event-checks@head-7")
+					if cause == nil || *cause != tc.wantCause {
+						t.Fatalf("the stored check-read cause was %v, want %q", windowValue(cause), tc.wantCause)
+					}
+				} else if err != nil || len(failed) != 0 || !current {
+					t.Fatalf("pull request #%d stored failed checks %v, current %t, error %v, want a current green record", number, failed, current, err)
+				}
+			}
+		})
+	}
+}
+
 var windowRunStart = contracts.CIOKEvidenceEnd.Add(-time.Hour)
 
 func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
