@@ -331,6 +331,42 @@ func TestTheNoticeOfAnArchitectStandsWhenAPodFailureForgetsAnEarlierStop(t *test
 	r.want(2, false, "after four pods that froze before an agent was ready again")
 }
 
+func TestAConcurrentPodCountResetKeepsTheRootArchitectNotice(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	for range r.w.limits.LaunchFailures {
+		r.startFails(claim.RoleTester)
+	}
+	r.want(1, true, "after the pod failures stopped its issue")
+
+	r.ready(claim.RoleArchitect)
+	architect := supervise.Claim{
+		Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Tree: "LEGION-1", Issue: "LEGION-1",
+		Role: claim.RoleArchitect, LastReady: r.now, LastStartFailure: "the session could not be opened",
+		Budgets: supervise.Budgets{LaunchFailures: 3},
+	}
+	r.now = r.now.Add(time.Minute)
+	r.w.now = func() time.Time { return r.now }
+	tell := func(ctx context.Context, tx pgx.Tx) error {
+		return r.w.tellRootArchitectCannotStart(ctx, tx, architect)
+	}
+	update := runtime.PodFailure{
+		Issue: architect.Issue, Claim: architect.Token, Update: true,
+		At: r.now.Add(time.Minute), Cause: "the old pod did not go",
+	}
+	r.overlap(tell, func() error {
+		return store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.w.recordPodFailure(ctx, tx, update)
+		})
+	})
+	r.want(2, false, "after the new architect notice and the concurrent reset of the old pod stop")
+
+	architect.Budgets.LaunchFailures = 6
+	r.now = r.now.Add(2 * time.Minute)
+	r.change(tell)
+	r.told(2, "after the architect failed again without becoming ready")
+}
+
 func TestTheFailingArchitectsNoticeNamesItsLatestFailure(t *testing.T) {
 	t.Parallel()
 	died := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
