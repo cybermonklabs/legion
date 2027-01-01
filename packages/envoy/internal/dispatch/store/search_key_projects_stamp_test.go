@@ -44,7 +44,7 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 	for index := range rosters {
 		rosters[index] = fmt.Sprintf("ROSTER%d", index)
 	}
-	for _, project := range append([]string{"ALPHA", "BETA"}, rosters...) {
+	for _, project := range append([]string{"ALPHA", "BETA", "GAMMA", "GAMMA9"}, rosters...) {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
 	placeSession(t, database, keyedSession, "ALPHA")
@@ -54,6 +54,7 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 		{"one key", "ALPHA-1", `{"project_count":1}`, "issue-key", "{} true", "{ALPHA} false"},
 		{"a key beside a project filter", "ALPHA-1", `{"projects":["BETA"],"project_count":2}`, "issue-key", "{BETA} true", "{ALPHA,BETA} false"},
 		{"a key whose three names hold one project", "ALPHA999", `{"project_count":3}`, "issue-key", "{} true", "{ALPHA} false"},
+		{"a key whose two names are both projects", "GAMMA99", `{"project_count":2}`, "issue-key", "{} true", "{GAMMA,GAMMA9} false"},
 		{"a key whose other names the list leaves out", "ALPHA999", `{"projects":["ALPHA"],"project_count":3}`, "issue-key", "{ALPHA} true", "{ALPHA} false"},
 		{"a cut list and a key outside it", "ALPHA-1", `{` + kept + `,"project_count":12}`, "issue-key", ofRosters + " true", withAlpha + " true"},
 		{"a cut list that holds the key's project", "ROSTER0-1", `{` + kept + `,"project_count":11}`, "issue-key", ofRosters + " true", ofRosters + " true"},

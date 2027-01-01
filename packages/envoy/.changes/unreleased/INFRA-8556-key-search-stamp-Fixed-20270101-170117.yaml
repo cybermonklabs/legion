@@ -5,8 +5,9 @@ body: |-
   key's project find it, as the server's rule of `GET /api/v2/search-records` already says. Before,
   the policy gave such a record only to a reader of every project. The routes of search records
   still run on the owner's pool, so no reader sees a difference today. A migration stamps the stored
-  records of such searches again, with the row locks of an update alone, and their opened hits take
-  the same keys; a record that an agent's session made takes the project that the session has now.
+  records of such searches again, and locks each of them for update first, so an opened hit of one
+  that is stored meanwhile waits and takes the new keys; their opened hits take the same keys, and a
+  record that an agent's session made takes the project that the session has now.
 time: 2027-01-01T17:01:17Z
 custom:
   Issue: INFRA-8556
