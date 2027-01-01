@@ -16,7 +16,7 @@ use leanplug::compile::THERE;
 use leanplug::decisions;
 use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
-use leanplug::project::{Project, changed_since_load, sha256};
+use leanplug::project::{Project, changed_since_load};
 use leanplug::service::Service;
 use leanplug::taken::Taken;
 use std::collections::{BTreeMap, HashSet};
@@ -317,13 +317,13 @@ fn forbid(
     // Each of these results, by its record, with its unit and the digests of its files there.
     let mut results: BTreeMap<String, (&String, Vec<String>)> = BTreeMap::new();
     for (unit, end) in ends.iter().filter(|(unit, _)| is_all || unlike.contains(unit)) {
-        let here = plugin.there_file(unit).and_then(|file| std::fs::read(file).ok()).map(|bytes| sha256(&bytes));
+        // What the result of this build left there
+        let here = plugin.stayed_text_of(unit);
         for record in store.records(unit).iter().chain(store.older(unit)) {
-            let Some(Kept::Path(_, there)) = record.outputs.get(THERE) else { continue };
+            let Some(Kept::Text(there)) = record.outputs.get(THERE) else { continue };
             // A unit without a result can get any of them.
             if here.as_ref() == Some(there) || (is_all && !end.is_good()) {
-                let text = store.file(there).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
-                let digests = text.lines().filter_map(|line| Some(line.split_once('\t')?.1.to_owned())).collect();
+                let digests = there.lines().filter_map(|line| Some(line.split_once('\t')?.1.to_owned())).collect();
                 results.insert(record.first().to_owned(), (unit, digests));
             }
         }

@@ -10,7 +10,7 @@
 //!
 //! Each step that makes native code is a unit too ([`crate::native`]). A module whose compile loads that code needs the step.
 
-use crate::compile::{Compiled, THERE};
+use crate::compile::Compiled;
 use crate::contrib;
 use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
@@ -378,6 +378,10 @@ impl Shared {
         if self.is_precompiled(node_at) {
             of.push(json!("precompiled"));
         }
+        // Which files stayed there was no text of the record in earlier versions, and no build reads what they wrote.
+        if self.project.is_elsewhere {
+            of.push(json!("its record says what stayed there"));
+        }
         let of = if of.len() == 1 { of.remove(0) } else { json!(of) };
         Some(sha256(of.to_string().as_bytes()))
     }
@@ -444,15 +448,18 @@ impl Shared {
             return (ran, None);
         }
         let made = self.below(&[node]).and_then(|below| {
-            let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
+            let loads = || self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
             let digests = &self.project.digests;
-            let load = |load: &Load| match self.project.is_elsewhere {
-                true => Input::of(digests, &load.step, THERE, there::there_file(&load.file)),
-                false => Input::of(digests, &load.step, "so", &load.file),
+            // A compile there gets them from the service, and one here reads the files at their places.
+            let (there, here) = match self.project.is_elsewhere {
+                true => (loads().map(|load| there::asked(&self.project, &load.step)).collect::<Result<_>>()?, vec![]),
+                false => (
+                    vec![],
+                    loads().map(|load| Input::of(digests, &load.step, "so", &load.file)).collect::<Result<_>>()?,
+                ),
             };
-            let loads = loads.map(load).collect::<Result<Vec<_>>>()?;
             let compiled = self.compiler.compile(&self.project, &self.graph, node)?;
-            Ok((below, compiled, loads))
+            Ok((below, compiled, (there, here)))
         });
         ran.took_ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (below, compiled, loads) = match made {
@@ -495,7 +502,8 @@ impl Shared {
         ran.touched = compiled.touched.into_iter().map(at_root).collect();
         // Nobody knows where: this stands for each place.
         ran.own = compiled.wrote_unsaid.then(|| Box::new(Own { changed: vec!["/".to_owned()], ..Own::default() }));
-        ran.asked.extend(loads.into_iter().map(Input::asked));
+        let (there, here) = loads;
+        ran.asked.extend(there.into_iter().chain(here.into_iter().map(Input::asked)));
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
         ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
@@ -748,47 +756,6 @@ impl Lake {
         self.shared.compiler.end()
     }
 
-    /// The files at the places of this unit that are not its outputs: those that its result left on a build service, and what a step
-    /// has from a build of the other kind.
-    fn brought(&self, unit: &str) -> Vec<PathBuf> {
-        let project = &self.shared.project;
-        match self.shared.work(unit) {
-            Some(Work::Module(node)) => {
-                let module = self.shared.graph.nodes[node].module.map(|module| &project.modules[module]);
-                let away = module.map(|module| crate::compile::away(project.lib(module), module));
-                away.unwrap_or_default().into_iter().map(|(file, _)| file).collect()
-            }
-            Some(Work::Step(step)) if project.is_elsewhere => vec![self.shared.steps[step].output.clone()],
-            Some(Work::Step(step)) => vec![there::there_file(&self.shared.steps[step].output)],
-            None => Vec::new(),
-        }
-    }
-
-    /// The files of these outputs of a unit.
-    fn files_of(&self, unit: &str, outputs: &[&str]) -> Vec<PathBuf> {
-        let project = &self.shared.project;
-        match self.shared.work(unit) {
-            Some(Work::Module(node)) => match self.shared.graph.nodes[node].module.map(|at| &project.modules[at]) {
-                Some(module) => {
-                    let lib = project.lib(module);
-                    outputs.iter().map(|part| crate::compile::part_file(lib, module, part)).collect()
-                }
-                None => Vec::new(),
-            },
-            Some(Work::Step(step)) => {
-                let step = &self.shared.steps[step];
-                let part = step.made.names().0;
-                let of = |name: &&str| match *name {
-                    THERE => Some(there::there_file(&step.output)),
-                    name if name == part => Some(step.output.clone()),
-                    _ => None,
-                };
-                outputs.iter().filter_map(of).collect()
-            }
-            None => Vec::new(),
-        }
-    }
-
     /// Takes away what lies at the places of a unit and is no output of the result that comes back ([`Plugin::outputs_come_back`]).
     fn clear_for(&self, unit: &str, outputs: &[&str]) -> Result<()> {
         let project = &self.shared.project;
@@ -799,19 +766,15 @@ impl Lake {
             },
             Some(Work::Step(step)) => {
                 let step = &self.shared.steps[step];
-                let gone = |file: &std::path::Path| match std::fs::remove_file(file) {
+                if outputs.contains(&step.made.names().0) {
+                    return Ok(());
+                }
+                match std::fs::remove_file(&step.output) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        Err(Error::new(format!("{}: {error}", file.display())))
+                        Err(Error::new(format!("{}: {error}", step.output.display())))
                     }
                     _ => Ok(()),
-                };
-                if !outputs.contains(&THERE) {
-                    gone(&there::there_file(&step.output))?;
                 }
-                if !outputs.contains(&step.made.names().0) {
-                    gone(&step.output)?;
-                }
-                Ok(())
             }
             None => Ok(()),
         }
@@ -825,30 +788,23 @@ impl Lake {
         }
         let entries = crate::compile::Entries::of(&self.shared.graph);
         for (unit, record) in std::mem::take(&mut self.ended_known) {
-            if let Some(note) = self.there_file(&unit) {
-                self.shared.project.known.result(&note, record.as_deref());
-            }
+            self.shared.project.known.result(&unit, record.as_deref());
             if let Some(node) = self.shared.node(&unit) {
                 entries.forget(node);
             }
         }
     }
 
-    /// The file that says what this unit left on a build service ([`THERE`]).
-    pub fn there_file(&self, unit: &str) -> Option<PathBuf> {
-        let project = &self.shared.project;
-        match self.shared.work(unit)? {
-            Work::Module(node) => {
-                let module = &project.modules[self.shared.graph.nodes[node].module?];
-                Some(crate::compile::there_file(project.lib(module), module))
-            }
-            Work::Step(step) => Some(there::there_file(&self.shared.steps[step].output)),
-        }
+    /// What this unit's result says of its files on the build service ([`crate::known::Known::stayed_text_of`]).
+    pub fn stayed_text_of(&self, unit: &str) -> Option<String> {
+        self.shared.project.known.stayed_text_of(unit)
     }
 
     /// Brings the files of these units here that stayed where they compiled ([`Compiler::bring`]). Says how many came, and why one
     /// did not.
-    pub fn bring(&self, units: &[&str]) -> (usize, Vec<String>) {
+    pub fn bring(&mut self, units: &[&str]) -> (usize, Vec<String>) {
+        // Of those that ended after the last run started, nothing was noted yet.
+        self.knows();
         let (next, came, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
         let shared = &*self.shared;
         let brings = || {
@@ -930,7 +886,7 @@ impl Lake {
             Question::Own(kind, name) if kind == "code" => {
                 let module = shared.node(name).and_then(|node| shared.graph.nodes[node].module);
                 match module.and_then(|module| there::code(&shared.project, module).ok()) {
-                    Some((digest, rests_on, _)) => resting(Answer::Found(digest), vec![rests_on]),
+                    Some((digest, rests_on)) => resting(Answer::Found(digest), vec![rests_on]),
                     None => Given::Answer(Answer::Unknown),
                 }
             }
@@ -1025,6 +981,11 @@ impl Plugin for Lake {
         true
     }
 
+    /// What compiles there gets the digests that the service named, whatever lies here ([`crate::known`]).
+    fn gives_what_was_left(&self) -> bool {
+        self.shared.project.is_elsewhere
+    }
+
     /// The native steps take what earlier ones read. Without them there is nothing to take it.
     fn asks_read_in_run(&self) -> bool {
         !self.shared.steps.is_empty() && !self.shared.project.is_elsewhere
@@ -1056,13 +1017,9 @@ impl Plugin for Lake {
             coming.iter().filter_map(|one| self.shared.node(one.unit)).for_each(|node| heads.made_anew(node));
         }
         for one in coming {
-            // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes, unless
-            // that one has a file there too: the engine puts it back only where it is not as the result has it.
-            let named = self.files_of(one.unit, &one.outputs);
-            let brought = self.brought(one.unit).into_iter().filter(|file| !named.contains(file));
-            brought.for_each(|file| drop(std::fs::remove_file(file)));
-            // First clear, then put: what is no output of the result that comes goes before the first of them comes, the note
-            // first, so that a run that is killed in between leaves no file beside another result's note.
+            // First clear, then put: what is no output of the result that comes goes before the first of them comes, such as what
+            // somebody brought here of the result that goes ([`Compiler::bring`]). So a run that is killed in between leaves a file
+            // too few, and never files of two results.
             self.clear_for(one.unit, &one.outputs)?;
             self.came_back.insert(one.unit.to_owned());
         }

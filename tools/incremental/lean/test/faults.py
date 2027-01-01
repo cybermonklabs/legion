@@ -263,8 +263,8 @@ FAULTS = {
         [
             (
                 "plug.rs",
-                "            let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());\n",
-                '            let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter()).filter(|_| !crate::fault("code"));\n',
+                "            let loads = || self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());\n",
+                '            let loads = || self.loads.get(&node).into_iter().flat_map(|loads| loads.iter()).filter(|_| !crate::fault("code"));\n',
             )
         ],
     ),

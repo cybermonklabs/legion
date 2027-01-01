@@ -505,7 +505,7 @@ impl Project {
         let _ = thread.join();
     }
 
-    /// Where the results that the build knows keep their notes: the objects of the store ([`crate::known`]).
+    /// Where the store has the objects of the results that the build knows ([`crate::known`]).
     pub fn knows_from(&self, objects: Vec<PathBuf>) {
         self.known.read_from(objects);
     }

@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 """Builds a small project on a build service with `leanplug` and with `lake build`, and here with `leanplug`.
 
-    service.py --work DIR --toolchain DIR --program LEANPLUG [--with NAME=VALUE]... [--blobs DIR]
+    service.py --work DIR --toolchain DIR --program LEANPLUG --incremental FILE [--with NAME=VALUE]... [--blobs DIR]
 
 The variables `LAKE_REMOTE_EXEC...` of this script name the service, as for Lake. Without them it ends with 3, since nothing was looked
 at. `lakeside` and `farside` have to lie where `build.sh` puts them. --with gives each build on the service another variable.
+--incremental is the program of the engine, which shows what a record says (`incremental show`).
 --blobs is the directory in which the service keeps its files, each by its SHA-256: with it one that is gone is a case too, and one
 that has other bytes or is cut.
 
 After each build on the service every file of the compiler has to be the one that `lake build` on the same service leaves at the same
 path, and the one that `leanplug` leaves here. So have those to be that `--files` brings after a build that left them on the service.
-One build is killed while it writes down that a native file stays there (`reads/halt.c`), and the next one may leave nothing of that.
 The controls: a file with another byte is found, and another option of the compiler finds nothing on the service. Exit status 0: every
 case holds, and the controls are found.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -23,9 +24,9 @@ import pathlib
 import re
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
+import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -100,7 +101,7 @@ ENDINGS = ("olean", "olean.server", "olean.private", "ir", "ir.sig", "ilean", "c
 
 def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("--work", "--toolchain", "--program", "--blobs"):
+    for name in ("--work", "--toolchain", "--program", "--incremental", "--blobs"):
         options.add_argument(name, type=lambda path: pathlib.Path(path).resolve(), required=name != "--blobs")
     options.add_argument("--with", action="append", default=[], dest="more")
     options = options.parse_args()
@@ -112,6 +113,8 @@ def main():
     service |= {"LAKE_REMOTE_EXEC_LAZY": "0"} | dict(pair.split("=", 1) for pair in options.more)
     shutil.rmtree(options.work, ignore_errors=True)
     tree, failed = options.work / "tree", []
+    # The run of the result that each unit of the lazy side has, as the last build says it that decided the unit
+    results = {}
     # `lazy` is ours with all files left on the service that it does not read.
     sides = ("ours", "lake", "here", "lazy")
     for side in sides:
@@ -121,8 +124,7 @@ def main():
             (options.work / side / file).write_text(text)
 
     def build(side, *names, more=None, is_there=None, brings=False, at_once=1, meanwhile=None):
-        """Builds these modules in the sources of that side, at the path that all have while they build. What `halt.c` kills is the
-        group of the build, so that gets one of its own."""
+        """Builds these modules in the sources of that side, at the path that all have while they build."""
         env = {"HOME": str(options.work / f"{side}-home"), "PATH": f"{options.toolchain}/bin:/usr/bin:/bin"}
         env |= {"LAKESIDE": str(HERE / ".lake/build/bin/lakeside"), "FARSIDE": str(HERE / ".lake/build/bin/farside")}
         env |= service if (side != "here" if is_there is None else is_there) else {}
@@ -132,11 +134,14 @@ def main():
         lake = [options.toolchain / "bin/lake", "build", *(f"+{name}" for name in names)]
         (options.work / side).rename(tree)
         command = [str(part) for part in (lake if side == "lake" else ours)]
-        started = [subprocess.Popen(command, cwd=tree, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session="HALT_DOES" in env) for _ in range(at_once)]
+        started = [subprocess.Popen(command, cwd=tree, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(at_once)]
         if meanwhile:
             meanwhile(tree)
         done = [(one.communicate(timeout=600), one.returncode) for one in started]
         tree.rename(options.work / side)
+        if side == "lazy" and (options.work / "lazy-decisions").is_file():
+            rows = [json.loads(line) for line in (options.work / "lazy-decisions").read_text().splitlines()]
+            results.update({row["unit"]: (row.get("from") or row.get("record"))["record"] for row in rows if row.get("from") or row.get("record")})
         done = [subprocess.CompletedProcess(command, code, out, err) for (out, err), code in done]
         return done[0] if at_once == 1 else done
 
@@ -239,20 +244,30 @@ def main():
     done = build("ours", more={"LAKE_REMOTE_EXEC": "grpc://127.0.0.1:1", "LAKE_REMOTE_EXEC_RECLIENT_DIR": "/nowhere", "LAKE_REMOTE_EXEC_FALLBACK": "fail"})
     case("a service that can not be reached is told, and nothing is done", done.returncode == 2 and "build service" in done.stderr, said(done))
 
+    def stays(name):
+        """The files of this unit of the lazy side that stay on the service, each with its digest there, as its record says that."""
+        unit = name.replace("/", ".")
+        done = subprocess.run([options.incremental, "show", "--store", options.work / "lazy-store", unit], capture_output=True, text=True, check=True)
+        text = next(row["outputs"]["there"]["text"] for row in map(json.loads, done.stdout.splitlines()) if row["id"] == results[unit])
+        return {part: of.split("/")[0] for part, of in (line.split("\t") for line in text.splitlines())}
+
+    def held(*names):
+        """Where the service keeps these files of the lazy side, of those that it has."""
+        return [file for name in names for digest in stays(name).values() for file in options.blobs.rglob(f"*{digest}*")]
+
+    def in_store(name):
+        """Whether the store of the lazy side has each file of this module that stays on the service."""
+        return all((options.work / "lazy-store/objects" / digest).is_file() for digest in stays(name).values())
+
     def lose(*names, spoils=None):
         """Takes these files of the lazy side from the service, or gives them the bytes that `spoils` makes, and says how many it had."""
-        root, count = options.work / "lazy/.lake/build", 0
-        for name in names:
-            file = root / f"{name}.there" if name.endswith((".so", ".export")) else root / f"lib/lean/{name}.there"
-            there = dict(line.split("\t") for line in file.read_text().splitlines())
-            for digest in there.values():
-                for file in options.blobs.rglob(f"*{digest.split('/')[0]}*"):
-                    data = file.read_bytes()
-                    file.unlink()
-                    if spoils:
-                        file.write_bytes(spoils(data))
-                    count += 1
-        return count
+        files = held(*names)
+        for file in files:
+            data = file.read_bytes()
+            file.unlink()
+            if spoils:
+                file.write_bytes(spoils(data))
+        return len(files)
 
     def differs(other):
         """The files of the lazy side that are not those of the other one, but for two modules that no target needs."""
@@ -321,20 +336,25 @@ def main():
     for file in ("Look/B.lean", "Look/D.lean", "data.txt"):
         write(file, FILES[file])
 
-    def notes():
-        """The unfinished files in which this side writes that an output stays on the service."""
-        return sorted(path.name for path in (options.work / "lazy/.lake/build").rglob("*.there.*"))
-
-    write("quick/Fast.lean", FILES["quick/Fast.lean"].replace("n + 1", "1 + n"))
-    halt, mark = options.work / "halt.so", options.work / "halt.mark"
-    subprocess.run(["cc", "-O1", "-shared", "-fPIC", "-o", halt, HERE / "test/reads/halt.c"], check=True)
-    at = {"HALT_CALL": "name", "HALT_PATH": "*/ir/Fast.c.o.export.there", "HALT_DOES": "kill-before", "HALT_MARK": str(mark)}
-    done, left = build("lazy", more=at | {"LD_PRELOAD": str(halt)}), notes()
-    case("a build that is killed while it writes that a native file stays there leaves that", (done.returncode, mark.exists(), len(left)) == (-signal.SIGKILL, True, 1), (said(done), left))
-    shutil.rmtree(options.work / "lake/.lake")
-    lake, done = build("lake"), build("lazy", brings=True)
-    is_same = differs("lake") == [] and code("lazy") == code("lake")
-    case("the next one leaves nothing of it, and the files of a build from nothing", (lake.returncode, done.returncode, notes(), is_same) == (0, 0, [], True), (said(done), notes(), differs("lake")))
+    # The store lost an object of a result that a build keeps, or has other bytes there. What lies at the place of the file has the bytes.
+    build("ours"), build("lazy")
+    lost = [(side, name, is_cut) for side, name in (("ours", "Look/B.olean"), ("lazy", "Look/B.qcontrib")) for is_cut in (False, True)]
+    for number, (side, name, is_cut) in enumerate(lost):
+        digest = hashlib.sha256((options.work / side / ".lake/build/lib/lean" / name).read_bytes()).hexdigest()
+        thing = options.work / f"{side}-store/objects" / digest
+        was = thing.read_bytes()
+        thing.unlink()
+        if is_cut:
+            thing.write_bytes(was[:-1])
+        write("Look/C.lean", FILES["Look/C.lean"].replace("#eval fast b", f"#eval fast {number + 60}"))
+        lake, done = build("lake"), build(side)
+        what = f"the store of {side} {'has other bytes for' if is_cut else 'lost'} the {name} of a module that is kept"
+        case(f"{what}: what imports it compiles", (lake.returncode, done.returncode, ran(done)) == (0, 0, ["Look.C"]), said(done))
+        thing.unlink(missing_ok=True)
+        thing.write_bytes(was)
+    done = build("lazy", brings=True)
+    other = [name for name in differ("ours", "lake") if not re.search(r"Look/(Asks|Slow)\.", name)]
+    case("and both have the files of Lake", (done.returncode, other, differs("lake")) == (0, [], []), (said(done), other, differs("lake")))
 
     if options.blobs:
         shutil.rmtree(options.work / "lazy/.lake")
@@ -349,14 +369,42 @@ def main():
         lost = lose("Look/A", "Look/B", "Look/D", "Look/M", "Look/N", "Look")
         write("Look/C.lean", FILES["Look/C.lean"].replace("#eval fast b", "#eval fast 8"))
         done = build("lazy")
-        case("the same where the files of all are lost", lost and (done.returncode, ran(done), made_again(done)) == (0, ["Look.C"], 2), (lost, said(done)))
-        loaded = next(name for name in code("lake") if name.endswith(".so"))
-        for what, names, again in (("the library that it loads", [loaded], 1), ("that, its object and its C code", [loaded, "ir/Fast.c.o.export", "Fast"], 3)):
+        # Of the two that it imports, one that the store has the files of needs no compile: they go from there.
+        needed = [name for name in "AB" if not in_store(f"Look/{name}")]
+        case("the same where the files of all are lost", lost and needed and (done.returncode, ran(done), made_again(done)) == (0, ["Look.C"], len(needed)), (lost, needed, said(done)))
+        loaded = next(unit for unit in results if unit in ("Fast:shared", "Fast:dynlib"))
+        for what, names, again in (("the library that it loads", [loaded], 1), ("that, its object and its C code", [loaded, "Fast:c.o", "Fast"], 3)):
             lost = lose(*names)
             write("Look/C.lean", FILES["Look/C.lean"].replace("#eval fast b", f"#eval fast {again + 20}"))
             done = build("lazy")
             case(f"the same with {what}", lost and (done.returncode, ran(done), made_again(done)) == (0, ["Look.C"], again), (lost, said(done)))
+
+        # The service loses the files of Look.B again each time that they are there. A build has a module compile there again once.
+        write("Look/C.lean", FILES["Look/C.lean"].replace("#eval fast b", "#eval fast 30"))
+        gone, ended, losses = held("Look/B"), threading.Event(), []
+
+        def loses():
+            while not ended.is_set():
+                for file in gone:
+                    with contextlib.suppress(FileNotFoundError):
+                        file.unlink()
+                        losses.append(file.name)
+                time.sleep(0.0005)
+
+        losing = threading.Thread(target=loses)
+        losing.start()
+        try:
+            done = build("lazy")
+        finally:
+            ended.set()
+            losing.join()
+        twice = {name for name in losses if losses.count(name) > 1}
+        why = re.search(r"^failed +Look\.C: .*$", done.stdout + done.stderr, re.M)
+        is_named = why and ("Look.B" in why[0] or "Look/B" in why[0])
+        case("a file that the service loses twice in one build: it fails and names the module", twice and is_named and (done.returncode, ran(done)) == (1, []), (twice, why and why[0], [line for line in done.stdout.splitlines() if "Look.C" in line], said(done)))
         build("lake")
+        done = build("lazy")
+        case("the next build has the module that failed, and nothing of it was kept", (done.returncode, ran(done)) == (0, ["Look.C"]), said(done))
         lost = lose("Look/A", "Look/N")
         done = build("lazy", brings=True)
         case("--files has those compiled again that the service lost", done.returncode == 0 and made_again(done) >= 2 and differs("lake") == [], (lost, said(done), differs("lake")))

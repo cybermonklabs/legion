@@ -387,15 +387,13 @@ impl<'a> Ready<'a> {
         if is_full {
             parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
         }
-        // The note comes last, so that no note stands beside files that are not all there
-        if !self.away.is_empty() {
-            let text: String = self.away.iter().map(|(part, digest)| format!("{part}\t{digest}\n")).collect();
-            std::fs::write(staged(&files.part(THERE)), text).map_err(|error| on(&stage.dir, error))?;
-            parts.push(THERE);
-        }
         let mut outputs = BTreeMap::new();
         for part in &parts {
             outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
+        }
+        if !self.away.is_empty() {
+            let text = crate::known::stayed_text(self.away.iter().map(|(part, digest)| (*part, digest.as_str())));
+            outputs.insert(THERE.to_owned(), Output::Text(text));
         }
         // All its files are in its directory, and none is in its place yet.
         crate::hold::at("files are staged");
@@ -410,15 +408,10 @@ impl<'a> Ready<'a> {
         for part in &parts {
             let file = files.part(part);
             let new = staged(&file);
-            if *part == THERE {
-                crate::hold::at("a note goes to its place");
-            }
             let digest = left_in(&new).map_err(|error| on(&new, error))?;
+            left.insert((*part).to_owned(), digest);
             match publish(project, &new, &file)? {
-                Some(meta) => {
-                    self.setup.shared.made(look_of(&meta), meta.nlink());
-                    left.insert((*part).to_owned(), digest);
-                }
+                Some(meta) => self.setup.shared.made(look_of(&meta), meta.nlink()),
                 None => {
                     missing.push(format!("its file {} was written by somebody else", project.name(&file).display()))
                 }
@@ -527,33 +520,22 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
     ready.take(&ran, used, is_full)
 }
 
-/// The part of a module that says which of its files stayed on the build service that compiled it: a line for each with its
-/// part, and its digest as the service names it.
+/// The output of a module or a native step that says which of its files stayed on the build service that made them: a line for
+/// each with its part, and its digest as the service names it. It is a text of the record, and lies at no place.
 pub const THERE: &str = "there";
 
-/// The files that stayed on the build service which compiled this module, each where it would be here, with its digest there. The
-/// result that the module has now says so: one of another result can lie at such a place.
-pub fn away(lib: &Lib, module: &Module) -> Vec<(PathBuf, String)> {
-    let files = Files::of(lib, module);
-    let text = std::fs::read_to_string(files.part(THERE)).unwrap_or_default();
-    let of = |line: &str| line.split_once('\t').map(|(part, digest)| (files.part(part), digest.to_owned()));
-    text.lines().filter_map(of).collect()
+/// The files of this module's result that stayed on the build service, each where it would be here, with its digest there
+/// ([`crate::known`]).
+pub(crate) fn stayed(project: &Project, module: &Module) -> Result<Vec<(PathBuf, String)>> {
+    let files = Files::of(project.lib(module), module);
+    let stayed = project.known.stayed(&module.name)?;
+    Ok(stayed.into_iter().map(|(part, digest)| (files.part(&part), digest)).collect())
 }
 
-/// The file of a part of a module.
-pub(crate) fn part_file(lib: &Lib, module: &Module, part: &str) -> PathBuf {
-    Files::of(lib, module).part(part)
-}
-
-/// Takes away what lies at the places of the module's files and is no output of the result that comes back, the note first
+/// Takes away what lies at the places of the module's files and is no output of the result that comes back
 /// ([`Files::clear_but`]).
 pub(crate) fn clear_for(lib: &Lib, module: &Module, outputs: &[&str]) -> Result<()> {
     Files::of(lib, module).clear_but(outputs)
-}
-
-/// The file that says which ones stayed there ([`THERE`]).
-pub fn there_file(lib: &Lib, module: &Module) -> PathBuf {
-    Files::of(lib, module).part(THERE)
 }
 
 /// The text of the setup file that a compile of the module at `node` gives `lean` (`--setup`). Lake writes the same text
@@ -657,12 +639,9 @@ impl Files {
     }
 
     /// The same, where a result with these outputs comes back: their files stay, as the engine puts back those that are not as
-    /// the result has them. The note goes first, so that no note stands beside files of another result.
+    /// the result has them.
     pub(crate) fn clear_but(&self, outputs: &[&str]) -> Result<()> {
         let goes = |part: &str| !outputs.contains(&part);
-        if goes(THERE) {
-            gone(&self.part(THERE))?;
-        }
         gone(&self.part("trace"))?;
         let hashed =
             ["ltar", "olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c", "bc", "reads.json"];
@@ -1368,8 +1347,8 @@ pub(crate) struct There {
     package: String,
     /// The name of each of its files there, and the file here.
     pub(crate) files: Vec<(String, PathBuf)>,
-    /// What these names have before the part, and the file that says which parts stayed there ([`THERE`]).
-    of: (String, PathBuf),
+    /// What these names have before the part, and the unit that made the files.
+    of: (String, String),
     /// What [`Ready::inputs_there`] says of these files, until the module compiles again or the build knows another result of it
     /// ([`Entries::forget`]).
     lines: Mutex<Option<Arc<str>>>,
@@ -1556,7 +1535,7 @@ impl Entries {
         let Some(at) = graph.nodes[node].module else { return false };
         let module = &project.modules[at];
         let files = Files::of(project.lib(module), module);
-        let parts = ["olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c", THERE];
+        let parts = ["olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c"];
         let is_foreign = |part: &&str| {
             std::fs::symlink_metadata(files.part(part)).is_ok_and(|meta| self.is_foreign(&look_of(&meta), meta.nlink()))
         };
@@ -1645,7 +1624,7 @@ impl Entry {
 
 impl There {
     /// The digest of each of its files as the service names it, from the result that the build knows of the module
-    /// ([`crate::known`]): never from what lies at the file's place here, or from a note that lies beside it.
+    /// ([`crate::known`]): never from what lies at the file's place here.
     pub(crate) fn digests(&self, known: &crate::known::Known) -> Result<Vec<String>> {
         let digest = |(name, file): &(String, PathBuf)| {
             let part = name.strip_prefix(&self.of.0).unwrap_or(name);
@@ -1672,7 +1651,7 @@ impl There {
         compress(&Json::Obj(value.map(|(key, value)| (key.to_owned(), value)).into()), &mut text);
         let file = |part: &&str| (name(part), PathBuf::from(format!("{}.{part}", here.display())));
         let files = rows.parts().iter().flat_map(|row| row.iter().map(file)).collect();
-        let of = (format!("{base}."), PathBuf::from(format!("{}.{THERE}", here.display())));
+        let of = (format!("{base}."), node.name.clone());
         Self { text, package, files, of, lines: Mutex::default() }
     }
 }

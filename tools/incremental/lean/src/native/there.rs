@@ -1,13 +1,12 @@
-//! A step that a build service runs, by the request that Lake sends for it (`Lake.NativeAction.request`). Its file stays there, and a
-//! small one beside its place says which it is ([`THERE`]). The service runs it in a directory with its inputs and nothing else, and
-//! its tools are of the image that the request names. So its record is the command and the digests of these inputs, and no recorder
-//! has to see it.
+//! A step that a build service runs, by the request that Lake sends for it (`Lake.NativeAction.request`). Its file stays there, and its
+//! record says which it is ([`THERE`]). The service runs it in a directory with its inputs and nothing else, and its tools are of the
+//! image that the request names. So its record is the command and the digests of these inputs, and no recorder has to see it.
 
-use super::{Input, Linked, Made, Step, VERSION, object_files, on, output_of};
-use crate::compile::{THERE, away};
+use super::{Linked, Made, Step, VERSION, object_files, on};
+use crate::compile::THERE;
 use crate::known::From;
 use crate::project::{Lib, Project, sha256};
-use incremental::message::{Answer, Asked, Question};
+use incremental::message::{Answer, Asked, Output, Question};
 use incremental::{Error, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -35,19 +34,6 @@ pub(crate) struct Given {
     here: Option<PathBuf>,
     /// The question of the step's record that it answers.
     pub asked: Asked,
-}
-
-/// The file that says which one of a step is on the service.
-pub fn there_file(file: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.{THERE}", file.display()))
-}
-
-/// The digest of the file that a step made there, as the service names it.
-pub(crate) fn digest(file: &Path) -> Result<String> {
-    let there = there_file(file);
-    let text = std::fs::read_to_string(&there).map_err(|error| on(&there, error))?;
-    let digest = text.trim_end().split_once('\t').map(|(_, digest)| digest.to_owned());
-    digest.ok_or_else(|| on(&there, "it names no file"))
 }
 
 /// The name there of a shared library (`Lake.remoteModulePluginPath`, `Lake.remoteLibraryPath`).
@@ -95,52 +81,54 @@ pub(crate) fn action(project: &Project, step: &Step) -> Result<Action> {
 /// The identity of a step there ([`super::identity`]): `tools` is what its request holds for every step.
 pub(super) fn identity(project: &Project, step: &Step, tools: &str) -> Result<String> {
     let Action { kind, name, inputs, args } = action(project, step)?;
-    Ok(sha256(json!([VERSION, step.name, kind, tools, name, inputs, args]).to_string().as_bytes()))
+    // Which file stayed there was no text of the record in earlier versions, and no build reads what they wrote.
+    let of = json!([VERSION, "its record says what stayed there", step.name, kind, tools, name, inputs, args]);
+    Ok(sha256(of.to_string().as_bytes()))
 }
 
-/// The digest of a module's C code as the service names it, the question on which that rests, and the file where it is here.
-pub(crate) fn code(project: &Project, module: usize) -> Result<(String, Question, Option<PathBuf>)> {
+/// The digest of a module's C code as the service names it, and the question on which that rests.
+pub(crate) fn code(project: &Project, module: usize) -> Result<(String, Question)> {
     let (c, _) = object_files(project, module);
     let module = &project.modules[module];
     let of = |part: &str| Question::Output(module.name.clone(), part.to_owned());
     // On the build service: the C code of the result that the build knows, whatever lies here ([`crate::known`]).
     if project.is_elsewhere {
-        let note = crate::compile::there_file(project.lib(module), module);
-        let (digest, from) = project.known.digest(&note, "c", &c)?;
-        let is_there = from == From::Note || (from == From::Made && project.known.has_note(&note));
-        // What goes by its path is the store's object, with the same bytes.
-        return Ok(if is_there {
-            (digest, of(THERE), None)
-        } else {
-            (digest.clone(), of("c"), project.known.file(&digest))
-        });
-    }
-    if let Some((_, digest)) = away(project.lib(module), module).into_iter().find(|(file, _)| *file == c) {
-        return Ok((digest, of(THERE), None));
+        let (digest, from) = project.known.digest(&module.name, "c", &c)?;
+        return Ok((digest, of(if from == From::Stayed { THERE } else { "c" })));
     }
     let digest = project.digests.of(&c).map_err(|error| on(&c, error))?;
     let size = c.metadata().map_err(|error| on(&c, error))?.len();
-    Ok((format!("{digest}/{size}"), of("c"), Some(c)))
+    Ok((format!("{digest}/{size}"), of("c")))
 }
 
 /// The digest of the file of the native step `unit`, as the service names it, from the result that the build knows of the step
-/// ([`crate::known`]), whatever lies at `file` or beside it.
+/// ([`crate::known`]), whatever lies at `file`.
 pub(crate) fn known(project: &Project, unit: &str, file: &Path) -> Result<String> {
     let part = project.steps_there.get(unit).map_or("so", |step| step.made.names().0);
-    Ok(project.known.digest(&there_file(file), part, file)?.0)
+    Ok(project.known.digest(unit, part, file)?.0)
+}
+
+/// What a run asks of the native file of the step `unit` that it gets from the service: what the record of the result that it gets
+/// the file of says of it ([`known`]).
+pub(crate) fn asked(project: &Project, unit: &str) -> Result<Asked> {
+    let none = || Error::new(format!("this build knows no file of {unit} on the build service"));
+    let text = project.known.stayed_text_of(unit).ok_or_else(none)?;
+    Ok(Asked::Got(Question::Output(unit.to_owned(), THERE.to_owned()), Answer::Found(text)))
 }
 
 /// The files that a step gets, as they are now.
 pub(crate) fn given(project: &Project, step: &Step) -> Result<Vec<Given>> {
     if let (Made::Object, Some(module)) = (step.made, step.module) {
-        let (digest, _, here) = code(project, module)?;
+        let (digest, rests_on) = code(project, module)?;
         let need = project.modules[module].name.clone();
+        // What goes by its path is the store's object, with the same bytes. Where the store has none, the service has to.
+        let is_here = matches!(&rests_on, Question::Output(_, part) if part == "c");
+        let here = is_here.then(|| project.known.file(&digest, true)).flatten();
         let asked = Asked::Got(Question::Own("code".to_owned(), need.clone()), Answer::Found(digest.clone()));
         return Ok(vec![Given { need, digest, here, asked }]);
     }
     let object = |(need, file): (&String, &PathBuf)| {
-        let there = Input::of(&project.digests, need, THERE, there_file(file))?;
-        Ok(Given { need: need.clone(), digest: known(project, need, file)?, here: None, asked: there.asked() })
+        Ok(Given { need: need.clone(), digest: known(project, need, file)?, here: None, asked: asked(project, need)? })
     };
     step.needs.iter().zip(&step.inputs).map(object).collect()
 }
@@ -159,36 +147,16 @@ pub(crate) fn request(
     Ok(json!({"kind": kind, "target": step.name, "name": name, "args": args, "inputs": inputs, "is_new": is_new}))
 }
 
-/// Says beside the place of a step's file that the service has it, and removes one that lies there from another result. What it
-/// gives is the note, what the step left there, and where another build put its own note there meanwhile, why the record can not
-/// hold.
+/// What the record of a step says whose file stays on the service. One that lies at its place here is of another result, and goes.
 pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<Linked> {
-    let (part, kind) = step.made.names();
-    let there = there_file(&step.output);
-    // No other build writes here until the engine lets the step go ([`crate::lock`]).
-    project.locks.wait(&crate::lock::of_native(project, &step.output))?;
-    if let Some(dir) = there.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
-    }
-    // First clear, then put: the old note first, then the file that stays on the service now.
-    for file in [&there, &step.output] {
-        match std::fs::remove_file(file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(on(file, error)),
+    if step.output.symlink_metadata().is_ok() {
+        // No other build writes here until the engine lets the step go ([`crate::lock`]).
+        project.locks.wait(&crate::lock::of_native(project, &step.output))?;
+        match std::fs::remove_file(&step.output) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(on(&step.output, error)),
             _ => {}
         }
     }
-    let new = crate::ended::beside(project, &there, "new");
-    std::fs::write(&new, format!("{part}\t{digest}\n")).map_err(|error| on(&new, error))?;
-    // As for a file that a step makes here ([`super::run`]): the note is read before it goes to its place, where another build
-    // can put its own, and the store keeps it only where it reads these bytes there.
-    let left = crate::compile::left_in(&new).map_err(|error| on(&new, error))?;
-    let look = crate::compile::renamed(&new, &there).map_err(|error| on(&there, error))?;
-    let missing = look.is_none().then(|| format!("its file {} was written by somebody else", there.display()));
-    incremental::clock::settle(std::slice::from_ref(&there));
-    Ok(Linked {
-        outputs: BTreeMap::from([(THERE.to_owned(), output_of(project, kind, &there)?)]),
-        left: BTreeMap::from([(THERE.to_owned(), left)]),
-        missing: missing.into_iter().collect(),
-        ..Linked::default()
-    })
+    let text = crate::known::stayed_text([(step.made.names().0, digest)]);
+    Ok(Linked { outputs: BTreeMap::from([(THERE.to_owned(), Output::Text(text))]), ..Linked::default() })
 }

@@ -755,10 +755,8 @@ pub fn run(project: &Project, step: &Step, paths: Paths, read_in_run: &Mutex<Sta
     // What the tool wrote, read before it goes to its place, where others can write into it: the store keeps the file only where
     // it reads these bytes there.
     let digest = crate::compile::left_in(&tmp).map_err(|error| on(&tmp, error))?;
-    // No other build writes here until the engine lets the step go ([`crate::lock`]). What a build service made of it before
-    // is no file of this result, and goes first.
+    // No other build writes here until the engine lets the step go ([`crate::lock`]).
     project.locks.wait(&crate::lock::of_native(project, &step.output))?;
-    let _ = std::fs::remove_file(there::there_file(&step.output));
     let look = crate::compile::renamed(&tmp, &step.output).map_err(|error| on(&step.output, error))?;
     if look.is_none() {
         missing.push(format!("its file {} was written by somebody else", step.output.display()));

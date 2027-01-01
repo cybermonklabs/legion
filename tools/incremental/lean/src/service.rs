@@ -8,13 +8,14 @@
 //! The service keeps each file by its digest, so an import goes there by digest alone. Where the service does not have it, the
 //! request goes once more, with the file itself.
 //!
-//! Where Lake leaves the files there (`LAKE_REMOTE_EXEC_LAZY=1`), only those come that this program reads, and a small file says what
-//! stayed there ([`compile::away`]). When the service has lost such a file, the module that made it compiles there once more.
+//! Where Lake leaves the files there (`LAKE_REMOTE_EXEC_LAZY=1`), only those come that this program reads, and the module's record says
+//! what stayed there ([`compile::THERE`]). When the service has lost such a file, the module that made it compiles there once more.
 //!
 //! Native code is made there too, by the requests that Lake sends ([`there`]), and its files stay there.
 
 use crate::compile::{self, Compiled, Ran, Reads, Ready, Record, Stands, There as Import, millis};
 use crate::graph::Graph;
+use crate::known::stayed_text;
 use crate::native::{Linked, Step, there};
 use crate::plug::Compiler;
 use crate::project::{Lib, Project};
@@ -137,6 +138,13 @@ type Again = Mutex<Option<std::result::Result<(), String>>>;
 /// A service that was asked for its runtime.
 pub struct Opening {
     child: Child,
+}
+
+/// Why a request failed for which the service lacks files of these names again, though they were made there in this build.
+fn lost_again(error: &str, names: &BTreeSet<&str>) -> String {
+    let names: Vec<&str> = names.iter().copied().collect();
+    let what = if names.is_empty() { String::new() } else { format!("lost {} once more: ", names.join(", ")) };
+    format!("{what}{}", error.trim())
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -325,12 +333,22 @@ impl Service {
             };
             // It names the first one that it did not find, and can name another one the next time.
             if said.missing.is_empty() || !said.missing.iter().all(|digest| lost.insert(digest.clone())) {
-                return Ok(Err(why_not.unwrap_or_else(|| error.trim().to_owned())));
+                let mut names = BTreeSet::new();
+                for (_, import) in ready.modules_there() {
+                    let of = import.files.iter().zip(self.digests(project, import)?);
+                    names.extend(
+                        of.filter(|(_, digest)| said.missing.contains(digest)).map(|((name, _), _)| name.as_str()),
+                    );
+                }
+                names.extend(
+                    libraries.iter().filter(|(digest, _)| said.missing.contains(digest)).map(|(_, step)| *step),
+                );
+                return Ok(Err(why_not.unwrap_or_else(|| lost_again(error, &names))));
             }
             locked(&self.has).retain(|digest| !said.missing.contains(digest));
             is_by_file = true;
             let away;
-            (listed, away) = self.by_file(ready, &without)?;
+            (listed, away) = self.by_file(ready, &without, &lost)?;
             // The files that go by their paths are named, with their digests, and none is read yet.
             crate::hold::at("files are listed");
             let mut of: BTreeSet<&str> = said.missing.iter().filter_map(|digest| away.get(digest).copied()).collect();
@@ -342,22 +360,28 @@ impl Service {
                 }
             }
             if why_not.is_some() {
-                (listed, _) = self.by_file(ready, &without)?;
+                (listed, _) = self.by_file(ready, &without, &lost)?;
             }
         }
     }
 
     /// The lines of all files of the modules below this one but for these, with the store's object of the file where nobody knows in
     /// this run that the service has it ([`crate::known::Known::file`]). Gives the digest of each such file that the store does not
-    /// have too, with the module that made it.
-    fn by_file<'r>(&self, ready: &'r Ready, without: &HashSet<&str>) -> Result<(String, HashMap<String, &'r str>)> {
+    /// have too, with the module that made it. The service said that it lacks those in `lost`, so their bytes go, and one that is
+    /// damaged in the store is as good as none.
+    fn by_file<'r>(
+        &self,
+        ready: &'r Ready,
+        without: &HashSet<&str>,
+        lost: &HashSet<String>,
+    ) -> Result<(String, HashMap<String, &'r str>)> {
         let (mut text, mut away) = (String::new(), HashMap::new());
         for (module, import) in ready.modules_there().filter(|(module, _)| !without.contains(module)) {
             for ((name, _), digest) in import.files.iter().zip(self.digests(ready.project, import)?) {
                 let _ = write!(text, "{name}\t{digest}");
                 if !locked(&self.has).contains(&digest) {
                     // The store's object goes, with the same bytes: what lies at the file's place is another build's too.
-                    match ready.project.known.file(&digest) {
+                    match ready.project.known.file(&digest, lost.contains(&digest)) {
                         Some(object) => _ = write!(text, "\t{}", object.display()),
                         None => _ = away.insert(digest, module),
                     }
@@ -390,7 +414,8 @@ impl Service {
             let said = self.ask(json!({ "native": request }), &[])?;
             let Some(error) = &said.error else { return Ok(why_not.map_or(Ok(said), Err)) };
             if said.missing.is_empty() || !said.missing.iter().all(|digest| lost.insert(digest.clone())) {
-                return Ok(Err(why_not.unwrap_or_else(|| error.trim().to_owned())));
+                let names = given.iter().filter(|of| said.missing.contains(&of.digest)).map(|of| of.need.as_str());
+                return Ok(Err(why_not.unwrap_or_else(|| lost_again(error, &names.collect()))));
             }
             for of in given.iter().filter(|of| said.missing.contains(&of.digest)) {
                 if let Err(why) = self.make_again(project, graph, &of.need)? {
@@ -469,7 +494,7 @@ impl Service {
             let name = names.clone().find(|(of, _)| of == file).map(|(_, name)| name);
             name.and_then(|name| now.get(name)).is_some_and(|now| *now == digest)
         };
-        let away = compile::away(ready.lib, ready.module);
+        let away = compile::stayed(project, ready.module)?;
         if let Some((file, _)) = away.iter().find(|away| !is_same(away)) {
             unlike();
             let file = project.name(file).display().to_string();
@@ -652,16 +677,18 @@ impl Compiler for Service {
             let digests: HashMap<&String, &String> = said.outputs.iter().map(|(name, digest)| (name, digest)).collect();
             let imported = parts.iter().filter(|(part, _)| IMPORTED.contains(part));
             let made: Vec<String> = imported.filter_map(|(_, name)| Some((*digests.get(name)?).clone())).collect();
-            ready.leaves(stay.iter().filter_map(|(part, name)| Some((*part, (*digests.get(name)?).clone()))).collect());
-            let (lib, module) = (ready.lib, ready.module);
+            let stayed: Vec<(&'static str, String)> =
+                stay.iter().filter_map(|(part, name)| Some((*part, (*digests.get(name)?).clone()))).collect();
+            ready.leaves(stayed.clone());
+            let module = ready.module;
             let compiled = ready.take(&ran, used, false)?;
             if compiled.failed.is_none() {
                 locked(&self.has).extend(made);
                 // What the service said of each file is what the compiles that import it are handed ([`crate::known`]).
-                let said =
-                    parts.iter().filter_map(|(part, name)| Some(((*part).to_owned(), (*digests.get(name)?).clone())));
-                let has_note = compiled.outputs.contains_key(compile::THERE);
-                project.known.made(&compile::there_file(lib, module), said, has_note);
+                let came =
+                    come.iter().filter_map(|(part, name)| Some(((*part).to_owned(), (*digests.get(name)?).clone())));
+                let there = stayed.iter().map(|(part, digest)| (*part, digest.as_str()));
+                project.known.made(&module.name, came, (!stayed.is_empty()).then(|| stayed_text(there)));
             }
             return Ok(compiled);
         }
@@ -707,8 +734,8 @@ impl Compiler for Service {
         count.fetch_add(1, Ordering::Relaxed);
         locked(&self.has).insert(digest.clone());
         let mut taken = there::takes(project, step, digest)?;
-        let part = step.made.names().0.to_owned();
-        project.known.made(&there::there_file(&step.output), [(part, digest.clone())], true);
+        let part = step.made.names().0;
+        project.known.made(&step.name, [], Some(stayed_text([(part, digest.as_str())])));
         if !self.there.is_fixed {
             taken.missing.push(self.may_change());
         }
@@ -719,8 +746,7 @@ impl Compiler for Service {
     fn bring(&self, project: &Project, graph: &Graph, unit: &str) -> Result<std::result::Result<usize, String>> {
         let step = project.steps_there.get(unit);
         let module = graph.node(unit).and_then(|node| Some(&project.modules[graph.nodes[node].module?]));
-        // The note is read, and the files come to their places, while no other build writes there: the files are those that
-        // the note names ([`crate::lock`]).
+        // No other build writes there while the files come to their places ([`crate::lock`]).
         let lock = match (step, module) {
             (Some(step), _) => Some(crate::lock::of_native(project, &step.output)),
             (None, Some(module)) => Some(crate::lock::of_module(project.lib(module), &module.name)),
@@ -756,8 +782,8 @@ impl Service {
         module: Option<&crate::project::Module>,
     ) -> Result<std::result::Result<usize, String>> {
         let away = match (step, module) {
-            (Some(step), _) => vec![(step.output.clone(), there::digest(&step.output)?)],
-            (None, Some(module)) => compile::away(project.lib(module), module),
+            (Some(step), _) => vec![(step.output.clone(), there::known(project, &step.name, &step.output)?)],
+            (None, Some(module)) => compile::stayed(project, module)?,
             (None, None) => Vec::new(),
         };
         let mut is_last = false;
