@@ -672,13 +672,14 @@ func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchun
 }
 
 // HeldLanes answers those of topics that are the lane of a role sessionID holds, by the claims that
-// the bucket's stream leader holds. It answers those it read beside an error.
+// the bucket's stream leader holds. It answers those it read beside an error, and passes over the lane of a
+// role that the guard refuses.
 func (r *Registry) HeldLanes(ctx context.Context, sessionID string, topics []string) ([]string, error) {
 	var held []string
 	var failures []error
 	for _, topic := range topics {
 		role, lane := roleOfTopic(topic)
-		if !lane {
+		if !lane || !r.Serves(role) {
 			continue
 		}
 		claim, err := r.RoleClaimFromLeader(ctx, role)

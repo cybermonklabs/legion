@@ -45,6 +45,7 @@ func (e *roleHeldAtService) Error() string {
 // role also from a live holder whom its caller may not see, and of such a one neither the read nor the refusal says
 // a word: it goes once more then, with no epoch.
 func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, claim serviceClaim) (serviceGrant, error) {
+	defer d.roleCleanup.unsettle(claim.session)
 	name, err := contracts.RoleClaimOf(claim.role)
 	if err != nil {
 		return serviceGrant{}, err
@@ -200,6 +201,7 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 				return nil, err
 			}
 		}
+		d.roleCleanup.leave(sessionID, role)
 		read, err := d.leaseAtService(ctx, &caller, role)
 		switch {
 		case errors.Is(err, errRoleNotAllowed):

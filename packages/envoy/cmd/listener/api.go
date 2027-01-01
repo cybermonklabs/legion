@@ -3621,6 +3621,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				if superseded {
 					attrs = append(attrs, slog.Bool("superseded", true))
 				} else if hold.private != nil {
+					d.roleCleanup.note(hold)
 					if refusal := dropRefusedStored(ctx, d, hold, held, body.SessionID, logger); refusal != nil {
 						refusal(w, r, refusals)
 						return
@@ -3768,6 +3769,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if registered.unchanged {
 			d.admitStored(r, body.SessionID)
+			d.roleCleanup.note(hold)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
@@ -3815,6 +3817,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		d.admitStored(r, body.SessionID)
+		d.roleCleanup.note(hold)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
@@ -4136,6 +4139,9 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (store.InterestRemoval, error) {
 	defer d.lists.forget()
+	if len(topics) == 0 {
+		d.roleCleanup.leave(sessionID)
+	}
 	removal, err := d.registry.Remove(ctx, sessionID, topics, authority, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
 	if err != nil {
 		return store.InterestRemoval{}, err
@@ -4241,6 +4247,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known, func(r *http.Request, sessionID string) roleReleaser {
+		d.roleCleanup.leave(sessionID)
 		return d.roleReleaserFor(r, sessionID, "", true)
 	}))
 	v1.Handle("/v1/sessions", sessionsHandler(routesTimeouts{d}, d.heldRoles(), d.sessions, d.repositories, d.privateProjects))
