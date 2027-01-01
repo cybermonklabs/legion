@@ -135,9 +135,11 @@ func (s *state) lastWork() (End, bool) {
 	return End{}, false
 }
 
+// lastTry passes over a failed command or compaction: owe raises no count for it.
 func (s *state) lastTry() (End, bool) {
 	for _, end := range slices.Backward(s.Ends) {
-		if end.Conversation == s.Conversation.ID && (end.work() || end.Reason == launcherwire.EndReasonFailed) {
+		failed := end.Reason == launcherwire.EndReasonFailed
+		if end.Conversation == s.Conversation.ID && (end.work() || failed) && !(failed && (end.Command || end.Compaction)) {
 			return end, true
 		}
 	}

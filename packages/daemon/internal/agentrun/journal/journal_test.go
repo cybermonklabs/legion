@@ -1875,3 +1875,53 @@ func TestTheEndOfTheLastWorkStays(t *testing.T) {
 		t.Errorf("the journal keeps %d ends, want the newest one and the one of the last work", got)
 	}
 }
+
+// A turn saved a report and failed, so it gets no new try. A failed command or compaction after it raises no count, so the
+// last try is still that turn: the agent hears of a refused report without waiting for a try that nobody owes. That end
+// stays in the journal beside the newest ones.
+func TestAFailedCommandOrCompactionIsNoTry(t *testing.T) {
+	t.Parallel()
+	for name, fails := range map[string]func(r *rig) string{
+		"a command that asked the model nothing": func(r *rig) string {
+			command := r.beginUnasked("command")
+			_, err := r.EndTurn(command, Ending{Reason: launcherwire.EndReasonFailed, Command: true}, nil)
+			r.must(err)
+			return command
+		},
+		"a command that asked the model": func(r *rig) string {
+			command := r.beginUnasked("command")
+			r.must(r.Asked(command))
+			_, err := r.EndTurn(command, Ending{Reason: launcherwire.EndReasonFailed, Command: true}, nil)
+			r.must(err)
+			return command
+		},
+		"a compaction": func(r *rig) string {
+			return r.fail(r.compact(), time.Time{}).Turn
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			reported := r.begin("message-1")
+			_, err := r.EndTurn(reported, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Minute)}, []string{"report-1"})
+			if !errors.Is(err, ErrNoNewTry) {
+				t.Fatalf("EndTurn = %v, want ErrNoNewTry", err)
+			}
+			r.must(r.Confirm(reported))
+			r.must(r.Confirm(fails(r)))
+			for range confirmedEnds {
+				command, err := r.EndTurn(r.beginUnasked(""), Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+				r.must(err)
+				r.must(r.Confirm(command.Turn))
+			}
+			r.must(r.NewRun("run-2"))
+			r.reopen()
+			if tried, known := r.LastTry(); !known || tried.Turn != reported || !slices.Equal(tried.Saved, []string{"report-1"}) {
+				t.Errorf("after the failure and a restart the last try is %+v, %t; want the turn %s that saved the report", tried, known, reported)
+			}
+			if retry, _ := r.Retry(); retry != (Retry{Failures: 1}) {
+				t.Errorf("Retry = %+v, want the one failure of the turn that saved the report", retry)
+			}
+		})
+	}
+}
