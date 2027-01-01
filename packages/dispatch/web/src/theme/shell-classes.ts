@@ -7,7 +7,6 @@ export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_S
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
-export const skeletonBg = surfaceMutedBg;
 export const textPrimaryOnCanvas = "text-ink-primary";
 export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";

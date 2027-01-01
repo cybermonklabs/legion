@@ -329,7 +329,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › secondaryButtonDisabledText": ["refused:text=slate-400/slate-600"],
   "shell-classes.ts › secondaryButtonHoverBorder": ["not-refused:hover:border=sky-500/sky-400"],
   "shell-classes.ts › secondaryButtonText": ["text=slate-700/slate-300"],
-  "shell-classes.ts › skeletonBg": ["bg=slate-100/slate-800"],
   "shell-classes.ts › stalledDotBorder": ["border=amber-500/amber-400"],
   "shell-classes.ts › statusConnecting.bg": ["bg=amber-100/amber-950"],
   "shell-classes.ts › statusConnecting.text": ["text=amber-800/amber-300"],
