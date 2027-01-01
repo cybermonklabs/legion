@@ -172,20 +172,21 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
-	rendering, offsets, layout, err := RenderWithLayout(doc)
+	r, err := renderDocument(doc, maxSpanCells, true, true)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
+	rendering := r.b.String()
 	if given != nil && SameRendering(given.Markdown, rendering) {
 		given.Markdown = rendering
 	}
-	reading, refused, err := storedMisread(doc, rendering, given)
+	reading, refused, err := misreadAsWritten(doc, r.written, rendering, given)
 	read, found = reading.read, reading.misread()
 	if refused == nil && err == nil && found.reason == "" {
-		read.written = &RenderedDocument{Tree: doc, Markdown: rendering, Offsets: offsets, Layout: layout.WithReading(read.reading), Schema: read.schema}
+		read.written = &RenderedDocument{Tree: doc, Markdown: rendering, Offsets: r.blockOffsets, Layout: r.layout.WithReading(read.reading), Schema: read.schema}
 	}
 	return read, found, refused, err
 }
