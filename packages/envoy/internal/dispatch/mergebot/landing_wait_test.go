@@ -475,6 +475,22 @@ func TestALandingKeepsItsMembersDuringAGitHubOutageEvenWithANextGroup(t *testing
 	}
 }
 
+func TestALandingKeepsASilentMemberWhenTheNextGroupTakesIt(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	const reason = "Dispatch holds no GitHub facts of #1"
+	w.pull(1).GitHubReadiness = nil
+	w.nextGroup(t, 1, 2, 3)
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireOpen(t, "at the limit when the next group still takes #1")
+	if got := w.warnings(reason); got != 1 || len(w.g.merges()) != 0 {
+		t.Fatalf("at the limit the bot warned %d times and called %v, want one warning and no merge:\n%s", got, w.g.merges(), w.logs.String())
+	}
+	w.nextGroup(t, 2, 3)
+	w.step(t)
+	w.requireLeft(t, 1, "no merge for 10 minutes: "+reason)
+}
+
 func TestALandingTimesOutASilentLayerAndItsUpperLayers(t *testing.T) {
 	w := newWaitingLanding(t, 3, 1, 2)
 	delete(w.g.pulls, 1)
