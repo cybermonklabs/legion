@@ -117,7 +117,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := BackendPID(waiter)
 			waited := make(chan error, 1)
 			go func() { waited <- row.wait(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -231,7 +231,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(keptBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := BackendPID(waiter)
 			waited := make(chan error, 1)
 			go func() { waited <- wait.wait(lockSQL)(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -837,7 +837,7 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 	if before := lockWaitTimeoutIn(t, waiter); before != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", before, wantDefault)
 	}
-	pid := waiter.Conn().PgConn().PID()
+	pid := BackendPID(waiter)
 	waited := make(chan error, 1)
 	go func() { waited <- ExecLockWait(ctx, waiter, lockSQL) }()
 	testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {

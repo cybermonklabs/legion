@@ -164,7 +164,11 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 				err = errors.New("the database pool size is set by Dispatch")
 			}
 		}
-		problems.invalid("DATABASE_URL", err)
+		if errors.Is(err, store.ErrQueryModeRefused) {
+			problems.found = append(problems.found, settingProblem{Name: "DATABASE_URL", Class: "invalid", err: err, replacement: "remove default_query_exec_mode from it"})
+		} else {
+			problems.invalid("DATABASE_URL", err)
+		}
 	}
 	if bucket, gcs := strings.CutPrefix(boot.FileStoreBucket, files.GCSScheme); gcs {
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
