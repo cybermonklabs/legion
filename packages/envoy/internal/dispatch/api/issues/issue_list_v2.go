@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -37,6 +38,7 @@ type issueListItemV2 struct {
 	Steps       *[]model.StepRecord      `json:"steps,omitempty"`
 	StepCount   *int                     `json:"step_count,omitempty"`
 	PlanFacts   *legionkit.PlanFactsRead `json:"plan_facts,omitempty"`
+	CheckIn     json.RawMessage          `json:"check_in,omitempty"`
 }
 
 type IssueListPageV2 struct {
@@ -73,6 +75,7 @@ func newChangedAfterPageV2(items []issueListItemV2, query core.PageQuery, throug
 type issueListIncludes struct {
 	steps        bool
 	planFacts    bool
+	checkIn      bool
 	billingOwner bool
 }
 
@@ -80,11 +83,14 @@ func issueListIncludesOf(named []string) issueListIncludes {
 	return issueListIncludes{
 		steps:        slices.Contains(named, "steps"),
 		planFacts:    slices.Contains(named, "plan_facts"),
+		checkIn:      slices.Contains(named, "check_in"),
 		billingOwner: slices.Contains(named, "billing_owner_email"),
 	}
 }
 
-func (include issueListIncludes) inSnapshot() bool { return include.steps || include.planFacts }
+func (include issueListIncludes) inSnapshot() bool {
+	return include.steps || include.planFacts || include.checkIn
+}
 
 func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include issueListIncludes, link string) {
 	if include.billingOwner && !include.inSnapshot() {
@@ -145,7 +151,12 @@ func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, include issueListIncl
 	return ctx, viewer, nil
 }
 
-func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, include issueListIncludes) error {
+func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, include issueListIncludes) error {
+	if include.checkIn {
+		if err := s.fillIssueListCheckIns(ctx, tx, items); err != nil {
+			return err
+		}
+	}
 	if !include.inSnapshot() || len(items) == 0 {
 		return nil
 	}
@@ -1691,7 +1702,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 				}
 				return tx.QueryRow(ctx, countText, read.arguments(true, 0, 0)...).Scan(&total)
 			}
-			return addListedIssueFields(ctx, tx, items, read.include)
+			return s.addListedIssueFields(ctx, tx, items, read.include)
 		})
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1727,7 +1738,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				return nil, err
 			}
-			return items, addListedIssueFields(ctx, tx, items, read.include)
+			return items, s.addListedIssueFields(ctx, tx, items, read.include)
 		})
 	if !ok {
 		return
@@ -1865,7 +1876,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			return err
 		}
-		return addListedIssueFields(ctx, tx, items, read.include)
+		return s.addListedIssueFields(ctx, tx, items, read.include)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -1912,7 +1923,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 			if err != nil {
 				return nil, err
 			}
-			return items, addListedIssueFields(ctx, tx, items, read.include)
+			return items, s.addListedIssueFields(ctx, tx, items, read.include)
 		})
 	if !ok {
 		return
@@ -1968,11 +1979,18 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var through int64
 		var complete bool
 		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+			var err error
+			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+				return err
+			}
 			text, err := read.text(false)
 			if err != nil {
 				return err
 			}
 			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
+				return err
+			}
+			if err := s.addListedIssueFields(ctx, tx, items, issueListIncludes{checkIn: read.include.checkIn}); err != nil {
 				return err
 			}
 			if len(items) == read.page.Limit {
@@ -1996,6 +2014,10 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	var complete bool
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			var err error
+			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+				return nil, err
+			}
 			routesText, err := read.text(true)
 			if err != nil {
 				return nil, err
@@ -2023,7 +2045,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 				position[candidate.key] = index
 			}
 			slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
-			return items, nil
+			return items, s.addListedIssueFields(ctx, tx, items, issueListIncludes{checkIn: read.include.checkIn})
 		})
 	if !ok {
 		return

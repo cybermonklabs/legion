@@ -63,7 +63,7 @@ func TestAnEditThatRepeatsKeepsItsPlaceAndLoadsAgain(t *testing.T) {
 	process := newTurnProcess(t, database, "turn-repeat-load", defaultTurnLimits)
 	overtaken := true
 	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
-	first, second := newParkedLoad(issues[0], true), newParkedLoad(issues[0], true)
+	first, second := newParkedLoad(issues[0]), newParkedLoad(issues[0])
 	first.finish()
 	t.Cleanup(second.finish)
 	attempt := process.granted(process.startLoading(ctx, "the overtaken edit", first.TurnLoad, lockEach(issues[0])), "the overtaken edit")
@@ -92,7 +92,7 @@ func TestAWriterPassesARepeatOnlyWhileItsDocumentLoads(t *testing.T) {
 	process := newTurnProcess(t, database, "turn-repeat-pass", defaultTurnLimits)
 	overtaken := true
 	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
-	first, again := newParkedLoad(issues[0], true), newParkedLoad(issues[0], true)
+	first, again := newParkedLoad(issues[0]), newParkedLoad(issues[0])
 	first.finish()
 	t.Cleanup(again.finish)
 	attempt := process.granted(process.startLoading(ctx, "the overtaken edit", first.TurnLoad, claimDocuments(issues[0], first.Key, "another")), "the overtaken edit")

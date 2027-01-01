@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"sync"
 	"sync/atomic"
@@ -141,6 +142,16 @@ func NewServerForTest(f core.ServerFieldsForTest) *server {
 var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
+
+// RawFieldGoTypeForTest gives the Go type that rawFieldSchemas names for the member name of owner,
+// where a row names one.
+func RawFieldGoTypeForTest(owner reflect.Type, name string) (reflect.Type, bool) {
+	row, named := rawFieldSchemas[rawFieldKeyOf{Owner: owner, Field: name}]
+	if !named || row.GoType == nil {
+		return nil, false
+	}
+	return reflect.TypeOf(row.GoType), true
+}
 
 var ReadClassRefusalsForTest = readClassRefusals
 
@@ -480,7 +491,7 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
 var ServerReplayThroughForTest = func(s *server, arg0 apicontext.Context, arg1 int64, arg2 int64, arg3 time.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
-	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, model.WithSocketReader(arg0, model.ServerReader), arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerRequestReaderForTest = (*server).RequestReader
@@ -585,7 +596,9 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.Hooks.WriteAttemptWait }
+func SetServerWriteAttemptWaitForTest(v *server, wait func() time.Duration) {
+	v.Hooks.SetWriteAttemptWait(wait)
+}
 
 var ServerWriteAttemptsForTest = (*server).writeAttempts
 
