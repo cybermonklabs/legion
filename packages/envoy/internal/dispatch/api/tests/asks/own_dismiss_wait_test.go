@@ -21,7 +21,7 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "OWNW", "A reply while the writer waits", "A spec")
 	f := &testserver.OwnDismissFixture{Handler: handler, Database: database, Issue: issue.Key}
 
-	run := func(t *testing.T, threadID string, request *http.Request, status int, insertReply string) {
+	run := func(t *testing.T, threadID string, request *http.Request, status int, insertReply string) (*httptest.ResponseRecorder, *time.Time) {
 		t.Helper()
 		ctx := t.Context()
 		callHandler, callPID := testserver.OneConnectionHandler(t, deps)
@@ -47,7 +47,8 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 			t.Fatalf("commit bob's reply while alice waits: %v", err)
 		}
 		hold.Release()
-		apitest.RequireOwnWriteStatus(t, apitest.AwaitResponse(t, answered), status)
+		response := apitest.AwaitResponse(t, answered)
+		apitest.RequireOwnWriteStatus(t, response, status)
 
 		testserver.RequireNoOwnDismissal(t, f, apitest.OwnWrite{Person: "alice", RootID: threadID})
 		row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", "?kind=reply&state=inbox"), threadID)
@@ -55,6 +56,14 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 			row.ReadThrough == nil || !replyAt.After(*row.ReadThrough) {
 			t.Errorf("Inbox thread %s: reply=%s unread=%t unread_count=%d read_through=%v; want one unread reply %s at %v",
 				threadID, row.Reply.ID, row.Unread, row.UnreadCount, row.ReadThrough, replyID, replyAt)
+		}
+		return response, row.ReadThrough
+	}
+	requireReadByItsWriter := func(t *testing.T, own model.Message, readThrough *time.Time) {
+		t.Helper()
+		if readThrough == nil || own.CreatedAt.After(*readThrough) {
+			t.Errorf("alice's own message %s is stored at %v and her read mark is %v; want the mark at or after it, or her page draws her own words unread",
+				own.ID, own.CreatedAt, readThrough)
 		}
 	}
 
@@ -83,10 +92,23 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 		root := apitest.OwnDismissMessage(t, handler, path, map[string]any{"body": "Is the deploy window open?"}, "alice")
 		request := apitest.NewDispatchRequest(t, http.MethodPost, path,
 			map[string]any{"body": "I am checking.", "in_reply_to": root.ID}, "alice")
-		run(t, root.ID, request, http.StatusCreated, `
+		response, readThrough := run(t, root.ID, request, http.StatusCreated, `
 			insert into comments (issue_key, author, body, reply_to, answers)
 			values ($1, '{"kind":"user","id":"bob"}', 'It closes at six.', $2, $2)
 			returning id::text, created_at`)
+		requireReadByItsWriter(t, apitest.DecodeBody[model.Message](t, response), readThrough)
+	})
+	t.Run("a session's reply after the issue message", func(t *testing.T) {
+		path := "/api/v1/issues/" + issue.Key + "/messages"
+		root := apitest.OwnDismissMessage(t, handler, path, map[string]any{"body": "Is the canary green?"}, "alice")
+		apitest.RequireOwnWriteStatus(t, apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{
+			"body": "It is green.", "in_reply_to": root.ID, "actor": apitest.SessionActor(),
+		}), http.StatusCreated)
+		row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", "?kind=reply&state=inbox"), root.ID)
+		if !row.Unread || row.UnreadCount != 1 {
+			t.Errorf("Inbox thread %s: unread=%t unread_count=%d, want the session's reply alone unread", root.ID, row.Unread, row.UnreadCount)
+		}
+		requireReadByItsWriter(t, root, row.ReadThrough)
 	})
 }
 
