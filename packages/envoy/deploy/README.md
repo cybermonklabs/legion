@@ -202,7 +202,7 @@ It names the others under the top-level key `readers`, one entry `{"stream": …
 A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
 
-`envoy_fanout` has a limit of 16,558 MiB on each of three servers.
+`envoy_fanout` has a limit of 16,563 MiB on each of three servers.
 At the limit it refuses new writes and drops nothing.
 Make room as [the waiting-items store](#waiting-items-store) says, and update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
 

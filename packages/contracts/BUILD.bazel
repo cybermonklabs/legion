@@ -597,6 +597,7 @@ exports_files(
     visibility = [
         "//packages/cipher-client:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/internal/copyform:__pkg__",
         "//packages/envoy/internal/copyrules:__pkg__",
         "//packages/envoy/internal/fanout/route:__pkg__",
         "//packages/envoy/listenerwire/native:__pkg__",

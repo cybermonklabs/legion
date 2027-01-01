@@ -3,7 +3,7 @@
 # must fail: TestJudge/limited-merge-state
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -242,7 +242,7 @@
+@@ -294,7 +294,7 @@
  	if name != nil {
  		worst = max(worst, reader.seesPrivate(name.Project, private))
  	}

@@ -3,7 +3,7 @@
 # must fail: TestAPrivateRowIsJudgedByItsFirstProject
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -21,7 +21,7 @@
+@@ -24,7 +24,7 @@
  	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Asks: &session.ExpiryAsks{}}
  	if name != nil {
  		others := slices.DeleteFunc(facts.Projects, func(project string) bool { return project == name.Project })

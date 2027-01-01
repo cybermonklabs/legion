@@ -323,7 +323,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
 			require.Zero(t, got.MaxAge, "age")
-			require.EqualValues(t, 16558<<20, got.MaxBytes, "byte limit")
+			require.EqualValues(t, 16563<<20, got.MaxBytes, "byte limit")
 			require.Equal(t, fanoutMsgSize, got.MaxMsgSize, "largest message declared at the head")
 			require.False(t, got.AllowRollup, "rollup headers")
 			require.True(t, got.AllowMsgTTL, "per-message ages")
