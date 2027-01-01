@@ -339,13 +339,34 @@ export function useExtensionHarness(): void {
   ]);
   afterAll(() => resetNatsConnectForTests());
   beforeEach(() => {
-    Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => false });
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+      configurable: true,
+      get: () => false,
+    });
   });
   beforeEach(setUpRow);
   afterEach(tearDownRow);
   afterEach(() => {
     Reflect.deleteProperty(RecordLoopSlice.prototype, "spent");
   });
+}
+
+export async function withPacedReads(
+  next: (() => Promise<void>) | undefined,
+  run: () => Promise<void>
+): Promise<void> {
+  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
+  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  if (next !== undefined) {
+    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
+  }
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
+  }
 }
 
 export type PiFixture = ReturnType<typeof createPi>;
@@ -493,6 +514,13 @@ export async function settle(): Promise<void> {
     setImmediate(resolve);
     await promise;
   }
+}
+
+export async function settleUntil(
+  done: () => boolean,
+  step: () => Promise<void> = settle
+): Promise<void> {
+  for (let steps = 0; steps < 1_000 && !done(); steps += 1) await step();
 }
 
 export function rowProbe<T>(condition: () => T): () => T {

@@ -7,6 +7,7 @@ import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { commandKey, wordsKey } from "@legion/envoy-client/host/identity"
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery"
+import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -28,6 +29,7 @@ import {
   ModRequestUnansweredError,
 } from "../src/mod-link"
 import { ComposerSendUnsure, type ModSession, modSession, NoteRefused } from "../src/mod-session"
+import { place } from "../src/placed"
 import { SessionIdentity } from "../src/session-identity"
 import {
   createUserTurnRouter,
@@ -95,6 +97,7 @@ function routerOn(
     readonly authoritativeBody?: string
     readonly reply?: UserTurnRouterOptions["reply"]
     readonly inbox?: () => Promise<ChannelNotificationOutcome>
+    readonly lateRowMs?: number
     readonly command?: ModSession["runCommand"]
     readonly deliver?: ModSession["deliver"]
     readonly fork?: ModSession["fork"]
@@ -146,6 +149,7 @@ function routerOn(
         }),
       }) as unknown as DispatchClient,
     ...(options.inbox === undefined ? {} : { inbox: options.inbox }),
+    ...(options.lateRowMs === undefined ? {} : { lateRowMs: options.lateRowMs }),
     reply: options.reply ?? (async () => undefined),
     taken: async () => {
       throw new Error("recorded turns must not write legacy takes")
@@ -339,6 +343,11 @@ test("a message that the mod gives back is not answered, and is no possible repe
   await expect(work.effect).rejects.toThrow("Claude Code refused the message's row")
   expect(replies).toBe(0)
   const opened = await f.runtime.read()
+  const outcomes = Array.from(
+    opened.personAttributions.values(),
+    ({ queueOutcome }) => queueOutcome,
+  )
+  expect(outcomes).toEqual(["refused"])
   const restarted = createClaudeRecordRuntime({
     binding,
     records: f.records,
@@ -380,19 +389,52 @@ test("a send the mod never answered is settled by its row, with no refusal poste
   expect(replies).toBe(0)
 })
 
-test("a message that a mod had not answered within the limit goes back once that mod is gone, and may be a repeat where its line had a name", async () => {
+type Carries = (
+  f: Awaited<ReturnType<typeof fixture>>,
+  router: ReturnType<typeof routerOn>,
+) => Promise<{ readonly admitted: Promise<void>; readonly effect: Promise<unknown> }>
+
+const carriesOnRelay: Carries = async (f, router) => {
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  return f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+}
+
+const carriesOnNativePath: Carries = async ({ identity, rendered }, router) => {
+  const { delivery } = rendered
+  if (delivery === undefined) throw new Error("expected a person's message")
+  const message = {
+    delivery,
+    identity,
+    isDaemonInstruction: false,
+    lines: [],
+    rendered,
+    startsTurn: true,
+    subject,
+  }
+  return place<PersonEnd>(
+    async (work) => router.carryOut?.(message, async () => undefined, work),
+    async () => "seen",
+  )
+}
+
+test.each([
+  { path: "the relay", carries: carriesOnRelay },
+  { path: "the native path", carries: carriesOnNativePath },
+])("on $path, a message that a mod had not answered within the limit goes back once that mod is gone, and may be a repeat where its line had a name", async ({
+  carries,
+}) => {
   const f = await fixture("late words")
   const seat = createModSeat(() => undefined)
   const router = routerOn(f, f.runtime, {
+    lateRowMs: 1,
     deliver: async ({ attribute, takenBy }) => {
       takenBy?.(seat.holder)
       await attribute?.("55555555-5555-4555-8555-555555555555")
       throw new ModRequestLateError("the mod did not answer in time")
     },
   })
-  const prepared = await router.prepareRecorded?.(await inputFor(f))
-  if (prepared === undefined) throw new Error("expected accepted person turn")
-  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  const work = await carries(f, router)
   let isOver = false
   const ended = work.effect.then(
     () => undefined,
@@ -961,9 +1003,11 @@ function relayedSession(
   runtime: ClaudeRecordRuntime,
   {
     shown,
+    stopping = () => false,
     ...dispatch
   }: Pick<NonNullable<Parameters<typeof routerOn>[2]>, "accepts" | "fork" | "shows"> & {
     readonly shown?: () => Promise<void>
+    readonly stopping?: () => boolean
   },
 ) {
   const identity = new SessionIdentity(sessionId, "/tmp")
@@ -1002,6 +1046,7 @@ function relayedSession(
     },
     router: () => router,
     reply,
+    stopping,
     stderr: () => undefined,
   })
   return {
@@ -1234,6 +1279,58 @@ test.each([
     await question.ended
   },
 )
+
+async function questionBeingNoted() {
+  const f = await fixture("which file?", { mode: "btw" })
+  const noting = heldStep()
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async append(address, batch) {
+        if (batch.some(({ kind }) => kind === "hand-over")) await noting.wait()
+        return await f.records.append(address, batch)
+      },
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  const asked: string[] = []
+  const process = { isStopping: false }
+  const session = relayedSession(f, runtime, {
+    stopping: () => process.isStopping,
+    fork: async (body) => {
+      asked.push(body)
+      return "the answer"
+    },
+  })
+  const question = session.send(f.raw)
+  await noting.reached
+  return { asked, noting, process, question, session }
+}
+
+test.each([
+  { ends: "a /clear", clears: true },
+  { ends: "a stop", clears: false },
+])("a side question not noted yet at $ends is refused once, and asks nobody", async (row) => {
+  const { asked, noting, question, session } = await questionBeingNoted()
+  if (row.clears) session.clear()
+  expect(await question.answer()).toBe("done")
+  noting.release()
+  await question.ended
+  const refused = { result: { error: MOVED_BTW_REFUSAL }, from: sessionId }
+  expect({ asked, told: session.told }).toEqual({ asked: [], told: [refused] })
+})
+
+test("a side question not noted yet where another process takes the session is not asked here", async () => {
+  const { asked, noting, process, question, session } = await questionBeingNoted()
+  process.isStopping = true
+  noting.release()
+  await question.ended
+  expect({ asked, told: session.told }).toEqual({ asked: [], told: [] })
+})
 
 test("a /clear refuses no side question whose answer is on its way", async () => {
   const f = await fixture("unused")

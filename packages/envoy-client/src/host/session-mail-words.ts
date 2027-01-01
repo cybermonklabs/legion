@@ -3,7 +3,7 @@ import { inboundTimestamp as at } from "../delivery";
 import type { RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
 import type { MissingSince, ReplacedAnswer } from "./records-native";
-import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
+import type { CiWithoutText, SessionItem, SessionNews, SessionWord } from "./session-mail";
 
 export const RECORD_LOST =
   "This session's record of the messages that it handled was lost. A message can come again, and then says so. Commands from before do not run.";
@@ -156,17 +156,6 @@ export function unreadableWords({
   return `This program cannot read message ${messageId}${format}. Its sender was told. Update this program.`;
 }
 
-export interface CiWithoutText {
-  readonly reason: "ended" | "too_large" | "unavailable";
-  readonly kind: string;
-  readonly action: string;
-  readonly repository: string;
-  readonly commit: string;
-  readonly check?: string;
-  readonly id?: number;
-  readonly attempt?: number;
-}
-
 export function ciEventWords(event: CiWithoutText): string {
   const { kind, action, check, id, attempt, repository, commit, reason } = event;
   const named = check ?? id;
@@ -182,6 +171,10 @@ export function refusedWords({ topic, reason, instead }: SessionNews["refused"][
     return `This session no longer follows ${topic}. ${LIST_CHANGED} Messages of this topic may be missing. Follow it again if you need it.`;
   const because = said(REFUSED_BECAUSE, reason);
   return `This session does not follow ${topic}: ${because}.${instead === undefined ? "" : ` Follow ${instead} instead.`}`;
+}
+
+export function keptBackWords(topic: string): string {
+  return `This session does not follow ${topic}: Envoy's old path does not bring a topic that reaches messages addressed to another session, to a role or to Envoy itself.`;
 }
 
 export function leavesOutWords({ topic, what }: SessionTopicGap): string {
@@ -302,6 +295,10 @@ export function statusWords(
     default:
       return asItCame(notice);
   }
+}
+
+export function claimedAgainWords({ role }: RoleName): string {
+  return `This session lost role ${role} and claims it again. Envoy has not granted the role yet.`;
 }
 
 export function roleWords(
