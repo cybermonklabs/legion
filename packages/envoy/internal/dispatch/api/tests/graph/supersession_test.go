@@ -416,7 +416,7 @@ func TestAnAnswerGivenAfterItsAskOpenedAgainHasABranchOfItsOwn(t *testing.T) {
 	early := rig.requirement("alice", question)
 	reopen := asks.Reopened()
 	reopen.Who, reopen.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	apitest.SettleAskAsTheCatchUp(t, rig.database, idOf(question), reopen)
+	apitest.SettleAskAsRecorded(t, rig.database, idOf(question), reopen)
 	rig.refused("a mark on the answer of an ask that is open again", rig.send("alice", markOp(question, "of", "answer")), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
 
 	anew := rig.answer(question, "One for each day.", nil)

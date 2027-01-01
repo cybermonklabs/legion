@@ -1573,6 +1573,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
+- During the rollout, a server of the earlier version can still let a personal token that lists
+  projects make a writing token that lists none, or give more scopes to a token that lists none.
+  This version refuses both, but it accepts a token that was made or changed that way. Once every
+  server runs this version, look at each administrator's (`DISPATCH_ADMINS`) tokens that list no
+  project, and revoke each one that its owner does not know:
+  `select id, name, scopes, created_at from agent_tokens where owner = '<administrator>' and projects = '{}' and revoked_at is null and expires_at > now()`.
 - The dashboard's build check offers **A new version is available** only once every server runs
   one version, so while two versions are serving it tells nobody to reload. A page that receives
   an event it cannot read offers the same notice at once, even during the rollout; a Reload then

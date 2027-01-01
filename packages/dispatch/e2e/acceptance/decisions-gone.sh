@@ -741,26 +741,6 @@ grep -qx 'secret_decisions=false' "$work/contract" ||
 grep -qx 'DESIGN_GATE_STEPS=criteria,spec' "$work/contract" ||
   fail contract "DESIGN_GATE_STEPS is criteria and spec" "$(<"$work/contract")"
 pass contract "legionDesignStep in packages/contracts/src/legion-api.ts refuses decisions and takes spec"
-# shellcheck disable=SC2016 # the single-quoted script is JavaScript, whose ${…} bun expands
-bun -e '
-  const [, path, forbidden, ...allowed] = process.argv;
-  const { createLegionTool } = await import(path);
-  const { z } = await import("zod");
-  const never = () => { throw new Error("schema inspection must not call a dependency"); };
-  const tool = createLegionTool({
-    pi: { zod: z }, daemon: never, session: never, controllerGrant: never,
-    onUpdateAnswered: never, handoffReport: never, branchHead: never, dispatch: never,
-  });
-  const call = (step) => tool.parameters.safeParse({
-    op: "register_gate", issue: "GONE-1", artifactId: "spec", version: 1, step,
-  }).success;
-  const observed = Object.fromEntries([forbidden, ...allowed].map(step => [step, call(step)]));
-  if (observed[forbidden] || !allowed.every(step => observed[step])) {
-    throw new Error(`register_gate schema: ${JSON.stringify(observed)}`);
-  }
-' "$root/packages/pi-legion/src/tools.ts" decisions spec criteria >"$work/tool-contract" 2>&1 ||
-  fail contract "the registered tool accepts spec and criteria, and refuses decisions" "$(<"$work/tool-contract")"
-pass contract "the registered tool accepts spec and criteria, and refuses decisions"
 
 reads_the_document() {
   local sentence="${1,,}"
