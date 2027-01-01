@@ -636,8 +636,8 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // one of the name that the rename takes away, one of a name that a string creates in another schema or
 // as a temporary table, and one of a name in a string that does not parse, which the check cannot read.
 // So does a file that the go tool ignores and that is not Go: one under testdata, or under a directory
-// whose name starts with _ or with a dot. A previous daemon with no Go source, or with only a test
-// file, fails the check, which then cannot read these names.
+// whose name starts with _ or with a dot. A previous daemon with no Go source, with only a test file,
+// or with only a Go file under testdata, fails the check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -663,6 +663,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	rename := form("const rename = `alter index claims_old rename to claims_renamed`")
 	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
 	const notGo = "this is not Go\n"
+	const noSource = "found no non-test Go source that the check reads in the previous daemon"
 	const architect = "create table claims_architect (id integer);"
 	const stopped = "create table if not exists claims_release_stopped (id integer);"
 	const rebuilt = "create table claims_rebuilt (id integer);"
@@ -712,9 +713,11 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
 		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
 		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
-		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, "found no non-test Go source in the previous daemon", nil},
-		{"a previous daemon with only a test file", "create table probe_rows (id integer);", false, nil, "found no non-test Go source in the previous daemon",
+		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, noSource, nil},
+		{"a previous daemon with only a test file", "create table probe_rows (id integer);", false, nil, noSource,
 			map[string]string{daemon + "/internal/store/claim_indexes_test.go": testOnly}},
+		{"a previous daemon with only a Go file under testdata", "create table probe_rows (id integer);", false, nil, noSource,
+			map[string]string{daemon + "/internal/store/testdata/fixture.go": "package fixture\n\nconst fixture = `create table claims_testdata (id integer)`\n"}},
 		{"control: a table of a name that only a Go file under testdata creates", "create table claims_testdata (id integer);", true, nil, "",
 			map[string]string{daemon + "/internal/store/testdata/fixture.go": "package fixture\n\nconst fixture = `create table claims_testdata (id integer)`\n"}},
 		{"control: a file under testdata that is not Go", "create table probe_rows (id integer);", true, nil, "",
