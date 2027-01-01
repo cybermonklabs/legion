@@ -155,14 +155,7 @@ func (m *sessionRelays) accountForReturn(ctx context.Context, sessionID string, 
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{}
 		}
-		if returned := record.Expiry.Returned; returned == nil || returned.Stay != back.Stay {
-			row, _, err := m.cfg.registry.RefreshAtLeader(ctx, sessionID)
-			if err != nil {
-				return err
-			}
-			record.Topics = row.Topics
-			record.Expiry.Return(back.Stay, back.Log, back.Start, change.Start.Topics)
-		}
+		record.Expiry.Return(back.Stay, back.Log, back.Start, change.Start.Topics)
 		done = record.Expiry.Returned
 		return nil
 	})

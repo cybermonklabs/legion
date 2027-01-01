@@ -170,7 +170,6 @@ func TestMailThatTheWalkPassedBeforeAReturnIsTold(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)
 	records := followMoves(t, rig.sessionConsumerRig)
-	rig.relays.setOwned(endlessTerm())
 	records.delivery.returned.ctx = nil
 	records.leave(t, rig.relayRig, expirySession)
 	start := rig.storeBeside(t)
@@ -183,6 +182,7 @@ func TestMailThatTheWalkPassedBeforeAReturnIsTold(t *testing.T) {
 	rig.ageOut(t, lost)
 	rig.requireGaps(t, "while the session can still prove that it lost nothing", expiryReturn{}, false)
 	rig.times.pass(session.ExpiryLossPatience)
+	rig.setClock(rig.now())
 	rig.requireGaps(t, "an hour after mail of the time on the new side has expired", expiryReturn{}, true, false)
 }
 
