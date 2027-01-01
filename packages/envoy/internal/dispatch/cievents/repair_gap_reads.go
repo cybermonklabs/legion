@@ -54,7 +54,7 @@ select exists (select 1 from started), exists (select 1 from ended),
 	(select count(*) from (select distinct repo, head_sha from held) heads)`
 
 func (s *RepairStep) endGaps(ctx context.Context) error {
-	return s.underNeedsLimit(ctx, readOfGapEnds, "begin", func(ctx context.Context, tx pgx.Tx) error {
+	return s.underNeedsLimit(ctx, readOfGapEnds, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update ci_event_gaps g set closed_at = $1::timestamptz
 			from (select p.stream_epoch, p.last_applied_published_at`+presentPosition+`) applied
 			where g.closed_at is null and g.stream_epoch = applied.stream_epoch
@@ -67,7 +67,7 @@ func (s *RepairStep) noteGapReads(ctx context.Context, answersThrough, now time.
 	var started, ended bool
 	var heads int
 	stream := s.Publisher.CopyStream()
-	if err := s.underNeedsLimit(ctx, readOfGapReads, "begin", func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.underNeedsLimit(ctx, readOfGapReads, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, gapReads, now, copyPositionKey(stream), stream, s.Waits.W.Microseconds(), answersThrough).
 			Scan(&started, &ended, &heads)
 	}); err != nil {

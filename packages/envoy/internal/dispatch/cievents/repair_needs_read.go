@@ -51,12 +51,21 @@ func (s *RepairStep) registerNeedsReads(registry *metrics.Registry) {
 	}
 }
 
-func (s *RepairStep) underNeedsLimit(ctx context.Context, read, begin string, run func(context.Context, pgx.Tx) error) error {
+func (s *RepairStep) underNeedsLimit(ctx context.Context, read string, options pgx.TxOptions, run func(context.Context, pgx.Tx) error) error {
 	limit := cmp.Or(s.needsReads.limits[read], CIRepairNeedsReadLimit)
 	bounded, cancel := context.WithTimeout(ctx, limit+needsReadOverrun)
 	defer cancel()
-	err := pgx.BeginTxFunc(bounded, s.Pool, pgx.TxOptions{BeginQuery: begin + "; " + store.StatementTimeoutSetting(limit)},
-		func(tx pgx.Tx) error { return run(bounded, tx) })
+	err := func() error {
+		tx, err := s.Pool.BeginSet(bounded, options, store.StatementTimeoutSetting(limit))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(bounded)
+		if err := run(bounded, tx); err != nil {
+			return err
+		}
+		return tx.Commit(bounded)
+	}()
 	if err == nil || ctx.Err() != nil || bounded.Err() == nil && store.ReadCancellation(ctx, err) != store.TimedOut {
 		return err
 	}
@@ -89,7 +98,7 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 		}
 	}
 	var due []owed
-	if err := s.underNeedsLimit(ctx, readOfDue, "begin read only", func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := s.underNeedsLimit(ctx, readOfDue, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
 		due, err = s.dueNeeds(ctx, tx, cutoff, answersThrough, now)
 		return err
 	}); err != nil {

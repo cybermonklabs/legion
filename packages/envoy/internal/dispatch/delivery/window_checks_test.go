@@ -608,13 +608,19 @@ func TestTheStatusProofMigrationEndsInNoDeadlockWithAReadOfBothTables(t *testing
 	for _, order := range [][2]string{{"ci_event_gaps", "ci_commit_statuses"}, {"ci_commit_statuses", "ci_event_gaps"}} {
 		t.Run(order[0]+" first", func(t *testing.T) {
 			w := newEventWindowTest(t)
+			script := func(sql string) {
+				t.Helper()
+				if err := storetest.RunScript(w.ctx, w.pool, sql); err != nil {
+					t.Fatal(err)
+				}
+			}
 			up := ""
 			for _, m := range slices.Backward(set) {
 				switch {
 				case strings.HasSuffix(m.Name, "_ci_repair_gap_reads.up.sql"):
-					w.exec(m.Down)
+					script(m.Down)
 				case strings.HasSuffix(m.Name, "_ci_status_gap_proof.up.sql"):
-					w.exec(m.Down)
+					script(m.Down)
 					up = m.SQL
 				}
 			}
@@ -653,7 +659,7 @@ func TestTheStatusProofMigrationEndsInNoDeadlockWithAReadOfBothTables(t *testing
 				if !store.ReadSQLState(refused).Is(pgerrcode.LockNotAvailable) {
 					t.Fatalf("the migration beside the read of %s and then %s: %v, want it applied or refused a lock", order[0], order[1], refused)
 				}
-				w.exec(up)
+				script(up)
 			}
 		})
 	}

@@ -58,7 +58,7 @@ func givenUpObjects(ctx context.Context, q store.Queryer, now time.Time) ([]give
 
 func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 	var all []givenUp
-	if err := s.underNeedsLimit(ctx, readOfGaveUp, "begin read only", func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := s.underNeedsLimit(ctx, readOfGaveUp, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
 		all, err = givenUpObjects(ctx, tx, now)
 		return err
 	}); err != nil {

@@ -156,8 +156,8 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			calls.Lock()
 			defer calls.Unlock()
 			for caller, sent := range callers {
-				if caller != string(githubreads.DeliveryReconcile) {
-					t.Errorf("the pass sent GitHub %d requests as %q, want each as %q", sent, caller, githubreads.DeliveryReconcile)
+				if caller != string(githubreads.DeliveryReconcile) && caller != AppCoverageCaller {
+					t.Errorf("the pass sent GitHub %d requests as %q, want each as %q or %q", sent, caller, githubreads.DeliveryReconcile, AppCoverageCaller)
 				}
 			}
 			for _, row := range kinds {

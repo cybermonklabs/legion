@@ -83,23 +83,25 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	}
 }
 
-// The check ends with its context where GitHub does not answer. GitHub holds the token of the one
-// installation until the check has ended. The control: a check that waited for GitHub would never end.
+// The check ends with its context where GitHub does not answer. The request for the token of the one
+// installation ends the context, and GitHub holds it until the check has ended. The control: a check
+// that waited for GitHub would never end.
 func TestTheCoverageCheckEndsWhereGitHubDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedProjectRepository(t, ctx, pool, "APP", "App coverage", "acme/widgets")
 	fake := newFakeGitHub(t)
 	fake.installations = []fakeInstallation{{id: 1, account: "Acme", repos: []string{"Acme/Widgets"}}}
+	limited, cancel := context.WithCancel(ctx)
+	defer cancel()
 	ended := make(chan struct{})
-	t.Cleanup(func() { close(ended) })
+	defer close(ended)
 	fake.handle("POST /app/installations/1/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
 		<-ended
 		http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
 	})
 	logs := &logtest.Buffer{}
-	limited, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
 	var coverage ProjectAppCoverage
 	coverage.Check(limited, time.Now(), pool, fake.newTestClient(), slog.New(slog.NewJSONHandler(logs, nil)), "the check")
 	if lines := coverageLines(t, logs, "the check did not read the repositories of an App installation"); len(lines) != 1 {
