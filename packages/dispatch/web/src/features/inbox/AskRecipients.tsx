@@ -1,11 +1,10 @@
-import { Button } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -343,7 +342,7 @@ export function AskRecipients({
       }}
     >
       {disclosure ? (
-        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron, folded to a people icon and the count below 768 px; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
+        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with a chevron, folded to a people icon and the count below 768 px; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
           aria-expanded={opened}
           className={`${dsGhostControl} -ml-2 align-top ${textMutedOnSurface}`}
@@ -378,8 +377,8 @@ export function AskRecipients({
               text={subscribersQuery.isError || followersUnread ? "" : reachCount}
             />
           </span>
-          <span className="contents max-md:hidden">
-            <ChevronIcon expanded={opened} />
+          <span className={opened ? "rotate-180 max-md:hidden" : "max-md:hidden"}>
+            <Icon name="chevron-down" />
           </span>
         </button>
       ) : (
