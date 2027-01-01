@@ -3410,7 +3410,7 @@ func TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate(t *testi
 	const other = "89abcdef0123456789abcdef0123456789abcdef"
 	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(probeSQL), Previous: unnamedRelease}
 	proved := func(commit string) string {
-		return "record 20990101000000: its migration changed nothing in the schema of previous release " + commit + " (42 objects read)"
+		return "record 20990101000000: its migration changed nothing in the schema of previous release " + commit + " (42 objects read, 7 kinds counted)"
 	}
 	event := func(pkg, name, action, output string) string {
 		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
@@ -3602,7 +3602,7 @@ func TestTheReplayProvesTheShippedTaskFenceRecordOnAPreviousReleaseThatHasItsTri
 		t.Fatalf("applyReplayMigrations = %v, want the record proved and both migrations applied", err)
 	}
 	want := regexp.MustCompile(`\Arecord 20270101082436: its migration changed nothing in the schema of previous release ` + unnamedRelease +
-		` \([1-9][0-9]* objects read\)\n` + regexp.QuoteMeta(replayMarker) + `2\n\z`)
+		` \([1-9][0-9]* objects read, [1-9][0-9]* kinds counted\)\n` + regexp.QuoteMeta(replayMarker) + `2\n\z`)
 	if !want.MatchString(out.String()) {
 		t.Errorf("output = %q, want a match for %q", out.String(), want)
 	}
@@ -3624,8 +3624,14 @@ func TestTheReplayRefusesTheShippedTaskFenceRecordOnAPreviousReleaseThatLacksATr
 	t.Setenv("LEGION_ROLLBACK_EXPECTED", "1")
 	var out strings.Builder
 	err := applyReplayMigrations(context.Background(), &out, dir)
+	counted := func(name, count string) string {
+		return queryText(t, dsn, "select format('  changed count "+name+" from %s to %s', n, n + 1) from ("+count+") c(n)")
+	}
 	want := "record 20270101082436 does not accept migration 20270101082436_task_fence_triggers.up.sql: it changed the schema of previous release " +
-		unnamedRelease + ":\n  added trigger public.task_take_requests.task_take_requests_tree_fence"
+		unnamedRelease + ":\n  added trigger public.task_take_requests.task_take_requests_tree_fence\n" +
+		counted("pg_depend deptype a", "select count(*) from pg_depend where deptype = 'a'") + "\n" +
+		counted("pg_depend deptype n", "select count(*) from pg_depend where deptype = 'n'") + "\n" +
+		counted("pg_trigger", "select count(*) from pg_trigger")
 	if err == nil || err.Error() != want {
 		t.Errorf("applyReplayMigrations = %v, want %q", err, want)
 	}
@@ -3721,6 +3727,183 @@ end $$;
 	}
 }
 
+// gapFixture is fenceFixture with a second column and a sequence, which the probes of
+// TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade change.
+const gapFixture = fenceFixture + `alter table probe add column a integer;
+create sequence probe_seq;
+`
+
+// TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade runs the record proof on a database
+// with gapFixture, once for each probe migration. Each probe changes what the proof of round seven did
+// not read, as the independent tester's probe of 79089f80 found: an object in information_schema or
+// pg_catalog, a built-in function's cost or privileges, a language's privileges, the database's
+// privileges, a setting of a role in every database, a role, a sequence's owning column, a column's
+// statistics target, a table's TOAST options, or the comment on a built-in schema. The proof refuses
+// each and names the object. A row of data and a DO block that makes only a missing trigger change
+// nothing, and the proof passes. Each proof rolls back, so each probe's change is gone after it.
+func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.PlainDatabase(t, "rollback_check_gaps")
+	execAll(t, dsn, gapFixture)
+	if got := queryText(t, dsn, "select rolsuper::text from pg_roles where rolname = current_user"); got != "true" {
+		t.Fatalf("the test role is a superuser = %s, want true: only a superuser can make most of these changes, as the release replay's role can", got)
+	}
+	verb := func(count string) string {
+		if queryText(t, dsn, count) == "0" {
+			return "added"
+		}
+		return "changed"
+	}
+	roleSetting := verb("select count(*)::text from pg_db_role_setting where setdatabase = 0 and setrole = (select oid from pg_roles where rolname = current_user)")
+	publicComment := verb("select count(*)::text from pg_description where classoid = 'pg_namespace'::regclass and objoid = 'public'::regnamespace")
+	database := queryText(t, dsn, "select format('%I', current_database())")
+	user := queryText(t, dsn, "select format('%I', current_user)")
+	const state = `select row((select count(*) from pg_roles where rolname = 'probe_gap_role'),
+  (select count(*) from pg_proc where proname = 'probe_gap'), (select count(*) from pg_class where relname = 'probe_gap'),
+  (select count(*) from pg_trigger where tgname = 'probe_gap'),
+  (select procost from pg_proc where oid = 'pg_catalog.lpad(text, integer)'::regprocedure),
+  (select proacl from pg_proc where oid = 'pg_catalog.pg_sleep(double precision)'::regprocedure),
+  (select lanacl from pg_language where lanname = 'plpgsql'), (select datacl from pg_database where datname = current_database()),
+  (select count(*) from pg_db_role_setting where setdatabase = 0), (select obj_description('public'::regnamespace, 'pg_namespace')),
+  (select count(*) from pg_depend where classid = 'pg_class'::regclass and objid = 'probe_seq'::regclass and deptype = 'a'),
+  (select attstattarget from pg_attribute where attrelid = 'probe'::regclass and attname = 'a'),
+  (select reloptions from pg_class where oid = (select reltoastrelid from pg_class where oid = 'probe'::regclass)),
+  (select count(*) from probe))::text`
+	original := queryText(t, dsn, state)
+	ctx := context.Background()
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, tc := range []struct{ name, sql, want string }{
+		{"a row of data", "insert into probe (issue, a) values ('LEGION-1', 1);\n", ""},
+		{"a DO block that makes only a missing trigger", makeMissingFence, ""},
+		{"a trigger on an information_schema table", "create trigger probe_gap after insert on information_schema.sql_features for each row execute function public.legion_tree_fence();\n",
+			"  added trigger information_schema.sql_features.probe_gap"},
+		{"a function in information_schema", "create function information_schema.probe_gap() returns integer language sql as 'select 1';\n",
+			"  added function information_schema.probe_gap()"},
+		{"a table in information_schema", "create table information_schema.probe_gap (a integer);\n", "  added relation information_schema.probe_gap"},
+		{"a function in pg_catalog", "create function pg_catalog.probe_gap() returns integer language sql as 'select 1';\n", "  added function pg_catalog.probe_gap()"},
+		{"the cost of a built-in function", "alter function pg_catalog.lpad(text, integer) cost 7;\n", "  changed function pg_catalog.lpad(text, integer)"},
+		{"the privileges of a built-in function", "revoke execute on function pg_catalog.pg_sleep(double precision) from public;\n",
+			"  changed function pg_catalog.pg_sleep(double precision)"},
+		{"the privileges of a built-in language", "revoke usage on language plpgsql from public;\n", "  changed language plpgsql"},
+		{"the privileges of the database", "do $$ begin execute format('grant create on database %I to public', current_database()); end $$;\n",
+			"  changed database " + database},
+		{"a setting of a role in every database", "do $$ begin execute format('alter role %I set work_mem = %L', current_user, '8MB'); end $$;\n",
+			"  " + roleSetting + " role setting for role " + user + " in every database"},
+		{"a role", "create role probe_gap_role;\n", "  added role probe_gap_role"},
+		{"the owning column of a sequence", "alter sequence probe_seq owned by probe.a;\n", "  changed relation public.probe_seq"},
+		{"the statistics target of a column", "alter table probe alter column a set statistics 50;\n", "  changed column public.probe.a"},
+		{"the options of a table's TOAST table", "alter table probe set (toast.autovacuum_enabled = false);\n", "  changed relation public.probe"},
+		{"the comment on a built-in schema", "comment on schema public is 'probe';\n", "  " + publicComment + " comment on schema public"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(tc.sql), Previous: unnamedRelease}
+			var out strings.Builder
+			err := proveRecord(ctx, &out, pool, proof, tc.sql)
+			if tc.want == "" {
+				want := "record 20990101000000: its migration changed nothing in the schema of previous release " + unnamedRelease + " ("
+				if err != nil || !strings.HasPrefix(out.String(), want) {
+					t.Errorf("proveRecord = %v with output %q, want nil and %q", err, out.String(), want)
+				}
+			} else {
+				prefix := "record 20990101000000 does not accept migration " + filepath.Base(recordedProbe) + ": it changed the schema of previous release " + unnamedRelease + ":\n"
+				if err == nil || !strings.HasPrefix(err.Error(), prefix) || !slices.Contains(strings.Split(err.Error(), "\n"), tc.want) {
+					t.Errorf("proveRecord = %v, want %q and the line %q", err, prefix, tc.want)
+				}
+				if out.Len() != 0 {
+					t.Errorf("output = %q, want none", out.String())
+				}
+			}
+			if got := queryText(t, dsn, state); got != original {
+				t.Errorf("state after the proof = %s, want %s: the proof rolls back", got, original)
+			}
+		})
+	}
+}
+
+// TestTheRecordProofRefusesAChangeThatOnlyItsCountByKindShows runs the record proof with a migration that
+// changes no object the detailed read lists: ALTER FUNCTION … DEPENDS ON EXTENSION adds one row of
+// pg_depend and changes no function, extension or comment. The proof also counts the objects of the
+// database by kind, pg_depend's rows by dependency type among them, so it refuses, and the refusal's
+// one line is that count.
+func TestTheRecordProofRefusesAChangeThatOnlyItsCountByKindShows(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.PlainDatabase(t, "rollback_check_count")
+	execAll(t, dsn, fenceFixture)
+	const sql = "alter function legion_tree_fence() depends on extension plpgsql;\n"
+	const dependents = "select count(*) from pg_depend where deptype = 'x'"
+	line := queryText(t, dsn, "select format('  changed count pg_depend deptype x from %s to %s', n, n + 1) from ("+dependents+") c(n)")
+	ctx := context.Background()
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(sql), Previous: unnamedRelease}
+	var out strings.Builder
+	err = proveRecord(ctx, &out, pool, proof, sql)
+	want := "record 20990101000000 does not accept migration " + filepath.Base(recordedProbe) + ": it changed the schema of previous release " + unnamedRelease + ":\n" + line
+	if err == nil || err.Error() != want {
+		t.Errorf("proveRecord = %v, want %q", err, want)
+	}
+	if out.Len() != 0 {
+		t.Errorf("output = %q, want none", out.String())
+	}
+	if got := queryText(t, dsn, "select format('  changed count pg_depend deptype x from %s to %s', n, n + 1) from ("+dependents+") c(n)"); got != line {
+		t.Errorf("after the proof the count line would be %q, want %q: the proof rolls back", got, line)
+	}
+}
+
+// TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads runs the record proof with a
+// migration that changes nothing. Through the test seam, after the proof's first read, another session
+// makes a database with a setting of its own, writes rows to the fixture's table and vacuums and
+// analyzes it, as the replay's other tests and autovacuum do on the same server while a template is
+// proved. The proof passes: it reads no other database, no setting of another database and no
+// statistic. The test checks that the other session did change the table's statistics and that the
+// other database and its setting stand.
+func TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads(t *testing.T) {
+	dsn := testdb.PlainDatabase(t, "rollback_check_busy")
+	execAll(t, dsn, fenceFixture, "insert into probe select 'LEGION-' || g from generate_series(1, 100) g", "analyze probe")
+	const statistics = "select row(reltuples, relpages)::text from pg_class where oid = 'probe'::regclass"
+	var before, after, other string
+	reads := 0
+	shipped := readSchema
+	t.Cleanup(func() { readSchema = shipped })
+	readSchema = func(ctx context.Context, tx *pg.MigrationTx) ([]schemaObject, error) {
+		objects, err := shipped(ctx, tx)
+		if reads++; reads == 1 {
+			before = queryText(t, dsn, statistics)
+			other = queryText(t, testdb.PlainDatabase(t, "rollback_check_other"), "select format('%I', current_database())")
+			execAll(t, dsn, "alter database "+other+" set work_mem = '8MB'",
+				"insert into probe select 'LEGION-' || g from generate_series(101, 5000) g", "vacuum analyze probe")
+			after = queryText(t, dsn, statistics)
+		}
+		return objects, err
+	}
+	ctx := context.Background()
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(makeMissingFence), Previous: unnamedRelease}
+	var out strings.Builder
+	err = proveRecord(ctx, &out, pool, proof, makeMissingFence)
+	if reads != 2 || before == after {
+		t.Fatalf("the proof read %d times and the table's statistics went from %s to %s, want 2 reads and changed statistics: the case's own premise", reads, before, after)
+	}
+	if got := queryText(t, dsn, "select count(*)::text from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where format('%I', d.datname) = '"+strings.ReplaceAll(other, "'", "''")+"'"); got != "1" {
+		t.Fatalf("settings of the other database %s = %s, want 1: the case's own premise", other, got)
+	}
+	want := "record 20990101000000: its migration changed nothing in the schema of previous release " + unnamedRelease + " ("
+	if err != nil || !strings.HasPrefix(out.String(), want) {
+		t.Errorf("proveRecord = %v with output %q, want nil and %q", err, out.String(), want)
+	}
+}
+
 // TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord runs the replay's applier where the
 // record proof cannot read the previous release's template: the replay wrote no record proofs, the
 // template database does not exist, or the schema read fails, through a test seam in place of the
@@ -3761,6 +3944,15 @@ func TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord(t *testi
 			return testdb.PlainDatabase(t, "rollback_check_unread"), candidateMigrations(t, record.version, nil, proof)
 		}, "record 20270101082436 does not accept migration 20270101082436_task_fence_triggers.up.sql: the replay could not prove that it changes nothing in the schema of previous release " +
 			unnamedRelease + ": read the schema before the migration: probe: the catalog query failed"},
+		{"a schema read that holds no count", func(t *testing.T) (string, string) {
+			shipped := readSchema
+			t.Cleanup(func() { readSchema = shipped })
+			readSchema = func(context.Context, *pg.MigrationTx) ([]schemaObject, error) {
+				return []schemaObject{{"setting", "search_path", "public"}}, nil
+			}
+			return testdb.PlainDatabase(t, "rollback_check_uncounted"), candidateMigrations(t, record.version, nil, proof)
+		}, "record 20270101082436 does not accept migration 20270101082436_task_fence_triggers.up.sql: the replay could not prove that it changes nothing in the schema of previous release " +
+			unnamedRelease + ": the schema read before the migration holds no count"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dsn, dir := tc.setup(t)
