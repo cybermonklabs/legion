@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An unsubscribe, a registration or a claim that the listener could not finish no longer names the controller role of a
+  private project to a caller who may not know of it. The answer could name it while the hub did not say who holds that
+  role, or while the role moved between the listener and the role service. It now says `one of the session's roles cannot
+  be checked or released now`. A caller who may know of the role still reads its name.
+time: 2027-01-01T17:30:00Z
+custom:
+  Issue: INFRA-9913
