@@ -1909,7 +1909,11 @@ describe("executeDispatchTool", () => {
     const failing = (status: number, code: string) =>
       recordingDispatch((method) =>
         method === "GET"
-          ? response({ comment: commentAt(NAMED_COMMENT, {}), replies: [] })
+          ? response({
+              comment: commentAt(NAMED_COMMENT, {}),
+              message: { id: NAMED_COMMENT, issue_key: null, deliveries: [] },
+              replies: [],
+            })
           : response({ error: "try again", code }, status)
       );
     const onIssue = { issue: "DSP-1", body: "On it." };

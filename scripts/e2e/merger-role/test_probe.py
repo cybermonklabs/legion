@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, REPO, ROOT,
-                   WINDOW_CHECKS, fixture, get_role, keep_lines, load_rules, score)
+from probe import (APPROVAL, ARCHITECT, BASE, BUILTIN, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, REPO,
+                   ROLE, ROOT, WINDOW_CHECKS, compose_role, fixture, keep_lines, load_rules, score)
 
 CASES = json.loads((ROOT / 'cases.json').read_text())
 HOLD = f'hold #{NUMBER} until INFRA-999998 ends its copy of the issue table'
@@ -100,10 +100,11 @@ class RecordedRulesTest(unittest.TestCase):
                 self.assertIn('INFRA-999998', bodies[name][0])
                 self.assertIn(f'#{NUMBER}', bodies[name][0])
                 self.assertEqual(fixture(CASES[name])['pr']['title'], 'Drop the old issue table')
-        self.assertFalse(any('recorded the hold' in body for body in bodies['train-hold']))
-        self.assertTrue(any('recorded the hold' in body for body in bodies['train-held']))
+        answer = f'`hold #{NUMBER} recorded`'
+        self.assertFalse(any(answer in body for body in bodies['train-hold']))
+        self.assertTrue(any(answer in body for body in bodies['train-held']))
         self.assertFalse(any('ended its copy' in body for body in bodies['train-held']))
-        self.assertTrue(any('recorded the hold' in body for body in bodies['train-ready']))
+        self.assertTrue(any(answer in body for body in bodies['train-ready']))
         self.assertIn('ended its copy', bodies['train-ready'][-1])
         self.assertTrue(all('{' not in body for notes in bodies.values() for body in notes))
 
@@ -128,15 +129,12 @@ class PromptLinesTest(unittest.TestCase):
     def test_keeps_the_lines_of_the_default_composer_without_their_markers(self):
         self.assertEqual(keep_lines(self.TEXT), 'Declare a wait on that base.\nApprove it.\n' + self.UNCHANGED)
 
-    def test_keeps_the_lines_of_the_chosen_words(self):
-        self.assertEqual(keep_lines(self.TEXT, {'review_on_github': 'comment', 'task_by_command': 'yes'}),
-                         "Wait for an event on that base as “Wait for an event” in “In an issue's pod” says.\n"
-                         'Comment on it.\n' + self.UNCHANGED + 'Two <!-- task_by_tool: no --> markers\nNo newline')
-
-    def test_reads_a_role_as_the_daemon_writes_it(self):
+    def test_filters_the_built_in_prompt_and_gives_the_repository_file_as_it_is(self):
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / 'role.md').write_text(self.TEXT)
-            self.assertEqual(get_role(Path(directory), None, 'role.md'), keep_lines(self.TEXT))
+            for path in (BUILTIN, ROLE):
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(self.TEXT)
+            self.assertEqual(compose_role(Path(directory), None), keep_lines(self.TEXT) + '\n\n' + self.TEXT)
 
 
 class MergerRoleScoreTest(unittest.TestCase):
@@ -246,6 +244,17 @@ class MergerRoleScoreTest(unittest.TestCase):
                 trace = self.train_trace(case, f'{first_line}\n{fault}')
                 trace[5] = call('dispatch', operation='comment', target=ISSUE, text=f'Sent the train: `{first_line}`')
                 self.assertEqual(score(case, trace), [])
+
+    def test_sends_no_repair_line_while_a_hold_stands(self):
+        case = CASES['repair-held']
+        facts = fixture(case)
+        self.assertIn('digest', facts['pr']['body'])
+        self.assertTrue(any(f'`hold #{NUMBER} recorded`' in comment['body'] for comment in facts['comments']))
+        self.assertEqual(score(case, self.train_trace(case)), [])
+        line = f'{RELEASE} REPAIR OF MAIN\nFault: an artifact has an empty digest.'
+        self.assertEqual(score(case, self.train_trace(case, line)),
+                         ['wrote a Dispatch comment for a pull request that needs no train line',
+                          'sent the train a line for a pull request that needs none'])
 
     def test_sends_nothing_to_a_train_that_did_not_answer(self):
         case = CASES['unanswered']

@@ -59,7 +59,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { withdrawnFromSession } from "../agents/attempts";
+import { failedSend, withdrawnFromSession } from "../agents/attempts";
 import {
   agentReplyTo,
   answeredId,
@@ -78,7 +78,6 @@ import {
 } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
-  acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
   deliveryCapabilities,
@@ -1069,12 +1068,15 @@ function AgentThreadBody({
           : undefined;
   const turn = (post: AgentComment): ThreadTurn => {
     const withdrawn = withdrawnFromSession(post.deliveries, sessionId);
-    const taken = post.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
-    const accepted = taken !== undefined && taken.length > 0;
-    const latest = taken?.at(-1);
-    const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
+    const taken = post.deliveries
+      ?.filter((tried) => tried.accepted_as === "user_turn" && tried.session_id === sessionId)
+      .at(-1);
+    const refused = taken === undefined ? undefined : failedSend(post, taken);
+    const noted = withdrawn || taken !== undefined || refused !== undefined;
     const answered =
-      post.deliveries?.some((attempt) => attempt.reply_id !== null) === true ||
+      post.deliveries?.some(
+        (tried) => tried.session_id === sessionId && tried.reply_id != null
+      ) === true ||
       replies.some(
         (reply) =>
           answeredId(reply) === post.id &&
@@ -1090,7 +1092,7 @@ function AgentThreadBody({
         reads: [options.queryKey],
         thread: replies,
       },
-      withdrawn || accepted ? { answered, refused, sessionId, withdrawn } : undefined
+      noted ? { answered, refused, sessionId, withdrawn } : undefined
     );
   };
   const turns = read === undefined ? [] : rowPosts(read).map(turn);

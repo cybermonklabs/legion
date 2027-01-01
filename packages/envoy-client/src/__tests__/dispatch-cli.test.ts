@@ -4720,6 +4720,7 @@ describe("the dispatch CLI's subscription note", () => {
                   reply_to: null,
                   deliveries: [],
                 },
+                message: { id: answered, issue_key: null, deliveries: [] },
                 replies: [],
               })
             : Response.json(
