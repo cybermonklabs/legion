@@ -134,13 +134,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       if (action !== "unset") body[setting.field] = value;
     } else if (setting.shape === "object") {
       if (action !== "unset") {
-        const parsed = JSON.parse(value as string) as Record<string, unknown>;
-        body = Object.fromEntries(
-          setting.fields
-            .filter((field) => Object.hasOwn(parsed, field))
-            .map((field) => [field, parsed[field]])
-        );
-        body["actor"] = context.actor;
+        body = { ...JSON.parse(value as string), actor: context.actor };
       }
     } else if (setting.shape === "boolean") {
       body[setting.field] = !unsets;

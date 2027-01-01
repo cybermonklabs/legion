@@ -119,3 +119,30 @@ func TestRenamedReadsTheFormerNameWhileTheCurrentOneIsBlank(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleDeliveryIsTheListenerUntilItSaysService(t *testing.T) {
+	for _, row := range []struct {
+		name, want, refusal string
+		environment         map[string]string
+	}{
+		{name: "unset", want: "listener"},
+		{name: "empty", environment: map[string]string{"DISPATCH_ROLE_DELIVERY": ""}, want: "listener"},
+		{name: "listener", environment: map[string]string{"DISPATCH_ROLE_DELIVERY": "listener"}, want: "listener"},
+		{name: "service", environment: map[string]string{"DISPATCH_ROLE_DELIVERY": "service"}, want: "service"},
+		{name: "another case", environment: map[string]string{"DISPATCH_ROLE_DELIVERY": "Service"}, want: "Service",
+			refusal: `DISPATCH_ROLE_DELIVERY="Service" (expected listener, service or unset)`},
+		{name: "a space", environment: map[string]string{"DISPATCH_ROLE_DELIVERY": " "}, want: " ",
+			refusal: `DISPATCH_ROLE_DELIVERY=" " (expected listener, service or unset)`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := envconf.RoleDelivery(environment(row.environment))
+			refusal := ""
+			if err != nil {
+				refusal = err.Error()
+			}
+			if got != row.want || refusal != row.refusal {
+				t.Errorf("RoleDelivery = %q, refused with %q; want %q and %q", got, refusal, row.want, row.refusal)
+			}
+		})
+	}
+}

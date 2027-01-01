@@ -38,7 +38,7 @@ var (
 )
 
 var (
-	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden, "A person reads only their own recorded words; an agent's token reads any reader's.")
+	ReaderWordsForbidden = v2Only("READER_WORDS_FORBIDDEN", http.StatusForbidden, "A person reads only their own recorded words; an agent's token reads any reader's.")
 )
 
 var (
