@@ -254,7 +254,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       async (work) => {
         const { content, pictures } = await host.prepareTurn(delivery);
         if (work.isTaken()) return;
-        if (host.commandKind(body) !== undefined) {
+        const isCommand = host.commandKind(body) !== undefined;
+        if (isCommand) {
           await begin(body);
           if (work.isTaken()) return;
         }
@@ -267,6 +268,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           via: "typed",
           delivery,
           mayBeRepeat: lines.length > 0,
+          isCommand,
         });
         const typed = host.typeInput(
           { messageId: id, body: [body, ...lines].join("\n"), mode },
