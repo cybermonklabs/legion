@@ -337,7 +337,7 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
 
-	if err := database.Migrate(t.Context()); err != nil {
+	if err := migrateOlderEvents(t.Context(), database); err != nil {
 		t.Fatal(err)
 	}
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)

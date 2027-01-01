@@ -301,6 +301,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_to_on_purpose",
 		"refs_from_on_purpose",
 		"comment_block_refs_to_on_purpose",
+		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"event_delivery_queue_fresh",
@@ -379,6 +380,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
 		"person_answers_page",
+		"person_nodes_page",
+		"person_nodes_uncounted",
 		"events_delivery_receipts",
 		"events_backlog_moves",
 		"doc_room_state_removed_at",
@@ -1209,6 +1212,18 @@ func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	t.Helper()
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
+}
+
+// migrateOlderEvents applies every migration to a database whose events are older than event_delivery_state. Between
+// the two it does what the release before facts.DeliveryStateOnlyVersion does there (facts.CopyDeliveryState).
+func migrateOlderEvents(ctx context.Context, store *Store) error {
+	if _, err := store.MigrateLoaded(ctx, store.migrationSet, pgmigrate.Through(facts.DeliveryStateOnlyVersion-1)); err != nil {
+		return err
+	}
+	if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+		return fmt.Errorf("copy the delivery state of the older events: %w", err)
+	}
+	return store.Migrate(ctx)
 }
 
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
