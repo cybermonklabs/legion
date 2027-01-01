@@ -153,6 +153,19 @@ var readers = map[string]func(h hub, t *testing.T) (digest string, err error){
 	"the command of the Job":  hub.byJob,
 }
 
+func saidOfEach(refusal string) map[string]string {
+	said, server := map[string]string{}, ""
+	for _, part := range strings.Split(refusal, "; ") {
+		for _, name := range accountgatetest.Members {
+			if strings.Contains(part, strconv.Quote(name)) {
+				server = name
+			}
+		}
+		said[server] += part + "; "
+	}
+	return said
+}
+
 // The nats-server of go.mod. It refuses a program of the caller's, which it would leave untested.
 func TestLiveAccountsPinnedServerIsComparedWithTheFile(t *testing.T) {
 	t.Parallel()
@@ -186,11 +199,17 @@ func requireComparedWithTheFile(t *testing.T, program string) {
 			}
 			for reader, compare := range readers {
 				_, err := compare(h, t)
-				for _, d := range differences {
-					require.ErrorContains(t, err, d.said, "%s, %s", reader, d.name)
-				}
+				require.ErrorContains(t, err, natsproof.ErrDiffers.Error(), reader)
+				require.NotContains(t, err.Error(), "could not compare", reader)
+				said := saidOfEach(err.Error())
 				for i, server := range accountgatetest.Members {
-					require.Equal(t, slices.Contains(differing, i), strings.Contains(err.Error(), server), "%s names %s: %v", reader, server, err)
+					if !slices.Contains(differing, i) {
+						require.NotContains(t, err.Error(), server, reader)
+						continue
+					}
+					for _, d := range differences {
+						require.Contains(t, said[server], d.said, "%s, %s, %s", reader, server, d.name)
+					}
 				}
 				accountgatetest.RequireNoPrivate(t, err.Error())
 			}

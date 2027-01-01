@@ -2606,6 +2606,7 @@ Each way has to pass servers that run the file, and to name each server that run
 - The log holds the SHA-256 of the program, and the version and the commit that each server reports.
 - Bazel knows the program by its path alone.
   Without `--nocache_test_results` it can repeat the result of another program that had the same path.
+- Keep the program outside `/tmp`, since Bazel's `linux-sandbox` gives each test an empty `/tmp` of its own.
 - The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
 - CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
   It fails where the variable is set, so that it cannot pass in place of this one.
