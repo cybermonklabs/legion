@@ -2733,7 +2733,7 @@ The durable always uses the fixed name `listener-<machine id>`; the session nami
 No local time stands in for either.
 
 Each successful bind publishes its values into the listener's evidence holder.
-The first bind of a receive term does so before `setOwned(true)`.
+The first bind of a receive term does so before it gives the relays that term (`sessionRelays.setOwned`).
 The relay loop copies the evidence of that gain into each relay and run it starts.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
@@ -2742,8 +2742,9 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 
 ### Losing the receive term
 
-The first successful subscription for a receive term sets relay ownership (`sessionRelays.setOwned(true)`).
-Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
+The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
+Ending the receive term clears ownership (`sessionRelays.clearOwned`).
+Tests give the relays a term that never ends (`setOwned(endlessTerm())`).
 A receive term ends when its lease term does, when the listener stops, or when the pod leaves the durable to wait it out (`leaveDurable`), which a policy correction that goes unanswered or crosses a reconnect also does.
 A health probe or rebind that keeps the durable leaves relay ownership as it is; a rebind updates the binding evidence.
 The probe has the listener bind again (`resubscribe`) where a read answers that the durable does not exist, or where two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer changes nothing.
