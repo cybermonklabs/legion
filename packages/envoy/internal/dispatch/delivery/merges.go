@@ -276,19 +276,16 @@ func (a HoldAnswer) String() string {
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
-	var holds bool
-	storeErr := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
-	switch {
-	case storeErr == nil:
-		return holdAnswerOf(holds), nil
-	case errors.Is(storeErr, pgx.ErrNoRows):
-		storeErr = nil
-	default:
+	key := [3]string{repoFull, commit, merge}
+	stored, storeErr := StoredHolds(ctx, pool, [][3]string{key})
+	if answer, found := stored[key]; found {
+		return answer, nil
+	}
+	if storeErr != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	var holds bool
 	if err == nil {
 		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
 	}
@@ -306,30 +303,6 @@ func (c *Branches) CommitHolds(
 	}
 	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
 	return holdAnswerOf(holds), nil
-}
-
-// StoredHolds reads the stored answer of CommitHolds for each {repository, commit, merge} of asked.
-// A pair with none is left out.
-func StoredHolds(ctx context.Context, q store.Queryer, asked [][3]string) (map[[3]string]HoldAnswer, error) {
-	repos, commits, merges := columnsOf(asked)
-	rows, err := q.Query(ctx, `
-		select asked.repo, asked.commit, asked.merge, held.holds
-		from unnest($1::text[], $2::text[], $3::text[]) as asked (repo, commit, merge)
-		join commit_holds held on held.repo = lower(asked.repo) and held.commit_sha = asked.commit and held.merge_sha = asked.merge`,
-		repos, commits, merges)
-	stored := make(map[[3]string]HoldAnswer, len(asked))
-	var key [3]string
-	var holds bool
-	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&key[0], &key[1], &key[2], &holds}, func() error {
-			stored[key] = holdAnswerOf(holds)
-			return nil
-		})
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read whether %d commits hold their merges: %w", len(asked), err)
-	}
-	return stored, nil
 }
 
 func pairFailure(err error) bool {

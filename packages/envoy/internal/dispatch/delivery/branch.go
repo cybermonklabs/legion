@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -404,51 +402,13 @@ func cannotSeeRepository(err error) bool {
 }
 
 func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
-	var answer BranchCommit
-	err := q.QueryRow(ctx, `
-		select on_branch, checked_at from branch_commits
-		where repo = lower($1) and branch = $2 and sha = $3
-	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return BranchCommit{}, false, nil
-	}
+	key := [3]string{repoFull, branch, sha}
+	held, err := readBranchCommits(ctx, q, [][3]string{key})
 	if err != nil {
 		return BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
-	return answer, true, nil
-}
-
-// StandingBranchCommit is an answer that ObserveCommitOnBranch gives with no call to GitHub.
-type StandingBranchCommit struct {
-	Answer BranchAnswer
-	Stored StoredBranchObservation
-}
-
-// StandingBranchCommits reads, of each {repository, branch, commit} of asked, the stored answer
-// that stands at now. It leaves out a commit with none, and one that answers hold the merge of.
-func StandingBranchCommits(ctx context.Context, q store.Queryer, asked [][3]string, answers HeadAnswers, now time.Time) (map[[3]string]StandingBranchCommit, error) {
-	repos, branches, commits := columnsOf(asked)
-	rows, err := q.Query(ctx, `
-		select asked.repo, asked.branch, asked.sha, held.on_branch, held.checked_at
-		from unnest($1::text[], $2::text[], $3::text[]) as asked (repo, branch, sha)
-		join branch_commits held on held.repo = lower(asked.repo) and held.branch = asked.branch and held.sha = asked.sha`,
-		repos, branches, commits)
-	standing := make(map[[3]string]StandingBranchCommit, len(asked))
-	var key [3]string
-	var row BranchCommit
-	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&key[0], &key[1], &key[2], &row.OnBranch, &row.CheckedAt}, func() error {
-			if row.stands(now) && !mergeLearnedOnBranch(answers, key[0], key[1], key[2]) {
-				answer := branchAnswerOf(row.OnBranch)
-				standing[key] = StandingBranchCommit{Answer: answer, Stored: StoredBranchObservation{branch: key[1], answer: answer, reused: true}}
-			}
-			return nil
-		})
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read whether %d commits are on their branches: %w", len(asked), err)
-	}
-	return standing, nil
+	answer, found := held[key]
+	return answer, found, nil
 }
 
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {

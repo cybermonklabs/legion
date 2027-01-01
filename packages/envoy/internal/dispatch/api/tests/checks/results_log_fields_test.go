@@ -104,7 +104,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 				plantFailedRead("pull_request_heads", "and h.head_ref = $2 and h.state = 'merged'"))},
 		{"the stored answer whether the landing's head holds the merge", failedReadDefaultBranch,
 			"dispatch: read whether a commit holds a merge",
-			withLanding(plantFailedRead("commit_holds", "select holds from commit_holds where repo = lower($1)"))},
+			withLanding(plantFailedRead("commit_holds", "select holds from commit_holds where repo = lower("))},
 		{"GitHub's comparison of the landing's head with the merge", failedReadDefaultBranch,
 			"dispatch: ask whether a commit holds a merge",
 			withLanding(failGitHub(compareRoute, http.StatusBadGateway))},

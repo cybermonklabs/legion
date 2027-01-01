@@ -68,16 +68,11 @@ func RecordedBlockTextAt(ctx context.Context, q store.Queryer, artifactID, block
 	if version <= 0 || version > math.MaxInt32 {
 		return "", nil
 	}
-	var text string
-	if err := q.QueryRow(ctx, `
-		select coalesce((
-			select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3
-			  and exists (select 1 from artifact_versions where artifact_id = $1 and number = $3)
-		), '')
-	`, artifactID, blockID, version).Scan(&text); err != nil {
+	texts, err := RecordedBlockTexts(ctx, q, artifactID, []string{blockID}, []int32{int32(version)})
+	if err != nil {
 		return "", fmt.Errorf("read recorded text of block %q of %s at version %d: %w", blockID, artifactID, version, err)
 	}
-	return text, nil
+	return texts[RecordedBlock{Block: blockID, Version: version}], nil
 }
 
 type RecordedBlock struct {
