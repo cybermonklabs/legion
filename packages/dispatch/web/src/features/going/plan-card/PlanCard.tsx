@@ -169,6 +169,7 @@ export interface RunModel {
   readonly hint: string | undefined;
   readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
+  readonly noUndo?: string;
   readonly lost: string | undefined;
   readonly note: string | undefined;
   readonly phase: RunPhase;
@@ -1358,6 +1359,10 @@ function PlanFoot({
             <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
               Undo
             </Button>
+          ) : model.noUndo ? (
+            <span className={`text-xs ${textMutedOnSurface}`} data-plan-no-undo="">
+              {model.noUndo}
+            </span>
           ) : null}
         </>
       );
@@ -1529,6 +1534,10 @@ export function PlanList({
           <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
             Undo
           </Button>
+        ) : model.noUndo ? (
+          <span className={`text-xs ${textMutedOnSurface}`} data-plan-no-undo="">
+            {model.noUndo}
+          </span>
         ) : null}
       </section>
     );

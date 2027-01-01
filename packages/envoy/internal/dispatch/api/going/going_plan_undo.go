@@ -261,6 +261,9 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err != nil {
 		return out, err
 	}
+	if earlierLanding(landings) {
+		return out, goingRunFromEarlier()
+	}
 	var found []goingReversal
 	for i := len(landings) - 1; i >= 0; i-- {
 		l := landings[i]
