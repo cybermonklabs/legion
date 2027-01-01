@@ -1781,7 +1781,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		continued    bool
 		stored       bool
 		drops        bool
-		ordered      bool
+		once         bool
 		refused      bool
 		pastEnd      bool
 		everyCred    bool
@@ -2031,7 +2031,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
-				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
+				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, once: !row.stored, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
 					every := ordered
 					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")
@@ -2073,12 +2073,19 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	// A list that names no project is narrowed to the one project its reader sees, so of the requests
 	// above only the member's send a plain text, and a text that lost its access clause would show
 	// the member nothing it may not read. With both projects named, the outsider's send it too.
+	//
+	// These plain texts can still lose their access clause unseen:
+	//   - plain_index_board_counted_keys and plain_project_index_board_counted_keys: each private
+	//     issue hangs under a public one, so roots=true keeps none, and q= itself looks only in the
+	//     projects its reader sees;
+	//   - plain_routes, in each order: the roster is down, so both readers get the same refusal;
+	//   - plain_every_project_*: of the two readers, only the one who sees every project gets them.
 	for _, row := range slices.Clone(inventory) {
 		if !strings.HasPrefix(row.name, "plain_") || strings.HasPrefix(row.name, "plain_every_project_") || strings.Contains(row.target, "project=") {
 			continue
 		}
 		both := row
-		both.target, both.ordered, both.everyCred = apitest.WithQuery(row.target, bothProjects), true, false
+		both.target, both.once, both.everyCred = apitest.WithQuery(row.target, bothProjects), true, false
 		if row.stored {
 			both.target = apitest.WithQuery(both.target, "priority="+strconv.Itoa(int(level))+"&advances=any")
 			both.expected = func(c accessCred) []apitest.StoredIssueMeta {
@@ -2087,6 +2094,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		inventory = append(inventory, both)
 	}
+	// AboveHidden's children have one priority and advance only what they inherit, so own=true and
+	// advances=none keep none of them. Root's children differ in both.
+	inventory = append(inventory, textRow{
+		name: "plain_stored_keys", target: "/api/v2/issues?parent=" + corpus.Root, stored: true,
+		expected: func(c accessCred) []apitest.StoredIssueMeta {
+			return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root })
+		},
+	})
 	for _, keyRow := range []struct {
 		name, target string
 		keep         func(apitest.StoredIssueMeta) bool
@@ -2198,7 +2213,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, once: !row.stored, stored: row.stored, drops: row.drops,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2336,7 +2351,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					got, total := read(row.target)
 					want := row.expected(cred)
 					hold(row.target, got, total, want)
-					if !cred.sight || (row.ordered && !row.stored) {
+					if !cred.sight || row.once {
 						return
 					}
 					prioritySets := []struct {
@@ -2404,14 +2419,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		rowsOf[state] = append(rowsOf[state], row)
 	}
-	// load weighs a state by the requests its rows send, eight times over where nothing narrows the
-	// list: a page of every issue takes about eight times as long as a page of a few.
+	// load is a rough weight, not a count: the most requests that a row of the state can send, though
+	// a target that already names priority= or advances= sends fewer. It counts eight times where
+	// nothing narrows the list, since a page of every issue takes about eight times as long as a page
+	// of a few. ancestor= narrows nothing here: Root's tree takes as long to read as the whole list.
 	load := func(state rowState) int {
 		row, requests := rowsOf[state][0], 7
 		switch {
 		case row.everyCred:
 			requests = 10
-		case row.refused, row.pastEnd, row.ordered && !row.stored:
+		case row.refused, row.pastEnd, row.once:
 			requests = 1
 		}
 		narrowed := row.changedAfter || strings.Count(row.target, "project=") == 1 ||

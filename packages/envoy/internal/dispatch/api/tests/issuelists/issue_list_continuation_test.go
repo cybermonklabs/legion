@@ -744,9 +744,9 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead reads every one of them and holds its
 // keys, its order, its total and the reads of its plan. That test reads the ancestor= sets with no
 // project, so here they stand on the project route: a tree's list that lost its project would
-// answer the tree's issues of other projects. It also reads them with advances=any alone, so one
-// row here names the priority: with own=true, a list that took any priority for the one asked for
-// would answer every issue that states one.
+// answer the tree's issues of other projects. It also reads them with no named priority beside
+// own=true, so one row here has both: a list that took any priority for the one asked for would
+// answer every issue that states one.
 //
 // Each row reads the list without continuation=true whole by offset pages, then a first page with
 // continuation=true over continuationCorpus, and holds: the list read whole, the Go oracle's keys
