@@ -1309,10 +1309,10 @@
 #       deadline. The stream stops when it returns, and loadgen prewarm-rate -log <that
 #       file> -out prewarm-rate.json (prewarm-rate-<step>.json after the measured step) reads the
 #       log whatever its end (its exit 1, no pass ended, is recorded in shape.json's
-#       prewarm_rate_exit, not fatal); job-files ships graphs-warm.json and
-#       both prewarm files with the step's files. Exit 0 goes on. Exit 1 (gave up: the log stalled)
+#       prewarm_rate_exit, not fatal); job-files ships graphs-warm.json, the prewarm log and, where
+#       it was written, the rate's file with the step's files. Exit 0 goes on. Exit 1 (gave up: the log stalled)
 #       makes the step void for a cold graph, not failed, and exit 3 (the measured step's deadline
-#       reached) makes the run late, not void: either way job-files ships those three files, no
+#       reached) makes the run late, not void: either way job-files ships those files, no
 #       replay of that step or any later one runs, and the run ends with exit 0 (but a run late
 #       from its own steps, below), its record, down
 #       and the clone's delete; for a late run without --start-by shape.json records late true, the step, the
@@ -1794,7 +1794,7 @@
 #       alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE, whose
 #       loadgen server-log keeps each server's log in its pod, and with LOADTEST_LOG_RUN
-#       (i<4 digits>-<number>), which each command that starts a copy requires, as --log-run. The
+#       (i<4 or 5 digits>-<number>), which each command that starts a copy requires, as --log-run. The
 #       output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
 #       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
@@ -2790,7 +2790,7 @@ valid() {
     count) re='^[1-9][0-9]{0,11}$' ;;
     scratch_args) re='^\["[a-z]+"(,"[A-Za-z0-9_.:=/+,-]+")*\]$' ;;
     command) re='^[-/A-Za-z0-9._]+(, [-/A-Za-z0-9._]+)*$' ;;
-    log_run) re='^i[0-9]{4}-[0-9]{1,6}$' ;;
+    log_run) re='^i[0-9]{4,5}-[0-9]{1,6}$' ;;
     env_name) re='^[A-Za-z_][A-Za-z0-9_]*$' ;;
     recall_exec) re='^(/work/check/recall\.test|bash /etc/recall/[-._A-Za-z0-9]+)$' ;;
     abs_path) [[ $2 =~ ^/[A-Za-z0-9_./-]+$ && $2 != *'/../'* && $2 != */.. ]]; return ;;
@@ -8193,7 +8193,7 @@ up_run() {
   valid image "${LOADTEST_IMAGE:-}" ||
     die "up: LOADTEST_IMAGE '${LOADTEST_IMAGE:-}' is not registry/repository@sha256:<digest>: the image whose loadgen keeps the servers' logs (run-job sets it)"
   valid log_run "${LOADTEST_LOG_RUN:-}" ||
-    die "up: LOADTEST_LOG_RUN '${LOADTEST_LOG_RUN:-}' is not i<4 digits>-<number>: the run that the servers' lines name"
+    die "up: LOADTEST_LOG_RUN '${LOADTEST_LOG_RUN:-}' is not i<4 or 5 digits>-<number>: the run that the servers' lines name"
   local dispatch_image listener_image socat_image runner_image nats_images
   dispatch_image=$(image_for_commit "$commit")
   [ -z "${OPT[seed-image]:-}" ] || dispatch_image=${OPT[seed-image]}
@@ -10486,7 +10486,7 @@ cmd_run_job() {
   run_job_public_check "${inner[@]}"
   run_job_file_search_check "${inner[@]}"
   if [ -n "${LOADTEST_LOG_RUN:-}" ]; then
-    valid log_run "$LOADTEST_LOG_RUN" || die "run-job: LOADTEST_LOG_RUN '$LOADTEST_LOG_RUN' is not i<4 digits>-<number>: the run that the servers' lines name"
+    valid log_run "$LOADTEST_LOG_RUN" || die "run-job: LOADTEST_LOG_RUN '$LOADTEST_LOG_RUN' is not i<4 or 5 digits>-<number>: the run that the servers' lines name"
     rewritten+=(--log-run "$LOADTEST_LOG_RUN")
   fi
   ((total <= 1048576)) ||
