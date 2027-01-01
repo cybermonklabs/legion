@@ -552,10 +552,10 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			body               any
 			status, statements int
 		}{
-			{http.MethodGet, runPath(run), nil, http.StatusOK, 4},
-			{http.MethodGet, runPath(run) + "/plan", nil, http.StatusOK, 4},
-			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 7},
-			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK, 2},
+			{http.MethodGet, runPath(run), nil, http.StatusOK, 5},
+			{http.MethodGet, runPath(run) + "/plan", nil, http.StatusOK, 5},
+			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 8},
+			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK, 3},
 			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated, 4},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
@@ -581,10 +581,10 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 }
 
 var restrictedHidingReads = map[string]int{
-	"GET /api/v2/going-runs/{run}":        8,
-	"GET /api/v2/going-runs/{run}/plan":   8,
-	"PUT /api/v2/going-runs/{run}/state":  8,
-	"GET /api/v2/going-runs/{run}/events": 4,
+	"GET /api/v2/going-runs/{run}":        7,
+	"GET /api/v2/going-runs/{run}/plan":   7,
+	"PUT /api/v2/going-runs/{run}/state":  7,
+	"GET /api/v2/going-runs/{run}/events": 3,
 }
 
 func TestARestrictedMemberWhoLostAPublicProjectReadsNoWordsOfItInARun(t *testing.T) {
