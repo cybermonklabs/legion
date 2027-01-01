@@ -68,6 +68,15 @@ func saidItem(root string) string {
 // answerViewer is the visibility argument of a read for a viewer, which its ask_visibility holds.
 const answerViewer = `(select arg from ask_visibility)`
 
+// saidAsk is the ask of a row of person_answers mine, reached through the event or the reply that
+// the row keeps. person_answers_page holds event_id and reply_id and not ask_id, so the count and the
+// page still read that index alone. It is mine.ask_id for every row: the row is written from that
+// event's or that reply's ask, and the triggers of 20261229063001 and 20261229063002 take the row
+// away and write it again when the event or the reply changes or goes.
+const saidAsk = `case when mine.event_id is null
+			then (select said_reply.ask_id from comments said_reply where said_reply.id = mine.reply_id)
+			else (select (said_event.payload->>'id')::uuid from events said_event where said_event.id = mine.event_id) end`
+
 // SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
 // are, also where the page is past the last. A token has the scopes that its act recorded, else those
 // that it holds now. One that is gone, or that is another person's, then has none.
@@ -114,7 +123,7 @@ func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.
 		// item of no project. The ask's rule reads the ask of each row that is counted.
 		seen = " and (" + access.ViewerFlag(answerViewer, "open") + " and not " + access.ViewerFlag(answerViewer, "private") +
 			" or " + access.ProjectClause("mine.project_key", answerViewer) + ")" +
-			` and exists (select from asks owner_ask where owner_ask.id = mine.ask_id
+			` and exists (select from asks owner_ask where owner_ask.id = ` + saidAsk + `
 			and ` + access.ItemClause("owner_ask", answerViewer) + `)`
 		// The statement binds the viewer, so it need not see every row (model.Viewer{} does not): the
 		// walks stop at an issue that answerViewer does not read.
