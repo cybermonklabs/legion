@@ -46,8 +46,10 @@ func testActorsBlock() *config.Actors {
 }
 
 // The daemon reads the actors block into the runtime's build: the verifier of each launcher's
-// actor token, and a start that dials the worker stream over WSS at the stream's DNS name. The
-// plan builds the runtime when the supervision opens, or takes an override.
+// actor token, and a start that dials the worker stream over WSS at the stream's DNS name. A Codex
+// start reads the Responses gateway's base URL and model from the block's env, as a pod's Codex
+// start reads them from the pod's env. The plan builds the runtime when the supervision opens, or
+// takes an override.
 func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -88,6 +90,14 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	case start.AgentSecretsURL != "https://cipher.legion.example:8443" || start.AgentSecretsKeyDir != "/var/run/legion/agent-secrets":
 		t.Errorf("AgentSecretsURL, AgentSecretsKeyDir = %q, %q, want the origin of egress.cipher_api and a pod's broker key directory",
 			start.AgentSecretsURL, start.AgentSecretsKeyDir)
+	}
+	if start.Codex.BaseURL != "" || start.Codex.Model != "" {
+		t.Errorf("a block whose env names no Responses gateway gives the start Codex %+v, want none", start.Codex)
+	}
+	codex := *cfg.Runtime.Actors
+	codex.Env = map[string]string{runtime.CodexURLVariable: "https://models.legion.example/v1", runtime.CodexModelVariable: "codex-example"}
+	if got := actorStartInput(cfg, &codex).Codex; got.BaseURL != "https://models.legion.example/v1" || got.Model != "codex-example" {
+		t.Errorf("a block whose env names the Responses gateway gives the start Codex %+v, want its base URL and model", got)
 	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)

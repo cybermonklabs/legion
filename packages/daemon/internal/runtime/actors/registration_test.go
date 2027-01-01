@@ -396,8 +396,9 @@ func TestATaskStartInAnActorKeepsItsSelectedActorAndCustody(t *testing.T) {
 // names: a fresh Claude Code start's new session ID, which the frame puts in the agent's
 // environment, and an Oh My Pi resume's session, which the frame's argv resumes. The later
 // generation's start replaces the earlier one, so the earlier locator has no session; an Oh My Pi
-// fresh start names none. The control is a runtime that answers a session other than the frame's,
-// or the earlier generation's for the later locator, and the test fails there.
+// fresh start in an actor whose roles do not enroll with the secrets broker names none. The control
+// is a runtime that answers a session other than the frame's, or the earlier generation's for the
+// later locator, and the test fails there.
 func TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -443,7 +444,34 @@ func TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, ok := g.r.LaunchSession(third); ok {
-		t.Fatalf("LaunchSession of an Oh My Pi fresh start = %q; want none: its start names no session", got)
+		t.Fatalf("LaunchSession of an unenrolled Oh My Pi fresh start = %q; want none: its start names no session", got)
+	}
+}
+
+// An Oh My Pi fresh start in an actor whose roles enroll with the secrets broker gets a new session
+// ID, as a Sandbox pod's role that trades at Cipher does: its argv names the ID with --session-id,
+// and LaunchSession answers it, so the daemon registers the actor's session at Cipher by that name.
+// Control: a start with no session ID, which the daemon cannot register.
+func TestAnEnrolledOhMyPiFreshStartNamesItsSession(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, func(o *Options) {
+		o.Start.AgentSecretsURL, o.Start.AgentSecretsKeyDir = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets"
+	})
+	spec := g.spec(testIssue, claim.RoleReviewer, 1)
+	loc, err := g.r.Spawn(g.ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := testwait.Until(t, "the launcher start of "+string(spec.Claim)+" generation 1", func() (shimwire.LauncherStart, bool) {
+		return g.launcherStart(spec.Claim, 1)
+	})
+	at := slices.Index(start.Argv, "--session-id")
+	if at < 0 || at+1 >= len(start.Argv) || start.Argv[at+1] == "" {
+		t.Fatalf("the enrolled Oh My Pi fresh start runs %q, want a --session-id with a new session ID", start.Argv)
+	}
+	named := start.Argv[at+1]
+	if got, ok := g.r.LaunchSession(loc); !ok || got != named {
+		t.Fatalf("LaunchSession of the enrolled Oh My Pi fresh start = %q, %t; want %q, the session its argv names", got, ok, named)
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -137,8 +139,17 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("name its workspace", err)
 	}
-	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+	switch runtime.Of(spec.Backend) {
+	case runtime.BackendClaude:
 		in.Session = claudelaunch.NewSessionID()
+	case runtime.BackendOmp:
+		if in.AgentSecretsURL != "" && spec.ResumeSession == "" && spec.ResumeSessionFile == "" {
+			id, err := uuid.NewV7()
+			if err != nil {
+				return fail("choose its Oh My Pi session id", err)
+			}
+			in.Session = id.String()
+		}
 	}
 	frame, err := actorstart.Frame(in)
 	if err != nil {
@@ -331,9 +342,6 @@ func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owne
 	return nil
 }
 
-// nameSession records the session a start gave its agent, for LaunchSession: the session it
-// resumes, or the fresh session ID a Claude Code start was given. A resume by file that names no
-// session ID leaves it unnamed.
 func (r *Runtime) nameSession(loc runtime.Locator, spec runtime.SpawnSpec, fresh string) {
 	session := fresh
 	switch {

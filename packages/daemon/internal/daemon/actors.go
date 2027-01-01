@@ -82,6 +82,7 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		SessionDSNFile:        block.SessionDSNFile,
 		Operator:              operator,
 		RoleConfigFiles:       cfg.RoleConfigFiles,
+		Codex:                 actorstart.Codex{BaseURL: block.Env[runtime.CodexURLVariable], Model: block.Env[runtime.CodexModelVariable]},
 	}
 }
 

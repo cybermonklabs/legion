@@ -393,14 +393,19 @@ func (p *poolLink) startCipherToken(ctx context.Context, origin string) error {
 		return fmt.Errorf("launcher: write the actor token for Cipher to %s: %w", file, err)
 	}
 	p.cipher = source
-	go p.keepCipherToken(ctx, source, token)
+	mirrored := token
+	if err := p.mirrorCipherToken(token); err != nil {
+		p.logf("launcher: %v; an enrolled role's shim reads no fresh token there until the next check", err)
+		mirrored = ""
+	}
+	go p.keepCipherToken(ctx, source, token, mirrored)
 	return nil
 }
 
 // keepCipherToken writes each fresh actor token for Cipher's audience over the last one until ctx
 // ends. A fetch or a write that fails leaves the last token in place and is tried again at the next
 // check.
-func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource, written string) {
+func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource, written, mirrored string) {
 	clk := p.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -418,15 +423,30 @@ func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource
 			}
 			continue
 		}
-		if token == written {
+		if token == written && token == mirrored {
 			continue
 		}
-		if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
-			p.logf("launcher: write the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+		if token != written {
+			if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+				p.logf("launcher: write the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+				continue
+			}
+			written = token
+		}
+		if err := p.mirrorCipherToken(token); err != nil {
+			p.logf("launcher: %v; an enrolled role's shim keeps the last token until the next check", err)
 			continue
 		}
-		written = token
+		mirrored = token
 	}
+}
+
+func (p *poolLink) mirrorCipherToken(token string) error {
+	if err := writeAdopted(p.cfg.fixedRoot(), agentSecretsTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+		return fmt.Errorf("write the actor token for Cipher to %s, where an enrolled role's shim reads it: %w",
+			filepath.Join(p.cfg.fixedRoot(), agentSecretsTokenDirName, AgentSecretsTokenFile), err)
+	}
+	return nil
 }
 
 // markReady closes ready once an adoption's provision has succeeded (adopt), and does nothing

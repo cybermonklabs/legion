@@ -814,7 +814,9 @@ func (c *stepClock) After(time.Duration) <-chan time.Time {
 // token for Cipher's audience and write it where each role's login reads a pod's projected token,
 // before it makes the roles' files, so each slot gets its broker key directory as in a pod that
 // projects the token; at a later check past the token's renewal, a fresh token replaces it there.
-// An adoption whose route answers no token is refused and writes nothing. Control: an adoption that
+// The launcher also keeps each token at a pod's projected token path under the fixed root, which an
+// enrolled role's shim renews its enrollment with and role-init leaves in each role's view. An
+// adoption whose route answers no token is refused and writes nothing. Control: an adoption that
 // names no route writes no token and makes no broker key directory, as in a pod that projects none.
 func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testing.T) {
 	t.Parallel()
@@ -833,7 +835,7 @@ func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testin
 			Roles: map[string]shimwire.LauncherAdoptRole{"controller": {}}}
 	}
 	link := func(caFile string) (*poolLink, *stepClock) {
-		cfg := Config{RolesDir: t.TempDir(), Actor: true, ActorTokenCAFile: caFile}
+		cfg := Config{RolesDir: t.TempDir(), Actor: true, ActorTokenCAFile: caFile, roleFixedRoot: t.TempDir()}
 		p := newActorLink(cfg, &pidGuard{})
 		clk := &stepClock{steps: make(chan chan time.Time), done: ctx.Done()}
 		p.clock = clk
@@ -841,6 +843,10 @@ func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testin
 	}
 	read := func(cfg Config) (string, error) {
 		body, err := os.ReadFile(podTokenFileOf(cfg))
+		return strings.TrimSpace(string(body)), err
+	}
+	mirror := func(cfg Config) (string, error) {
+		body, err := os.ReadFile(filepath.Join(cfg.roleFixedRoot, agentSecretsTokenDirName, AgentSecretsTokenFile))
 		return strings.TrimSpace(string(body)), err
 	}
 	keyDir := func(cfg Config) bool {
@@ -855,6 +861,9 @@ func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testin
 	if _, err := read(plain.cfg); !errors.Is(err, os.ErrNotExist) || keyDir(plain.cfg) {
 		t.Fatalf("control: an adoption with no cipher route left a token (%v) or a broker key directory (%t)", err, keyDir(plain.cfg))
 	}
+	if _, err := mirror(plain.cfg); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("control: an adoption with no cipher route left a token where a shim renews (%v)", err)
+	}
 
 	refused, _ := link(refusing.caFile)
 	if answer := refused.adopt(ctx, adoption(refusing.server.URL)); answer.OK || !strings.Contains(answer.Error, "the actor token for Cipher") {
@@ -862,6 +871,9 @@ func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testin
 	}
 	if _, err := read(refused.cfg); !errors.Is(err, os.ErrNotExist) || keyDir(refused.cfg) {
 		t.Fatalf("a refused adoption left a token (%v) or a broker key directory (%t)", err, keyDir(refused.cfg))
+	}
+	if _, err := mirror(refused.cfg); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused adoption left a token where a shim renews (%v)", err)
 	}
 
 	p, clk := link(route.caFile)
@@ -878,11 +890,15 @@ func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testin
 	if !keyDir(p.cfg) {
 		t.Fatal("the controller's slot has no broker key directory: its login has nowhere to keep its key")
 	}
+	if shim, err := mirror(p.cfg); err != nil || shim != token {
+		t.Fatalf("the token where an enrolled role's shim reads it = %q, %v; want the route's first, %q", shim, err, token)
+	}
 	step := testwait.Receive[chan time.Time](t, "the cipher token's next check", clk.steps)
 	step <- time.Now()
-	testwait.Eventually(t, "the fresh cipher token to replace the first", func() bool {
+	testwait.Eventually(t, "the fresh cipher token to replace the first where each role's login and each shim read it", func() bool {
 		token, err := read(p.cfg)
-		return err == nil && tokenFetch(t, token) == 2
+		shim, shimErr := mirror(p.cfg)
+		return err == nil && shimErr == nil && tokenFetch(t, token) == 2 && shim == token
 	})
 }
 

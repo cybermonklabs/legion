@@ -142,6 +142,7 @@ const (
 	envoyPlugin       = "/opt/legion/pi-envoy"
 	skillInstaller    = "/opt/legion/bin/activate-role"
 	tokenCommand      = "/usr/bin/curl"
+	agentSecretsBin   = "/opt/legion/bin/agent-secrets"
 	tokenCommandBound = "10"
 	settingsOverlays  = rolestart.SettingsOverlaysVariable
 	claudeRuntimeVar  = "XDG_RUNTIME_DIR"
@@ -157,6 +158,10 @@ const (
 
 // PrivateDir is where the launcher writes each generation's files, as the role sees it.
 const PrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
+
+// PodTokenFile is where an enrolled role's shim reads the actor token for Cipher's audience, the
+// path a pod's role reads its projected token at: the actor's launcher keeps it fresh there.
+const PodTokenFile = launcher.AgentSecretsTokenDir + "/" + launcher.AgentSecretsTokenFile
 
 var agentAdapterArgv = []string{"/usr/local/bin/node",
 	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
@@ -402,6 +407,10 @@ func (s *start) shimArgv() []string {
 	}
 	if s.in.ProviderEnvDir != "" {
 		shim = append(shim, "--provider-env-dir", s.in.ProviderEnvDir)
+	}
+	if s.in.AgentSecretsURL != "" {
+		shim = append(shim, "--agent-secrets-key-dir", s.in.AgentSecretsKeyDir, "--pod-token-file", PodTokenFile,
+			"--"+shimwire.AgentSecretsBinFlag, agentSecretsBin)
 	}
 	return shim
 }
