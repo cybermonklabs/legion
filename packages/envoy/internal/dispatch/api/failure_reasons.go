@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -13,16 +12,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func answerTypes(route core.ApiRoute) map[reflect.Type]bool {
@@ -39,7 +35,7 @@ func answerTypes(route core.ApiRoute) map[reflect.Type]bool {
 func answersDeliveries(route core.ApiRoute) bool {
 	types := answerTypes(route)
 	return types[reflect.TypeFor[model.CommentDelivery]()] || types[reflect.TypeFor[model.MessageDelivery]()] ||
-		types[reflect.TypeFor[conversations.AcceptedDelivery]()] || types[reflect.TypeFor[model.Mention]()]
+		types[reflect.TypeFor[conversations.AcceptedDelivery]()]
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {
@@ -66,12 +62,12 @@ func (s *server) answeredByTagOfCut(w http.ResponseWriter, r *http.Request, body
 	return core.AnswerTagNotModified(w, r, core.QuotedTag(sum[:]))
 }
 
-func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header, body []byte) ([]byte, error) {
-	attempts, err := attemptsOf(body)
+func (s *server) withoutHiddenReasons(ctx context.Context, header http.Header, body []byte) ([]byte, error) {
+	reasons, err := failureReasonsOf(body)
 	if err != nil {
-		return nil, fmt.Errorf("read the deliveries of an answer: %w", err)
+		return nil, fmt.Errorf("read the failed deliveries of an answer: %w", err)
 	}
-	if len(attempts) == 0 {
+	if len(reasons) == 0 {
 		return body, nil
 	}
 	readers, unread := s.hidingReaders(ctx)
@@ -79,111 +75,79 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 		return body, nil
 	}
 	ctx = asof.WithoutCut(ctx)
-	untargeted := readMessageTargets(ctx, s.Database(), readers, attempts)
-	waits := func(attempt answeredAttempt) bool {
-		return attempt.untargeted() || slices.ContainsFunc(readers, func(reader model.Viewer) bool {
-			return !access.ReadsDelivery(reader, attempt.target, attempt.session)
-		})
-	}
-	hidesReasons, unasked := s.hiddenReasons(ctx, readers, slices.DeleteFunc(slices.Clone(attempts), waits))
-	if err := errors.Join(unread, untargeted, unasked); err != nil {
-		s.Log().WarnContext(ctx, "dispatch: an answer leaves without what became of its deliveries, since it could not be read which agents or which roles its caller sees",
+	hides, unasked := s.hiddenReasons(ctx, readers, reasons)
+	if err := errors.Join(unread, unasked); err != nil {
+		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the reasons of failed deliveries, since it could not be read which agents its caller sees",
 			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		header.Del("ETag")
 	}
 	header.Del("Content-Length")
 	var shown []byte
 	kept := 0
-	for _, attempt := range attempts {
-		switch {
-		case waits(attempt):
-			waiting, err := keptForRole(body[attempt.span.start:attempt.span.end])
-			if err != nil {
-				return nil, err
-			}
-			shown = append(append(shown, body[kept:attempt.span.start]...), waiting...)
-			kept = attempt.span.end
-		case hidesReasons(attempt):
-			for _, reason := range attempt.reasons {
-				shown = append(append(shown, body[kept:reason.start]...), hiddenReasonJSON...)
-				kept = reason.end
-			}
+	for _, reason := range reasons {
+		if !hides(reason) {
+			continue
+		}
+		for _, text := range reason.texts {
+			shown = append(append(shown, body[kept:text.start]...), hiddenReasonJSON...)
+			kept = text.end
 		}
 	}
 	return append(shown, body[kept:]...), nil
 }
 
-func keptForRole(attempt []byte) ([]byte, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(attempt, &members); err != nil {
-		return nil, fmt.Errorf("decode a delivery of an answer: %w", err)
-	}
-	none := `null`
-	if _, ofMessage := members["message_id"]; ofMessage {
-		none = `""`
-	}
-	frameprojects.KeptForRole(members, none)
-	waiting, err := contracts.EncodeInStoredOrder(attempt, members)
-	if err != nil {
-		return nil, fmt.Errorf("encode a delivery of an answer: %w", err)
-	}
-	return waiting, nil
-}
-
-func (s *server) hiddenReasons(ctx context.Context, readers []model.Viewer, attempts []answeredAttempt) (func(answeredAttempt) bool, error) {
+func (s *server) hiddenReasons(ctx context.Context, readers []model.Viewer, reasons []failureReason) (func(failureReason) bool, error) {
+	q := s.Database()
+	failed := []error{readMessageTargets(ctx, q, reasons)}
 	var sessions []string
-	for _, attempt := range attempts {
-		if session := attempt.agent(); session != "" && len(attempt.reasons) != 0 {
+	for _, reason := range reasons {
+		if session, _ := reason.agent(); session != "" {
 			sessions = append(sessions, session)
 		}
 	}
-	seen, failed := make([]map[string]bool, len(readers)), make([]error, len(readers))
+	seen := make([]map[string]bool, len(readers))
 	for index, reader := range readers {
-		seen[index], failed[index] = s.ProjectVisibleSessions(ctx, s.Database(), sessions, reader)
+		visible, unasked := s.ProjectVisibleSessions(ctx, q, sessions, reader)
+		seen[index], failed = visible, append(failed, unasked)
 	}
-	return func(attempt answeredAttempt) bool {
-		if session := attempt.agent(); session != "" {
+	return func(reason failureReason) bool {
+		session, role := reason.agent()
+		if session != "" {
 			return slices.ContainsFunc(seen, func(visible map[string]bool) bool { return !visible[session] })
 		}
-		return attempt.target == ""
+		return reason.target == "" || slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool {
+			return slices.ContainsFunc(readers, func(reader model.Viewer) bool { return !reader.Reads(project) })
+		})
 	}, errors.Join(failed...)
 }
 
 const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
-// answeredAttempt is one delivery that an answer holds, or one mention of a role that names the session which held it. message is the id
-// of its message as long as its target is not read.
-type answeredAttempt struct {
+type failureReason struct {
 	session, target, message string
-	span                     jsonSpan
-	reasons                  []jsonSpan
+	texts                    []jsonSpan
 }
 
 type jsonSpan struct{ start, end int }
 
-func (attempt answeredAttempt) untargeted() bool {
-	return attempt.target == "" && attempt.message != ""
+func (reason failureReason) agent() (session, role string) {
+	if reason.session != "" {
+		return reason.session, ""
+	}
+	if session, direct := strings.CutPrefix(reason.target, "session:"); direct {
+		return session, ""
+	}
+	if role, routed := strings.CutPrefix(reason.target, "role:"); routed {
+		return "", role
+	}
+	return "", ""
 }
 
-func (attempt answeredAttempt) agent() string {
-	if attempt.session != "" {
-		return attempt.session
-	}
-	if session, direct := strings.CutPrefix(attempt.target, "session:"); direct {
-		return session
-	}
-	return ""
-}
-
-func readMessageTargets(ctx context.Context, q core.Queryer, readers []model.Viewer, attempts []answeredAttempt) error {
+func readMessageTargets(ctx context.Context, q core.Queryer, reasons []failureReason) error {
 	var messages []string
-	for index := range attempts {
-		switch attempt := &attempts[index]; {
-		case !attempt.untargeted():
-		case attempt.session != "" && !slices.ContainsFunc(readers, func(reader model.Viewer) bool { return reader.Session != attempt.session }):
-			attempt.message = ""
-		default:
-			messages = append(messages, attempt.message)
+	for _, reason := range reasons {
+		if reason.session == "" && reason.target == "" {
+			messages = append(messages, reason.message)
 		}
 	}
 	if len(messages) == 0 {
@@ -191,41 +155,44 @@ func readMessageTargets(ctx context.Context, q core.Queryer, readers []model.Vie
 	}
 	rows, err := q.Query(ctx, `select id::text, coalesce(target, '') from messages where id = any($1::text[]::uuid[])`, messages)
 	if err != nil {
-		return fmt.Errorf("read the targets of messages: %w", err)
+		return fmt.Errorf("read the targets of failed messages: %w", err)
 	}
+	defer rows.Close()
 	targets := map[string]string{}
-	var message, target string
-	if _, err := pgx.ForEachRow(rows, []any{&message, &target}, func() error {
+	for rows.Next() {
+		var message, target string
+		if err := rows.Scan(&message, &target); err != nil {
+			return fmt.Errorf("scan the target of a failed message: %w", err)
+		}
 		targets[message] = target
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the targets of messages: %w", err)
 	}
-	for index := range attempts {
-		attempt := &attempts[index]
-		if target, read := targets[attempt.message]; read && attempt.untargeted() {
-			attempt.target, attempt.message = target, ""
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate the targets of failed messages: %w", err)
+	}
+	for index, reason := range reasons {
+		if reason.target == "" {
+			reasons[index].target = targets[reason.message]
 		}
 	}
 	return nil
 }
 
-func attemptsOf(answer []byte) ([]answeredAttempt, error) {
-	if !bytes.Contains(answer, []byte(`"envelope_id"`)) && !bytes.Contains(answer, []byte(`"role:`)) {
+func failureReasonsOf(answer []byte) ([]failureReason, error) {
+	if !bytes.Contains(answer, []byte(`error"`)) {
 		return nil, nil
 	}
-	reader := attemptReader{decoder: jsontext.NewDecoder(bytes.NewBuffer(answer),
+	reader := failureReader{decoder: jsontext.NewDecoder(bytes.NewBuffer(answer),
 		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
 	err := reader.value()
-	return reader.attempts, err
+	return reader.reasons, err
 }
 
-type attemptReader struct {
-	decoder  *jsontext.Decoder
-	attempts []answeredAttempt
+type failureReader struct {
+	decoder *jsontext.Decoder
+	reasons []failureReason
 }
 
-func (r *attemptReader) value() error {
+func (r *failureReader) value() error {
 	switch r.decoder.PeekKind() {
 	case '{':
 		return r.object()
@@ -244,13 +211,13 @@ func (r *attemptReader) value() error {
 	return r.decoder.SkipValue()
 }
 
-func (r *attemptReader) object() error {
+func (r *failureReader) object() error {
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return err
 	}
-	own := answeredAttempt{span: jsonSpan{start: int(r.decoder.InputOffset()) - 1}}
+	var own failureReason
 	var id string
-	attempt, envelope, mode, inside := false, false, false, len(r.attempts)
+	attempt, envelope, inside := false, false, len(r.reasons)
 	for r.decoder.PeekKind() == '"' {
 		name, err := r.decoder.ReadToken()
 		if err != nil {
@@ -261,8 +228,6 @@ func (r *attemptReader) object() error {
 			attempt, err = true, r.decoder.SkipValue()
 		case "envelope_id":
 			envelope, err = true, r.decoder.SkipValue()
-		case "delivery":
-			mode, err = true, r.decoder.SkipValue()
 		case "id":
 			id, err = r.text()
 		case "message_id":
@@ -283,20 +248,18 @@ func (r *attemptReader) object() error {
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return err
 	}
-	for index := inside; index < len(r.attempts); index++ {
-		if held := &r.attempts[index]; held.untargeted() && held.message == id {
-			held.target, held.message = own.target, ""
+	for index := inside; index < len(r.reasons); index++ {
+		if reason := &r.reasons[index]; reason.target == "" && reason.message == id {
+			reason.target = own.target
 		}
 	}
-	mention := mode && !attempt && own.session != "" && strings.HasPrefix(own.target, "role:")
-	if attempt && envelope || mention {
-		own.span.end = int(r.decoder.InputOffset())
-		r.attempts = append(r.attempts, own)
+	if attempt && envelope && len(own.texts) != 0 {
+		r.reasons = append(r.reasons, own)
 	}
 	return nil
 }
 
-func (r *attemptReader) text() (string, error) {
+func (r *failureReader) text() (string, error) {
 	if r.decoder.PeekKind() != '"' {
 		return "", r.value()
 	}
@@ -307,7 +270,7 @@ func (r *attemptReader) text() (string, error) {
 	return token.String(), nil
 }
 
-func (r *attemptReader) reason(of *answeredAttempt) error {
+func (r *failureReader) reason(of *failureReason) error {
 	if r.decoder.PeekKind() != '"' {
 		return r.value()
 	}
@@ -317,7 +280,7 @@ func (r *attemptReader) reason(of *answeredAttempt) error {
 	}
 	if len(text) > len(`""`) && string(text) != hiddenReasonJSON {
 		end := int(r.decoder.InputOffset())
-		of.reasons = append(of.reasons, jsonSpan{start: end - len(text), end: end})
+		of.texts = append(of.texts, jsonSpan{start: end - len(text), end: end})
 	}
 	return nil
 }

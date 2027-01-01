@@ -301,7 +301,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	}
 	var event *eventFacts
 	if text.Event != nil {
-		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
 			shown, err := copyrules.Cut(text, by)
 			if shown == nil {
 				return text.Data, false, err
@@ -330,9 +330,8 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 // event names another session, an item or a quote whose project it does not tell, or a list that was cut
 // short. Quote is true where such a quote is among them, and then the record waits for unread rights too.
 // Results are the projects that the results of a check were recorded in, and ResultErr says why the event cannot be shown
-// without one of them. Undelivered are the projects of the event that a notice says reached no session, and those
-// that the role's name gives in an event of what became of a delivery to a role. In both lists a project that the
-// event does not tell stands as "", and the event's own project is left out.
+// without one of them. Undelivered are the projects of the event that a notice says reached no session. In
+// both lists a project that the event does not tell stands as "", and the event's own project is left out.
 //
 // OriginFamily is that of the copy. A record without it can be one of Slack's, so it waits as one. It does not
 // count beside Private: the project of the name decides, and the record does not wait as one of Slack.

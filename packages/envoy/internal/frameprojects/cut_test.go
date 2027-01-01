@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -323,44 +322,5 @@ func TestACutHidesHistoricalSuppressedAuthors(t *testing.T) {
 	}
 	if public, err := Read(data).Cut(Reader{Sees: func(string) bool { return true }, SeesUnplaced: func() bool { return true }}); err != nil || !bytes.Equal(public, data) {
 		t.Fatalf("the public historical frame changed: %v: %s", err, public)
-	}
-}
-
-func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
-	t.Parallel()
-	const (
-		became = `,"attempt":2,"state":"failed","session_id":"ses_v","title":"Builds PRIV-2","duplicate":true,"envelope_id":"env-7","error":"PRIV-2 has ended","resolve_error":"no holder","reply_id":"c9","accepted_at":"2026-12-31T20:00:00Z","accepted_as":"steer","first_tried_at":"2026-12-31T19:00:00Z","stopped_at":"2026-12-31T20:00:00Z","withdrawn_at":"2026-12-31T20:00:00Z","of_a_later_build":"ses_v"}`
-		kept   = `,"attempt":2,"state":"queued","session_id":null,"duplicate":false,"envelope_id":null,"error":null,"resolve_error":null,"reply_id":null,"accepted_at":null,"accepted_as":null}`
-		own    = `,"attempt":2,"state":"sent","session_id":"ses_reader","envelope_id":"env-7","reply_id":"c9"}`
-
-		waiting = `{"message_id":"m1","attempt":1,"state":"queued","session_id":"","envelope_id":null,"error":null}`
-		hidden  = `{"comment_id":"c1","target":"role:legion-priv-tester"`
-		seen    = `{"comment_id":"c1","target":"role:legion-acme-tester"`
-
-		holder   = `,"delivery":"steer","session_id":"ses_v"}`
-		nobody   = `,"delivery":"steer","session_id":null}`
-		ofHidden = `{"target":"role:legion-priv-tester"`
-		ofOthers = `{"target":"role:legion-acme-tester"` + holder + `,{"target":"session:ses_v"` + holder
-	)
-	reads := func(target, session string) bool {
-		return !strings.Contains(target, "-priv-") || session == "ses_reader"
-	}
-	for _, row := range []struct {
-		name, kind, target, member, entries, want string
-		changed                                   bool
-	}{
-		{"a comment's mentions", "comment.created", "", "deliveries", hidden + became + "," + seen + became, hidden + kept + "," + seen + became, true},
-		{"a mention that reached the reader", "comment.created", "", "deliveries", hidden + own, hidden + own, false},
-		{"a message that reached a session", "message.created", "role:legion-priv-tester", "deliveries", `{"message_id":"m1","attempt":1,"state":"sent","session_id":"ses_v","envelope_id":"env-7","error":null}`, waiting, true},
-		{"a message that nobody took", "message.created", "role:legion-priv-tester", "deliveries", `{"message_id":"m1","attempt":1,"state":"failed","session_id":"","envelope_id":null,"error":"no holder"}`, waiting, true},
-		{"a message that waits", "message.created", "role:legion-priv-tester", "deliveries", waiting, waiting, false},
-		{"the session that a mentioned role was resolved to", "comment.created", "", "mentions", ofHidden + holder + "," + ofOthers, ofHidden + nobody + "," + ofOthers, true},
-		{"a mentioned role that was not resolved", "comment.created", "", "mentions", ofHidden + nobody, ofHidden + nobody, false},
-	} {
-		payload := map[string]json.RawMessage{"target": json.RawMessage(strconv.Quote(row.target)), row.member: json.RawMessage("[" + row.entries + "]")}
-		changed, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return true }, reads)
-		if err != nil || changed != row.changed || string(payload[row.member]) != "["+row.want+"]" {
-			t.Errorf("%s: changed %t, %v, and the %s are\n%s\nwant %t and\n[%s]", row.name, changed, err, row.member, payload[row.member], row.changed, row.want)
-		}
 	}
 }

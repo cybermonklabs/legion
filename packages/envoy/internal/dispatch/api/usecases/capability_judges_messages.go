@@ -61,20 +61,8 @@ func (s *Server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	attempt, err := conversations.DeliveryAttemptOf(ctx, q, conversations.DeliveryAttemptSelect, message.ID, input.Attempt)
-	missing, err := conversations.DeferredRefusal(err)
-	if err != nil {
+	if err := conversations.DeletedMessageReplyRefusal(ctx, q, message, input); err != nil {
 		return nil, err
-	}
-	deleted, err := conversations.DeferredRefusal(conversations.DeletedMessageReplyRefusal(ctx, q, message, input, actor, conversations.RoleHolderReply{}))
-	switch {
-	case err != nil:
-		return nil, err
-	case deleted != nil && missing == nil && !conversations.AttemptIsFor(attempt.SessionID, actor.ID):
-		return core.RuleAtCallOf(apicode.PostDeleted,
-			"the message is deleted, and only the Envoy listener says whether this session may repeat an answer that the attempt holds"), nil
-	case deleted != nil:
-		return nil, deleted
 	}
 	var planned error
 	if input.Body != nil && message.DeletedAt == nil {
@@ -90,8 +78,9 @@ func (s *Server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			}
 		}
 	}
-	if missing != nil {
-		return nil, missing
+	attempt, err := conversations.DeliveryAttemptOf(ctx, q, conversations.DeliveryAttemptSelect, message.ID, input.Attempt)
+	if err != nil {
+		return nil, err
 	}
 	intentNamesActor, err := conversations.PendingIntentNamesSession(ctx, q, message, attempt, input.Attempt, actor.ID)
 	if err != nil {

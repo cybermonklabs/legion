@@ -122,9 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. LostProjects are the projects that a broker token listed beside Projects and may not
+// reach any more. A pointer, so Actor stays comparable with ==, which this package's callers and
+// its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -143,7 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
+	LostProjects         []string
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -155,6 +155,12 @@ type Credential struct {
 // caller that resolved to no credential at all is refused by the same test.
 func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
+}
+
+// LostEveryProject reports whether the credential listed projects and may reach none of them any
+// more. One that never listed any did not.
+func (c *Credential) LostEveryProject() bool {
+	return c != nil && len(c.Projects) == 0 && len(c.LostProjects) > 0
 }
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
@@ -252,6 +258,8 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// Issued is every project that a broker token was issued for, where it may not reach each of them any
+// more, and nil otherwise: Lists leaves out what the token lost.
 // AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
 // made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
 // is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
@@ -264,6 +272,7 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	Issued          []string
 }
 
 // Reads says that the viewer reads the project with the key.
@@ -1864,9 +1873,7 @@ var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:
 // run's start and its end are two events and a write sent again is none. Its attempt is the
 // run's place among the issue's runs of its task, step and kind as this write left them (the
 // read computes it, no write stores it), so a later write of another run of the same step can
-// move it with no event of this run's own. While a project is private, a reader who does not see
-// every project gets in its place the run's place at the read among the runs the reader sees, and
-// a listener, which cannot count them, leaves it out.
+// move it with no event of this run's own.
 type StepRecordedEventPayload struct {
 	StepRecord
 	Changed []string `json:"changed"`

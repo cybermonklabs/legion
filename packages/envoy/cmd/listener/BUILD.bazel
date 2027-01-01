@@ -361,6 +361,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/rolenotice",

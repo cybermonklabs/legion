@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
-			"what they wrote and what reached a session of theirs, but for a session that the reader may not see. person=<login> names the person and is required " +
+			"what they wrote and what reached a session of theirs. person=<login> names the person and is required " +
 			"(400 INVALID_QUERY without it). Each row carries the node's kind and id, the relations that put it on " +
 			"the list (authored_by, delivered_to, or both), the first line of its text, when it was written and the " +
 			"dashboard path it opens at. A caller that sent Dispatch-Trees: 1 is also given title_tree on each row " +

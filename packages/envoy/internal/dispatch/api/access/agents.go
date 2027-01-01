@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -152,6 +153,17 @@ func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, session
 	return rows, nil
 }
 
+func projectsNamedByRole(claim string) []string {
+	project, role := contracts.ParseRoleClaimKey(claim)
+	named := []string{project, contracts.RoleProject(role)}
+	if _, issue, _, ok := legionclaim.CutClaimToken(role); ok {
+		if project, ok := contracts.IssueProject(issue); ok {
+			named = append(named, project)
+		}
+	}
+	return slices.DeleteFunc(named, func(project string) bool { return project == contracts.NoProject })
+}
+
 func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.All || !viewer.AnyPrivate {
@@ -160,7 +172,7 @@ func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	var projects []string
 	for _, session := range sessions {
 		for _, role := range session.Roles {
-			for _, project := range legionclaim.RoleProjects(role) {
+			for _, project := range projectsNamedByRole(role) {
 				if !slices.Contains(projects, project) {
 					projects = append(projects, project)
 				}
@@ -186,7 +198,7 @@ func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	shown := slices.Clone(sessions)
 	for index := range shown {
 		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool {
-			return slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return slices.Contains(hidden, project) })
+			return slices.ContainsFunc(projectsNamedByRole(role), func(project string) bool { return slices.Contains(hidden, project) })
 		})
 	}
 	return shown, nil

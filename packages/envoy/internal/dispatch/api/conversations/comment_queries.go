@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -97,21 +96,10 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	if principal == "" {
 		return "", nil
 	}
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		return "", err
-	}
 	for _, delivery := range comment.Deliveries {
 		old := delivery.SessionID
 		if delivery.Target != target || delivery.Attempt != attempt {
 			continue
-		}
-		reads := access.ReadsDelivery(viewer, target, core.Deref(old))
-		if !reads {
-			holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
-			if err != nil || !holder.Allows(target) {
-				return "", err
-			}
 		}
 		if delivery.State == model.DeliveryStatePending {
 			return "", core.Errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
@@ -119,14 +107,12 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		if reads {
-			holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
-			if err != nil {
-				return "", err
-			}
-			if !holder.Allows(target) {
-				return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
-			}
+		holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+		if err != nil {
+			return "", err
+		}
+		if !holder.Allows(target) {
+			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
 		}
 		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {

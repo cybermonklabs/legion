@@ -206,12 +206,19 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
-func tiesOutsideThePrivateProject() map[string]core.ProjectTie {
-	return map[string]core.ProjectTie{
-		"a token of another project": core.TiedTo(apitest.BrokerTestProject),
-		"a token that lost the private project": core.TieOf(model.Actor{Credential: &model.Credential{
-			ProjectScope: ciphertoken.ProjectScopeNamed, LostProjects: true,
-		}}),
+const namesAnotherProject = "project " + apitest.BrokerTestProject
+
+type tieOutsideThePrivateProject struct {
+	tie   core.ProjectTie
+	named string
+}
+
+func tiesOutsideThePrivateProject() map[string]tieOutsideThePrivateProject {
+	return map[string]tieOutsideThePrivateProject{
+		"a token of another project": {core.TiedTo(apitest.BrokerTestProject), namesAnotherProject},
+		"a token that lost the private project": {core.TieOf(model.Actor{Credential: &model.Credential{
+			ProjectScope: ciphertoken.ProjectScopeNamed, LostProjects: []string{apitest.PrivateTestProject},
+		}}), "no project any more"},
 	}
 }
 
@@ -250,12 +257,12 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				defer tx.Rollback(ctx)
 				return site.read(tx, caller, key)
 			}
-			for caller, tie := range tiesOutsideThePrivateProject() {
+			for caller, outside := range tiesOutsideThePrivateProject() {
 				var refused, missing *apicode.Refused
-				if err := answer(tie, private); !errors.As(err, &refused) {
+				if err := answer(outside.tie, private); !errors.As(err, &refused) {
 					t.Fatalf("%s of the private key %s for %s answered %v, want the error of a key that no issue holds", site.name, private, caller, err)
 				}
-				if err := answer(tie, apitest.MissingIssue); !errors.As(err, &missing) {
+				if err := answer(outside.tie, apitest.MissingIssue); !errors.As(err, &missing) {
 					t.Fatalf("%s of the missing key %s for %s answered %v, want its 400 %s", site.name, apitest.MissingIssue, caller, err, site.code)
 				}
 				want := strings.ReplaceAll(missing.Message, apitest.MissingIssue, private)
@@ -323,8 +330,8 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				return site.check(tx, caller)
 			}
 			status, missing := site.missing(t)
-			for caller, tie := range tiesOutsideThePrivateProject() {
-				err := answer(tie)
+			for caller, outside := range tiesOutsideThePrivateProject() {
+				err := answer(outside.tie)
 				if err == nil {
 					t.Fatalf("%s for %s took the private project's check k1, want the answer of a target that does not exist", site.name, caller)
 				}
@@ -334,7 +341,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 					t.Fatalf("%s for %s of the private project's check k1: status=%d body=%s, want %d %s",
 						site.name, caller, refused.Code, refused.Body.String(), site.status, site.code)
 				}
-				body := strings.ReplaceAll(missing, core.TiedTo(apitest.BrokerTestProject).Named(), tie.Named())
+				body := strings.ReplaceAll(missing, namesAnotherProject, outside.named)
 				if refused.Code != status || refused.Body.String() != body {
 					t.Errorf("%s for %s answers %d %s for the private project's check, and its route answers %d %s for a target that does not exist, want one answer",
 						site.name, caller, refused.Code, refused.Body.String(), status, body)

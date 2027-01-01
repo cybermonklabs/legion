@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -61,8 +58,7 @@ func goingKeepLinkWords(ctx context.Context, q core.Queryer, run string, caller 
 }
 
 func goingStoredAnswer(text string, results *goingRunResults, items *goingAnswerItems) (string, error) {
-	text = lineending.ToLF(text)
-	dropped := dispatchtext.DropFences(text, results.drawnFence)
+	dropped := chips.DropCodeBlocks(text, results.drawnFence)
 	if results.err != nil {
 		return "", results.err
 	}
@@ -141,23 +137,13 @@ const goingDrawFence = "draw"
 
 func (r *goingRunResults) drawnFence(info, body string) bool {
 	if words := strings.Fields(info); len(words) > 0 && strings.EqualFold(words[0], goingDrawFence) {
-		return !wordsFollowJSON(body)
+		return true
 	}
 	var written any
 	if json.Unmarshal([]byte(body), &written) != nil || !r.loadBlocks() {
 		return false
 	}
 	return slices.ContainsFunc(r.blocks, func(block any) bool { return reflect.DeepEqual(block, written) })
-}
-
-func wordsFollowJSON(body string) bool {
-	values := json.NewDecoder(strings.NewReader(body))
-	for held := false; ; held = true {
-		var value json.RawMessage
-		if err := values.Decode(&value); err != nil {
-			return held && !errors.Is(err, io.EOF)
-		}
-	}
 }
 
 var (

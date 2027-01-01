@@ -267,23 +267,13 @@ func reasonShown(told bool) string {
 	return reasonHidden
 }
 
-func reasonsOnFailedMentions(told bool) []string {
-	failed := []string{
+func reasonsOnComment(told bool) []string {
+	return []string{
 		reasonLine("session:"+apitest.SightHiddenSession, apitest.SightHiddenSession, "failed", reasonShown(told), reasonShown(told)),
+		reasonLine(reasonRole, nil, "failed", nil, reasonShown(told)),
 		reasonLine("session:"+reasonOpenAgent, reasonOpenAgent, "failed", reasonOpenText, nil),
 		reasonLine("role:reviewer", nil, "failed", "", nil),
 	}
-	if told {
-		return append(failed, reasonLine(reasonRole, nil, "failed", nil, reasonText))
-	}
-	return failed
-}
-
-func reasonsOnComment(told bool) []string {
-	if told {
-		return reasonsOnFailedMentions(true)
-	}
-	return append(reasonsOnFailedMentions(false), reasonLine(reasonRole, nil, "queued", nil, nil))
 }
 
 func reasonsOnRetriedMessage(told bool) []string {
@@ -291,10 +281,7 @@ func reasonsOnRetriedMessage(told bool) []string {
 }
 
 func reasonsOnRetriedRoleMessage(told bool) []string {
-	if told {
-		return []string{reasonLine(nil, "", "failed", reasonText, nil)}
-	}
-	return []string{reasonLine(nil, "", "queued", nil, nil)}
+	return []string{reasonLine(nil, "", "failed", reasonShown(told), nil)}
 }
 
 func reasonsOnMessage(told bool) []string {
@@ -302,14 +289,7 @@ func reasonsOnMessage(told bool) []string {
 }
 
 func reasonsOnRoleMessage(told bool) []string {
-	if told {
-		return append(reasonsOnMessage(true), reasonsOnRetriedRoleMessage(true)...)
-	}
-	return reasonsOnRetriedRoleMessage(false)
-}
-
-func reasonsOnMessagesOfAnAgent(told bool) []string {
-	return append(reasonsOnRoleMessage(told), reasonsOnMessage(told)...)
+	return append(reasonsOnMessage(told), reasonLine(nil, "", "failed", reasonShown(told), nil))
 }
 
 func reasonsOnRetriedComment(told bool) []string {
@@ -352,7 +332,7 @@ func requireReasons(t *testing.T, what string, response *httptest.ResponseRecord
 		t.Errorf("%s: %d %s, want an answer", what, response.Code, response.Body)
 		return
 	}
-	want = slices.Compact(slices.Sorted(slices.Values(want)))
+	want = slices.Sorted(slices.Values(want))
 	if got := reasonsIn(t, response.Body.Bytes()); !slices.Equal(got, want) {
 		t.Errorf("%s shows the deliveries\n%s\nwant\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -466,7 +446,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		return id
 	}
 
-	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessagesOfAnAgent)
+	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
 	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnComment)
@@ -614,7 +594,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
-		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)
@@ -697,10 +677,10 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 			}
 		}
 	})
-	for index, path := range paths {
-		more, want := added(path), [][]string{{access.RosterSessionsSQL}, {}}[index]
-		if !slices.Equal(more, want) {
-			t.Errorf("GET %s while a project is private sends %q more, want %q: the agents of a post to the project's role are not asked for", path, more, want)
+	for _, path := range paths {
+		more := added(path)
+		if !slices.Equal(more, []string{access.RosterSessionsSQL}) {
+			t.Errorf("GET %s while a project is private sends %q more, want the read of the agents alone", path, more)
 		}
 		if strings.Contains(reads[path], reasonTitle) {
 			t.Errorf("GET %s by an outsider: %s, want no title", path, reads[path])
@@ -821,9 +801,9 @@ func (f *lateFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 
 func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 	t.Parallel()
-	for _, unread := range []struct{ name, statement, instead string }{
-		{"the agents that the reader sees", access.RosterSessionsSQL, reasonHidden},
-		{"the target of a message", "select id::text, coalesce(target, '') from messages where id = any(", `"state":"queued"`},
+	for _, unread := range []struct{ name, statement string }{
+		{"the agents that the reader sees", access.RosterSessionsSQL},
+		{"the target of a message", "select id::text, coalesce(target, '') from messages where id = any("},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()
@@ -849,7 +829,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 					answer := row.answer(t, reader)
 					refusedClaim := strings.HasSuffix(row.route, "/claim")
 					if fault.Failed.Load() == failed || answer.Code >= http.StatusInternalServerError || strings.Contains(answer.Body.String(), reasonTitle) ||
-						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), unread.instead) {
+						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), reasonHidden) {
 						t.Errorf("%s by %s while %s cannot be read: %d %s, want its answer without the title", row.route, reader.name, unread.name, answer.Code, answer.Body)
 					}
 				}
