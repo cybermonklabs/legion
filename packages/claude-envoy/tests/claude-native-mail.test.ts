@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, setSystemTime, test } from "bun:test"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -1528,6 +1528,41 @@ test("a person's unsubscribe from before a follow on the relay leaves the topic 
   second.envoy.relay.emitRelay(SESSION, { subject: legacyAgentSubject(SESSION), seq: 1, raw, reply })
   expect(await second.envoy.relay.settled(reply)).toBe("done")
   expect(issueTopicsOf(second)).toEqual(topics)
+})
+
+test.each(
+  CARD_PATHS.flatMap((on) =>
+    [
+      { second: "accepted", does: "leaves it" },
+      { second: "refused", does: "leaves it" },
+      { second: "not made", does: "ends it" },
+    ].map((row) => ({ ...row, on, path: on.path })),
+  ),
+)("on $path, a person's unsubscribe from between two follows of an issue's topic in its two spellings $does where the second is $second", async ({
+  on,
+  path,
+  second,
+}) => {
+  try {
+    const start = Date.now()
+    setSystemTime(new Date(start))
+    const run = await startNative()
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    run.envoy.library.changes.splice(0)
+    setSystemTime(new Date(start + 20_000))
+    if (second !== "not made") await tool(run, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+    if (second === "refused") await refusesWhatItWasAsked(run)
+    await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    if (path === "the relay") {
+      await run.envoy.moveToRelay()
+      await relayOpens(run.envoy)
+    }
+    const followed = issueTopicsOf(run)
+    expect(await on.give(run, removalNotice([ISSUE_TOPIC], start + 10_000))()).toBe(on.shown)
+    expect(issueTopicsOf(run)).toEqual(second === "not made" ? [] : followed)
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {
