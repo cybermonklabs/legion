@@ -3,6 +3,7 @@
 package inbox_test
 
 import (
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -128,6 +131,16 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	require("for a member of the private project", held, seeing(countsPrivateProject, countsPublicProject))
 	rig.revoke(t)
 	require("for a person outside the private project", held/2, seeing(countsPublicProject))
+
+	storetest.LetThreadRowsLackAPart(t, rig.database)
+	const ofPrivate = `md5('ask ' || 2 * n)::uuid from generate_series(1, 10) n`
+	seedMarks(t, rig.database, `delete from user_threads where login = '`+seenReader+`' and thread_id in (select `+ofPrivate+`)`)
+	for n := range 5 {
+		storetest.PlantSnoozeAlone(t, rig.database, seenReader, "ask", uuid.UUID(md5.Sum(fmt.Appendf(nil, "ask %d", 2*(n+1)))).String())
+		storetest.PlantConversation(t, rig.database, seenReader, uuid.NewString(), storetest.ConversationMark{ReadThrough: time.Now()})
+	}
+	apitest.VacuumUntilAllVisible(t, rig.database, "user_threads")
+	require("where a row may have no part", held/2, seeing(countsPublicProject))
 }
 
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
