@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -70,6 +71,60 @@ func TestTheSameMessageGoesOutAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTaskNoticePublicationRetriesAcrossRestart(t *testing.T) {
+	t.Parallel()
+	for _, acceptedBeforeRestart := range []bool{false, true} {
+		name := "publication refused"
+		if acceptedBeforeRestart {
+			name = "publication accepted but reply lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var tries, delivered []notify.Message
+			accepted := map[string]bool{}
+			publish := func(_ context.Context, msg notify.Message) error {
+				tries = append(tries, msg)
+				if len(tries) != 1 || acceptedBeforeRestart {
+					if !accepted[msg.IdempotencyKey] {
+						delivered = append(delivered, msg)
+						accepted[msg.IdempotencyKey] = true
+					}
+				}
+				if len(tries) == 1 {
+					return errors.New("no publication reply")
+				}
+				return nil
+			}
+			first := newNoticeRigOf(t)
+			first.notices.send = publish
+			first.pass()
+			wantBefore := 0
+			if acceptedBeforeRestart {
+				wantBefore = 1
+			}
+			if len(tries) != 1 || len(delivered) != wantBefore {
+				t.Fatalf("before restart: %d tries, %d accepted, want 1 and %d", len(tries), len(delivered), wantBefore)
+			}
+
+			restarted := newNoticeRigOf(t)
+			restarted.at = first.at.Add(time.Second)
+			restarted.notices.send = publish
+			restarted.pass()
+			if len(tries) != 2 || len(delivered) != 1 || tries[0] != tries[1] {
+				t.Fatalf("after restart: attempts = %+v, delivered = %+v, want two identical attempts and one delivery", tries, delivered)
+			}
+			msg := delivered[0]
+			if msg.IdempotencyKey == "" || msg.Target != startTaskSession || msg.SourceSession != dispatch.DaemonSession("S1") {
+				t.Fatalf("delivered %+v, want a keyed notice from the daemon to %s", msg, startTaskSession)
+			}
+			restarted.passes(time.Hour)
+			if len(tries) != 2 {
+				t.Fatalf("after one accepted notice: %d tries, want two", len(tries))
+			}
+		})
 	}
 }
 
