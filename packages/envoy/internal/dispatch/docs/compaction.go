@@ -68,10 +68,11 @@ type foldedRow struct {
 }
 
 type compactFold struct {
-	rows    []foldedRow
-	bytes   int64
-	state   []byte
-	misread error
+	rows     []foldedRow
+	bytes    int64
+	state    []byte
+	misread  error
+	repeated *guardedCuts
 }
 
 func (f compactFold) point() rowVersion {
@@ -207,9 +208,12 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 	if p.knownUnfoldable(room, folded.point()) {
 		return folded, compactUnfoldable, nil
 	}
+	if folded.repeated, err = repeatedCuts(ctx, tx, room, *point); err != nil {
+		return compactFold{}, compactNothing, err
+	}
 	var readBack *crdt.Doc
 	through := persistence.Version(*point)
-	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", nil, func(updates updateSource) error {
+	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", folded.repeated, func(updates updateSource) error {
 		var err error
 		if folded.state, readBack, folded.misread, err = fold(ctx, updates, p.maxPendingItems); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
@@ -346,6 +350,15 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool store.SeparatePo
 		contentChanged := false
 		for _, row := range folded.rows {
 			contentChanged = contentChanged || (row.version > cursor && row.contentChanged)
+		}
+		separate, err := landedGuardRewrites(ctx, tx, room, folded.repeated.ranges())
+		if err != nil {
+			return err
+		}
+		for _, statement := range separate {
+			if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
+				return fmt.Errorf("%s: %w", statement.what, err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `
 			update doc_updates set update = $3, content_changed = $4 where artifact_id = $1 and version = $2

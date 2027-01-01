@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/reearth/ygo/crdt"
@@ -389,7 +390,8 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 // Rewriting a folded row changes xmin, invalidating any compaction that read it before this. It
 // also answers, for every client of items, the suffix doc_refused_clients holds for it once this
 // call has inserted, whether this call or an earlier one won it: the refusal a room of this
-// process applies to that client's later frames (refuseGuardedLater).
+// process applies to that client's later frames (refuseGuardedLater). No clock of items moves it into
+// what the stored document holds (heldClocks).
 func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) (won, refused []crdt.ID, err error) {
 	tx, err := p.pool().Begin(ctx)
 	if err != nil {
@@ -400,8 +402,12 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 		return nil, nil, err
 	}
 	from := refusedClocks(items)
+	held, err := heldClocks(ctx, tx, room, from)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, client := range slices.Sorted(maps.Keys(from)) {
-		clock := from[client]
+		clock := max(from[client], held[client])
 		result, err := tx.Exec(ctx, `
 			insert into doc_refused_clients (artifact_id, client, from_clock, cause)
 			values ($1, $2, $3, $4) on conflict do nothing
@@ -489,6 +495,108 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 		return nil, nil, fmt.Errorf("commit refusing a guarded document part: %w", err)
 	}
 	return won, refused, nil
+}
+
+// heldClocks is, for each client of refused, the clock up to which the stored document holds all of
+// its edits. An edit behind a gap is not held.
+func heldClocks(ctx context.Context, q store.Queryer, room string, refused map[crdt.ClientID]uint64) (map[crdt.ClientID]uint64, error) {
+	stored, err := storedEdits(ctx, q, room, math.MaxInt64, slices.Collect(maps.Keys(refused)))
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[crdt.ClientID]uint64)
+	for client := range refused {
+		if spans := stored.Ranges(client); len(spans) > 0 && spans[0].Clock == 0 {
+			held[client] = spans[0].Len
+		}
+	}
+	return held, nil
+}
+
+// repeatedCuts is what the edits that wait through a version repeat of the edits that a row holds too.
+// One folded row holds an edit only once, so a marker that still named it would say that it waits.
+func repeatedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	waiting, err := readGuardedCuts(ctx, q, room, through)
+	if err != nil || len(waiting.rows) == 0 {
+		return nil, err
+	}
+	var clients []crdt.ClientID
+	for _, ranges := range waiting.rows {
+		clients = slices.AppendSeq(clients, maps.Keys(ranges))
+	}
+	slices.Sort(clients)
+	stored, err := storedEdits(ctx, q, room, through, slices.Compact(clients))
+	if err != nil {
+		return nil, err
+	}
+	var repeated guardedCuts
+	for version, ranges := range waiting.rows {
+		for client, spans := range ranges {
+			for _, span := range spans {
+				for _, held := range stored.Ranges(client) {
+					start, end := max(span.Clock, held.Clock), min(span.Clock+span.Len, held.Clock+held.Len)
+					if start < end {
+						repeated.add(version, int64(uint64(client)), int64(start), int64(end-start))
+					}
+				}
+			}
+		}
+	}
+	return &repeated, nil
+}
+
+func (c *guardedCuts) ranges() []guardedRange {
+	if c == nil {
+		return nil
+	}
+	var ranges []guardedRange
+	for _, row := range c.rows {
+		for client, spans := range row {
+			for _, span := range spans {
+				ranges = append(ranges, guardedRange{client: client, clock: span.Clock, length: span.Len})
+			}
+		}
+	}
+	return ranges
+}
+
+// storedEdits is what the rows through a version hold of the edits of clients. An edit that a marker
+// says waits is not held, and neither is a row that an unfinished prune takes back.
+func storedEdits(ctx context.Context, q store.Queryer, room string, through int64, clients []crdt.ClientID) (*crdt.IDSet, error) {
+	rows, err := q.Query(ctx, `
+		select stored.update, `+rowMarkersSQL+`
+		from doc_updates stored
+		where stored.artifact_id = $1
+		  and stored.version <= least($2, (select ceiling from doc_checkpoints where artifact_id = $1))
+	`, room, through)
+	if err != nil {
+		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+	}
+	defer rows.Close()
+	stored := crdt.NewIDSet()
+	for rows.Next() {
+		var update, markers []byte
+		if err := rows.Scan(&update, &markers); err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+		}
+		kept, _, err := splitGuardedBlob(update, markers)
+		if err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+		}
+		content, err := crdt.ContentIDsFromUpdateV1(kept)
+		if err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+		}
+		for _, client := range clients {
+			for _, span := range content.Inserts.Ranges(client) {
+				stored.Add(client, span.Clock, span.Len)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+	}
+	return stored, nil
 }
 
 func storedRefusals(ctx context.Context, q store.Queryer, room string, from map[crdt.ClientID]uint64) ([]crdt.ID, error) {

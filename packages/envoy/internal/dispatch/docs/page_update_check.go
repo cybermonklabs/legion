@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,13 +45,55 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
+var errOutsidePageRoots = errors.New("a page writes the text and the marks of a document only")
+
+// landedRootsCheck refuses by name what a landing writes outside pageRoots. The list that allowedRoots
+// gave a waiting edit does not outlive its restore from the store (crdt.Doc.ApplyGuardedUpdateV1), and
+// a list for the landing itself would name no edit to refuse.
+func landedRootsCheck(doc *crdt.Doc, next func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
+	roots := []crdt.SharedType{doc.GetXmlFragment(fragmentName), doc.GetMap(marksMapName)}
+	return func(origin any, view *crdt.ApplyView) error {
+		if !isGuardedLanding(origin) || view.Drained() {
+			return next(origin, view)
+		}
+		outside := make(map[crdt.ID]struct{})
+		view.EachInserted(func(item crdt.InsertedItem) bool {
+			outside[item.ID] = struct{}{}
+			return true
+		})
+		for _, changed := range view.ChangedTypes() {
+			root := changed
+			for parent := root.Parent(); parent != nil; parent = parent.Parent() {
+				root = parent
+			}
+			if !slices.Contains(roots, root) {
+				continue
+			}
+			for item := range view.InsertedUnder(changed) {
+				delete(outside, item.ID)
+			}
+		}
+		if len(outside) == 0 {
+			return next(origin, view)
+		}
+		var refusal pageUpdateRefusal
+		ids := slices.SortedFunc(maps.Keys(outside), func(a, b crdt.ID) int {
+			return cmp.Or(cmp.Compare(a.Client, b.Client), cmp.Compare(a.Clock, b.Clock))
+		})
+		for _, id := range ids {
+			refusal.failures = append(refusal.failures, pageItemRefusal{id: id, inserted: "content", rule: errOutsidePageRoots})
+		}
+		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
+	}
+}
+
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
 	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
 	doc.SetAllowedRoots(s.allowedRoots)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams))
+	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, holds, &s.serviceSeams)))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 	return holds
 }
@@ -613,6 +656,6 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		listResident(&scratchSizes, doc, holds)
 	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
+	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, holds, nil)))
 	return doc.ApplyGuardedUpdateV1(guarded)
 }
