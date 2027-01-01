@@ -1,6 +1,6 @@
 /** @stack real the browser reloads the server-backed Inbox and follows links across routes and tabs. */
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { Page } from "@playwright/test";
+import type { Dialog, Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
 import {
@@ -183,10 +183,18 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
   }
 });
 
+const OTHER_TAB_SILENT = "Sign out and discard any unsent changes in your other Dispatch tabs?";
+
+function answerForSilentTab(dialog: Dialog): void {
+  void (dialog.message() === OTHER_TAB_SILENT ? dialog.accept() : dialog.dismiss());
+}
+
 async function switchLogin(page: Page, login: string, next: string): Promise<void> {
   const signIn = page.getByRole("link", { name: "Sign in with Google" });
+  page.on("dialog", answerForSilentTab);
   await (await openSignOut(page)).click();
   await expect(signIn).toBeVisible();
+  page.off("dialog", answerForSilentTab);
   const destination = await signIn.getAttribute("href");
   expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
   await page.route(

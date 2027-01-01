@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			return withholdsStoredLensInvocation(s, r, stored)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal,
 			core.DocumentDeletedRefusal,
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
